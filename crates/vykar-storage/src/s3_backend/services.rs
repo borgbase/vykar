@@ -54,6 +54,30 @@ pub const S3_SERVICES: &[S3Service] = &[
                    no vykar probe run recorded",
     },
     S3Service {
+        name: "Cloudflare R2",
+        host: is_r2_host,
+        hosts: "*.r2.cloudflarestorage.com",
+        status: ServiceStatus::Documented,
+        evidence: "trusted by auto on Cloudflare R2's documented atomic If-None-Match: * \
+                   conditional writes; no vykar probe run recorded",
+    },
+    S3Service {
+        name: "Scaleway Object Storage",
+        host: is_scaleway_host,
+        hosts: "s3.<region>.scw.cloud, *.s3.<region>.scw.cloud",
+        status: ServiceStatus::Documented,
+        evidence: "trusted by auto on Scaleway's documented If-None-Match: * conditional writes; \
+                   no vykar probe run recorded",
+    },
+    S3Service {
+        name: "OVHcloud Object Storage",
+        host: is_ovh_host,
+        hosts: "s3.<region>.io.cloud.ovh.net, s3.<region>.io.cloud.ovh.us",
+        status: ServiceStatus::Documented,
+        evidence: "trusted by auto on OVHcloud's documented atomic If-None-Match: * \
+                   conditional writes; no vykar probe run recorded",
+    },
+    S3Service {
         name: "MinIO",
         host: no_host,
         hosts: "self-hosted, any name",
@@ -90,6 +114,43 @@ pub fn s3_service_of(endpoint: &str) -> Option<&'static S3Service> {
 /// `auto`.
 fn is_aws_host(h: &str) -> bool {
     h.ends_with(".amazonaws.com") || h.ends_with(".amazonaws.com.cn")
+}
+
+/// `<account-id>.r2.cloudflarestorage.com` or
+/// `<account-id>.<jurisdiction>.r2.cloudflarestorage.com`.
+fn is_r2_host(h: &str) -> bool {
+    let labels: Vec<&str> = h.split('.').collect();
+    let [before @ .., "r2", "cloudflarestorage", "com"] = labels.as_slice() else {
+        return false;
+    };
+    !before.is_empty() && before.iter().all(|l| !l.is_empty())
+}
+
+/// `s3.<region>.scw.cloud` or `<bucket>.s3.<region>.scw.cloud`.
+fn is_scaleway_host(h: &str) -> bool {
+    let labels: Vec<&str> = h.split('.').collect();
+    let [before @ .., "s3", region, "scw", "cloud"] = labels.as_slice() else {
+        return false;
+    };
+    !region.is_empty() && before.iter().all(|l| !l.is_empty())
+}
+
+/// `s3.<region>.io.cloud.ovh.{net,us}` or `<bucket>.s3.<region>.io.cloud.ovh.{net,us}`.
+fn is_ovh_host(h: &str) -> bool {
+    let labels: Vec<&str> = h.split('.').collect();
+    let [
+        before @ ..,
+        "s3",
+        region,
+        "io",
+        "cloud",
+        "ovh",
+        "net" | "us",
+    ] = labels.as_slice()
+    else {
+        return false;
+    };
+    !region.is_empty() && before.iter().all(|l| !l.is_empty())
 }
 
 fn no_host(_: &str) -> bool {
@@ -136,6 +197,32 @@ mod tests {
             assert_eq!(name_of(host), Some("AWS S3"), "{host}");
         }
         for host in [
+            "https://abcd1234.r2.cloudflarestorage.com",
+            "https://abcd1234.eu.r2.cloudflarestorage.com",
+            "https://abcd1234.fedramp.r2.cloudflarestorage.com.",
+            "https://ABCD1234.US.R2.CLOUDFLARESTORAGE.COM",
+        ] {
+            assert_eq!(name_of(host), Some("Cloudflare R2"), "{host}");
+        }
+        for host in [
+            "https://s3.fr-par.scw.cloud",
+            "https://s3.nl-ams.scw.cloud",
+            "https://s3.pl-waw.scw.cloud.",
+            "https://my-bucket.s3.it-mil.scw.cloud",
+            "https://S3.FR-PAR.SCW.CLOUD",
+        ] {
+            assert_eq!(name_of(host), Some("Scaleway Object Storage"), "{host}");
+        }
+        for host in [
+            "https://s3.gra.io.cloud.ovh.net",
+            "https://s3.de.io.cloud.ovh.net",
+            "https://my-bucket.s3.rbx.io.cloud.ovh.net",
+            "https://s3.us-east-va.io.cloud.ovh.us.",
+            "https://S3.GRA.IO.CLOUD.OVH.NET",
+        ] {
+            assert_eq!(name_of(host), Some("OVHcloud Object Storage"), "{host}");
+        }
+        for host in [
             "https://abcd.fra1.idrivee2-42.com",
             "https://s3.us-west-1.idrivee2.com",
             "https://ABCD.FRA1.IDRIVEE2-42.COM",
@@ -149,6 +236,14 @@ mod tests {
             "https://s3.example.com",
             "https://amazonaws.com.evil.com",
             "https://amazonaws.com",
+            "https://r2.cloudflarestorage.com",
+            "https://a.r2.cloudflarestorage.com.evil.com",
+            "https://rg.fr-par.scw.cloud",
+            "https://s3.scw.cloud",
+            "https://s3.fr-par.scw.cloud.evil.com",
+            "https://s3.gra.perf.cloud.ovh.net",
+            "https://io.cloud.ovh.net",
+            "https://s3.gra.io.cloud.ovh.net.evil.com",
             "https://idrivee2-42.evil.com",
             "https://x.idrivee2-42.evil.com",
             "https://x.notidrivee2.com",

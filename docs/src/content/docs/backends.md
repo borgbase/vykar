@@ -131,7 +131,7 @@ Some repository operations can use put-if-absent: create an object only if no ob
 
 | Value | Meaning |
 |-------|---------|
-| `auto` (default) | Offered only on hosts of a service on vykar's list below whose conditional writes are tested or documented: today AWS (a host under `amazonaws.com` or `amazonaws.com.cn`). Every other endpoint, including a custom domain in front of AWS, is treated as `off`. |
+| `auto` (default) | Offered only on hosts of a service on vykar's list below whose conditional writes are tested or documented: AWS S3 (`*.amazonaws.com`, `*.amazonaws.com.cn`), Cloudflare R2 (`*.r2.cloudflarestorage.com`), Scaleway (`s3.<region>.scw.cloud`), and OVHcloud (`s3.<region>.io.cloud.ovh.{net,us}`). Every other endpoint, including a custom domain in front of these services, is treated as `off`. |
 | `on` | You assert that your service honours the condition atomically, including for concurrent requests. Use it only for a service you have verified. On a host of a known-bad service (IDrive e2) put-if-absent is refused whatever the setting: such a client can only use a single-writer repository (one writer at a time), with a warning. |
 | `off` | Never offered. |
 
@@ -142,11 +142,14 @@ Services vykar knows (runs of the `put_if_absent_probe` example, see [Testing](/
 | Service | Version | Date | Verdict | Run |
 |---------|---------|------|---------|-----|
 | AWS S3 | — | — | trusted by `auto` on AWS's documented conditional writes | no vykar probe run recorded |
+| Cloudflare R2 | — | — | trusted by `auto` on Cloudflare's documented atomic conditional writes | no vykar probe run recorded |
+| Scaleway Object Storage | — | — | trusted by `auto` on Scaleway's documented conditional writes | no vykar probe run recorded |
+| OVHcloud Object Storage | — | — | trusted by `auto` on OVHcloud's documented atomic conditional writes | no vykar probe run recorded |
 | MinIO | RELEASE.2025-09-07T16-13-09Z | 26 Nov 2026 | works, every case including the race and the listing case | local loopback instance |
 | MinIO | 2025-10-15 | 21 Nov 2026 | works | |
 | Garage | 2.5.0 | | ignores the header and overwrites; the check catches this and refuses | |
 | IDrive e2 | | 21 Nov 2026 | passes the sequential check but lets concurrent creates both win (1 of 10 race rounds with a single winner, up to 8 winners): known-bad, refused even with `on` | fra1 |
-| Ceph RGW, Cloudflare R2, Backblaze B2, Wasabi | | | untested | |
+| Ceph RGW, Backblaze B2, Wasabi | | | untested | |
 
 vykar recognises IDrive e2 by its endpoint host: one under `idrivee2.com`, or under `idrivee2-<n>.com` (`<n>` digits). These two forms are a reading of IDrive's public endpoint formats, not the endpoint of the recorded run; a host of another form is not recognised and is treated like any unknown endpoint. MinIO has no host to recognise (it runs under any name): set `on` for it.
 

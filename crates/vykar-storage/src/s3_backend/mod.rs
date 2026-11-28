@@ -130,7 +130,8 @@ impl S3Backend {
 
     /// Whether `conditional()` offers put-if-absent: `Auto` (the default)
     /// only on hosts of a tested or documented service in
-    /// [`S3_SERVICES`](crate::S3_SERVICES) (today AWS), `On` on any endpoint
+    /// [`S3_SERVICES`](crate::S3_SERVICES) (AWS S3, Cloudflare R2, Scaleway,
+    /// OVHcloud), `On` on any endpoint
     /// except a known-bad one (its check answers `Unsupported` without a
     /// request), `Off` never. The check on first use still runs in every
     /// mode that offers it.

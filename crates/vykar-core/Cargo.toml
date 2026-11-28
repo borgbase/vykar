@@ -88,7 +88,8 @@ fuzzing = []
 # never enable in a product build.
 sim = []
 # Test support for crates/vykar-core/tests/, vykar-cli and vykar-gui tests
-# (src/testing.rs: the cheap KDF, the test passphrase) and the deterministic
+# (src/testing.rs: the cheap KDF, the quick auto-cipher selection, the test
+# passphrase) and the deterministic
 # engine of vykar-crypto. Not API; never enable in a product build.
 testing = ["vykar-crypto/testing"]
 # Measurement entry points for examples/walk_order.rs and examples/listing_stats.rs (06 step 0;

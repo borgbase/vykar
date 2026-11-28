@@ -32,7 +32,8 @@ serde.workspace = true
 rmp-serde.workspace = true
 
 [features]
-# A deterministic AEAD engine (src/testing.rs) for byte-golden tests and fuzz/.
+# A deterministic AEAD engine (src/testing.rs) for byte-golden tests and fuzz/,
+# and the quick auto-cipher benchmark (src/select.rs).
 # Test support, not API; never enable in a product build.
 testing = []
 

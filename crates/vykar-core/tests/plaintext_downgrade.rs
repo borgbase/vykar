@@ -297,6 +297,11 @@ fn encrypting_config_opens_encrypted_repo() {
     let mut config = make_test_config(&repo_dir);
     config.encryption.mode = EncryptionModeConfig::Auto;
     config.cache_dir = Some(tmp.path().join("cache").to_string_lossy().into_owned());
-    vykar_core::testing::with_cheap_kdf(|| commands::init::run(&config, Some(PASS))).unwrap();
+    vykar_core::testing::with_cheap_kdf(|| {
+        vykar_core::testing::with_quick_cipher_selection(|| {
+            commands::init::run(&config, Some(PASS))
+        })
+    })
+    .unwrap();
     open_repo(&config, Some(PASS), OpenOptions::new(), &CancelToken::new()).unwrap();
 }

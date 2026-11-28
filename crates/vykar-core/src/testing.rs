@@ -1,6 +1,7 @@
 //! Test support for crates/vykar-core/tests/, vykar-cli and vykar-gui tests.
 //! Not API; never enable the testing feature in a product build.
 
+pub use crate::commands::init::with_quick_cipher_selection;
 pub use crate::repo::{count_repo_opens, with_cheap_kdf};
 
 /// The passphrase of every repository the test helpers create.

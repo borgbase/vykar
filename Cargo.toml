@@ -188,6 +188,22 @@ print_stderr = "warn"
 # TODO(russh-sftp#112): drop once a release after 3.0.1 includes #112.
 russh-sftp = { git = "https://github.com/AspectUnk/russh-sftp", rev = "49451b7b89c07149b2a1744f15ba28f983a53ddc" }
 
+# Dev and test builds: optimise every dependency, and vykar-crypto. Tests
+# spend most of their time in dependency code (hashing, compression, msgpack,
+# AEAD), which at opt-level 0 made the suite several times slower. "*" also
+# covers the build scripts and proc macros of those dependencies (it takes
+# precedence over build-override), which is part of the cold-build cost.
+# vykar-crypto is listed by name because "*" covers only non-workspace
+# packages, and the generic AES-GCM / ChaCha20-Poly1305 code is instantiated
+# in vykar-crypto, so it runs at vykar-crypto's opt-level. Only opt-level is
+# set: debug assertions and overflow checks stay on. The test profile
+# inherits these from dev. Release builds are unaffected.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev.package.vykar-crypto]
+opt-level = 2
+
 [profile.release]
 opt-level = 3
 lto = "fat"

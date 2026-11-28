@@ -20,7 +20,7 @@ pub fn run_at_format(
         storage::backend_from_config(&config.repository.storage_config(config.limits.connections))?;
 
     let encryption = match config.encryption.mode {
-        EncryptionModeConfig::Auto => match select::select_best_aead() {
+        EncryptionModeConfig::Auto => match select_auto_aead() {
             AutoAeadMode::Aes256Gcm => EncryptionMode::Aes256Gcm,
             AutoAeadMode::Chacha20Poly1305 => EncryptionMode::Chacha20Poly1305,
         },
@@ -51,4 +51,37 @@ pub fn run_at_format(
     }
 
     Ok(repo)
+}
+
+#[cfg(feature = "testing")]
+thread_local! {
+    /// Set while [`with_quick_cipher_selection`] runs on this thread.
+    static QUICK_CIPHER_SELECTION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` with every `encryption.mode: auto` init on this thread
+/// choosing its cipher from the quick benchmark (`select_best_aead_quick`,
+/// about 1.25 MiB per candidate) instead of the 36 MiB production one. The
+/// selection logic and the persisted result are the same.
+/// Not API: test support (feature testing).
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn with_quick_cipher_selection<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            QUICK_CIPHER_SELECTION.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(QUICK_CIPHER_SELECTION.with(|c| c.replace(true)));
+    f()
+}
+
+/// The cipher for `encryption.mode: auto`.
+fn select_auto_aead() -> AutoAeadMode {
+    #[cfg(feature = "testing")]
+    if QUICK_CIPHER_SELECTION.with(std::cell::Cell::get) {
+        return select::select_best_aead_quick();
+    }
+    select::select_best_aead()
 }

@@ -339,6 +339,8 @@ fn backup_rejects_stored_invalid_chunker_parameters_but_restore_still_works() {
     }
 }
 
+/// The quick benchmark (`with_quick_cipher_selection`) runs the same selection path as
+/// the production one.
 #[test]
 fn init_auto_mode_persists_concrete_encryption_mode() {
     let tmp = tempfile::tempdir().unwrap();
@@ -348,7 +350,12 @@ fn init_auto_mode_persists_concrete_encryption_mode() {
     let mut config = make_test_config(&repo_dir);
     config.encryption.mode = EncryptionModeConfig::Auto;
 
-    let repo = commands::init::run(&config, Some("test-passphrase")).unwrap();
+    let repo = vykar_core::testing::with_cheap_kdf(|| {
+        vykar_core::testing::with_quick_cipher_selection(|| {
+            commands::init::run(&config, Some("test-passphrase"))
+        })
+    })
+    .unwrap();
     let selected = repo.config().encryption.clone();
     assert!(matches!(
         selected,

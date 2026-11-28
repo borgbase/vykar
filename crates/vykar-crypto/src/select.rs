@@ -14,6 +14,26 @@ const SMALL_WEIGHT: f64 = 0.7;
 const LARGE_WEIGHT: f64 = 0.3;
 const TIE_BIAS_THRESHOLD: f64 = 0.05;
 
+/// Bytes each candidate encrypts and decrypts, per message size.
+#[derive(Clone, Copy)]
+struct Budget {
+    small_total: usize,
+    large_total: usize,
+}
+
+/// The production benchmark: 4 MiB of 4 KiB messages, 32 MiB of 1 MiB ones.
+const FULL_BUDGET: Budget = Budget {
+    small_total: SMALL_TOTAL_BYTES,
+    large_total: LARGE_TOTAL_BYTES,
+};
+
+/// [`select_best_aead_quick`]: 256 KiB of small messages, one large one.
+#[cfg(any(test, feature = "testing"))]
+const QUICK_BUDGET: Budget = Budget {
+    small_total: 256 * 1024,
+    large_total: LARGE_SIZE,
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutoAeadMode {
     Aes256Gcm,
@@ -27,8 +47,21 @@ struct CandidateScore {
 }
 
 pub fn select_best_aead() -> AutoAeadMode {
-    let gcm = benchmark_candidate(AutoAeadMode::Aes256Gcm);
-    let chacha = benchmark_candidate(AutoAeadMode::Chacha20Poly1305);
+    select_with(FULL_BUDGET)
+}
+
+/// [`select_best_aead`] on a budget of about 1.25 MiB per candidate
+/// instead of 36 MiB: the same benchmark and chooser, for tests of
+/// `encryption.mode: auto`. Test support, not API (feature testing).
+#[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
+pub fn select_best_aead_quick() -> AutoAeadMode {
+    select_with(QUICK_BUDGET)
+}
+
+fn select_with(budget: Budget) -> AutoAeadMode {
+    let gcm = benchmark_candidate(AutoAeadMode::Aes256Gcm, budget);
+    let chacha = benchmark_candidate(AutoAeadMode::Chacha20Poly1305, budget);
 
     tracing::debug!(
         "AES-256-GCM:        small {:.0} MiB/s, large {:.0} MiB/s, weighted {:.0}",
@@ -48,7 +81,7 @@ pub fn select_best_aead() -> AutoAeadMode {
     chosen
 }
 
-fn benchmark_candidate(candidate: AutoAeadMode) -> CandidateScore {
+fn benchmark_candidate(candidate: AutoAeadMode, budget: Budget) -> CandidateScore {
     let encryption_key = [0x3Au8; 32];
     // Throwaway hasher: this benchmark only exercises the AEAD, never chunk IDs.
     let chunk_hasher = ChunkHasher::new(HashAlgorithm::Blake2b, [0xC5u8; 32]);
@@ -68,8 +101,8 @@ fn benchmark_candidate(candidate: AutoAeadMode) -> CandidateScore {
     let _ = run_once(engine.as_ref(), &small, aad);
     let _ = run_once(engine.as_ref(), &large, aad);
 
-    let small_iterations = SMALL_TOTAL_BYTES / SMALL_SIZE;
-    let large_iterations = LARGE_TOTAL_BYTES / LARGE_SIZE;
+    let small_iterations = budget.small_total / SMALL_SIZE;
+    let large_iterations = budget.large_total / LARGE_SIZE;
 
     let small_mibps = measure_mib_per_sec(engine.as_ref(), &small, aad, small_iterations);
     let large_mibps = measure_mib_per_sec(engine.as_ref(), &large, aad, large_iterations);
@@ -159,5 +192,22 @@ mod tests {
     fn weighted_score_favors_small_payloads() {
         let score = weighted_score(500.0, 100.0);
         assert!((score - 380.0).abs() < f64::EPSILON);
+    }
+
+    /// The quick budget runs the real benchmark and chooser and picks one
+    /// of the two candidates.
+    #[test]
+    fn quick_selection_picks_a_candidate() {
+        let picked = super::select_best_aead_quick();
+        assert!(matches!(
+            picked,
+            AutoAeadMode::Aes256Gcm | AutoAeadMode::Chacha20Poly1305
+        ));
+    }
+
+    #[test]
+    fn full_budget_is_the_production_benchmark() {
+        assert_eq!(super::FULL_BUDGET.small_total / super::SMALL_SIZE, 1024);
+        assert_eq!(super::FULL_BUDGET.large_total / super::LARGE_SIZE, 32);
     }
 }

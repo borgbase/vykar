@@ -4,6 +4,8 @@
 //! one-hostname family (H1's before 04 step 1) must stay clean. The
 //! seed is `VYKAR_SIM_SEED` (else fixed), the case count of the general
 //! family `VYKAR_SIM_CASES`; `VYKAR_SIM_MEASURE=1` runs the measurement.
+//! The exploring tests are `#[ignore = "slow: runs in CI"]`; `make
+//! pre-commit` runs `random_cases_replay_identically`.
 
 // Printing is the point of the env-driven helpers here (projections,
 // replays, the measurement); every other path asserts.
@@ -254,6 +256,7 @@ fn report_failure(test: &str, template: &Template, case: &Case) -> String {
 }
 
 #[test]
+#[ignore = "slow: runs in CI"]
 fn random_cases_have_no_unknown_violation() {
     let template = Template::new();
     let result = runner(general_cases(64)).run(&general(), |case| {
@@ -329,6 +332,7 @@ fn finds(
 /// Since 04 step 1 (installation ID) no schedule of the one-hostname
 /// family shows any signature.
 #[test]
+#[ignore = "slow: runs in CI"]
 fn one_hostname_exploration_is_clean() {
     let template = Template::new();
     let result = runner(256).run(&one_hostname_family(), |case| {
@@ -343,6 +347,7 @@ fn one_hostname_exploration_is_clean() {
 }
 
 #[test]
+#[ignore = "slow: runs in CI"]
 fn random_exploration_finds_h3() {
     finds(
         "finds-h3",
@@ -358,6 +363,7 @@ fn random_exploration_finds_h3() {
 /// built on, so no case shows a late head write's damage, or anything
 /// unexplained.
 #[test]
+#[ignore = "slow: runs in CI"]
 fn random_exploration_on_conditional_finds_no_late_head() {
     let template = Template::new();
     let family = h3_family().prop_map(|c| Case {

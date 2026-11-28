@@ -52,6 +52,7 @@ jobs:
       - name: Lint (clippy)
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
+      # Not part of make pre-commit; make pre-commit-full runs it.
       - name: Check docs
         run: cargo doc --workspace --no-deps --all-features
         env:
@@ -89,6 +90,7 @@ jobs:
         if: runner.os == 'Windows'
         run: choco upgrade llvm --version=22.1.8 -y --no-progress --allow-downgrade
 
+      # --include-ignored runs the #[ignore = "slow: runs in CI"] tests that make pre-commit skips.
       - name: Run tests
         run: cargo test --workspace -- --include-ignored
 

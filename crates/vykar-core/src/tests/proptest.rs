@@ -494,7 +494,7 @@ mod backup_restore {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(16))]
         #[test]
-        #[ignore] // run with: cargo test -- --ignored
+        #[ignore = "slow: runs in CI"]
         fn backup_restore_nested_roundtrip(files in arb_nested_file_tree()) {
             let tmp = tempfile::tempdir().unwrap();
             let repo_dir = tmp.path().join("repo");

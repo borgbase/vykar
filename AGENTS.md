@@ -17,13 +17,17 @@ summary here.
 
 ## Verification
 
-`make pre-commit` runs format check, clippy with `-D warnings`, doc check and the full test suite including ignored tests, matching CI. It does **not** cover `fuzz/` — run `cargo check --bins` inside `fuzz/` after touching anything it uses. It is slow. Run it **once** at the end of a change and capture its output to a file so downstream checks can consult the logs instead of re-running:
+`make pre-commit` runs format check, module boundaries, product features, clippy with `-D warnings` and the test suite **without ignored tests**; it takes about 5 minutes warm on an 8-core host. Tests too slow for it are marked `#[ignore = "slow: runs in CI"]`. `make pre-commit-full` adds the doc check and every ignored test: it matches CI, which runs both on every push to main and every pull request against main. Neither covers `fuzz/` — run `cargo check --bins` inside `fuzz/` after touching anything it uses. Run `make pre-commit` **once** at the end of a change and capture its output to a file so downstream checks can consult the logs instead of re-running:
 
 ```
 make pre-commit 2>&1 | tee /tmp/vykar-pre-commit.log
 ```
 
-Do not keep re-invoking `cargo check`, `cargo test`, `cargo clippy`, or `make pre-commit` to inspect partial progress — they duplicate the same work. When iterating on a single test, run that test only (`cargo test -p <crate> --lib <test path>`).
+Run `make pre-commit-full` instead (much slower; `make pre-commit-full 2>&1 | tee /tmp/vykar-pre-commit-full.log`) when a change touches the simulator, the commit, compact or session protocol or the listing index, and before a release; or run just the affected slow tests (`cargo test -p vykar-core --lib <test path> -- --include-ignored`). For a change that only touches doc comments or other rustdoc-facing text, `make doc-check` alone is enough.
+
+A new test that takes more than about 10 s gets `#[ignore = "slow: runs in CI"]`. Never ignore a format or protocol pin, a frozen-fixture test or a `cli_integration` test for speed.
+
+Do not keep re-invoking `cargo check`, `cargo test`, `cargo clippy`, `make pre-commit` or `make pre-commit-full` to inspect partial progress — they duplicate the same work. When iterating on a single test, run that test only (`cargo test -p <crate> --lib <test path>`).
 
 ## Conventions
 

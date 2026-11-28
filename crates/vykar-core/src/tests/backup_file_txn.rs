@@ -122,6 +122,7 @@ fn restored(dest: &Path, name: &str) -> Vec<u8> {
 /// A large file's first chunks go into the open pack after the files before
 /// it: nothing seals the pack when the file starts.
 #[test]
+#[ignore = "slow: runs in CI"]
 fn large_file_shares_a_pack_with_the_files_before_it() {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("src");
@@ -150,6 +151,7 @@ fn large_file_shares_a_pack_with_the_files_before_it() {
 /// are old.
 #[cfg(unix)]
 #[test]
+#[ignore = "slow: runs in CI"]
 fn drift_in_a_later_segment_skips_the_file_and_keeps_its_chunks() {
     use std::io::Write;
 

@@ -937,6 +937,7 @@ fn check_stepped_decisions(name: &str, o: &Outcome) -> usize {
 /// one step op. Also measures the largest step count, which
 /// `MAX_MAINTENANCE_STEPS` must be at least twice of.
 #[test]
+#[ignore = "slow: runs in CI"]
 fn stepped_compact_replays_identically() {
     let mut most = 0;
     for (kind, t) in templates() {

@@ -13,6 +13,11 @@
 //! `handshake_search` (a lock-mode backup beside a lock-free one; the
 //! handshake itself still guards the exclusive commands, searched by
 //! `tests::multi_writer` and `tests::sim_exclusion`).
+//!
+//! Most searches here are `#[ignore = "slow: runs in CI"]` (tens of seconds
+//! to minutes each): CI and `make pre-commit-full` run them; `make
+//! pre-commit` runs `exclusive_registrations_race` and
+//! `backup_against_compact_is_clean` as a smoke of both search kinds.
 
 // The searches print their counts for the commit message and for anyone
 // re-measuring the bound; every other path asserts.
@@ -29,18 +34,17 @@ use crate::sim::{
     Call, ClientId, GateId, GateRule, Invariant, KeyMatch, OpKind, OpMatch, RunRecord, Sim,
 };
 
-/// Preemption bound of the pre-commit driver searches. K = 2 (08's
-/// default) takes about 8 s for the three searches here, against 1.1 s at
-/// K = 1 and a budget of 3 s; the campaign runs K = 2 and K = 3.
+/// Preemption bound of the driver searches here (most are
+/// `#[ignore = "slow: runs in CI"]`); the campaign runs K = 2 and K = 3.
 pub(super) const PRECOMMIT_K: u32 = 1;
 
-/// Every pre-commit search stays under this many runs; the tests assert the
+/// Every search here stays under this many runs; the tests assert the
 /// search completed, so a bound that silently stopped exploring fails.
 pub(super) const PRECOMMIT_MAX_RUNS: usize = 5_000;
 
-/// Preemption bound of the pre-commit gate-stepped searches (two exclusive
+/// Preemption bound of the gate-stepped searches here (two exclusive
 /// registrations; an exclusive session against a backup): K = 3, the
-/// least that reaches both clients backing off, costs well under a second.
+/// least that reaches both clients backing off.
 const GATE_K: u32 = 3;
 
 pub(super) fn backup() -> Command {
@@ -184,8 +188,8 @@ pub(super) fn campaign_scenarios() -> Vec<(String, Case, u32)> {
         ),
         ("three-clients", three_clients()),
     ];
-    // Every base at K = 2 (08's default, wider than pre-commit's
-    // PRECOMMIT_K), and the distinct pair, the cheapest, at K = 3.
+    // Every base at K = 2 (08's default, wider than `PRECOMMIT_K`),
+    // and the distinct pair, the cheapest, at K = 3.
     let mut out: Vec<(String, Case, u32)> = bases
         .iter()
         .map(|(name, c)| (format!("{name}-k2"), c.clone(), 2))
@@ -383,6 +387,7 @@ fn assert_clean(name: &str, c: &Case) {
 }
 
 #[test]
+#[ignore = "slow: runs in CI"]
 fn backup_pair_on_distinct_hosts_is_clean() {
     assert_clean("pair-distinct", &backup_pair(HostPlan::Distinct));
 }
@@ -429,9 +434,10 @@ fn assert_clean_shared_on(t: &Template, name: &str, c: &Case) {
 
 /// Two multi-writer backups (phase F part 10c: the encrypted template on
 /// the conditional store), on distinct hosts and on one hostname: every
-/// schedule is clean (their head creates meet as part 9's do), and the search completes in the pre-commit bound although
+/// schedule is clean (their head creates meet as part 9's do), and the search completes within [`PRECOMMIT_MAX_RUNS`] although
 /// object names are random per run.
 #[test]
+#[ignore = "slow: runs in CI"]
 fn multi_writer_pair_is_clean() {
     assert_clean_shared(
         "multi-pair-distinct",
@@ -451,6 +457,7 @@ fn multi_writer_pair_is_clean() {
 /// compact marks again or its sweep head's create is taken; the backup's
 /// reuse re-check fails it `StaleChunksDuringCommit` when it read the sweep.
 #[test]
+#[ignore = "slow: runs in CI"]
 fn multi_writer_backup_against_compact_is_clean() {
     let cvc = || conditional(commit_vs_compact(HostPlan::Distinct));
     assert_clean_shared("multi-compact-distinct", &cvc());
@@ -460,6 +467,7 @@ fn multi_writer_backup_against_compact_is_clean() {
 /// [`multi_writer_backup_against_compact_is_clean`] on the young
 /// template (c0's segment younger than T_pack: its chunks stay unswept).
 #[test]
+#[ignore = "slow: runs in CI"]
 fn multi_writer_backup_against_compact_young_is_clean() {
     let cvc = || conditional(commit_vs_compact(HostPlan::Distinct));
     assert_clean_shared_on(&Template::young(), "multi-compact-young", &cvc());
@@ -474,6 +482,7 @@ fn multi_writer_backup_against_compact_young_is_clean() {
 /// 10d), on the aged template: every schedule is clean (a jump past a marker's staleness
 /// inside the compact reaps nothing live: the driver's backups refresh).
 #[test]
+#[ignore = "slow: runs in CI"]
 fn multi_writer_backup_against_a_stepped_compact_with_jumps_is_clean() {
     let mut c = stepped(conditional(commit_vs_compact(HostPlan::Distinct)));
     c.advances = true;
@@ -483,6 +492,7 @@ fn multi_writer_backup_against_a_stepped_compact_with_jumps_is_clean() {
 /// [`multi_writer_backup_against_a_stepped_compact_with_jumps_is_clean`]
 /// on the young template.
 #[test]
+#[ignore = "slow: runs in CI"]
 fn multi_writer_backup_against_a_stepped_compact_with_jumps_young_is_clean() {
     let mut c = stepped(conditional(commit_vs_compact(HostPlan::Distinct)));
     c.advances = true;
@@ -496,6 +506,7 @@ fn multi_writer_backup_against_a_stepped_compact_with_jumps_young_is_clean() {
 /// The stepped compact with one crash offered (either client, at
 /// any decision), aged and young templates: every schedule is clean.
 #[test]
+#[ignore = "slow: runs in CI"]
 fn multi_writer_backup_against_a_stepped_compact_with_a_crash_is_clean() {
     let mut c = stepped(conditional(commit_vs_compact(HostPlan::Distinct)));
     c.crash = true;
@@ -508,6 +519,7 @@ fn multi_writer_backup_against_a_stepped_compact_with_a_crash_is_clean() {
 /// its GET of c0 (the mark skips it once a second listing no longer shows
 /// it) or anywhere else: every schedule is clean.
 #[test]
+#[ignore = "slow: runs in CI"]
 fn multi_writer_delete_during_compact_is_clean() {
     assert_clean_shared(
         "multi-delete-during-compact",
@@ -520,6 +532,7 @@ fn multi_writer_delete_during_compact_is_clean() {
 /// again), their repacks rebase over each other's heads, and an orphan or
 /// source one deleted is gone for the other. Every schedule is clean.
 #[test]
+#[ignore = "slow: runs in CI"]
 fn two_multi_writer_compacts_are_clean() {
     assert_clean_shared("two-multi-compacts", &stepped(conditional(two_compacts())));
 }
@@ -530,6 +543,7 @@ fn two_multi_writer_compacts_are_clean() {
 /// `lock_pair_on_one_hostname_is_clean` until the lock-name sweep (the name
 /// seed h1-bounded's note gives).
 #[test]
+#[ignore = "slow: runs in CI"]
 fn backup_pair_on_one_hostname_is_clean() {
     assert_clean("pair-hostname", &backup_pair(HostPlan::SameHostname));
 }
@@ -550,7 +564,7 @@ fn backup_pair_on_one_hostname_is_clean() {
 /// (`tests::sim::a_refreshed_marker_keeps_uploads_older_than_t_pack` does).
 /// The same search with time jumps (none inside the stepped compact) is
 /// campaign-only (`compact-distinct-stepped-advances-k1`): 297 runs, all
-/// clean, in about 3.7 s, over the pre-commit budget.
+/// clean.
 #[test]
 fn backup_against_compact_is_clean() {
     assert_clean(
@@ -565,6 +579,7 @@ fn backup_against_compact_is_clean() {
 /// ends `StaleChunksDuringCommit`; every schedule is clean and the search
 /// completes.
 #[test]
+#[ignore = "slow: runs in CI"]
 fn backup_against_compact_over_a_young_control_never_goes_stale() {
     let t = Template::young();
     for (name, c) in [
@@ -1102,12 +1117,14 @@ fn assert_exclusive_against_backup(kind: StoreKind) {
 
 /// [`assert_exclusive_against_backup`] on a single-writer (plain) store.
 #[test]
+#[ignore = "slow: runs in CI"]
 fn exclusive_against_backup_race() {
     assert_exclusive_against_backup(StoreKind::Plain);
 }
 
 /// [`assert_exclusive_against_backup`] on a store with put-if-absent.
 #[test]
+#[ignore = "slow: runs in CI"]
 fn exclusive_against_backup_race_conditional() {
     assert_exclusive_against_backup(StoreKind::Conditional);
 }
@@ -1310,7 +1327,8 @@ pub(super) fn single_writer_search(
 /// (`tests::sim_campaign::campaign` runs them).
 pub(super) const SINGLE_WRITER_CAMPAIGN_K: u32 = 4;
 
-/// Preemption bound of the pre-commit single-writer searches.
+/// Preemption bound of the single-writer searches here (the campaign uses
+/// [`SINGLE_WRITER_CAMPAIGN_K`]).
 const SINGLE_WRITER_K: u32 = 2;
 
 /// [`single_writer_search`] at [`SINGLE_WRITER_K`] with `rival`: every schedule is
@@ -1347,6 +1365,7 @@ fn assert_single_writer_race(name: &str, rival: SingleWriterRival) {
 /// no longer take the lock): each flags its marker before the listing it
 /// decides on, so no two pass it (I1).
 #[test]
+#[ignore = "slow: runs in CI"]
 fn single_writer_checks_race() {
     assert_single_writer_race("single-writer backups", SingleWriterRival::Backup);
 }
@@ -1355,6 +1374,7 @@ fn single_writer_checks_race() {
 /// never waits and refuses beside a committing backup; the backup waits
 /// while the compact is flagged.
 #[test]
+#[ignore = "slow: runs in CI"]
 fn single_writer_compact_race() {
     assert_single_writer_race(
         "single-writer backup and compact",
@@ -1579,8 +1599,8 @@ pub(super) fn gapped_backup_search(
     (search, tally)
 }
 
-/// Preemption bound of the pre-commit gapped searches: K = 2 takes about
-/// 4 s each (34 to 88 runs); K = 3 was run when they were added (see the
+/// Preemption bound of the gapped searches here: K = 2 (34 to 88 runs
+/// each); K = 3 was run when they were added (see the
 /// step's report) and again with exclusive rivals (10-single-protocol step
 /// 8): switch to single 110 runs, `check --repair` 198, switch to multi
 /// 198, compact 380, all clean, each committing and re-reading `config`
@@ -1616,18 +1636,21 @@ fn assert_gapped_clean(name: &str, rival: GappedRival) {
 
 /// A5: a suspended backup against a switch to multi-writer.
 #[test]
+#[ignore = "slow: runs in CI"]
 fn gapped_backup_against_a_switch_to_multi_writer_is_clean() {
     assert_gapped_clean("gapped vs switch to multi", GappedRival::SwitchToMulti);
 }
 
 /// A5: a suspended backup against a switch to single-writer.
 #[test]
+#[ignore = "slow: runs in CI"]
 fn gapped_backup_against_a_switch_to_single_writer_is_clean() {
     assert_gapped_clean("gapped vs switch to single", GappedRival::SwitchToSingle);
 }
 
 /// A5: a suspended backup against `check --repair`.
 #[test]
+#[ignore = "slow: runs in CI"]
 fn gapped_backup_against_check_repair_is_clean() {
     assert_gapped_clean("gapped vs check --repair", GappedRival::CheckRepair);
 }
@@ -1635,11 +1658,12 @@ fn gapped_backup_against_check_repair_is_clean() {
 /// A5: a suspended backup against a compact (one op at a time, as every
 /// gated op of both runs is a decision).
 #[test]
+#[ignore = "slow: runs in CI"]
 fn gapped_backup_against_a_compact_is_clean() {
     assert_gapped_clean("gapped vs compact", GappedRival::Compact);
 }
 
-/// `VYKAR_SIM_MEASURE=1`: every pre-commit driver search at K = 1 and
+/// `VYKAR_SIM_MEASURE=1`: every driver search here at K = 1 and
 /// K = 2, and the gate search at K = 2 and 3, with runs and wall time.
 #[test]
 fn measure_bounds() {

@@ -1776,6 +1776,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    #[ignore = "slow: runs in CI"]
     fn lazy_tree_equals_the_eager_tree() {
         let tmp = tempfile::tempdir().unwrap();
         multi_root_repo(tmp.path(), "multi", make_awkward);

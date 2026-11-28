@@ -15,7 +15,8 @@
 	sim-campaign \
 	test \
 	test-all \
-	pre-commit
+	pre-commit \
+	pre-commit-full
 
 FUZZ_TARGETS := $(sort $(patsubst fuzz/fuzz_targets/%.rs,%,$(wildcard fuzz/fuzz_targets/fuzz_*.rs)))
 FUZZ_TARGETS_GUARD = $(if $(FUZZ_TARGETS),,$(error no fuzz targets found; run make from the repository root))
@@ -44,7 +45,12 @@ test-all:
 doc-check:
 	RUSTDOCFLAGS="-Dwarnings" cargo doc --workspace --no-deps --all-features
 
-pre-commit: fmt-check lint doc-check product-features test-all
+# Fast local gate (about 5 minutes warm on 8 cores): no doc check and no
+# ignored tests. Slow tests are #[ignore = "slow: runs in CI"].
+pre-commit: fmt-check lint product-features test
+
+# What CI runs: adds the doc check and every ignored test.
+pre-commit-full: fmt-check lint doc-check product-features test-all
 
 APP_BUNDLE = target/release/Vykar Backup.app
 

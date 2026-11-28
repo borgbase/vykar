@@ -6,7 +6,7 @@ A single bug in serialization, encryption, or reference tracking can silently de
 
 ```mermaid
 flowchart TB
-    subgraph PR["Every PR & make pre-commit"]
+    subgraph PR["Every push & PR (CI)"]
         Unit["Unit Tests (isolated subsystems)"]
         Prop["Property Tests (proptest invariants)"]
         SimFast["Protocol Simulation (scripted, DFS K=1, 64 random, seeds)"]
@@ -31,11 +31,21 @@ flowchart TB
 |---|---|---|---|
 | [Unit Tests](#unit-tests) | Logic errors in isolated subsystems | `make pre-commit` / `cargo test` | Every PR |
 | [Property Tests](#property-tests) | Boundary, serde, crypto, and index edge cases | `make pre-commit` / `cargo test` | Every PR |
-| [Protocol Simulation](#protocol-simulation) | Multi-client concurrency, crash, and fault bugs | `make pre-commit` (fast), `make sim-campaign` (long) | Every PR & weekly CI |
+| [Protocol Simulation](#protocol-simulation) | Multi-client concurrency, crash, and fault bugs | `make pre-commit` (smoke), `make pre-commit-full` (bounded searches, random exploration), `make sim-campaign` (long) | Every PR & weekly CI |
 | [Corruption Matrix](#corruption-matrix-tests) | On-disk corruption detection and repair | `make pre-commit` / `cargo test` | Every PR |
 | [Fuzz Tests](#fuzz-tests) | Crashes, hangs, and OOM on untrusted bytes | `make fuzz-check` / `make fuzz` | Weekly CI (nightly) |
-| [Integration Tests](#integration-tests) | End-to-end command, CLI, and RSS regressions | `make pre-commit` / `cargo test` | Every PR |
+| [Integration Tests](#integration-tests) | End-to-end command, CLI, and RSS regressions | `make pre-commit` / `cargo test` (RSS regressions: `make pre-commit-full`) | Every PR |
 | [Scenario & Stress Tests](#scenario--stress-tests) | Multi-backend drift and long-cycle accumulation | `scripts/testbench` (`uv run ...`) | On-demand / release |
+
+## Local and CI test tiers
+
+| Gate | What it runs |
+|---|---|
+| `make pre-commit` | Format check, module boundaries, product features, clippy `-D warnings`, `cargo test --workspace` (no ignored tests); about 5 minutes warm on 8 cores |
+| `make pre-commit-full` | Adds `make doc-check` and runs `cargo test --workspace -- --include-ignored`: the same checks as CI |
+| CI (`.github/workflows/ci.yml`) | Lint job with the doc check on Ubuntu; the full suite including ignored tests on Ubuntu, macOS and Windows, on every push to main and every pull request against main |
+
+Slow tests carry `#[ignore = "slow: runs in CI"]`: most bounded searches in `tests::sim_exhaustive`, the random explorations in `tests::sim_explore`, the skew-invariance seeds, the crash-at-every-sweep-write search, the stepped compact replay, listing-index equivalence checks, the mount lazy-tree check, the non-UTF-8 pipeline round trip, two backup transaction tests, the RSS regression tests and the nested backup-restore proptest. Other ignored tests need a privilege or an external service (`apply_process_nice_renices_all_threads`; `conformance_real_sftp` and `conformance_real_s3`, which return at once without their env vars) and also run under `--include-ignored`.
 
 ## Unit Tests
 
@@ -144,7 +154,7 @@ After every run, the checker evaluates the store and operation log against the p
 
 ### Test Modes & Schedule
 
-The first four modes run on every `make pre-commit` and PR CI; the long campaign runs weekly (`.github/workflows/sim.yml`) or on demand via `make sim-campaign`.
+CI (every push and PR) and `make pre-commit-full` run the first four modes in full; `make pre-commit` runs the scripted scenarios, the regression seeds (`regression_seeds_hold`), one gate-stepped and one driver search (`exclusive_registrations_race`, `backup_against_compact_is_clean`) and the replay check of random exploration (`random_cases_replay_identically`); the long campaign runs weekly (`.github/workflows/sim.yml`) or on demand via `make sim-campaign`.
 
 | Mode | Module | What it explores |
 |---|---|---|
@@ -221,7 +231,7 @@ Corpus seeds are committed and deterministic. Weekly CI (`.github/workflows/fuzz
 |---|---|---|
 | In-process | `vykar-core/tests/` | Full `init → backup → list → restore → delete → prune → compact → check` cycles via the `commands` API: encryption modes, multi-source configs, lifecycle transitions, concurrent sessions, and crash-recovery journals |
 | CLI-level | `vykar-cli/tests/` | Spawns the `vykar` binary and asserts exit codes, stdout/stderr, config parsing, multi-repo selection, and restored file contents |
-| Memory regression | `vykar-core/tests/` | Backup and restore of a controlled corpus with RSS sampling; asserts peak RSS stays below fixed caps (512 MiB backup, 384 MiB restore) |
+| Memory regression | `vykar-cli/tests/` | Backup and restore of a controlled corpus with RSS sampling; asserts peak RSS stays below fixed caps (512 MiB backup, 384 MiB restore) (CI and `make pre-commit-full`) |
 
 ## Scenario & Stress Tests
 

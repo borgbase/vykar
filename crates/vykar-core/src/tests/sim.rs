@@ -1672,6 +1672,7 @@ fn backup_during_a_sweep_is_locked_out() {
 /// mutation of a sweeping compact leaves the repository consistent; once
 /// its marker is stale another client's compact completes the sweep.
 #[test]
+#[ignore = "slow: runs in CI"]
 fn a_crash_at_every_write_of_the_sweep_is_recoverable() {
     let probe = {
         let mut sim = Sim::new();

@@ -1498,6 +1498,7 @@ fn small_file_non_utf8_name_round_trips_at_one_thread() {
 /// Self-skips on filesystems that reject non-UTF8 names.
 #[cfg(unix)]
 #[test]
+#[ignore = "slow: runs in CI"]
 fn non_utf8_names_round_trip_via_pipeline() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;

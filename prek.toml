@@ -37,15 +37,6 @@ pass_filenames = false
 files = '\.(rs|toml)$'
 
 [[repos.hooks]]
-id = "cargo-doc"
-name = "cargo doc warnings"
-language = "system"
-entry = "cargo doc --workspace --no-deps --all-features"
-env = { RUSTDOCFLAGS = "-Dwarnings" }
-pass_filenames = false
-files = '\.(rs|toml)$'
-
-[[repos.hooks]]
 id = "cargo-test"
 name = "cargo test"
 language = "system"

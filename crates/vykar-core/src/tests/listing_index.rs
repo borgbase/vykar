@@ -285,6 +285,7 @@ fn backup_writes_an_index_and_check_accepts_it() {
 }
 
 #[test]
+#[ignore = "slow: runs in CI"]
 fn reads_through_the_index_equal_the_scan() {
     let (tmp, _config) = repo_with(make_big);
     let repo_dir = tmp.path().join("repo");
@@ -334,6 +335,7 @@ fn non_utf8_and_backslash_names() {
 }
 
 #[test]
+#[ignore = "slow: runs in CI"]
 fn a_wrong_index_falls_back_and_check_warns() {
     let (tmp, config) = repo_with(make_big);
     let repo_dir = tmp.path().join("repo");
@@ -499,6 +501,7 @@ fn assert_list_under_equals_the_filter(repo_dir: &Path, indexed: bool, raw: bool
 }
 
 #[test]
+#[ignore = "slow: runs in CI"]
 fn list_under_equals_the_display_filter() {
     let mut raw = false;
     let (tmp, _config) = repo_with(|r| raw = make_awkward(r));
@@ -579,6 +582,7 @@ pub(crate) fn multi_root_repo<R>(
 
 #[cfg(unix)]
 #[test]
+#[ignore = "slow: runs in CI"]
 fn dumps_and_multi_path_roots_are_segments() {
     let tmp = tempfile::tempdir().unwrap();
     let repo_dir = tmp.path().join("repo");

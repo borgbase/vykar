@@ -19,17 +19,18 @@ AI-assisted contributions are welcome, but they must meet the same quality bar a
 ```bash
 cargo build --release
 cargo test
-make pre-commit          # fmt-check + clippy + doc-check + tests
+make pre-commit          # fmt-check + clippy + tests (slow tests skipped)
+make pre-commit-full     # + doc-check + slow tests: what CI runs
 ```
 
 ### Git hooks
 
 This project uses [prek](https://prek.j178.dev/) for git hooks. Run `prek install` once after cloning to install them.
 
-- **pre-commit**: formatting, clippy, doc warnings, and file hygiene checks
-- **pre-push**: full test suite
+- **pre-commit**: formatting, clippy, and file hygiene checks
+- **pre-push**: test suite without the slow tests (CI runs them)
 
-Individual targets (`fmt-check`, `lint`, `doc-check`, `test`) remain available for ad-hoc use.
+Individual targets (`fmt-check`, `lint`, `doc-check`, `test`, `test-all`) remain available for ad-hoc use.
 
 ### Dependency cooldown
 

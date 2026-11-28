@@ -287,6 +287,7 @@ fn run_classes(o: &Outcome) -> Vec<String> {
 /// clients' clocks skewed by hours (cut to the seed's client count). A
 /// difference is a finding, not a reason to relax this.
 #[test]
+#[ignore = "slow: runs in CI"]
 fn regression_seeds_are_skew_invariant() {
     const SKEWS: [i64; 3] = [5 * 3600, -5 * 3600, 13 * 3600];
     let mut paths: Vec<PathBuf> = std::fs::read_dir(seed_dir())

@@ -283,6 +283,13 @@ pub(super) fn write_tree(dir: &Path, tag: &str, dirs: usize) {
     }
 }
 
+/// [`write_tree`] directories whose snapshot has at least 3 tree chunks
+/// whatever the repository's random cut key: a file entry encodes to about
+/// 100 bytes, so 5 × 600 of them are about 300 KiB, more than two chunks
+/// at the forced cut (128 KiB plus one entry). With 3 directories (about
+/// 190 KiB) the count depends on the key, and about 1 key in 270 gives 2.
+const THREE_TREE_CHUNK_DIRS: usize = 5;
+
 /// The largest tree [`with_four_tree_chunks`] tries.
 const TREE_DIRS_MAX: usize = 32;
 
@@ -1104,7 +1111,7 @@ fn sequential_check(repo: &mut Repo) -> (Vec<String>, usize, Vec<Vec<HashSet<Chu
 fn check_reports_unchanged_issues() {
     let fx = Fx::new();
     let (x, y) = (fx.src("x"), fx.src("y"));
-    write_tree(&x, "x", 3);
+    write_tree(&x, "x", THREE_TREE_CHUNK_DIRS);
     write_tree(&y, "y", 2);
     fx.backup(&x, "A");
     write_files(&x.join("x-01"), "new", 30);
@@ -1415,7 +1422,7 @@ fn a_tree_chunk_that_does_not_decode_alone() {
     // invalid item.
     let fx = Fx::new();
     let (x, y) = (fx.src("x"), fx.src("y"));
-    write_tree(&x, "x", 3);
+    write_tree(&x, "x", THREE_TREE_CHUNK_DIRS);
     write_tree(&y, "y", 1);
     fx.backup(&x, "A");
     fx.backup(&y, "C");

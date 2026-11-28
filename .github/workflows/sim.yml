@@ -49,19 +49,19 @@ jobs:
       # so a slow run fails this step
       # (the traces, each worker's case in progress among them, are still
       # uploaded) instead of the job being cancelled (which uploads
-      # nothing). With less time left than that, this run's campaign is
-      # shortened to fit, to no less than 600 s.
+      # nothing). Only when less than SIM_SECONDS plus 2 minutes is left is
+      # this run's campaign shortened to fit, to no less than 600 s.
       - name: Budget
         id: budget
         run: |
           elapsed=$(( ($(date +%s) - JOB_START) / 60 ))
           left=$(( JOB_MINUTES - 3 - elapsed ))
-          want=$(( SIM_SECONDS / 60 + 8 ))
+          want=$(( SIM_SECONDS / 60 + 2 ))
           minutes=$left
           [ "$minutes" -ge 1 ] || minutes=1
           secs=$SIM_SECONDS
           if [ "$want" -gt "$left" ]; then
-            secs=$(( (left - 8) * 60 ))
+            secs=$(( (left - 2) * 60 ))
             [ "$secs" -ge 600 ] || secs=600
             echo "::warning::only $left min left after $elapsed: campaign shortened from $SIM_SECONDS s to $secs s (below FULL_BUDGET coverage gaps only warn)"
           fi

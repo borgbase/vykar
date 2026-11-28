@@ -100,6 +100,9 @@ jobs:
           [ "$minutes" -ge 1 ] || minutes=1
           secs=$(( (left - 8) * 60 ))
           [ "$secs" -ge 60 ] || secs=60
+          if [ "$secs" -lt "$PLAN_TOTAL" ]; then
+            echo "::warning::only $left min left after $elapsed: fuzzing shortened from $PLAN_TOTAL s to at most $secs s"
+          fi
           echo "$elapsed min elapsed, $left left: fuzz step limit $minutes min, at most $secs s of fuzzing"
           echo "minutes=$minutes" >> "$GITHUB_OUTPUT"
           echo "seconds=$secs" >> "$GITHUB_OUTPUT"

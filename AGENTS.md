@@ -23,7 +23,7 @@ summary here.
 make pre-commit 2>&1 | tee /tmp/vykar-pre-commit.log
 ```
 
-Run `make pre-commit-full` instead (much slower; `make pre-commit-full 2>&1 | tee /tmp/vykar-pre-commit-full.log`) when a change touches the simulator, the commit, compact or session protocol or the listing index, and before a release; or run just the affected slow tests (`cargo test -p vykar-core --lib <test path> -- --include-ignored`). For a change that only touches doc comments or other rustdoc-facing text, `make doc-check` alone is enough.
+Run `make pre-commit-full` instead (much slower; `make pre-commit-full 2>&1 | tee /tmp/vykar-pre-commit-full.log`) when a change touches the simulator, the commit, compact or session protocol or the listing index, and before a release; or run just the affected slow tests (`cargo test -p vykar-core --lib <test path> -- --include-ignored`). For a change that only touches doc comments outside test code, `make doc-check` is enough (plus `cargo test --doc -p <crate>` if it edits a code example).
 
 A new test that takes more than about 10 s gets `#[ignore = "slow: runs in CI"]`. Never ignore a format or protocol pin, a frozen-fixture test or a `cli_integration` test for speed.
 

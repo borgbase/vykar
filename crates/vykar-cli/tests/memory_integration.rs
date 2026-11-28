@@ -339,7 +339,6 @@ fn assert_peak_under_cap(test_name: &str, peak_rss_bytes: u64, saw_rss_sample: b
 }
 
 #[test]
-#[ignore = "slow: runs in CI"]
 fn memory_backup_large_file_peak_rss_under_cap() {
     if skip_if_not_linux() {
         return;
@@ -367,7 +366,6 @@ fn memory_backup_large_file_peak_rss_under_cap() {
 }
 
 #[test]
-#[ignore = "slow: runs in CI"]
 fn memory_backup_many_files_peak_rss_under_cap() {
     if skip_if_not_linux() {
         return;
@@ -397,7 +395,6 @@ fn memory_backup_many_files_peak_rss_under_cap() {
 }
 
 #[test]
-#[ignore = "slow: runs in CI"]
 fn memory_restore_peak_rss_under_cap() {
     if skip_if_not_linux() {
         return;

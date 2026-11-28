@@ -44,8 +44,9 @@ jobs:
         timeout-minutes: 15
         run: cargo test -p vykar-core --lib --no-run
 
-      # The campaign step's limit: SIM_SECONDS plus 8 minutes, but no later
-      # than 3 minutes before the job's limit, so a slow run fails this step
+      # The campaign step's limit: all the time left up to 3 minutes before
+      # the job's limit (the single-writer searches can outlast SIM_SECONDS),
+      # so a slow run fails this step
       # (the traces, each worker's case in progress among them, are still
       # uploaded) instead of the job being cancelled (which uploads
       # nothing). With less time left than that, this run's campaign is
@@ -56,7 +57,7 @@ jobs:
           elapsed=$(( ($(date +%s) - JOB_START) / 60 ))
           left=$(( JOB_MINUTES - 3 - elapsed ))
           want=$(( SIM_SECONDS / 60 + 8 ))
-          minutes=$(( want < left ? want : left ))
+          minutes=$left
           [ "$minutes" -ge 1 ] || minutes=1
           secs=$SIM_SECONDS
           if [ "$want" -gt "$left" ]; then

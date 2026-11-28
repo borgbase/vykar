@@ -49,10 +49,11 @@ const SCENARIO_SHARE: f64 = 0.6;
 /// share.
 const SEARCH_GRACE_SHARE: f64 = 0.02;
 
-/// From this budget on (the weekly job's), a campaign fails unless every
-/// family completed at least one scenario and at least one K >= 2 search
-/// completed; below it that only warns.
-const FULL_BUDGET: Duration = Duration::from_secs(3600);
+/// From this budget on (the daily CI job's, `.github/workflows/sim.yml`,
+/// which must finish within an hour build included), a campaign fails
+/// unless every family completed at least one scenario and at least one
+/// K >= 2 search completed; below it that only warns.
+const FULL_BUDGET: Duration = Duration::from_secs(2100);
 
 struct CampaignConfig {
     deadline: Instant,
@@ -603,7 +604,7 @@ fn campaign_order_reaches_every_family_early() {
     );
 }
 
-/// What the weekly job uploads, checked locally: a campaign whose rule
+/// What the daily job uploads, checked locally: a campaign whose rule
 /// fails on H3 writes the failing trace, and the trace replays to H3.
 #[test]
 fn campaign_writes_failing_traces() {
@@ -651,4 +652,57 @@ fn campaign_writes_failing_traces() {
         o.trace.render()
     );
     assert!(!current_path(dir.path(), 0).exists());
+}
+
+/// The daily job runs a full campaign: sim.yml's default length, both the
+/// dispatch input's and the scheduled fallback's, is at least
+/// [`FULL_BUDGET`], so a coverage gap fails it rather than warning.
+#[test]
+fn the_daily_job_runs_a_full_budget() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../.github/workflows/sim.yml"
+    );
+    let Ok(yml) = std::fs::read_to_string(path) else {
+        // A source tree without the workflows (a packaged crate, a
+        // filtered Nix source): nothing to check.
+        eprintln!("note: {path} not readable, skipping");
+        return;
+    };
+    let fallback: Vec<u64> = yml
+        .lines()
+        .filter_map(|l| {
+            l.trim()
+                .strip_prefix("SIM_SECONDS: ${{ inputs.seconds || '")?
+                .strip_suffix("' }}")?
+                .parse()
+                .ok()
+        })
+        .collect();
+    let input: Vec<u64> = yml
+        .lines()
+        .filter_map(|l| {
+            l.trim()
+                .strip_prefix("default: \"")?
+                .strip_suffix('"')?
+                .parse()
+                .ok()
+        })
+        .collect();
+    assert_eq!(
+        fallback.len(),
+        1,
+        "sim.yml sets SIM_SECONDS: ${{{{ inputs.seconds || '<seconds>' }}}} once"
+    );
+    assert_eq!(
+        input.len(),
+        1,
+        "sim.yml has one input with default: \"<seconds>\""
+    );
+    for secs in [fallback[0], input[0]] {
+        assert!(
+            Duration::from_secs(secs) >= FULL_BUDGET,
+            "sim.yml runs {secs} s, below FULL_BUDGET {FULL_BUDGET:?}"
+        );
+    }
 }

@@ -2,13 +2,13 @@ name: sim
 
 on:
   schedule:
-    - cron: "0 5 * * 0" # Weekly, Sunday 05:00 UTC (an hour after fuzz)
+    - cron: "47 3 * * *" # Daily, 03:47 UTC (fuzz runs at 01:17)
   workflow_dispatch:
     inputs:
       seconds:
-        description: "Campaign length in seconds"
+        description: "Campaign length in seconds (below 2100, FULL_BUDGET in sim_campaign.rs, coverage gaps only warn)"
         required: false
-        default: "3600"
+        default: "2100"
 
 permissions:
   contents: read
@@ -16,21 +16,63 @@ permissions:
 jobs:
   campaign:
     runs-on: ubuntu-latest
-    # Build plus SIM_SECONDS, with room: a job stopped by this timeout is
-    # cancelled, and a cancelled job uploads no traces.
-    timeout-minutes: 120
+    # Setup and build (~5 min cached, ~12 cold), then SIM_SECONDS plus a
+    # few minutes, then the upload. The deadline is checked only between
+    # random rounds, and the single-writer searches are not bound by it at
+    # all: they set the campaign's floor (~23 min on a 4-core machine
+    # locally). Check the first nights' durations and tune SIM_SECONDS
+    # (with FULL_BUDGET) from them. A scheduled run gets 60 minutes; a
+    # dispatched one 6 hours. The same expression is in JOB_MINUTES
+    # (timeout-minutes cannot read env).
+    timeout-minutes: ${{ inputs.seconds && 360 || 60 }}
     env:
       CARGO_TERM_COLOR: always
-      SIM_SECONDS: ${{ inputs.seconds || '3600' }}
+      JOB_MINUTES: ${{ inputs.seconds && 360 || 60 }}
+      SIM_SECONDS: ${{ inputs.seconds || '2100' }}
     steps:
+      - name: Start the clock
+        run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v6
 
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
 
+      # The test binary make sim-campaign runs, built outside its timeout.
+      - name: Build
+        timeout-minutes: 15
+        run: cargo test -p vykar-core --lib --no-run
+
+      # The campaign step's limit: SIM_SECONDS plus 8 minutes, but no later
+      # than 3 minutes before the job's limit, so a slow run fails this step
+      # (the traces, each worker's case in progress among them, are still
+      # uploaded) instead of the job being cancelled (which uploads
+      # nothing). With less time left than that, this run's campaign is
+      # shortened to fit, to no less than 600 s.
+      - name: Budget
+        id: budget
+        run: |
+          elapsed=$(( ($(date +%s) - JOB_START) / 60 ))
+          left=$(( JOB_MINUTES - 3 - elapsed ))
+          want=$(( SIM_SECONDS / 60 + 8 ))
+          minutes=$(( want < left ? want : left ))
+          [ "$minutes" -ge 1 ] || minutes=1
+          secs=$SIM_SECONDS
+          if [ "$want" -gt "$left" ]; then
+            secs=$(( (left - 8) * 60 ))
+            [ "$secs" -ge 600 ] || secs=600
+            echo "::warning::only $left min left after $elapsed: campaign shortened from $SIM_SECONDS s to $secs s (below FULL_BUDGET coverage gaps only warn)"
+          fi
+          echo "$elapsed min elapsed, $left left: campaign of $secs s, step limit $minutes min"
+          echo "minutes=$minutes" >> "$GITHUB_OUTPUT"
+          echo "seconds=$secs" >> "$GITHUB_OUTPUT"
+
       - name: Simulation campaign
-        run: make sim-campaign SIM_SECONDS="$SIM_SECONDS" SIM_TRACE_DIR="$GITHUB_WORKSPACE/sim-traces"
+        timeout-minutes: ${{ fromJSON(steps.budget.outputs.minutes) }}
+        env:
+          CAMPAIGN_SECONDS: ${{ steps.budget.outputs.seconds }}
+        run: make sim-campaign SIM_SECONDS="$CAMPAIGN_SECONDS" SIM_TRACE_DIR="$GITHUB_WORKSPACE/sim-traces"
 
       - name: Upload failing traces
         if: failure()

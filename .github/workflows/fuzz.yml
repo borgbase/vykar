@@ -2,48 +2,146 @@ name: fuzz
 
 on:
   schedule:
-    - cron: "0 4 * * 0" # Weekly, Sunday 04:00 UTC
+    - cron: "17 1 * * *" # Daily, 01:17 UTC (sim runs at 03:47)
   workflow_dispatch:
+    inputs:
+      seconds:
+        description: "BASE_SECONDS of fuzz/campaign.sh (150 fits the 60-minute job)"
+        required: false
+        default: "150"
+
+permissions:
+  contents: read
 
 jobs:
-  targets:
-    runs-on: ubuntu-latest
-    outputs:
-      list: ${{ steps.list.outputs.list }}
-    steps:
-      - uses: actions/checkout@v6
-
-      - id: list
-        run: |
-          targets="$(make -s fuzz-list)"
-          echo "list=$(jq -cn --arg t "$targets" '$t | split(" ")')" >> "$GITHUB_OUTPUT"
-
   fuzz:
-    needs: targets
     runs-on: ubuntu-latest
+    # Each shard: toolchain and cargo-fuzz (~3 min), a cold build (nightly
+    # changes daily, so only the corpus is cached; ~10 min), about 30 min of
+    # fuzzing, cache and upload: three shards, about 3 runner-hours at most.
+    # A scheduled run gets 60 minutes; a dispatched one 6 hours. The same
+    # expression is in JOB_MINUTES (timeout-minutes cannot read env).
+    timeout-minutes: ${{ inputs.seconds && 360 || 60 }}
     strategy:
       fail-fast: false
       matrix:
-        target: ${{ fromJSON(needs.targets.outputs.list) }}
+        # The shard count is also in FUZZ_SHARD and the restore steps below.
+        shard: [0, 1, 2]
+    env:
+      CARGO_TERM_COLOR: always
+      JOB_MINUTES: ${{ inputs.seconds && 360 || 60 }}
+      FUZZ_SECONDS: ${{ inputs.seconds || '150' }}
+      FUZZ_SHARD: ${{ matrix.shard }}/3
+      # Outside fuzz/corpus/: the committed seeds stay generator-only.
+      FUZZ_WORK: ${{ github.workspace }}/fuzz-work
+      FUZZ_MERGE: "1"
     steps:
+      - name: Start the clock
+        run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v6
 
       - name: Install nightly toolchain
         uses: dtolnay/rust-toolchain@nightly
 
       - name: Install cargo-fuzz
-        run: cargo install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
 
-      - name: Run fuzzer (${{ matrix.target }}, 300s)
+      - name: Plan
+        id: plan
         run: |
-          cargo +nightly fuzz run ${{ matrix.target }} -- \
-            -max_total_time=300 \
-            -rss_limit_mb=4096 \
-            -max_len=1048576
+          FUZZ_PLAN=1 fuzz/campaign.sh "$FUZZ_SECONDS" | tee "$RUNNER_TEMP/fuzz-plan.txt"
+          echo "total=$(awk '$1 == "total" { print $2 }' "$RUNNER_TEMP/fuzz-plan.txt")" >> "$GITHUB_OUTPUT"
 
-      - name: Upload crash artifacts
+      # The working corpus is cached per shard: one new entry per shard and
+      # night (keys are unique per run), restored by prefix, newest first.
+      # Every shard restores all three, so a target that moves to another
+      # shard (when targets or tiers change) keeps its corpus.
+      - name: Restore corpus (shard 0)
+        uses: actions/cache/restore@v6
+        with:
+          path: fuzz-work/corpus
+          key: fuzz-corpus-shard0-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fuzz-corpus-shard0-
+
+      - name: Restore corpus (shard 1)
+        uses: actions/cache/restore@v6
+        with:
+          path: fuzz-work/corpus
+          key: fuzz-corpus-shard1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fuzz-corpus-shard1-
+
+      - name: Restore corpus (shard 2)
+        uses: actions/cache/restore@v6
+        with:
+          path: fuzz-work/corpus
+          key: fuzz-corpus-shard2-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fuzz-corpus-shard2-
+
+      - name: Build fuzz targets
+        timeout-minutes: 15
+        run: cargo +nightly fuzz build
+
+      # The fuzz step's limit: the shard's budget plus 8 minutes (each
+      # target's start-up and merge), but no later than 4 minutes before
+      # the job's limit, so a slow run fails this step (the corpus is still
+      # saved and the findings uploaded) instead of the job being cancelled
+      # (which does neither). With less time left than planned, the script
+      # shortens every target to fit (FUZZ_TOTAL_SECS).
+      - name: Budget
+        id: budget
+        env:
+          PLAN_TOTAL: ${{ steps.plan.outputs.total }}
+        run: |
+          elapsed=$(( ($(date +%s) - JOB_START) / 60 ))
+          left=$(( JOB_MINUTES - 4 - elapsed ))
+          want=$(( PLAN_TOTAL / 60 + 8 ))
+          minutes=$(( want < left ? want : left ))
+          [ "$minutes" -ge 1 ] || minutes=1
+          secs=$(( (left - 8) * 60 ))
+          [ "$secs" -ge 60 ] || secs=60
+          echo "$elapsed min elapsed, $left left: fuzz step limit $minutes min, at most $secs s of fuzzing"
+          echo "minutes=$minutes" >> "$GITHUB_OUTPUT"
+          echo "seconds=$secs" >> "$GITHUB_OUTPUT"
+
+      # One worker per core; the per-worker RSS limit keeps all workers
+      # within 75% of the runner's memory (at most 4096 MB each).
+      - name: Fuzz (shard ${{ matrix.shard }})
+        timeout-minutes: ${{ fromJSON(steps.budget.outputs.minutes) }}
+        env:
+          FUZZ_TOTAL_SECS: ${{ steps.budget.outputs.seconds }}
+        run: |
+          jobs=$(nproc)
+          mem_mb=$(awk '$1 == "MemTotal:" { print int($2 / 1024) }' /proc/meminfo)
+          rss=$(( mem_mb * 3 / 4 / jobs ))
+          [ "$rss" -le 4096 ] || rss=4096
+          echo "$jobs workers of at most $rss MB ($mem_mb MB in total)"
+          FUZZ_JOBS=$jobs FUZZ_RSS_MB=$rss fuzz/campaign.sh "$FUZZ_SECONDS"
+
+      - name: Keep only this shard's corpora
+        if: ${{ !cancelled() }}
+        run: |
+          keep=$(FUZZ_PLAN=1 fuzz/campaign.sh "$FUZZ_SECONDS" | awk '$1 != "total" { print $1 }')
+          for d in "$FUZZ_WORK"/corpus/*/; do
+            [ -d "$d" ] || continue
+            t=$(basename "$d")
+            grep -qxF "$t" <<< "$keep" || rm -rf "$d"
+          done
+          du -sh "$FUZZ_WORK/corpus" || true
+
+      - name: Save corpus
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@v6
+        with:
+          path: fuzz-work/corpus
+          key: fuzz-corpus-shard${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Upload findings
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: fuzz-crashes-${{ matrix.target }}
-          path: fuzz/artifacts/${{ matrix.target }}/
+          name: fuzz-findings-shard${{ matrix.shard }}
+          path: |
+            fuzz-work/artifacts/
+            fuzz-work/logs/
+          if-no-files-found: ignore

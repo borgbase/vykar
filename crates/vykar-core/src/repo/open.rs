@@ -200,12 +200,13 @@ impl Repo {
             if !caps.supports_hash(format.chunk_hash()) {
                 return Err(VykarError::Config(format!(
                     "vykar-server at {} (version {}) does not support {} repositories \
-                     (format v{}). Upgrade the server to 0.20 or later, or keep using \
+                     (format v{}). Upgrade the server to {} or later, or keep using \
                      an existing repository.",
                     storage_label(init_opts),
                     caps.version,
                     format.chunk_hash().as_str().to_uppercase(),
                     format.version(),
+                    MIN_V6_SERVER_RELEASE,
                 )));
             }
             if !caps.segmented_index {

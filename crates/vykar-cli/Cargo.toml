@@ -57,6 +57,11 @@ libc = "0.2"
 
 [target.'cfg(target_env = "musl")'.dependencies]
 mimalloc = { workspace = true }
+libmimalloc-sys = { workspace = true }
+
+# The mimalloc option pin test runs on every Linux CI host; CI builds no musl target.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libmimalloc-sys = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }

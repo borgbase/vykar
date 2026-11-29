@@ -1109,3 +1109,38 @@ Raising it trades memory back for CPU time. No setting restores glibc's *dynamic
 threshold: any explicit value, whether vykar's or one from the environment,
 switches the adjustment off. See
 [Configuration → Limits](/configuration#limits) for the user-facing summary.
+
+#### musl builds (mimalloc)
+
+The static musl builds (the musl release archives and the Alpine container
+image) use mimalloc, and the CLI changes two of its defaults at startup. The
+purge delay — how long mimalloc keeps freed memory before returning it to the
+kernel — drops from 1000 ms to 0. A backup frees a steady stream of multi-MiB
+buffers, and with the default delay a second's worth of them stays resident.
+Transparent huge pages are switched off for the vykar process: mimalloc's
+arenas are huge-page aligned, so on a kernel with THP enabled partly used arena
+memory is resident in 2 MiB units. The opt-out (`PR_SET_THP_DISABLE`) also
+covers memory reserved before `main` on kernels 4.13 and later.
+
+Measured 2026-11-29 on a glibc build linked with mimalloc, backing up 1.5M
+files to a REST server on a host with THP `always` (medians of 5 interleaved
+rounds): both settings together cut peak resident memory from 893 to 677 MiB
+(-24%) on a first backup, from 665 to 491 MiB (-26%) on a no-change backup and
+from 687 to 485 MiB (-29%) on a backup that re-reads every file, for 7%, 7.5%
+and 9.5% more CPU time (user + system; on the first backup 10 s of the 26 s
+are kernel time). A restore peaks at 250 instead of 304 MiB for about 4% more
+CPU time, a `check` at 286 instead of 445-517 MiB. That brings the musl
+build to the glibc build's level in both: 2% more peak memory and under 1%
+more CPU time on the first backup. A real musl build showed the same in one
+round (-20% and -30% peak memory). The two settings only pay together: THP off
+with the default purge delay saves nothing, purge delay 0 with THP left on
+holds 7-8% more than both, and a purge delay of 100 ms keeps half to three
+quarters of the saving for 6% more CPU time. Not measured: a host with THP
+`madvise` (there mimalloc requests no huge pages by default, so only the
+purge delay acts), and vykar-server, which keeps mimalloc's defaults.
+
+Setting either variable in the environment before starting vykar (not in a
+config `env_file`) overrides that setting: `MIMALLOC_PURGE_DELAY=1000` restores
+mimalloc's default delay, `MIMALLOC_ALLOW_THP=1` keeps transparent huge pages.
+Hooks, command dumps and `passcommand` run with the THP state vykar was started
+with, not with vykar's own opt-out.

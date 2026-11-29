@@ -77,6 +77,8 @@ dunce = "1"
 
 # Allocator (musl only — its default allocator serialises multithreaded work)
 mimalloc = { version = "0.1", default-features = false }
+# Option setters for the musl builds' startup tuning (vykar-cli src/mimalloc_tuning.rs).
+libmimalloc-sys = { version = "0.1.49", default-features = false, features = ["extended"] }
 
 # Testing
 tempfile = "3"

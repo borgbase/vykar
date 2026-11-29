@@ -605,7 +605,7 @@ allocator settings at startup to reduce retained memory:
 | Arena limit | 2 | `MALLOC_ARENA_MAX` | `glibc.malloc.arena_max=N` |
 | mmap threshold | 1 MiB | `MALLOC_MMAP_THRESHOLD_` | `glibc.malloc.mmap_threshold=N` |
 
-Together these cut peak resident memory by roughly 40% for a few percent more CPU time; see [Architecture → Allocator tuning](/architecture#allocator-tuning) for the measurements. To override a knob, set its variable in the environment before starting vykar (not in a config `env_file`) — for example `MALLOC_ARENA_MAX=0 vykar backup` restores glibc's automatic arena limit. Note the trailing underscore in `MALLOC_MMAP_THRESHOLD_`. These settings do not apply to musl builds, which use mimalloc, or to other platforms.
+Together these cut peak resident memory by roughly 40% for a few percent more CPU time; see [Architecture → Allocator tuning](/architecture#allocator-tuning) for the measurements. To override a knob, set its variable in the environment before starting vykar (not in a config `env_file`) — for example `MALLOC_ARENA_MAX=0 vykar backup` restores glibc's automatic arena limit. Note the trailing underscore in `MALLOC_MMAP_THRESHOLD_`. Musl builds use mimalloc instead, with its purge delay set to 0 and transparent huge pages off for the vykar process; `MIMALLOC_PURGE_DELAY` and `MIMALLOC_ALLOW_THP` in the environment override them (see [Architecture → musl builds](/architecture#musl-builds-mimalloc)). Other platforms keep their allocator defaults.
 
 ## Hooks
 

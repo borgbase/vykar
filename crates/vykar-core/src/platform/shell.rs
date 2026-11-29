@@ -7,6 +7,39 @@ use std::path::PathBuf;
 use std::process::{Command, ExitStatus, Output};
 use std::time::Duration;
 
+/// Set once by [`disable_thp_for_this_process`]: children built by
+/// [`command_for_script`] switch transparent huge pages back on.
+#[cfg(target_os = "linux")]
+static RESTORE_THP_IN_CHILDREN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Turn transparent huge pages off for this process (`PR_SET_THP_DISABLE`),
+/// and back on in every child spawned through [`command_for_script`]
+/// (hooks, command dumps, `passcommand`), which would otherwise inherit the
+/// flag across fork and exec. A process spawned any other way inherits it, so
+/// a new spawn site must go through [`command_for_script`] or restore THP
+/// itself.
+///
+/// On kernels 4.13 and later the opt-out also covers memory mapped before
+/// this call.
+///
+/// Does nothing and returns `false` when THP is already off for this
+/// process (inherited from the parent, or set by the allocator from
+/// `MIMALLOC_ALLOW_THP=0`) or the kernel refuses; children then keep the
+/// state vykar was started with. Call it from `main` before any thread or
+/// child exists.
+#[cfg(target_os = "linux")]
+pub fn disable_thp_for_this_process() -> bool {
+    if !matches!(nix::sys::prctl::get_thp_disable(), Ok(false)) {
+        return false;
+    }
+    if nix::sys::prctl::set_thp_disable(true).is_err() {
+        return false;
+    }
+    RESTORE_THP_IN_CHILDREN.store(true, std::sync::atomic::Ordering::Relaxed);
+    true
+}
+
 /// Directories holding user-installed tools that a desktop-launched process
 /// typically cannot see. A GUI started from Finder/launchd (or a `.desktop`
 /// entry) inherits a minimal `PATH` — on macOS just `/usr/bin:/bin:/usr/sbin:/sbin`
@@ -126,14 +159,23 @@ pub fn command_for_script(script: &str) -> Command {
     let mut cmd = {
         let mut cmd = Command::new("sh");
         cmd.arg("-c").arg(script);
+        #[cfg(target_os = "linux")]
+        let restore_thp = RESTORE_THP_IN_CHILDREN.load(std::sync::atomic::Ordering::Relaxed);
         // Place child in its own process group so we can kill the entire tree on timeout.
-        // SAFETY: The pre_exec closure calls only setpgid, which is async-signal-safe
-        // (POSIX.1-2008). No heap allocation, locks, or non-reentrant functions are used.
+        // SAFETY: The pre_exec closure calls only setpgid and (Linux) prctl, both
+        // async-signal-safe system calls (POSIX.1-2008 for setpgid). No heap
+        // allocation, locks, or non-reentrant functions are used; the captured
+        // bool is copied in.
         unsafe {
-            cmd.pre_exec(|| {
+            cmd.pre_exec(move || {
                 // setpgid(0, 0) sets the process group ID to the child's own PID.
                 nix::unistd::setpgid(nix::unistd::Pid::from_raw(0), nix::unistd::Pid::from_raw(0))
                     .map_err(std::io::Error::other)?;
+                // Best effort: a child that keeps THP off still runs correctly.
+                #[cfg(target_os = "linux")]
+                if restore_thp {
+                    let _ = nix::sys::prctl::set_thp_disable(false);
+                }
                 Ok(())
             });
         }
@@ -473,5 +515,70 @@ mod tests {
             !Path::new(&marker_path).exists(),
             "grandchild should have been killed by process group termination"
         );
+    }
+
+    /// The `THP_enabled:` value from a `/proc/<pid>/status` dump, if present.
+    #[cfg(target_os = "linux")]
+    fn thp_enabled(status: &str) -> Option<&str> {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix("THP_enabled:"))
+            .map(str::trim)
+    }
+
+    /// `disable_thp_for_this_process` turns THP off for this process only:
+    /// a plain child inherits the opt-out, a child from `command_for_script`
+    /// gets THP back, and the parent keeps it off. Runs in a child process
+    /// because the flag is per process and cannot be undone for the runner.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn children_get_thp_back() {
+        const CHILD_ENV: &str = "VYKAR_TEST_THP_CHILD";
+        const NAME: &str = "platform::shell::tests::children_get_thp_back";
+        const GREP: &str = "grep '^THP_enabled' /proc/self/status";
+        let own_status = || std::fs::read_to_string("/proc/self/status").unwrap();
+
+        if std::env::var_os(CHILD_ENV).is_none() {
+            if thp_enabled(&own_status()).is_none()
+                || !matches!(nix::sys::prctl::get_thp_disable(), Ok(false))
+            {
+                // No THP_enabled line (older kernel) or THP already off:
+                // nothing to prove.
+                return;
+            }
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME, "--nocapture", "--include-ignored"])
+                .env(CHILD_ENV, "1")
+                .status()
+                .unwrap();
+            assert!(status.success(), "THP child test failed: {status}");
+            return;
+        }
+
+        assert!(disable_thp_for_this_process());
+        assert_eq!(thp_enabled(&own_status()), Some("0"));
+
+        let inherited = Command::new("sh").args(["-c", GREP]).output().unwrap();
+        assert!(inherited.status.success());
+        assert_eq!(
+            thp_enabled(&String::from_utf8_lossy(&inherited.stdout)),
+            Some("0"),
+            "a plain child inherits the opt-out"
+        );
+
+        let restored = run_script(GREP).unwrap();
+        assert!(restored.status.success());
+        assert_eq!(
+            thp_enabled(&String::from_utf8_lossy(&restored.stdout)),
+            Some("1"),
+            "a command_for_script child gets THP back"
+        );
+
+        assert_eq!(
+            thp_enabled(&own_status()),
+            Some("0"),
+            "the restore must not leak into the parent"
+        );
+        assert!(!disable_thp_for_this_process(), "already off");
     }
 }

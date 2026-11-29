@@ -217,49 +217,67 @@ impl SegmentBody {
             .ok()
     }
 
+    /// The length of the canonical body.
+    pub fn encoded_len(&self) -> usize {
+        HEADER_LEN
+            + PACK_LEN * self.pack_trailers.len()
+            + LOCATED_LEN * (self.additions.len() + self.relocations.len())
+            + REMOVAL_LEN * self.removals.len()
+    }
+
     /// The canonical body; [`Self::validate`] first.
     pub fn encode(&self) -> Result<Vec<u8>> {
+        let mut out = Vec::with_capacity(self.encoded_len());
+        self.encode_to(&mut out)?;
+        Ok(out)
+    }
+
+    /// [`Self::encode`] into `w`, so a writer that compresses as it goes
+    /// needs no copy of the whole body.
+    pub fn encode_to(&self, w: &mut impl std::io::Write) -> Result<()> {
         self.validate()?;
         let count = |n: usize| u32::try_from(n).map_err(|_| invalid("section too large"));
-        let mut out = Vec::with_capacity(
-            HEADER_LEN
-                + PACK_LEN * self.pack_trailers.len()
-                + LOCATED_LEN * (self.additions.len() + self.relocations.len())
-                + REMOVAL_LEN * self.removals.len(),
-        );
-        out.push(SEGMENT_V2_VERSION);
-        out.push(u8::from(self.kind));
-        out.extend_from_slice(&[0, 0]);
-        for n in [
+        let mut header = [0u8; HEADER_LEN];
+        header[0] = SEGMENT_V2_VERSION;
+        header[1] = u8::from(self.kind);
+        for (i, n) in [
             self.pack_trailers.len(),
             self.additions.len(),
             self.removals.len(),
             self.relocations.len(),
-        ] {
-            out.extend_from_slice(&count(n)?.to_le_bytes());
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            header[4 + 4 * i..8 + 4 * i].copy_from_slice(&count(n)?.to_le_bytes());
         }
+        w.write_all(&header)?;
         for (pack, trailer_len) in &self.pack_trailers {
-            out.extend_from_slice(pack.as_bytes());
-            out.extend_from_slice(&trailer_len.to_le_bytes());
+            let mut rec = [0u8; PACK_LEN];
+            rec[..32].copy_from_slice(pack.as_bytes());
+            rec[32..].copy_from_slice(&trailer_len.to_le_bytes());
+            w.write_all(&rec)?;
         }
-        let located = |out: &mut Vec<u8>, id: &ChunkId, loc: &Location| -> Result<()> {
+        let located = |w: &mut dyn std::io::Write, id: &ChunkId, loc: &Location| -> Result<()> {
             let slot = self.slot_of(&loc.pack_id).expect("validated") as u32;
-            out.extend_from_slice(id.as_bytes());
-            out.extend_from_slice(&slot.to_le_bytes());
-            out.extend_from_slice(&offset_u32(id, loc.pack_offset)?.to_le_bytes());
-            out.extend_from_slice(&loc.stored_size.to_le_bytes());
+            let mut rec = [0u8; LOCATED_LEN];
+            rec[..32].copy_from_slice(id.as_bytes());
+            rec[32..36].copy_from_slice(&slot.to_le_bytes());
+            rec[36..40].copy_from_slice(&offset_u32(id, loc.pack_offset)?.to_le_bytes());
+            rec[40..].copy_from_slice(&loc.stored_size.to_le_bytes());
+            w.write_all(&rec)?;
             Ok(())
         };
         for (id, loc) in &self.additions {
-            located(&mut out, id, loc)?;
+            located(w, id, loc)?;
         }
         for id in &self.removals {
-            out.extend_from_slice(id.as_bytes());
+            w.write_all(id.as_bytes())?;
         }
         for (id, loc) in &self.relocations {
-            located(&mut out, id, loc)?;
+            located(w, id, loc)?;
         }
-        Ok(out)
+        Ok(())
     }
 
     /// Decode and validate a body. `max_entries` (the head's
@@ -578,6 +596,26 @@ mod tests {
         let mut body = backup().encode().unwrap();
         body[3] = 1;
         assert!(SegmentBody::decode(&body, 10).is_err());
+    }
+
+    /// A chunk in two sections is refused naming the first one met in
+    /// section order (additions, removals, relocations).
+    #[test]
+    fn a_chunk_in_two_sections_is_named() {
+        let named = |s: SegmentBody| s.encode().unwrap_err().to_string();
+        let mut s = maintenance();
+        s.relocations = vec![(cid(1), loc(9, 0, 7)), (cid(3), loc(9, 0, 7))];
+        let err = named(s);
+        assert!(err.contains(&cid(1).to_string()), "{err}");
+        let mut s = maintenance();
+        s.removals = vec![cid(1), cid(2)];
+        s.relocations = vec![(cid(2), loc(9, 0, 7))];
+        let err = named(s);
+        assert!(err.contains(&cid(1).to_string()), "{err}");
+        let mut s = maintenance();
+        s.relocations = vec![(cid(3), loc(9, 0, 7))];
+        let err = named(s);
+        assert!(err.contains(&cid(3).to_string()), "{err}");
     }
 
     /// SEG-3: the head's entry count bounds the header before any allocation.

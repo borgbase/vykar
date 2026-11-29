@@ -45,7 +45,7 @@ use std::time::Duration;
 use tracing::{debug, warn};
 
 use super::Repo;
-use super::commit::{check_reused_chunks, commit_additions, needs_recheck};
+use super::commit::{check_reused_chunks, commit_additions, is_addition, needs_recheck};
 use super::index_store::{self, SyncedIndex};
 use super::index_write::head_contention_error;
 use super::machine::{
@@ -198,7 +198,8 @@ struct SyncIndex {
 
 struct Verify {
     synced: SyncedIndex,
-    delta: IndexDelta,
+    /// The rest of the delta, kept for a retry once the packs are verified.
+    retry: RetryDelta,
     additions: Vec<(ChunkId, Location)>,
     pack_ids: std::collections::HashSet<PackId>,
     recheck: bool,
@@ -702,12 +703,23 @@ impl BackupCommit {
         self.open_stage(cx, "check reuse");
         // The additions: one per chunk (its first location), minus chunks
         // the synced index already holds (another session committed them
-        // first; this session's copies are dead bytes).
-        let additions = commit_additions(&delta, &synced.index);
+        // first; this session's copies are dead bytes). The new entries go
+        // into them; a retry needs the reuse record and the entries left
+        // out, and gets the additions back from a taken publish.
+        let IndexDelta {
+            new_entries,
+            reused,
+            pack_trailers,
+        } = delta;
+        let (additions, dropped) = commit_additions(new_entries, &synced.index);
         let pack_ids = additions.iter().map(|(_, l)| l.pack_id).collect();
         Ok(CommitState::VerifyPacks(Box::new(Verify {
             synced,
-            delta,
+            retry: RetryDelta {
+                reused,
+                dropped,
+                pack_trailers,
+            },
             additions,
             pack_ids,
             recheck,
@@ -720,7 +732,7 @@ impl BackupCommit {
     fn verify(&mut self, cx: &mut StepCx<'_>, v: Verify) -> Result<CommitState> {
         let Verify {
             synced,
-            delta,
+            retry,
             additions,
             pack_ids,
             recheck,
@@ -746,7 +758,9 @@ impl BackupCommit {
                 )
             });
             let reused = if recheck {
-                check_reused_chunks(&delta, &synced.index)
+                check_reused_chunks(&retry.reused, &synced.index, |id| {
+                    is_addition(&additions, id)
+                })
             } else {
                 debug!(
                     "index head unchanged since the session began, except for backup segments; reused chunks not re-checked"
@@ -789,7 +803,7 @@ impl BackupCommit {
         self.verified_packs.extend(unverified);
         let mut pack_trailers: Vec<(PackId, u32)> = Vec::with_capacity(pack_ids.len());
         for pack in &pack_ids {
-            let trailer_len = delta.pack_trailers.get(pack).copied().ok_or_else(|| {
+            let trailer_len = retry.pack_trailers.get(pack).copied().ok_or_else(|| {
                 VykarError::Other(format!(
                     "BUG: the backup commit does not know the trailer length of pack {pack}"
                 ))
@@ -797,19 +811,7 @@ impl BackupCommit {
             pack_trailers.push((*pack, trailer_len));
         }
         pack_trailers.sort_unstable_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
-        // A retry needs the reuse record and the new entries the additions
-        // left out; the additions come back from a taken publish.
-        let IndexDelta {
-            new_entries,
-            reused,
-            pack_trailers: trailers,
-        } = delta;
-        let dropped = dropped_entries(new_entries, &synced.index);
-        self.retry = Some(RetryDelta {
-            reused,
-            dropped,
-            pack_trailers: trailers,
-        });
+        self.retry = Some(retry);
         self.close_stage();
 
         self.open_stage(cx, "write index");
@@ -850,19 +852,6 @@ impl BackupCommit {
                 .listed_at(self.listed_at),
         )))
     }
-}
-
-/// The new entries [`commit_additions`] leaves out because `index` holds
-/// their chunks, in their order (normally none: another session committed
-/// the same chunks first).
-fn dropped_entries(
-    new_entries: Vec<NewChunkEntry>,
-    index: &crate::index::LiveIndex,
-) -> Vec<NewChunkEntry> {
-    new_entries
-        .into_iter()
-        .filter(|e| index.contains(&e.chunk_id))
-        .collect()
 }
 
 /// After the index write (or none): the defensive persist of a dirty index,

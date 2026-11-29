@@ -2470,3 +2470,56 @@ fn plain_head_write_classifies_every_answer() {
     ));
     assert_eq!(s.ops(), ["exists", "put"]);
 }
+
+/// A segment is encoded straight into the compressor: the same bytes as
+/// the whole body encoded first and then compressed (the path before), over
+/// bodies of many zstd blocks, with random and with compressible IDs. Each
+/// side encrypts with a fresh deterministic engine (nonce 0).
+#[test]
+fn a_streamed_segment_encode_writes_the_whole_body_encode_bytes() {
+    let whole_body = |seg: &SegmentBody| {
+        let crypto = deterministic();
+        let body = seg.encode().unwrap();
+        pack_object_streaming_with_context(
+            ObjectType::IndexSegment,
+            SEGMENT_CONTEXT,
+            body.len() / 2 + 64,
+            crypto.as_ref(),
+            |buf| {
+                compress::compress_stream_zstd(buf, 3, |w| {
+                    std::io::Write::write_all(w, &body)?;
+                    Ok(())
+                })
+            },
+        )
+        .unwrap()
+    };
+    let packs: Vec<PackId> = (1..=9u8).map(|b| PackId::from_bytes([b; 32])).collect();
+    let mut backup = SegmentBody::empty(SegmentKind::Backup);
+    backup.additions = (0..150_000u32)
+        .map(|n| {
+            let id = ChunkId::from_bytes(*blake3::hash(&n.to_le_bytes()).as_bytes());
+            let loc = Location {
+                pack_id: packs[n as usize % packs.len()],
+                pack_offset: u64::from(n) * 37,
+                stored_size: 100 + n % 4096,
+            };
+            (id, loc)
+        })
+        .collect();
+    backup
+        .additions
+        .sort_unstable_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    backup.pack_trailers = packs.iter().map(|p| (*p, 61)).collect();
+    let maintenance = keyed_diff(
+        &index_with(0..20_000),
+        &index_with(5_000..140_000),
+        SegmentKind::Maintenance,
+    );
+    assert!(!maintenance.removals.is_empty() && !maintenance.additions.is_empty());
+    for seg in [backup, maintenance] {
+        assert!(seg.encoded_len() > 8 * (128 << 10), "several zstd blocks");
+        let obj = pack_segment_v2(&seg, deterministic().as_ref()).unwrap();
+        assert!(obj.bytes == whole_body(&seg), "{:?}", seg.kind);
+    }
+}

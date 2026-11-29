@@ -491,18 +491,13 @@ pub(crate) fn pack_segment_v2(
     seg: &SegmentBody,
     crypto: &dyn CryptoEngine,
 ) -> Result<PackedObject> {
-    let body = seg.encode()?;
+    // The body is encoded straight into the compressor: no copy of it.
     let packed = pack_object_streaming_with_context(
         ObjectType::IndexSegment,
         SEGMENT_CONTEXT,
-        body.len() / 2 + 64,
+        seg.encoded_len() / 2 + 64,
         crypto,
-        |buf| {
-            compress::compress_stream_zstd(buf, 3, |w| {
-                std::io::Write::write_all(w, &body)?;
-                Ok(())
-            })
-        },
+        |buf| compress::compress_stream_zstd(buf, 3, |w| seg.encode_to(w)),
     )?;
     Ok(PackedObject::new(packed))
 }

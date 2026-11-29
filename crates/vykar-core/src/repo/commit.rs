@@ -18,7 +18,7 @@ use crate::index::hasher::ChunkIdHashMap;
 use crate::index::head::{IndexHead, SegmentKind};
 use crate::index::segment_v2::Location;
 use crate::index::table::IndexState;
-use crate::index::{IndexDelta, LiveIndex};
+use crate::index::{IndexDelta, LiveIndex, NewChunkEntry, ReusedChunks};
 #[cfg(test)]
 use std::sync::Arc;
 use vykar_crypto::CryptoEngine;
@@ -447,15 +447,29 @@ pub(crate) fn needs_recheck(from: Option<(&IndexState, u64)>, now: &IndexHead) -
         || new.iter().any(|s| s.kind != SegmentKind::Backup)
 }
 
-/// The delta's new entries in chunk-ID order, one per chunk (the first
-/// location recorded), without the chunks `index` already holds.
-pub(super) fn commit_additions(delta: &IndexDelta, index: &LiveIndex) -> Vec<(ChunkId, Location)> {
-    let mut seen = std::collections::HashSet::with_capacity(delta.new_entries.len());
-    let mut out: Vec<(ChunkId, Location)> = delta
-        .new_entries
+/// A session's new entries as a commit's additions: in chunk-ID order, one
+/// per chunk (the first location recorded), without the chunks `index`
+/// already holds. Also the entries left out for that, in their order
+/// (normally none: another session committed the same chunks first), which
+/// a retry after a taken generation needs again.
+pub(super) fn commit_additions(
+    mut new_entries: Vec<NewChunkEntry>,
+    index: &LiveIndex,
+) -> (Vec<(ChunkId, Location)>, Vec<NewChunkEntry>) {
+    let dropped: Vec<NewChunkEntry> = new_entries
         .iter()
-        .filter(|e| seen.insert(e.chunk_id))
-        .filter(|e| !index.contains(&e.chunk_id))
+        .filter(|e| index.contains(&e.chunk_id))
+        .cloned()
+        .collect();
+    if !dropped.is_empty() {
+        new_entries.retain(|e| !index.contains(&e.chunk_id));
+    }
+    // Stable, so a chunk's entries stay in the order recorded and the dedup
+    // keeps the first; in place, without a set of every chunk.
+    new_entries.sort_by(|a, b| a.chunk_id.as_bytes().cmp(b.chunk_id.as_bytes()));
+    new_entries.dedup_by(|later, first| later.chunk_id == first.chunk_id);
+    let additions = new_entries
+        .into_iter()
         .map(|e| {
             (
                 e.chunk_id,
@@ -467,20 +481,25 @@ pub(super) fn commit_additions(delta: &IndexDelta, index: &LiveIndex) -> Vec<(Ch
             )
         })
         .collect();
-    out.sort_unstable_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
-    out
+    (additions, dropped)
 }
 
-/// Every chunk the session reused must be in `index` or among the delta's
-/// new entries; else [`VykarError::StaleChunksDuringCommit`].
-pub(super) fn check_reused_chunks(delta: &IndexDelta, index: &LiveIndex) -> Result<()> {
-    let new: std::collections::HashSet<ChunkId> =
-        delta.new_entries.iter().map(|e| e.chunk_id).collect();
-    if delta
-        .reused
-        .iter()
-        .any(|id| !index.contains(&id) && !new.contains(&id))
-    {
+/// Whether `id` is among `additions` (sorted by chunk ID, as
+/// [`commit_additions`] returns them).
+pub(super) fn is_addition(additions: &[(ChunkId, Location)], id: &ChunkId) -> bool {
+    additions
+        .binary_search_by(|(a, _)| a.as_bytes().cmp(id.as_bytes()))
+        .is_ok()
+}
+
+/// Every chunk the session reused (`reused`) must be in `index` or among
+/// its new entries (`is_new`); else [`VykarError::StaleChunksDuringCommit`].
+pub(super) fn check_reused_chunks(
+    reused: &ReusedChunks,
+    index: &LiveIndex,
+    is_new: impl Fn(&ChunkId) -> bool,
+) -> Result<()> {
+    if reused.iter().any(|id| !index.contains(&id) && !is_new(&id)) {
         return Err(VykarError::StaleChunksDuringCommit);
     }
     Ok(())
@@ -504,9 +523,9 @@ pub(super) fn check_saved_chunks(
                 .into(),
         )
     };
-    check_reused_chunks(delta, index).map_err(|_| refuse())?;
     let new: std::collections::HashSet<ChunkId> =
         delta.new_entries.iter().map(|e| e.chunk_id).collect();
+    check_reused_chunks(&delta.reused, index, |id| new.contains(id)).map_err(|_| refuse())?;
     if stored
         .keys()
         .any(|id| !new.contains(id) && !index.contains(id))
@@ -597,27 +616,31 @@ mod tests {
                 .positional()
                 .is_some_and(|r| !r.is_empty())
         );
-        assert!(check_reused_chunks(&keyed, &now).is_ok());
-        assert!(check_reused_chunks(&positional, &now).is_ok());
+        let check = |delta: &IndexDelta, now: &LiveIndex| {
+            let (adds, _) = commit_additions(delta.new_entries.clone(), now);
+            check_reused_chunks(&delta.reused, now, |id| is_addition(&adds, id))
+        };
+        assert!(check(&keyed, &now).is_ok());
+        assert!(check(&positional, &now).is_ok());
 
         now.remove(&id(1));
         now.remove(&id(2));
         for delta in [&keyed, &positional] {
             assert!(matches!(
-                check_reused_chunks(delta, &now),
+                check(delta, &now),
                 Err(VykarError::StaleChunksDuringCommit)
             ));
         }
         // A chunk the session itself stored again is not stale.
         keyed.add_new_entry(id(1), 10, pack, 40);
-        assert!(check_reused_chunks(&keyed, &now).is_ok());
+        assert!(check(&keyed, &now).is_ok());
         // The additions leave out what the index holds.
         let mut delta = IndexDelta::new();
         delta.add_new_entry(id(2), 10, pack, 0);
         delta.add_new_entry(id(3), 10, pack, 60);
         delta.add_new_entry(id(3), 10, pack, 80);
         let fresh = LiveIndex::from_table(Arc::clone(&table));
-        let adds = commit_additions(&delta, &fresh);
+        let (adds, dropped) = commit_additions(delta.new_entries.clone(), &fresh);
         // CM-2: reuse a dropped file stage recorded is gone from the record,
         // so a chunk removed since does not fail the commit.
         let mut rolled = IndexDelta::with_table(Arc::clone(&table));
@@ -628,12 +651,73 @@ mod tests {
         rolled.reused.insert_key(&id(2));
         rolled.reused.rollback();
         assert!(rolled.is_empty());
-        assert!(check_reused_chunks(&rolled, &now).is_ok());
+        assert!(check(&rolled, &now).is_ok());
         assert_eq!(adds.len(), 1);
         assert_eq!(
             (adds[0].0, adds[0].1.pack_offset),
             (id(3), 60),
             "the first location"
         );
+        assert_eq!(dropped.len(), 1);
+        assert_eq!(dropped[0].chunk_id, id(2));
+    }
+
+    /// The additions and the left-out entries are what a set of the chunks
+    /// seen and an unstable sort gave (the code before), over entries with
+    /// repeated chunks, some of them in the index.
+    #[test]
+    fn commit_additions_match_the_set_based_selection() {
+        let pack = |n: u64| PackId::from_bytes([(n % 7) as u8; 32]);
+        let mut index = LiveIndex::empty();
+        let mut delta = IndexDelta::new();
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        for n in 0..20_000u64 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let mut b = [0u8; 32];
+            b[..8].copy_from_slice(&(state % 6_000).to_le_bytes());
+            let id = ChunkId::from_bytes(b);
+            if state.is_multiple_of(11) && !index.contains(&id) {
+                index.add(id, 1, pack(n), 0);
+            }
+            delta.add_new_entry(id, (n % 500) as u32, pack(n), n);
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut expected: Vec<(ChunkId, Location)> = delta
+            .new_entries
+            .iter()
+            .filter(|e| seen.insert(e.chunk_id))
+            .filter(|e| !index.contains(&e.chunk_id))
+            .map(|e| {
+                let loc = Location {
+                    pack_id: e.pack_id,
+                    pack_offset: e.pack_offset,
+                    stored_size: e.stored_size,
+                };
+                (e.chunk_id, loc)
+            })
+            .collect();
+        expected.sort_unstable_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+        let expected_dropped: Vec<(ChunkId, u64)> = delta
+            .new_entries
+            .iter()
+            .filter(|e| index.contains(&e.chunk_id))
+            .map(|e| (e.chunk_id, e.pack_offset))
+            .collect();
+        let (adds, dropped) = commit_additions(delta.new_entries.clone(), &index);
+        assert!(!expected_dropped.is_empty() && expected.len() > 1_000);
+        assert_eq!(adds, expected);
+        assert_eq!(
+            dropped
+                .iter()
+                .map(|e| (e.chunk_id, e.pack_offset))
+                .collect::<Vec<_>>(),
+            expected_dropped
+        );
+        for (id, _) in &expected {
+            assert!(is_addition(&adds, id));
+        }
+        assert!(!is_addition(&adds, &ChunkId::from_bytes([0xff; 32])));
     }
 }

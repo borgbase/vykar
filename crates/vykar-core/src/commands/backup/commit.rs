@@ -1,3 +1,5 @@
+use std::sync::{PoisonError, RwLock};
+
 use tracing::debug;
 
 use crate::index::table::DedupPrefilter;
@@ -107,8 +109,10 @@ pub(super) fn commit_cache_hit(
 /// What the per-file epilogue needs to know about the file cache.
 pub(super) struct FileCaches<'c> {
     /// The loaded cache of the previous run: decides New vs Modified in
-    /// verbose output.
-    pub(super) old: &'c FileCache,
+    /// verbose output, and takes the entries of re-read files in place
+    /// ([`FileCache::insert_reread`]). Locked only around each access: the
+    /// walk thread looks files up in it meanwhile.
+    pub(super) old: &'c RwLock<FileCache>,
     /// This run's write cache.
     pub(super) new: &'c mut FileCache,
 }
@@ -230,7 +234,12 @@ pub(super) fn finish_file(
         } => {
             stamp_item_metadata(&mut item, &pre_meta);
             if verbose {
-                let status = if caches.old.contains(abs_path) {
+                let cached = caches
+                    .old
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .contains(abs_path);
+                let status = if cached {
                     FileStatus::Modified
                 } else {
                     FileStatus::New
@@ -245,7 +254,8 @@ pub(super) fn finish_file(
                 );
             }
             listing.push(repo, ws, &item)?;
-            caches.new.insert(
+            caches.new.insert_reread(
+                &mut caches.old.write().unwrap_or_else(PoisonError::into_inner),
                 abs_path,
                 pre_meta.device,
                 pre_meta.inode,
@@ -737,6 +747,7 @@ mod tests {
             if old_has_path {
                 old.insert("/src/a", 1, 1, 1, 1, 1, CachedChunks::from_chunk_refs(&[]));
             }
+            let old = RwLock::new(old);
             let walk = meta(0);
             let pre_meta = meta(1);
             let item = stored_item(&repo, &mut ws, &walk);
@@ -773,6 +784,11 @@ mod tests {
                 .unwrap();
             }
             assert_eq!(stats.nfiles, 1);
+            // A previously cached path is written over its loaded entry.
+            let mut old = old.into_inner().unwrap();
+            assert_eq!(new.section_len("/src"), usize::from(!old_has_path));
+            new.absorb_read_sections(&mut old);
+            assert_eq!(new.section_len("/src"), 1);
             let hit = new
                 .lookup(
                     "/src/a",
@@ -875,7 +891,7 @@ mod tests {
                             cached_refs,
                             retained: None,
                             caches: FileCaches {
-                                old: &old,
+                                old: &RwLock::new(old),
                                 new: &mut new,
                             },
                         },

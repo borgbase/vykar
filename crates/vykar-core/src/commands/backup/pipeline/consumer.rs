@@ -10,6 +10,8 @@
 //! Releases budget bytes once chunks are committed so the walker can
 //! proceed. Skip handling lives in the orchestrator, not here.
 
+use std::sync::RwLock;
+
 use crate::index::table::DedupPrefilter;
 use crate::repo::control::EventSink;
 use crate::repo::file_cache::FileCache;
@@ -39,7 +41,7 @@ pub(super) fn consume_processed_entry(
     memory: &MemoryBudget,
     prefilter: Option<&DedupPrefilter>,
     large_file_accum: &mut Option<LargeFileAccum>,
-    old_file_cache: &FileCache,
+    old_file_cache: &RwLock<FileCache>,
     verbose: bool,
 ) -> Result<()> {
     match entry {

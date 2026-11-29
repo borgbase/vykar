@@ -15,7 +15,7 @@
 //! Each stage's busy and blocked time is summed into `PipelineTimings`.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use crate::compress::Compression;
@@ -249,7 +249,9 @@ pub(crate) struct PipelineCtx<'a> {
     pub one_file_system: bool,
     pub git_ignore: bool,
     pub xattrs_enabled: bool,
-    pub file_cache: &'a FileCache,
+    /// The loaded cache: looked up by the walk thread, written over by the
+    /// consumer for re-read files (`FileCache::insert_reread`).
+    pub file_cache: &'a RwLock<FileCache>,
     pub crypto: &'a Arc<dyn CryptoEngine>,
     pub compression: Compression,
     pub num_workers: usize,

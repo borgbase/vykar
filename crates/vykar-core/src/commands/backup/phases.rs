@@ -293,7 +293,11 @@ pub(super) fn phase1_upload(
 
     let mut pipeline_timings: Option<PipelineTimings> = None;
     if !source_paths.is_empty() {
-        let file_cache_snapshot = repo.take_file_cache();
+        // Locked: the walk thread looks files up in the loaded cache while
+        // the consumer writes re-read files over their loaded entries (see
+        // `FileCache::insert_reread`). A failed walk leaves it partly
+        // written over; a failed backup never saves the file cache.
+        let file_cache_snapshot = std::sync::RwLock::new(repo.take_file_cache());
         let crypto = std::sync::Arc::clone(repo.crypto());
         let segment_size = config
             .limits
@@ -329,17 +333,22 @@ pub(super) fn phase1_upload(
             pipeline::run_parallel_pipeline(repo, ws, &pipeline_ctx, &mut pipeline_bufs, progress);
         // Always restore before propagating — keeps repo.file_cache valid
         // for commit-time merge.
-        repo.restore_file_cache(file_cache_snapshot);
+        repo.restore_file_cache(
+            file_cache_snapshot
+                .into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
         pipeline_timings = Some(pipeline_result?);
     }
     let walk = clock.elapsed(walk_start);
     // The walk was the last reader of the loaded cache's sections for
     // these roots. Move them into the write cache now: during the walk
-    // the write cache recorded only the path hashes of exact hits, so
-    // keeping their loaded entries (and dropping the rest) completes it
-    // without a second full table. Doing it here instead of at commit
-    // also means the old and new caches are never both resident while
-    // the commit allocates its buffers. What is saved does not change
+    // the write cache recorded only the path hashes of exact hits and of
+    // re-read files written over their loaded entries, so keeping those
+    // loaded entries (and dropping the rest) completes it without a second
+    // full table. Doing it here instead of at commit also means the old
+    // and new caches are never both resident while the commit allocates
+    // its buffers. What is saved does not change
     // (see `absorb_read_sections`): `begin_sections` created a
     // write-cache section for every root, so `commit_finalize`
     // overwrites each moved key via `merge_section`, and a failed backup
@@ -348,7 +357,7 @@ pub(super) fn phase1_upload(
         let carried = new_file_cache.absorb_read_sections(repo.file_cache_mut());
         debug!(
             carried,
-            "moved unchanged entries of the loaded file cache into the new one"
+            "moved unchanged and re-read entries of the loaded file cache into the new one"
         );
     }
 

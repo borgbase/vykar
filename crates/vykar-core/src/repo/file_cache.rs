@@ -401,7 +401,9 @@ pub(crate) struct RetainedHit(PathHash);
 /// Write-cache bookkeeping for one section's retained hits (runtime only).
 #[derive(Debug, Clone, Default)]
 struct RetainedHits {
-    /// Path hashes of read-cache hits, in walk order (may repeat).
+    /// Path hashes of read-cache hits and of re-read files whose loaded
+    /// entry was overwritten in place (see [`FileCache::insert_reread`]),
+    /// in walk order (may repeat).
     hashes: Vec<PathHash>,
     /// Entry count of the loaded section for this root: the size today's
     /// code pre-sized the write map to. Used to grow the miss map in one
@@ -501,8 +503,9 @@ pub struct FileCache {
     #[serde(skip)]
     active_keys: Vec<String>,
     /// Runtime-only, **write** cache: per active section, the read-cache hits
-    /// whose loaded entries are carried over by `absorb_read_sections`
-    /// instead of being re-inserted into `sections`.
+    /// (and the re-read files written over their loaded entries) whose
+    /// loaded entries are carried over by `absorb_read_sections` instead of
+    /// being re-inserted into `sections`.
     #[serde(skip)]
     retained_hits: BTreeMap<String, RetainedHits>,
 }
@@ -880,23 +883,81 @@ impl FileCache {
         self.insert(path, device, inode, mtime_ns, ctime_ns, size, chunk_refs);
     }
 
+    /// Record a file whose content this run read on the **write** cache.
+    ///
+    /// With exactly one matching active section whose loaded section in the
+    /// **read** cache `read` holds an entry for the path, that loaded entry
+    /// is overwritten in place and the path hash is recorded as retained, so
+    /// [`absorb_read_sections`](Self::absorb_read_sections) keeps it: a run
+    /// that re-reads most files (mtimes touched, inodes changed) fills the
+    /// loaded table instead of building a second one beside it. The
+    /// overwrite replaces an existing key, so the table never grows or
+    /// rehashes. Each path is looked up in `read` once per walk, by the walk
+    /// thread, before its content is read, so no lookup sees the new entry.
+    /// Any other case (a new path, overlapping or duplicated roots, no
+    /// loaded section) falls back to a plain [`insert`](Self::insert).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn insert_reread(
+        &mut self,
+        read: &mut FileCache,
+        path: &str,
+        device: u64,
+        inode: u64,
+        mtime_ns: i64,
+        ctime_ns: i64,
+        size: u64,
+        chunk_refs: CachedChunks,
+    ) {
+        let p = Path::new(path);
+        let mut matching = self
+            .active_keys
+            .iter()
+            .filter(|key| path_starts_with(p, Path::new(key.as_str())));
+        if let (Some(key), None) = (matching.next(), matching.next())
+            && let (Some(section), Some(hits), Some(loaded)) = (
+                self.sections.get_mut(key.as_str()),
+                self.retained_hits.get_mut(key.as_str()),
+                read.sections.get_mut(key.as_str()),
+            )
+        {
+            let path_hash = hash_path(path);
+            if let Some(slot) = loaded.entries.get_mut(&path_hash) {
+                *slot = FileCacheEntry {
+                    device,
+                    inode,
+                    mtime_ns,
+                    ctime_ns,
+                    size,
+                    chunk_refs,
+                };
+                // Last write wins, as with `insert_cache_hit`.
+                section.entries.remove(&path_hash);
+                hits.hashes.push(path_hash);
+                return;
+            }
+        }
+        self.insert(path, device, inode, mtime_ns, ctime_ns, size, chunk_refs);
+    }
+
     /// Complete the active **write**-cache sections after the walk, taking
     /// the loaded sections for the same roots out of the **read** cache
     /// `read` (whose lookups are deactivated).
     ///
     /// Each resulting section holds the loaded entries of its retained hits
-    /// plus every entry inserted during the run, the latter winning on a
-    /// shared key (`insert_cache_hit` removes earlier inserts, so a key in
-    /// both was inserted after the hit). That is exactly the section the
-    /// previous re-insert-everything code built. Loaded entries for files
-    /// that were not retained hits (deleted, excluded, changed, skipped, or
-    /// inserted instead) are dropped. Sections of `read` for other roots are
-    /// left alone, and commit replaces exactly these keys via
-    /// `merge_section`.
+    /// (for a re-read file, the entry `insert_reread` wrote over the loaded
+    /// one) plus every entry inserted during the run, the latter winning on a
+    /// shared key (`insert_cache_hit` and `insert_reread` remove earlier
+    /// inserts, so a key in both was inserted after). That is exactly the
+    /// section the previous re-insert-everything code built. Loaded entries
+    /// of files that were neither retained hits nor re-read (deleted,
+    /// excluded, changed under overlapping roots, skipped, or inserted
+    /// instead) are dropped. Sections of `read` for other roots are left
+    /// alone, and commit replaces exactly these keys via `merge_section`.
     ///
     /// Must run after the walk: it is the last reader of the loaded
     /// sections. A failed backup never saves the file cache, so `read`
-    /// being depleted afterwards only affects memory.
+    /// being depleted afterwards, or written over by `insert_reread`
+    /// during the walk, only affects memory.
     ///
     /// Returns the number of loaded entries carried over.
     pub(crate) fn absorb_read_sections(&mut self, read: &mut FileCache) -> usize {
@@ -2245,11 +2306,26 @@ mod tests {
         size: u64,
     }
 
+    /// The metadata of the read cache's entry for `path` as its lookups
+    /// see it now (`insert_reread` may have written over the loaded one).
+    fn read_meta(read: &FileCache, path: &str) -> Option<Meta> {
+        let key = read.find_section_key(path)?;
+        let e = read.sections.get(key)?.entries.get(&hash_path(path))?;
+        Some(Meta {
+            device: e.device,
+            inode: e.inode,
+            mtime_ns: e.mtime_ns,
+            ctime_ns: e.ctime_ns,
+            size: e.size,
+        })
+    }
+
     /// Feed one randomized backup walk over a loaded cache through both the
     /// previous code path (every walked file, hit or not, `insert`ed into a
     /// fresh write cache; loaded sections dropped afterwards) and the
-    /// retained-hit path (`insert_cache_hit` + `absorb_read_sections`). The
-    /// sections must be identical field by field for every root.
+    /// retained-hit path (`insert_cache_hit` and `insert_reread` +
+    /// `absorb_read_sections`). The sections must be identical field by
+    /// field for every root.
     fn check_retained_matches_reinsert(seed: u64, read_roots: &[&str], walk_roots: &[&str]) {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let walk_roots = roots(walk_roots);
@@ -2270,7 +2346,6 @@ mod tests {
         all_read_roots.push("/other".into());
         let mut read = FileCache::new();
         read.begin_sections(&all_read_roots, &vec![0; all_read_roots.len()]);
-        let mut loaded_meta: HashMap<String, Meta> = HashMap::new();
         for path in &paths {
             let p = Path::new(path);
             if !read.active_keys.iter().any(|k| p.starts_with(k)) || rng.below(5) == 0 {
@@ -2287,7 +2362,6 @@ mod tests {
             read.insert(
                 path, m.device, m.inode, m.mtime_ns, m.ctime_ns, m.size, refs,
             );
-            loaded_meta.insert(path.clone(), m);
         }
         read.insert("/other/x", 1, 1, 1, 1, 1, sample_chunk_refs());
         read.finalize_sections(SnapshotId::from_bytes([0x10; 32]));
@@ -2315,7 +2389,7 @@ mod tests {
         }
 
         for path in &events {
-            let loaded = loaded_meta.get(path).cloned();
+            let loaded = read_meta(&read, path);
             match rng.below(8) {
                 // Deleted, excluded or skipped (soft error, drift): no insert.
                 0 => continue,
@@ -2344,7 +2418,7 @@ mod tests {
                     let refs = random_refs(&mut rng);
                     let (d, i, mt, ct, sz) = (m.device, m.inode, m.mtime_ns, m.ctime_ns, m.size);
                     old.insert(path, d, i, mt, ct, sz, refs.clone());
-                    new.insert(path, d, i, mt, ct, sz, refs);
+                    new.insert_reread(&mut read, path, d, i, mt, ct, sz, refs);
                 }
                 // A hit not taken from the read cache (parent reuse, or a
                 // dataless lookup with a fresh ctime): no token.
@@ -2469,6 +2543,58 @@ mod tests {
         assert!(write.sections["/a"].entries.capacity() < 100_000);
         assert_eq!(write.absorb_read_sections(&mut read), 2_000);
         assert_eq!(write.section_len("/a"), 4_000);
+    }
+
+    #[test]
+    fn rereads_write_over_the_loaded_table() {
+        let mut read = FileCache::new();
+        read.begin_sections(&roots(&["/a"]), &[0]);
+        for i in 0..20_000u64 {
+            read.insert(&format!("/a/f{i}"), 1, i, 1, 1, 1, sample_chunk_refs());
+        }
+        read.activate_for_walk_roots(&roots(&["/a"]));
+        let loaded_capacity = read.sections["/a"].entries.capacity();
+
+        let mut write = FileCache::new();
+        write.begin_sections(&roots(&["/a"]), &[20_000]);
+        for i in 0..20_000u64 {
+            let path = format!("/a/f{i}");
+            assert!(read.lookup(&path, 1, i, 2, 1, 1).is_none(), "mtime changed");
+            write.insert_reread(&mut read, &path, 1, i, 2, 1, 1, sample_chunk_refs());
+        }
+        write.insert_reread(&mut read, "/a/new", 1, 0, 2, 1, 1, sample_chunk_refs());
+        // Only the new path went to the write map; the loaded table took
+        // the rest in place, without growing.
+        assert_eq!(write.sections["/a"].entries.len(), 1);
+        assert!(write.sections["/a"].entries.capacity() < 20_000);
+        assert_eq!(read.sections["/a"].entries.capacity(), loaded_capacity);
+        assert!(read.contains("/a/f7"), "verbose New/Modified still sees it");
+
+        assert_eq!(write.absorb_read_sections(&mut read), 20_000);
+        assert_eq!(write.section_len("/a"), 20_001);
+        assert!(write.lookup("/a/f7", 1, 7, 2, 1, 1).is_some());
+        assert!(write.lookup("/a/f7", 1, 7, 1, 1, 1).is_none());
+        assert!(write.lookup("/a/new", 1, 0, 2, 1, 1).is_some());
+    }
+
+    #[test]
+    fn reread_under_overlapping_roots_inserts() {
+        let mut read = FileCache::new();
+        read.begin_sections(&roots(&["/data", "/data/sub"]), &[0, 0]);
+        read.insert("/data/sub/f", 1, 1, 1, 1, 1, sample_chunk_refs());
+        read.activate_for_walk_roots(&roots(&["/data", "/data/sub"]));
+
+        let mut write = FileCache::new();
+        write.begin_sections(&roots(&["/data", "/data/sub"]), &[1, 1]);
+        write.insert_reread(&mut read, "/data/sub/f", 1, 1, 2, 1, 1, sample_chunk_refs());
+        assert!(
+            read.lookup("/data/sub/f", 1, 1, 1, 1, 1).is_some(),
+            "loaded entry kept"
+        );
+        assert_eq!(write.section_len("/data"), 1);
+        assert_eq!(write.section_len("/data/sub"), 1);
+        assert_eq!(write.absorb_read_sections(&mut read), 0);
+        assert!(write.lookup("/data/sub/f", 1, 1, 2, 1, 1).is_some());
     }
 
     #[test]

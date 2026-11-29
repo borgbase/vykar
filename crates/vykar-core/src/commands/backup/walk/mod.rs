@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use tracing::warn;
 
@@ -380,7 +380,7 @@ pub(super) fn build_walk_iter<'a>(
     one_file_system: bool,
     git_ignore: bool,
     xattrs_enabled: bool,
-    file_cache: &'a FileCache,
+    file_cache: &'a RwLock<FileCache>,
     segment_size: u64,
     parent_reuse_index: Option<&'a ParentReuseIndex>,
 ) -> Box<dyn Iterator<Item = Result<WalkEntry>> + Send + 'a> {
@@ -498,7 +498,7 @@ fn walk_source_inode_sorted<'a>(
     one_file_system: bool,
     git_ignore: bool,
     xattrs_enabled: bool,
-    file_cache: &'a FileCache,
+    file_cache: &'a RwLock<FileCache>,
     segment_size: u64,
     parent_reuse_index: Option<&'a ParentReuseIndex>,
 ) -> Box<dyn Iterator<Item = Result<WalkEntry>> + Send + 'a> {
@@ -549,7 +549,7 @@ fn walk_source_inode_sorted<'a>(
 fn walked_entry_to_walk_items(
     walked: WalkedEntry,
     xattrs_enabled: bool,
-    file_cache: &FileCache,
+    file_cache: &RwLock<FileCache>,
     segment_size: u64,
     parent_reuse_index: Option<&ParentReuseIndex>,
 ) -> WalkItems {
@@ -575,8 +575,10 @@ fn walked_entry_to_walk_items(
     };
 
     if item.entry_type == ItemType::RegularFile && metadata_summary.size > 0 {
+        // The consumer writes re-read files over their loaded entries
+        // (`FileCache::insert_reread`); the lock is held for the lookup only.
         let resolution = super::resolve_cache_hit(
-            file_cache,
+            &file_cache.read().unwrap_or_else(PoisonError::into_inner),
             parent_reuse_index,
             &abs_path.to_string_lossy(),
             &metadata_summary,
@@ -969,7 +971,8 @@ mod tests {
         );
 
         let walked = walked_from_path(&a, "a.txt");
-        let mut items = walked_entry_to_walk_items(walked, false, &file_cache, u64::MAX, None);
+        let mut items =
+            walked_entry_to_walk_items(walked, false, &RwLock::new(file_cache), u64::MAX, None);
         match items.next() {
             Some(Ok(WalkEntry::CacheHit { item, .. })) => {
                 assert!(
@@ -1230,7 +1233,8 @@ mod tests {
         std::fs::remove_file(&link).unwrap();
 
         let file_cache = FileCache::default();
-        let mut items = walked_entry_to_walk_items(walked, false, &file_cache, u64::MAX, None);
+        let mut items =
+            walked_entry_to_walk_items(walked, false, &RwLock::new(file_cache), u64::MAX, None);
         match items.next() {
             Some(Ok(WalkEntry::Skipped { path, reason })) => {
                 assert_eq!(path, link.to_string_lossy());
@@ -1269,7 +1273,8 @@ mod tests {
 
         let walked = walked_from_path(&sock_path, "test.sock");
         let file_cache = FileCache::default();
-        let mut items = walked_entry_to_walk_items(walked, false, &file_cache, u64::MAX, None);
+        let mut items =
+            walked_entry_to_walk_items(walked, false, &RwLock::new(file_cache), u64::MAX, None);
         match items.next() {
             Some(Ok(WalkEntry::SkippedUnsupported { path, file_type })) => {
                 assert_eq!(path, sock_path.to_string_lossy());

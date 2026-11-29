@@ -45,7 +45,7 @@ use crate::index::LiveIndex;
 use crate::index::head::{
     BaseRef, HEAD_LAYOUT_VERSION, IndexHead, ObjectName, SegmentKind, SegmentRef,
 };
-use crate::index::segment_v2::SegmentBody;
+use crate::index::segment_v2::{SegmentBody, SegmentBytes};
 use crate::index::table::{self, ChunkTable, IndexState, TableFileWriter};
 use vykar_types::error::{Result, VykarError};
 
@@ -995,7 +995,7 @@ fn segment_bytes(
     }
 }
 
-/// The decoded body of segment `r`: from `bytes`, else the local cache's
+/// The checked body of segment `r`: from `bytes`, else the local cache's
 /// verified copy, else (a cached file that [`segment_bytes`] saw but that
 /// does not verify, or went since) one GET from the store.
 fn segment_body(
@@ -1003,7 +1003,7 @@ fn segment_body(
     dir: Option<&std::path::Path>,
     r: &SegmentRef,
     bytes: Option<&[u8]>,
-) -> Result<SegmentBody> {
+) -> Result<SegmentBytes> {
     let held;
     let bytes = match bytes {
         Some(b) => b,
@@ -1023,7 +1023,7 @@ fn segment_body(
             &held
         }
     };
-    index_store::decode_segment_v2(r, bytes, repo.crypto.as_ref())
+    index_store::open_segment_v2(r, bytes, repo.crypto.as_ref())
 }
 
 /// Fold: the sweep, the head naming the base, the kept segments and the

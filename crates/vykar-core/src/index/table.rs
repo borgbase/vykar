@@ -58,7 +58,7 @@ use super::base_v2::{BaseView, BaseWriter, validate_base_body};
 use super::dedup_cache::{self, chunk_id_to_u64};
 use super::hasher::ChunkIdHashMap;
 use super::head::{ObjectName, SegmentKind, SegmentRef};
-use super::segment_v2::{Location, SegmentBody};
+use super::segment_v2::{Location, SegmentBody, SegmentSections};
 use super::{ChunkIndex, ChunkIndexEntry, LegacyChunkIndex, LegacyIndexEntry};
 use vykar_types::chunk_id::ChunkId;
 use vykar_types::error::{Result, VykarError};
@@ -1283,7 +1283,11 @@ impl LiveIndex {
     /// - a pack known with another `trailer_len` takes the larger (logged).
     ///
     /// On error the layer is partly applied: the caller drops the index.
-    pub(crate) fn apply_segment(&mut self, name: ObjectName, seg: &SegmentBody) -> Result<()> {
+    pub(crate) fn apply_segment(
+        &mut self,
+        name: ObjectName,
+        seg: &impl SegmentSections,
+    ) -> Result<()> {
         if self.edits.is_some() {
             return Err(VykarError::Other(
                 "BUG: a segment applied over unsaved index edits".into(),
@@ -1297,31 +1301,35 @@ impl LiveIndex {
                 name.to_hex()
             ))
         };
-        for id in &seg.removals {
-            if layer.remove(table, id).is_none() {
-                return Err(damaged("removes", id));
+        for id in seg.iter_removals() {
+            if layer.remove(table, &id).is_none() {
+                return Err(damaged("removes", &id));
             }
         }
-        for (id, loc) in &seg.relocations {
-            if !layer.relocate(table, id, (loc.pack_id, loc.pack_offset, loc.stored_size)) {
-                return Err(damaged("relocates", id));
+        for (id, loc) in seg.iter_relocations() {
+            if !layer.relocate(table, &id, (loc.pack_id, loc.pack_offset, loc.stored_size)) {
+                return Err(damaged("relocates", &id));
             }
         }
-        for (id, loc) in &seg.additions {
-            match layer.get(table, id) {
-                None => layer.insert_absent(table, *id, *loc),
+        // Sized once for the additions (at most this many are absent), so
+        // a large segment does not grow the map by doubling, with the old
+        // and the new table both allocated at each step.
+        layer.added.reserve(seg.addition_count());
+        for (id, loc) in seg.iter_additions() {
+            match layer.get(table, &id) {
+                None => layer.insert_absent(table, id, loc),
                 Some(e) => {
                     let lower = (loc.pack_id.as_bytes(), loc.pack_offset)
                         < (e.pack_id.as_bytes(), e.pack_offset);
                     if lower {
-                        layer.relocate(table, id, (loc.pack_id, loc.pack_offset, loc.stored_size));
+                        layer.relocate(table, &id, (loc.pack_id, loc.pack_offset, loc.stored_size));
                     }
                 }
             }
         }
-        for (pack, trailer_len) in &seg.pack_trailers {
-            if let Some(known) = layer.pack_trailer_len(table, pack)
-                && known != *trailer_len
+        for (pack, trailer_len) in seg.iter_pack_trailers() {
+            if let Some(known) = layer.pack_trailer_len(table, &pack)
+                && known != trailer_len
             {
                 warn!(
                     pack = %pack,
@@ -1331,7 +1339,7 @@ impl LiveIndex {
                     name.to_hex()
                 );
             }
-            layer.note_pack_trailer(table, *pack, *trailer_len);
+            layer.note_pack_trailer(table, pack, trailer_len);
         }
         self.state.segments.push(name);
         Ok(())

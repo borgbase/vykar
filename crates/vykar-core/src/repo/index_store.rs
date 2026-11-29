@@ -39,7 +39,7 @@ use crate::compress;
 use crate::index::LiveIndex;
 use crate::index::base_v2::BASE_V2_VERSION;
 use crate::index::head::{self, BaseRef, IndexHead, ObjectName, ObjectRef, SegmentRef};
-use crate::index::segment_v2::SegmentBody;
+use crate::index::segment_v2::{SegmentBody, SegmentBytes};
 use crate::index::sweep_record::SweepRecord;
 use crate::index::table::{self, ChunkTable, IndexState, TableFileWriter};
 
@@ -518,35 +518,48 @@ fn verify_object(name: &ObjectName, size: u64, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Verify, decrypt and decode a fetched segment (body version 2): the
-/// output is bounded by the entry count the head records, and the decoded
-/// kind and entry count must be the head's.
+/// Verify, decrypt and decode a fetched segment (body version 2), by the
+/// checks of [`open_segment_v2`].
 pub(crate) fn decode_segment_v2(
     r: &SegmentRef,
     bytes: &[u8],
     crypto: &dyn CryptoEngine,
 ) -> Result<SegmentBody> {
+    Ok(open_segment_v2(r, bytes, crypto)?.to_body())
+}
+
+/// Verify, decrypt and check a fetched segment (body version 2), kept as
+/// its body: the output is bounded by the entry count the head records,
+/// and the body's kind and entry count must be the head's.
+pub(crate) fn open_segment_v2(
+    r: &SegmentRef,
+    bytes: &[u8],
+    crypto: &dyn CryptoEngine,
+) -> Result<SegmentBytes> {
     verify_object(&r.name, r.size, bytes)?;
-    let compressed = unpack_object_expect_with_context(
-        bytes,
-        ObjectType::IndexSegment,
-        SEGMENT_CONTEXT,
-        crypto,
-    )?;
     let bound = 20u64.saturating_add(80u64.saturating_mul(r.entries));
     let mut body = Vec::new();
-    compress::zstd_metadata_reader(&compressed)?
-        .take(bound.saturating_add(1))
-        .read_to_end(&mut body)
-        .map_err(|e| VykarError::Decompression(format!("zstd: {e}")))?;
+    {
+        // The decrypted copy goes once it is decompressed.
+        let compressed = unpack_object_expect_with_context(
+            bytes,
+            ObjectType::IndexSegment,
+            SEGMENT_CONTEXT,
+            crypto,
+        )?;
+        compress::zstd_metadata_reader(&compressed)?
+            .take(bound.saturating_add(1))
+            .read_to_end(&mut body)
+            .map_err(|e| VykarError::Decompression(format!("zstd: {e}")))?;
+    }
     if body.len() as u64 > bound {
         return Err(invalid(format!(
             "index segment {} is larger than its head allows",
             r.name.to_hex()
         )));
     }
-    let seg = SegmentBody::decode(&body, r.entries)?;
-    if seg.kind != r.kind || seg.entries() != r.entries {
+    let seg = SegmentBytes::parse(body, r.entries)?;
+    if seg.kind() != r.kind || seg.entries() != r.entries {
         return Err(invalid(format!(
             "index segment {} is not the segment its head names",
             r.name.to_hex()
@@ -1020,7 +1033,7 @@ fn sync_once(
     for (r, b) in pending.iter().zip(bytes) {
         let b =
             b.ok_or_else(|| VykarError::Other("BUG: an index segment was not fetched".into()))?;
-        let seg = decode_segment_v2(r, &b, crypto)?;
+        let seg = open_segment_v2(r, &b, crypto)?;
         if let Some(d) = dir {
             table::write_cached_segment(d, &r.name, &b);
         }

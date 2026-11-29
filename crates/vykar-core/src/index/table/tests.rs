@@ -7,6 +7,7 @@ use std::path::Path;
 use proptest::prelude::*;
 
 use super::*;
+use crate::index::segment_v2::SegmentBytes;
 use crate::testutil::EntryIter;
 
 fn id(n: u8) -> ChunkId {
@@ -709,9 +710,18 @@ proptest! {
             written.push(seg);
         }
         let mut resync = LiveIndex::from_table(Arc::clone(&table));
+        // The same segments applied in place from their checked bodies.
+        let mut from_bytes = LiveIndex::from_table(Arc::clone(&table));
         for (k, seg) in written.iter().enumerate() {
             resync.apply_segment(name(k as u8), seg).unwrap();
+            let body = SegmentBytes::parse(seg.encode().unwrap(), seg.entries()).unwrap();
+            from_bytes.apply_segment(name(k as u8), &body).unwrap();
         }
         prop_assert_eq!(entries_of(&resync), entries_of(&oracle));
+        prop_assert_eq!(entries_of(&from_bytes), entries_of(&oracle));
+        prop_assert_eq!(from_bytes.state(), resync.state());
+        for p in 0..10u8 {
+            prop_assert_eq!(from_bytes.pack_trailer_len(&pack(p)), resync.pack_trailer_len(&pack(p)));
+        }
     }
 }

@@ -39,6 +39,8 @@
 
 // Overlay columns have exactly the table's entry count; every position used
 // to index them comes from a lookup in that table or a range over its length.
+// Pack slots index their layer's own PackList, which hands out every slot it
+// stores.
 #![allow(clippy::indexing_slicing)]
 // memmap2::Mmap::map of the verified, write-once table files.
 #![allow(unsafe_code)]
@@ -794,6 +796,227 @@ pub(crate) fn write_cached_segment(dir: &Path, name: &ObjectName, bytes: &[u8]) 
 // Overlay and index state
 // ---------------------------------------------------------------------------
 
+/// An overlay addition's location: its pack as a slot of the layer's
+/// [`PackList`], its offset and stored size. 12 bytes, so a map bucket is
+/// 44 (against 80 with the pack ID and a u64 offset).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AddedLoc {
+    /// Slot in `AddedEntries::packs`; [`WIDE`]: the pack and offset are in
+    /// `AddedEntries::wide`.
+    pack: u32,
+    /// Offset in the pack; 0 for a [`WIDE`] entry.
+    offset: u32,
+    /// Always the entry's stored size, wide or not.
+    stored_size: u32,
+}
+
+const _ADDED_BUCKET_SIZE_OK: () = assert!(std::mem::size_of::<(ChunkId, AddedLoc)>() == 44);
+
+/// Pack slot of an entry whose offset does not fit u32 (only this
+/// process's edits can make one: segments and bases hold u32 offsets, and
+/// writing such an entry fails as before, in `offset_u32`).
+const WIDE: u32 = u32::MAX;
+
+/// The packs the additions of one layer name, by slot. Append-only: a slot
+/// is never reused or renumbered, and a clone (the edits layer, the
+/// copy-on-write of `apply_segment`) keeps every slot of the original.
+#[derive(Clone, Default)]
+struct PackList {
+    ids: Vec<PackId>,
+    slots: HashMap<PackId, u32>,
+    /// The last pack interned (entries of one pack often arrive together).
+    last: Option<(PackId, u32)>,
+}
+
+impl PackList {
+    /// The slot of `pack`, added when new; `None` when the list is full
+    /// (`WIDE` slots; the caller stores the entry wide).
+    fn intern(&mut self, pack: PackId) -> Option<u32> {
+        if let Some((last, slot)) = self.last
+            && last == pack
+        {
+            return Some(slot);
+        }
+        let slot = match self.slots.get(&pack) {
+            Some(&slot) => slot,
+            None => {
+                let slot = u32::try_from(self.ids.len()).ok().filter(|&s| s < WIDE)?;
+                self.ids.push(pack);
+                self.slots.insert(pack, slot);
+                slot
+            }
+        };
+        self.last = Some((pack, slot));
+        Some(slot)
+    }
+
+    /// The slot of `pack` when listed.
+    fn find(&self, pack: &PackId) -> Option<u32> {
+        self.slots.get(pack).copied()
+    }
+
+    /// The pack of a slot this list handed out.
+    fn id(&self, slot: u32) -> PackId {
+        self.ids[slot as usize]
+    }
+
+    fn len(&self) -> usize {
+        self.ids.len()
+    }
+}
+
+/// The entries of one layer that are absent from the table, compactly.
+/// Invariant: a key maps to `pack == WIDE` exactly when `wide` holds it;
+/// every other slot is below `packs.len()`.
+#[derive(Clone, Default)]
+struct AddedEntries {
+    map: ChunkIdHashMap<AddedLoc>,
+    packs: PackList,
+    /// Pack and offset of the [`WIDE`] entries (normally empty).
+    wide: ChunkIdHashMap<(PackId, u64)>,
+}
+
+impl AddedEntries {
+    fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    fn contains(&self, id: &ChunkId) -> bool {
+        self.map.contains_key(id)
+    }
+
+    fn reserve(&mut self, additional: usize) {
+        self.map.reserve(additional);
+    }
+
+    /// The stored size alone (the dedup hot path: no decode).
+    fn stored_size(&self, id: &ChunkId) -> Option<u32> {
+        self.map.get(id).map(|l| l.stored_size)
+    }
+
+    fn get(&self, id: &ChunkId) -> Option<ChunkIndexEntry> {
+        self.map.get(id).map(|&l| self.decode(id, l))
+    }
+
+    /// The entry of a compact value of this layer.
+    fn decode(&self, id: &ChunkId, loc: AddedLoc) -> ChunkIndexEntry {
+        let (pack_id, pack_offset) = if loc.pack == WIDE {
+            *self.wide.get(id).expect("a wide entry has its location")
+        } else {
+            (self.packs.id(loc.pack), u64::from(loc.offset))
+        };
+        ChunkIndexEntry {
+            stored_size: loc.stored_size,
+            pack_id,
+            pack_offset,
+        }
+    }
+
+    /// The compact value of a location: interns the pack; a wide offset or
+    /// a full pack list gives `WIDE` (the caller records `wide`).
+    fn encode(&mut self, pack_id: PackId, pack_offset: u64, stored_size: u32) -> AddedLoc {
+        if let Ok(offset) = u32::try_from(pack_offset)
+            && let Some(pack) = self.packs.intern(pack_id)
+        {
+            return AddedLoc {
+                pack,
+                offset,
+                stored_size,
+            };
+        }
+        AddedLoc {
+            pack: WIDE,
+            offset: 0,
+            stored_size,
+        }
+    }
+
+    /// Insert or replace.
+    fn insert(&mut self, id: ChunkId, pack_id: PackId, pack_offset: u64, stored_size: u32) {
+        let loc = self.encode(pack_id, pack_offset, stored_size);
+        if loc.pack == WIDE {
+            self.wide.insert(id, (pack_id, pack_offset));
+        } else if !self.wide.is_empty() {
+            self.wide.remove(&id);
+        }
+        self.map.insert(id, loc);
+    }
+
+    fn remove(&mut self, id: &ChunkId) -> Option<ChunkIndexEntry> {
+        let loc = self.map.remove(id)?;
+        let entry = self.decode(id, loc);
+        if loc.pack == WIDE {
+            self.wide.remove(id);
+        }
+        Some(entry)
+    }
+
+    /// Move a present entry; `false` when absent.
+    fn set_location(&mut self, id: &ChunkId, loc: (PackId, u64, u32)) -> bool {
+        if !self.map.contains_key(id) {
+            return false;
+        }
+        self.insert(*id, loc.0, loc.1, loc.2);
+        true
+    }
+
+    /// Remove every entry in `pack`; how many were removed.
+    fn remove_pack(&mut self, pack: &PackId) -> usize {
+        let before = self.map.len();
+        let slot = self.packs.find(pack);
+        self.wide.retain(|_, (p, _)| p != pack);
+        let wide = &self.wide;
+        self.map.retain(|id, l| {
+            if l.pack == WIDE {
+                wide.contains_key(id)
+            } else {
+                Some(l.pack) != slot
+            }
+        });
+        before - self.map.len()
+    }
+
+    /// Chunk IDs, in map order.
+    fn ids(&self) -> impl Iterator<Item = &ChunkId> + '_ {
+        self.map.keys()
+    }
+
+    /// Entries, in map order, decoded.
+    fn iter(&self) -> impl Iterator<Item = (ChunkId, ChunkIndexEntry)> + '_ {
+        self.map.iter().map(|(id, &l)| (*id, self.decode(id, l)))
+    }
+
+    /// Compact entries, in map order (for `LiveIter`).
+    fn iter_compact(&self) -> impl Iterator<Item = (ChunkId, AddedLoc)> + '_ {
+        self.map.iter().map(|(id, &l)| (*id, l))
+    }
+
+    /// The distinct packs of the live entries (each once).
+    fn distinct_packs(&self) -> Vec<PackId> {
+        let mut used = vec![false; self.packs.len()];
+        for l in self.map.values() {
+            if l.pack != WIDE {
+                used[l.pack as usize] = true;
+            }
+        }
+        let mut packs: Vec<PackId> = used
+            .iter()
+            .enumerate()
+            .filter(|(_, u)| **u)
+            .map(|(slot, _)| self.packs.id(slot as u32))
+            .collect();
+        let mut wide: HashSet<PackId> = HashSet::new();
+        for (p, _) in self.wide.values() {
+            // Each pack once: skip one its compact entries already give.
+            if !self.packs.find(p).is_some_and(|s| used[s as usize]) {
+                wide.insert(*p);
+            }
+        }
+        packs.extend(wide);
+        packs
+    }
+}
+
 /// What the head's segments did to the base table, or this process's edits
 /// on top: removed and relocated table positions, entries absent from the
 /// table, and trailer lengths of packs the table does not list.
@@ -804,8 +1027,9 @@ struct Overlay {
     removed_count: usize,
     /// New location (pack, offset, stored size) of a table position.
     relocated: HashMap<u32, (PackId, u64, u32)>,
-    /// Entries for chunks absent from the table.
-    added: ChunkIdHashMap<ChunkIndexEntry>,
+    /// Entries for chunks absent from the table, with a pack slot instead of
+    /// the pack ID.
+    added: AddedEntries,
     /// `trailer_len` of packs the table's pack table does not list (or
     /// lists with a smaller value).
     pack_trailers: HashMap<PackId, u32>,
@@ -836,7 +1060,7 @@ impl Overlay {
         {
             return (!self.is_removed(position)).then_some(Slot::Table(position, record));
         }
-        self.added.contains_key(id).then_some(Slot::Added)
+        self.added.contains(id).then_some(Slot::Added)
     }
 
     /// The location of a live table position.
@@ -861,7 +1085,7 @@ impl Overlay {
     fn get(&self, table: Option<&ChunkTable>, id: &ChunkId) -> Option<ChunkIndexEntry> {
         match self.slot(table, id)? {
             Slot::Table(position, record) => Some(self.table_entry(position, &record)),
-            Slot::Added => self.added.get(id).copied(),
+            Slot::Added => self.added.get(id),
         }
     }
 
@@ -910,14 +1134,8 @@ impl Overlay {
             self.set_location(position, &record, tuple);
             return;
         }
-        self.added.insert(
-            id,
-            ChunkIndexEntry {
-                stored_size: loc.stored_size,
-                pack_id: loc.pack_id,
-                pack_offset: loc.pack_offset,
-            },
-        );
+        self.added
+            .insert(id, loc.pack_id, loc.pack_offset, loc.stored_size);
     }
 
     /// Remove a present chunk; its entry, `None` when absent.
@@ -946,9 +1164,7 @@ impl Overlay {
                 true
             }
             Some(Slot::Added) => {
-                if let Some(e) = self.added.get_mut(id) {
-                    (e.pack_id, e.pack_offset, e.stored_size) = loc;
-                }
+                self.added.set_location(id, loc);
                 true
             }
             None => false,
@@ -1036,7 +1252,7 @@ impl IndexView {
 
     /// An addition of the view's segments, by key.
     pub(crate) fn find_added(&self, id: &ChunkId) -> Option<u32> {
-        self.applied.added.get(id).map(|e| e.stored_size)
+        self.applied.added.stored_size(id)
     }
 
     /// A table hit already found at `position`, unless the view's segments
@@ -1152,8 +1368,7 @@ impl LiveIndex {
 
     /// Every entry, in chunk-ID order.
     pub fn iter(&self) -> LiveIter<'_> {
-        let mut added: Vec<(ChunkId, ChunkIndexEntry)> =
-            self.layer().added.iter().map(|(id, e)| (*id, *e)).collect();
+        let mut added: Vec<(ChunkId, AddedLoc)> = self.layer().added.iter_compact().collect();
         added.sort_unstable_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
         LiveIter {
             index: self,
@@ -1172,13 +1387,17 @@ impl LiveIndex {
         let layer = self.layer();
         let table = self.table.as_deref();
         let in_table = table.map_or(0, ChunkTable::distinct_packs);
-        let outside: HashSet<PackId> = layer
+        let mut outside: HashSet<PackId> = HashSet::new();
+        for p in layer
             .added
-            .values()
-            .map(|e| e.pack_id)
+            .distinct_packs()
+            .into_iter()
             .chain(layer.relocated.values().map(|l| l.0))
-            .filter(|p| table.is_none_or(|t| t.pack_trailer_len(p).is_none()))
-            .collect();
+        {
+            if table.is_none_or(|t| t.pack_trailer_len(&p).is_none()) {
+                outside.insert(p);
+            }
+        }
         in_table + outside.len()
     }
 
@@ -1258,9 +1477,7 @@ impl LiveIndex {
                 }
             }
         }
-        let before = layer.added.len();
-        layer.added.retain(|_, e| e.pack_id != *pack_id);
-        removed + before - layer.added.len()
+        removed + layer.added.remove_pack(pack_id)
     }
 
     /// A `ChunkIndex` holding the same entries (tests, oracles).
@@ -1401,18 +1618,19 @@ impl LiveIndex {
                 }
             }
         }
-        for (id, e) in &edits.added {
+        // Decoded locations are compared, not pack slots.
+        for (id, e) in edits.added.iter() {
             let now = (e.pack_id, e.pack_offset, e.stored_size);
-            match applied.added.get(id) {
-                None => seg.additions.push((*id, loc_of(now))),
+            match applied.added.get(&id) {
+                None => seg.additions.push((id, loc_of(now))),
                 Some(a) if (a.pack_id, a.pack_offset, a.stored_size) != now => {
-                    seg.relocations.push((*id, loc_of(now)));
+                    seg.relocations.push((id, loc_of(now)));
                 }
                 Some(_) => {}
             }
         }
-        for id in applied.added.keys() {
-            if !edits.added.contains_key(id) {
+        for id in applied.added.ids() {
+            if !edits.added.contains(id) {
                 seg.removals.push(*id);
             }
         }
@@ -1504,7 +1722,8 @@ impl<'a> IntoIterator for &'a LiveIndex {
 pub struct LiveIter<'a> {
     index: &'a LiveIndex,
     position: u32,
-    added: std::iter::Peekable<std::vec::IntoIter<(ChunkId, ChunkIndexEntry)>>,
+    /// Sorted compact entries of the layer, decoded as they are returned.
+    added: std::iter::Peekable<std::vec::IntoIter<(ChunkId, AddedLoc)>>,
 }
 
 impl Iterator for LiveIter<'_> {
@@ -1525,13 +1744,19 @@ impl Iterator for LiveIter<'_> {
                 if let Some((id, _)) = next_added
                     && id.as_bytes().as_slice() < table.chunk_id_bytes_at(p)
                 {
-                    return self.added.next();
+                    return self
+                        .added
+                        .next()
+                        .map(|(id, l)| (id, layer.added.decode(&id, l)));
                 }
                 self.position += 1;
                 let record = table.entry_at(p);
                 Some((record.chunk_id, layer.table_entry(p, &record)))
             }
-            (None, Some(_)) => self.added.next(),
+            (None, Some(_)) => self
+                .added
+                .next()
+                .map(|(id, l)| (id, layer.added.decode(&id, l))),
         }
     }
 }
@@ -1558,7 +1783,7 @@ impl LiveIndex {
     /// Dense positions over this index's live entries.
     pub(crate) fn positions(&self) -> IndexPositions<'_> {
         let table_len = self.table.as_ref().map_or(0, |t| t.len()) as u32;
-        let mut added_ids: Vec<ChunkId> = self.layer().added.keys().copied().collect();
+        let mut added_ids: Vec<ChunkId> = self.layer().added.ids().copied().collect();
         added_ids.sort_unstable_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
         let mut added = ChunkIdHashMap::default();
         added.reserve(added_ids.len());
@@ -1610,7 +1835,7 @@ impl IndexPositions<'_> {
         }
         for (k, id) in self.added_ids.iter().enumerate() {
             if let Some(e) = layer.added.get(id) {
-                f(self.table_len + k as u32, *id, *e);
+                f(self.table_len + k as u32, *id, e);
             }
         }
     }

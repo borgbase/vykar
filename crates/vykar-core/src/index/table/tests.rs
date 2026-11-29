@@ -601,10 +601,10 @@ enum Op {
 
 fn arb_op() -> impl Strategy<Value = Op> {
     prop_oneof![
-        3 => (0..80u8, 1..4u8).prop_map(|(n, p)| Op::Add(n, p)),
-        2 => (0..80u8, 1..5u8).prop_map(|(n, p)| Op::UpdateLocation(n, p)),
+        3 => (0..80u8, 1..12u8).prop_map(|(n, p)| Op::Add(n, p)),
+        2 => (0..80u8, 1..12u8).prop_map(|(n, p)| Op::UpdateLocation(n, p)),
         5 => (0..80u8).prop_map(Op::Remove),
-        1 => (1..5u8).prop_map(Op::RemoveByPack),
+        1 => (1..12u8).prop_map(Op::RemoveByPack),
         1 => any::<u64>().prop_map(Op::Sweep),
         2 => Just(Op::Write),
     ]
@@ -674,7 +674,7 @@ proptest! {
         let mut live = LiveIndex::from_table(Arc::clone(&table));
         let mut oracle = oracle0.clone();
         let mut written: Vec<SegmentBody> = Vec::new();
-        for p in 1..5u8 {
+        for p in 1..12u8 {
             live.set_pack_trailer(pack(p), 0);
         }
         for op in &ops {
@@ -689,7 +689,7 @@ proptest! {
                     live.mark_written(name(written.len() as u8));
                     written.push(seg);
                 }
-                for p in 1..5u8 {
+                for p in 1..12u8 {
                     live.set_pack_trailer(pack(p), 0);
                 }
             }
@@ -724,4 +724,162 @@ proptest! {
             prop_assert_eq!(from_bytes.pack_trailer_len(&pack(p)), resync.pack_trailer_len(&pack(p)));
         }
     }
+}
+
+#[derive(Debug, Clone)]
+enum AddedOp {
+    Insert(u8, u8, u64),
+    Remove(u8),
+    SetLocation(u8, u8, u64),
+    RemovePack(u8),
+    /// Continue on a clone (the edits layer, the copy-on-write of a sync).
+    Clone,
+}
+
+fn arb_offset() -> impl Strategy<Value = u64> {
+    prop_oneof![
+        4 => 0..1000u64,
+        1 => Just(u64::from(u32::MAX)),
+        1 => Just(u64::from(u32::MAX) + 1),
+        1 => Just(u64::MAX),
+    ]
+}
+
+fn arb_added_op() -> impl Strategy<Value = AddedOp> {
+    prop_oneof![
+        5 => (0..200u8, 0..40u8, arb_offset()).prop_map(|(n, p, o)| AddedOp::Insert(n, p, o)),
+        3 => (0..200u8).prop_map(AddedOp::Remove),
+        2 => (0..200u8, 0..40u8, arb_offset()).prop_map(|(n, p, o)| AddedOp::SetLocation(n, p, o)),
+        1 => (0..40u8).prop_map(AddedOp::RemovePack),
+        1 => Just(AddedOp::Clone),
+    ]
+}
+
+fn sorted_entries(
+    it: impl Iterator<Item = (ChunkId, ChunkIndexEntry)>,
+) -> Vec<(ChunkId, (PackId, u64, u32))> {
+    let mut v: Vec<_> = it
+        .map(|(id, e)| (id, (e.pack_id, e.pack_offset, e.stored_size)))
+        .collect();
+    v.sort_unstable_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    v
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(300))]
+
+    /// `AddedEntries` behaves as a plain map of full entries, wide offsets
+    /// and clones included.
+    #[test]
+    fn added_entries_match_a_plain_map(ops in prop::collection::vec(arb_added_op(), 0..120)) {
+        let mut subject = AddedEntries::default();
+        let mut oracle: HashMap<ChunkId, ChunkIndexEntry> = HashMap::new();
+        for op in &ops {
+            match *op {
+                AddedOp::Insert(n, p, o) => {
+                    let size = u32::from(n) + 1;
+                    subject.insert(id(n), pack(p), o, size);
+                    oracle.insert(id(n), ChunkIndexEntry { stored_size: size, pack_id: pack(p), pack_offset: o });
+                }
+                AddedOp::Remove(n) => {
+                    let got = subject.remove(&id(n)).map(|e| (e.pack_id, e.pack_offset, e.stored_size));
+                    let want = oracle.remove(&id(n)).map(|e| (e.pack_id, e.pack_offset, e.stored_size));
+                    prop_assert_eq!(got, want);
+                }
+                AddedOp::SetLocation(n, p, o) => {
+                    let got = subject.set_location(&id(n), (pack(p), o, 9));
+                    let want = oracle.get_mut(&id(n)).map(|e| {
+                        *e = ChunkIndexEntry { stored_size: 9, pack_id: pack(p), pack_offset: o };
+                    }).is_some();
+                    prop_assert_eq!(got, want);
+                }
+                AddedOp::RemovePack(p) => {
+                    let before = oracle.len();
+                    oracle.retain(|_, e| e.pack_id != pack(p));
+                    prop_assert_eq!(subject.remove_pack(&pack(p)), before - oracle.len());
+                }
+                AddedOp::Clone => subject = subject.clone(),
+            }
+            prop_assert_eq!(subject.len(), oracle.len());
+            for n in 0..200u8 {
+                let want = oracle.get(&id(n)).map(|e| (e.pack_id, e.pack_offset, e.stored_size));
+                prop_assert_eq!(subject.get(&id(n)).map(|e| (e.pack_id, e.pack_offset, e.stored_size)), want);
+                prop_assert_eq!(subject.contains(&id(n)), want.is_some());
+                prop_assert_eq!(subject.stored_size(&id(n)), want.map(|w| w.2));
+            }
+            let want = sorted_entries(oracle.iter().map(|(id, e)| (*id, *e)));
+            prop_assert_eq!(&sorted_entries(subject.iter()), &want);
+            prop_assert_eq!(
+                &sorted_entries(subject.iter_compact().map(|(id, l)| (id, subject.decode(&id, l)))),
+                &want
+            );
+            let packs: Vec<PackId> = subject.distinct_packs();
+            let pack_set: HashSet<PackId> = packs.iter().copied().collect();
+            prop_assert_eq!(packs.len(), pack_set.len(), "each pack once");
+            prop_assert_eq!(pack_set, oracle.values().map(|e| e.pack_id).collect::<HashSet<_>>());
+            let wide_keys: HashSet<ChunkId> = subject.wide.keys().copied().collect();
+            let wide_slots: HashSet<ChunkId> = subject
+                .map
+                .iter()
+                .filter(|(_, l)| l.pack == WIDE)
+                .map(|(id, _)| *id)
+                .collect();
+            prop_assert_eq!(wide_keys, wide_slots);
+            prop_assert!(subject.map.values().all(|l| l.pack == WIDE || (l.pack as usize) < subject.packs.len()));
+        }
+    }
+}
+
+/// An edit with an offset past u32 reads back whole, and writing it fails
+/// at the v2 record as it always did; moved to a narrow offset, it writes.
+#[test]
+fn wide_offsets_round_trip_and_still_refuse_at_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = scratch_of(dir.path(), &oracle_of(0..4));
+    let mut live = LiveIndex::from_table(Arc::clone(&table));
+    let wide = u64::from(u32::MAX) + 1;
+    live.add(id(50), 7, pack(9), wide);
+    live.set_pack_trailer(pack(9), 0);
+    let entry = live.get(&id(50)).unwrap();
+    assert_eq!(
+        (entry.pack_id, entry.pack_offset, entry.stored_size),
+        (pack(9), wide, 7)
+    );
+    assert!(
+        live.iter()
+            .any(|(i, e)| i == id(50) && e.pack_offset == wide)
+    );
+    let positions = live.positions();
+    let mut seen = false;
+    positions.for_each_live(|_, i, e| seen |= i == id(50) && e.pack_offset == wide);
+    assert!(seen);
+    drop(positions);
+
+    let seg = live.pending_segment(SegmentKind::Maintenance).unwrap();
+    let err = seg.validate().unwrap_err();
+    assert!(
+        err.to_string().contains("does not fit a v2 index record"),
+        "{err}"
+    );
+    let err = seg.encode().unwrap_err();
+    assert!(
+        err.to_string().contains("does not fit a v2 index record"),
+        "{err}"
+    );
+    let err = live.write_base_body(Vec::<u8>::new()).unwrap_err();
+    assert!(
+        err.to_string().contains("does not fit a v2 index record"),
+        "{err}"
+    );
+
+    assert!(live.update_location(&id(50), pack(9), 10, 7));
+    let entry = live.get(&id(50)).unwrap();
+    assert_eq!(
+        (entry.pack_id, entry.pack_offset, entry.stored_size),
+        (pack(9), 10, 7)
+    );
+    let seg = live.pending_segment(SegmentKind::Maintenance).unwrap();
+    seg.validate().unwrap();
+    seg.encode().unwrap();
+    live.write_base_body(Vec::<u8>::new()).unwrap();
 }

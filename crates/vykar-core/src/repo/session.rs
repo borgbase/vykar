@@ -559,7 +559,7 @@ mod tests {
             .unwrap();
         assert!(!is_new, "a closed pack's chunk is a dedup hit");
         let delta = ws.index_delta.as_ref().unwrap();
-        assert!(!delta.new_entries.iter().any(|e| e.chunk_id == chunk_id));
+        assert!(!delta.new_entries().any(|(id, _)| id == chunk_id));
         assert!(ws.pack_trailers.is_empty());
 
         tx.send(()).unwrap();
@@ -569,12 +569,11 @@ mod tests {
         let pack_id = journaled[0];
         let delta = ws.index_delta.as_ref().unwrap();
         let entries: Vec<_> = delta
-            .new_entries
-            .iter()
-            .filter(|e| e.chunk_id == chunk_id)
+            .new_entries()
+            .filter(|(id, _)| *id == chunk_id)
             .collect();
         assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].pack_id, pack_id);
+        assert_eq!(entries[0].1.pack_id, pack_id);
         assert_eq!(
             ws.pack_trailers.get(&pack_id).copied(),
             Some(crate::repo::pack_trailer::trailer_frame_len(1))
@@ -657,7 +656,7 @@ mod tests {
         assert!(ws.flush_packs(&repo).is_err());
 
         let delta = ws.index_delta.as_ref().unwrap();
-        assert!(!delta.new_entries.iter().any(|e| e.chunk_id == chunk_id));
+        assert!(!delta.new_entries().any(|(id, _)| id == chunk_id));
         assert!(ws.pack_trailers.is_empty());
         assert!(ws.journal.entries.is_empty());
         drop(ws);
@@ -997,9 +996,8 @@ mod tests {
         let delta = ws2.write_session_delta_for_test();
         assert!(
             delta
-                .new_entries
-                .iter()
-                .any(|e| e.chunk_id == chunk_id && e.pack_id == pack_id),
+                .new_entries()
+                .any(|(id, loc)| id == chunk_id && loc.pack_id == pack_id),
             "the hit is a new entry on the recovered pack"
         );
         assert!(!ws2.delta_reuses(&chunk_id));

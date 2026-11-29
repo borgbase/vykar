@@ -596,28 +596,29 @@ mod index_delta {
 
     use proptest::prelude::*;
 
-    use crate::index::{IndexDelta, NewChunkEntry};
+    use crate::index::IndexDelta;
     use vykar_types::chunk_id::ChunkId;
+    use vykar_types::pack_id::PackId;
 
     use super::{arb_chunk_id, arb_pack_id};
 
-    fn arb_new_chunk_entry(chunk_id: ChunkId) -> impl Strategy<Value = NewChunkEntry> {
+    /// A new entry: chunk, stored size, pack, offset.
+    type NewEntry = (ChunkId, u32, PackId, u64);
+
+    fn arb_new_chunk_entry(chunk_id: ChunkId) -> impl Strategy<Value = NewEntry> {
         (1..100u32, arb_pack_id(), 0..u32::MAX as u64).prop_map(
-            move |(stored_size, pack_id, pack_offset)| NewChunkEntry {
-                chunk_id,
-                stored_size,
-                pack_id,
-                pack_offset,
+            move |(stored_size, pack_id, pack_offset)| {
+                (chunk_id, stored_size, pack_id, pack_offset)
             },
         )
     }
 
     /// An IndexDelta with new_entries that may contain duplicate chunk_ids,
     /// plus reuse of a subset of those IDs and of other chunks.
-    fn arb_index_delta_standalone() -> impl Strategy<Value = (IndexDelta, Vec<NewChunkEntry>)> {
+    fn arb_index_delta_standalone() -> impl Strategy<Value = (IndexDelta, Vec<NewEntry>)> {
         prop::collection::vec(arb_chunk_id().prop_flat_map(arb_new_chunk_entry), 1..30)
             .prop_flat_map(|entries| {
-                let ids: Vec<ChunkId> = entries.iter().map(|e| e.chunk_id).collect();
+                let ids: Vec<ChunkId> = entries.iter().map(|e| e.0).collect();
                 let entries_clone = entries.clone();
                 let reused = prop::collection::vec(
                     prop_oneof![
@@ -628,7 +629,9 @@ mod index_delta {
                 );
                 reused.prop_map(move |reused| {
                     let mut delta = IndexDelta::new();
-                    delta.new_entries = entries_clone.clone();
+                    for &(id, stored_size, pack_id, pack_offset) in &entries_clone {
+                        delta.add_new_entry(id, stored_size, pack_id, pack_offset);
+                    }
                     for id in &reused {
                         delta.reused.insert_key(id);
                     }
@@ -651,15 +654,15 @@ mod index_delta {
             let mut index = crate::index::LiveIndex::empty();
             delta.apply_to(&mut index);
 
-            let mut first: HashMap<ChunkId, &NewChunkEntry> = HashMap::new();
+            let mut first: HashMap<ChunkId, &NewEntry> = HashMap::new();
             for entry in &entries {
-                first.entry(entry.chunk_id).or_insert(entry);
+                first.entry(entry.0).or_insert(entry);
             }
             prop_assert_eq!(index.len(), first.len());
             for (id, entry) in &first {
                 let actual = index.get(id).unwrap();
-                prop_assert_eq!(actual.pack_id, entry.pack_id);
-                prop_assert_eq!(actual.pack_offset, entry.pack_offset);
+                prop_assert_eq!(actual.pack_id, entry.2);
+                prop_assert_eq!(actual.pack_offset, entry.3);
             }
         }
 
@@ -676,7 +679,7 @@ mod index_delta {
             let set = |d: &IndexDelta| -> HashSet<ChunkId> { d.reused.iter().collect() };
             // Model: what a clone-based checkpoint would restore.
             let expected_reused = set(&delta);
-            let expected_new_len = delta.new_entries.len();
+            let expected_new_len = delta.new_entries().count();
 
             delta.reused.checkpoint();
 
@@ -686,12 +689,12 @@ mod index_delta {
             for id in in_scope_reuse.iter().chain(pre.iter()) {
                 delta.reused.insert_key(id);
             }
-            let pack_id = vykar_types::pack_id::PackId::from_bytes([0u8; 32]);
+            let pack_id = PackId::from_bytes([0u8; 32]);
             delta.add_new_entry(extra_entry_id, 100, pack_id, 0);
 
             delta.reused.rollback();
 
-            prop_assert_eq!(delta.new_entries.len(), expected_new_len + 1);
+            prop_assert_eq!(delta.new_entries().count(), expected_new_len + 1);
             prop_assert_eq!(set(&delta), expected_reused);
             prop_assert!(!delta.reused.is_armed());
         }

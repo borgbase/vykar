@@ -16,6 +16,8 @@ pub use legacy::{IndexBlob, LegacyChunkIndex, LegacyIndexEntry};
 pub use reused::{ReusedChunks, ReusedPositions};
 pub use table::{ChunkTable, LiveIndex};
 
+use segment_v2::Location;
+
 use serde::{Deserialize, Serialize};
 
 use vykar_types::chunk_id::ChunkId;
@@ -305,8 +307,12 @@ pub struct RecoveredChunkEntry {
 /// repository's `LiveIndex` at save time.
 #[derive(Debug, Default)]
 pub struct IndexDelta {
-    /// New chunk entries added during this session.
-    pub new_entries: Vec<NewChunkEntry>,
+    /// New chunk entries added during this session, in the order recorded.
+    new_entries: Vec<NewChunkEntry>,
+    /// The packs the new entries name, by slot.
+    new_packs: Vec<PackId>,
+    /// The slot of each pack of `new_packs`.
+    pack_slots: HashMap<PackId, u32>,
     /// The chunks this session reused from the index (presence only).
     pub reused: ReusedChunks,
     /// `trailer_len` of every pack the session sealed or recovered, filled
@@ -314,13 +320,14 @@ pub struct IndexDelta {
     pub pack_trailers: HashMap<PackId, u32>,
 }
 
-/// A new chunk entry recorded during a write session.
-#[derive(Debug, Clone)]
-pub struct NewChunkEntry {
-    pub chunk_id: ChunkId,
-    pub stored_size: u32,
-    pub pack_id: PackId,
-    pub pack_offset: u64,
+/// A new chunk entry recorded during a write session. Its pack is a slot
+/// of the delta's `new_packs`, not the 32-byte ID: 48 bytes, not 80.
+#[derive(Debug, Clone, Copy)]
+struct NewChunkEntry {
+    chunk_id: ChunkId,
+    stored_size: u32,
+    pack: u32,
+    pack_offset: u64,
 }
 
 impl IndexDelta {
@@ -349,12 +356,58 @@ impl IndexDelta {
         pack_id: PackId,
         pack_offset: u64,
     ) {
+        let pack = match self.new_packs.last() {
+            // A confirmed pack's entries are recorded one after another.
+            Some(last) if *last == pack_id => (self.new_packs.len() - 1) as u32,
+            _ => {
+                let next = self.new_packs.len() as u32;
+                let slot = *self.pack_slots.entry(pack_id).or_insert(next);
+                if slot == next {
+                    self.new_packs.push(pack_id);
+                }
+                slot
+            }
+        };
         self.new_entries.push(NewChunkEntry {
             chunk_id,
             stored_size,
-            pack_id,
+            pack,
             pack_offset,
         });
+    }
+
+    /// The new entries in the order recorded, with their locations.
+    pub fn new_entries(&self) -> impl Iterator<Item = (ChunkId, Location)> + '_ {
+        self.new_entries
+            .iter()
+            .map(|e| (e.chunk_id, self.location(e)))
+    }
+
+    /// Take the new entries out, in chunk-ID order and one per chunk: the
+    /// first location recorded.
+    pub fn take_first_locations(&mut self) -> Vec<(ChunkId, Location)> {
+        let mut entries = std::mem::take(&mut self.new_entries);
+        // Stable, so a chunk's entries stay in the order recorded and the
+        // dedup keeps the first; in place, without a set of every chunk.
+        entries.sort_by(|a, b| a.chunk_id.as_bytes().cmp(b.chunk_id.as_bytes()));
+        entries.dedup_by(|later, first| later.chunk_id == first.chunk_id);
+        let out = entries
+            .iter()
+            .map(|e| (e.chunk_id, self.location(e)))
+            .collect();
+        self.new_packs = Vec::new();
+        self.pack_slots = HashMap::new();
+        out
+    }
+
+    // Every slot was pushed by `add_new_entry` with its entry.
+    #[allow(clippy::indexing_slicing)]
+    fn location(&self, e: &NewChunkEntry) -> Location {
+        Location {
+            pack_id: self.new_packs[e.pack as usize],
+            pack_offset: e.pack_offset,
+            stored_size: e.stored_size,
+        }
     }
 
     /// Apply this delta to the repository's index (the path of sessions
@@ -362,17 +415,12 @@ impl IndexDelta {
     /// index does not hold the chunk. Reuse is not persisted, so `reused`
     /// is ignored.
     pub fn apply_to(self, index: &mut LiveIndex) {
-        for (pack, trailer_len) in self.pack_trailers {
-            index.set_pack_trailer(pack, trailer_len);
+        for (pack, trailer_len) in &self.pack_trailers {
+            index.set_pack_trailer(*pack, *trailer_len);
         }
-        for entry in self.new_entries {
-            if !index.contains(&entry.chunk_id) {
-                index.add(
-                    entry.chunk_id,
-                    entry.stored_size,
-                    entry.pack_id,
-                    entry.pack_offset,
-                );
+        for (id, loc) in self.new_entries() {
+            if !index.contains(&id) {
+                index.add(id, loc.stored_size, loc.pack_id, loc.pack_offset);
             }
         }
     }
@@ -619,6 +667,44 @@ mod tests {
         rolled.reused.insert_key(&id);
         rolled.reused.rollback();
         assert!(rolled.is_empty());
+    }
+
+    /// A new entry names its pack by slot: 48 bytes. The entries come back
+    /// with their packs in the order recorded, also when packs interleave;
+    /// taken out they are in chunk-ID order, each at its first location.
+    #[test]
+    fn new_entries_keep_their_packs_by_slot() {
+        assert_eq!(std::mem::size_of::<NewChunkEntry>(), 48);
+        let mut delta = IndexDelta::new();
+        let recorded = [(3, 1, 0), (1, 1, 10), (2, 2, 0), (3, 2, 20), (4, 1, 30)];
+        for (id, pack, offset) in recorded {
+            delta.add_new_entry(make_chunk_id(id), 7, make_pack_id(pack), offset);
+        }
+        let back: Vec<(ChunkId, PackId, u64)> = delta
+            .new_entries()
+            .map(|(id, loc)| (id, loc.pack_id, loc.pack_offset))
+            .collect();
+        let expected: Vec<(ChunkId, PackId, u64)> = recorded
+            .iter()
+            .map(|&(id, pack, offset)| (make_chunk_id(id), make_pack_id(pack), offset))
+            .collect();
+        assert_eq!(back, expected);
+        let firsts: Vec<(ChunkId, PackId, u64)> = delta
+            .take_first_locations()
+            .into_iter()
+            .map(|(id, loc)| (id, loc.pack_id, loc.pack_offset))
+            .collect();
+        let pick = |i: usize| expected[i];
+        assert_eq!(firsts, vec![pick(1), pick(2), pick(0), pick(4)]);
+        assert!(delta.is_empty());
+        delta.add_new_entry(make_chunk_id(5), 7, make_pack_id(2), 40);
+        assert_eq!(
+            delta
+                .new_entries()
+                .map(|(_, loc)| loc.pack_id)
+                .collect::<Vec<_>>(),
+            vec![make_pack_id(2)]
+        );
     }
 
     // --- PendingIndexJournal::remove_pack tests ---

@@ -1101,9 +1101,8 @@ mod tests {
             ws.flush_packs(&repo).unwrap();
             assert!(
                 ws.write_session_delta_for_test()
-                    .new_entries
-                    .iter()
-                    .any(|e| e.chunk_id == new_chunk),
+                    .new_entries()
+                    .any(|(id, _)| id == new_chunk),
                 "the skipped file's chunk is an addition"
             );
         }

@@ -59,7 +59,7 @@ use super::write_session::{SessionView, WriteSession};
 use crate::index::head::{IndexHead, SegmentKind};
 use crate::index::segment_v2::{Location, SegmentBody};
 use crate::index::table::IndexState;
-use crate::index::{IndexDelta, NewChunkEntry, ReusedChunks};
+use crate::index::{IndexDelta, ReusedChunks};
 use vykar_types::chunk_id::ChunkId;
 use vykar_types::error::{Result, VykarError};
 use vykar_types::pack_id::PackId;
@@ -90,7 +90,7 @@ pub(crate) fn retry_delay(session_id: &str, attempt: u32) -> Duration {
 /// themselves come back from the publish (`Published::Taken`).
 struct RetryDelta {
     reused: ReusedChunks,
-    dropped: Vec<NewChunkEntry>,
+    dropped: Vec<(ChunkId, Location)>,
     pack_trailers: HashMap<PackId, u32>,
 }
 
@@ -437,23 +437,18 @@ impl BackupCommit {
             generation,
             "index head taken by another writer; rebasing the commit"
         );
-        let mut new_entries: Vec<NewChunkEntry> = seg
+        let mut delta = IndexDelta::new();
+        for (id, loc) in seg
             .iter()
             .flat_map(|seg| seg.additions.iter())
-            .map(|(id, loc)| NewChunkEntry {
-                chunk_id: *id,
-                stored_size: loc.stored_size,
-                pack_id: loc.pack_id,
-                pack_offset: loc.pack_offset,
-            })
-            .collect();
+            .chain(kept.dropped.iter())
+        {
+            delta.add_new_entry(*id, loc.stored_size, loc.pack_id, loc.pack_offset);
+        }
         drop(seg);
-        new_entries.extend(kept.dropped);
-        self.delta = Some(IndexDelta {
-            new_entries,
-            reused: kept.reused,
-            pack_trailers: kept.pack_trailers,
-        });
+        delta.reused = kept.reused;
+        delta.pack_trailers = kept.pack_trailers;
+        self.delta = Some(delta);
         Ok(CommitState::Backoff)
     }
 
@@ -684,7 +679,11 @@ impl BackupCommit {
     /// Step 4, first half: bring the index to the head (normally the
     /// repository's own, already there) and collect the additions.
     fn sync(&mut self, cx: &mut StepCx<'_>, s: SyncIndex) -> Result<CommitState> {
-        let SyncIndex { head, delta, view } = s;
+        let SyncIndex {
+            head,
+            mut delta,
+            view,
+        } = s;
         self.open_stage(cx, "fetch index");
         let synced = cx.repo.sync_index(Some(head), true)?;
         self.close_stage();
@@ -706,19 +705,14 @@ impl BackupCommit {
         // first; this session's copies are dead bytes). The new entries go
         // into them; a retry needs the reuse record and the entries left
         // out, and gets the additions back from a taken publish.
-        let IndexDelta {
-            new_entries,
-            reused,
-            pack_trailers,
-        } = delta;
-        let (additions, dropped) = commit_additions(new_entries, &synced.index);
+        let (additions, dropped) = commit_additions(&mut delta, &synced.index);
         let pack_ids = additions.iter().map(|(_, l)| l.pack_id).collect();
         Ok(CommitState::VerifyPacks(Box::new(Verify {
             synced,
             retry: RetryDelta {
-                reused,
+                reused: delta.reused,
                 dropped,
-                pack_trailers,
+                pack_trailers: delta.pack_trailers,
             },
             additions,
             pack_ids,

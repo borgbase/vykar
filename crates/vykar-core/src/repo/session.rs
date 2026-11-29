@@ -558,8 +558,11 @@ mod tests {
             .store_chunk(&repo, b"gated chunk", Compression::None, PackType::Data)
             .unwrap();
         assert!(!is_new, "a closed pack's chunk is a dedup hit");
-        let delta = ws.index_delta.as_ref().unwrap();
-        assert!(!delta.new_entries().any(|(id, _)| id == chunk_id));
+        assert!(
+            !ws.chunks
+                .new_entries(&ws.journal.entries)
+                .any(|(id, _)| id == chunk_id)
+        );
         assert!(ws.pack_trailers.is_empty());
 
         tx.send(()).unwrap();
@@ -567,9 +570,9 @@ mod tests {
         let journaled = journal_pack_ids(&ws);
         assert_eq!(journaled.len(), 1);
         let pack_id = journaled[0];
-        let delta = ws.index_delta.as_ref().unwrap();
-        let entries: Vec<_> = delta
-            .new_entries()
+        let entries: Vec<_> = ws
+            .chunks
+            .new_entries(&ws.journal.entries)
             .filter(|(id, _)| *id == chunk_id)
             .collect();
         assert_eq!(entries.len(), 1);
@@ -655,8 +658,11 @@ mod tests {
             .unwrap();
         assert!(ws.flush_packs(&repo).is_err());
 
-        let delta = ws.index_delta.as_ref().unwrap();
-        assert!(!delta.new_entries().any(|(id, _)| id == chunk_id));
+        assert!(
+            !ws.chunks
+                .new_entries(&ws.journal.entries)
+                .any(|(id, _)| id == chunk_id)
+        );
         assert!(ws.pack_trailers.is_empty());
         assert!(ws.journal.entries.is_empty());
         drop(ws);
@@ -993,10 +999,9 @@ mod tests {
             .unwrap();
         assert_eq!(recovery.recovered_chunks, 1);
         assert!(ws2.reuse_if_exists(&repo, &chunk_id).is_some());
-        let delta = ws2.write_session_delta_for_test();
         assert!(
-            delta
-                .new_entries()
+            ws2.chunks
+                .new_entries(&ws2.journal.entries)
                 .any(|(id, loc)| id == chunk_id && loc.pack_id == pack_id),
             "the hit is a new entry on the recovered pack"
         );

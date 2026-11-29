@@ -228,7 +228,7 @@ impl WriteSession {
         };
         let ws = self;
         let delta = ws.index_delta.as_mut()?;
-        if let Some(&stored_size) = ws.session_new.get(id) {
+        if let Some(stored_size) = ws.chunks.session_new(&ws.journal.entries, id) {
             delta.reused.insert_key(id);
             return Some(stored_size);
         }
@@ -280,7 +280,7 @@ impl WriteSession {
     /// re-checks that the entry there is `chunk_id` and otherwise records it
     /// by key). The verdict came from the very view the session
     /// resolves against (checked by identity), and that view is immutable —
-    /// a chunk in it is never also in `session_new` or the recovered set,
+    /// a chunk in it is never also among the session's chunks or recovered ones,
     /// because every path consults the view before storing or promoting a
     /// chunk.
     ///
@@ -364,7 +364,7 @@ impl WriteSession {
     fn reuse_after_prefilter_miss(&mut self, repo: &Repo, chunk_id: &ChunkId) -> Option<u32> {
         let found = {
             let ws = &mut *self;
-            match ws.session_new.get(chunk_id).copied() {
+            match ws.chunks.session_new(&ws.journal.entries, chunk_id) {
                 Some(stored_size) => {
                     if let Some(ref mut delta) = ws.index_delta {
                         delta.reused.insert_key(chunk_id);
@@ -429,7 +429,7 @@ impl WriteSession {
 
     /// Close a pack writer and upload the pack in the background.
     ///
-    /// The pack's chunks become dedup hits at once (`session_new`); their
+    /// The pack's chunks become dedup hits at once (`SessionChunks`); their
     /// index entries, the pack's trailer length and its journal entry follow
     /// once its upload is confirmed. The upload thread finishes the pack
     /// (encrypts and appends its trailer, computes its ID) and stores it:

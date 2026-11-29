@@ -153,15 +153,28 @@ pub struct PendingPackEntry {
 }
 
 /// In-memory journal of pack→chunk mappings for packs flushed during an
-/// incomplete backup session. Keyed by `PackId` to prevent duplicate growth
-/// across repeated interruption/recovery cycles.
+/// incomplete backup session, in the order recorded. One entry per
+/// `PackId` (the `slots` map), to prevent duplicate growth across
+/// repeated interruption/recovery cycles.
+///
+/// Its chunks are numbered across packs in slot order (*positions*), so a
+/// session can name a chunk of its journal by a `u32` instead of copying
+/// its location (`SessionChunks`).
 ///
 /// Serialized as `Vec<PendingPackEntry>` on the wire (zstd-compressed, encrypted).
 /// Entries are shared, so a [`snapshot`](Self::snapshot) for a background
 /// write copies one pointer per pack instead of every chunk entry.
 #[derive(Debug, Default)]
 pub struct PendingIndexJournal {
-    packs: HashMap<PackId, Arc<PendingPackEntry>>,
+    /// Packs in the order recorded; entries are shared with snapshots.
+    packs: Vec<Arc<PendingPackEntry>>,
+    /// Slot in `packs` of each pack ID (the newest, see `push_pack`).
+    slots: HashMap<PackId, usize>,
+    /// Position of each slot's first chunk: chunks are numbered across
+    /// packs in slot order. `starts.len() == packs.len()`.
+    starts: Vec<u32>,
+    /// Total chunks over all slots (the next position).
+    chunks: u32,
     /// Bumped on every mutation; not serialized. Used to skip rewriting an
     /// unchanged journal (length alone is not enough: removal + insertion
     /// leaves it unchanged).
@@ -182,9 +195,19 @@ impl PendingIndexJournal {
         self.packs.len()
     }
 
-    /// Remove a pack from the journal.
+    /// Remove a pack from the journal. Renumbers the positions of later
+    /// packs; never called on a session's journal while `SessionChunks`
+    /// indexes it (tests only).
     pub fn remove_pack(&mut self, pack_id: &PackId) {
-        self.packs.remove(pack_id);
+        if let Some(slot) = self.slots.remove(pack_id) {
+            self.packs.remove(slot);
+            for s in self.slots.values_mut() {
+                if *s > slot {
+                    *s -= 1;
+                }
+            }
+            self.renumber_from(slot);
+        }
         self.revision += 1;
     }
 
@@ -194,35 +217,144 @@ impl PendingIndexJournal {
     }
 
     /// Record a pack and its chunk entries. Replaces any previous entry for
-    /// the same `pack_id` (idempotent for recovery seeding).
+    /// the same `pack_id` in its slot (idempotent for recovery seeding).
     pub fn record_pack(&mut self, pack_id: PackId, chunks: Vec<PendingChunkEntry>) {
-        self.packs
-            .insert(pack_id, Arc::new(PendingPackEntry { pack_id, chunks }));
+        let Some(&slot) = self.slots.get(&pack_id) else {
+            self.push_pack(pack_id, chunks);
+            return;
+        };
+        let entry = Arc::new(PendingPackEntry { pack_id, chunks });
+        if let Some(old) = self.packs.get_mut(slot) {
+            let renumber = old.chunks.len() != entry.chunks.len();
+            *old = entry;
+            if renumber {
+                self.renumber_from(slot + 1);
+            }
+        }
         self.revision += 1;
+    }
+
+    /// Recompute `starts` for the slots from `slot` on (the ones before
+    /// are kept) and `chunks`.
+    fn renumber_from(&mut self, slot: usize) {
+        self.starts.truncate(slot);
+        let mut next = match (self.starts.last(), slot.checked_sub(1)) {
+            (Some(&start), Some(prev)) => {
+                start
+                    + self
+                        .packs
+                        .get(prev)
+                        .map_or(0, |p| chunk_count_u32(&p.chunks))
+            }
+            _ => 0,
+        };
+        for pack in self.packs.iter().skip(slot) {
+            self.starts.push(next);
+            next = next
+                .checked_add(chunk_count_u32(&pack.chunks))
+                .expect("a pending journal holds fewer than 2^32 chunks");
+        }
+        self.chunks = next;
+    }
+
+    /// Append a pack as a new slot (a confirmed upload, a recovered pack)
+    /// and return the position of its first chunk. Never replaces: a
+    /// confirmed pack's ID is the hash of new bytes, so it is not in the
+    /// journal yet.
+    ///
+    /// Panics past `u32::MAX` chunks.
+    pub(crate) fn push_pack(&mut self, pack_id: PackId, chunks: Vec<PendingChunkEntry>) -> u32 {
+        let start = self.chunks;
+        self.chunks = start
+            .checked_add(chunk_count_u32(&chunks))
+            .expect("a pending journal holds fewer than 2^32 chunks");
+        self.slots.insert(pack_id, self.packs.len());
+        self.packs
+            .push(Arc::new(PendingPackEntry { pack_id, chunks }));
+        self.starts.push(start);
+        self.revision += 1;
+        start
+    }
+
+    /// Total chunk positions (the next `push_pack` start).
+    pub(crate) fn chunk_count(&self) -> u32 {
+        self.chunks
+    }
+
+    /// Position of the first chunk of `pack_id`, if recorded.
+    pub(crate) fn pack_start(&self, pack_id: &PackId) -> Option<u32> {
+        self.starts.get(*self.slots.get(pack_id)?).copied()
+    }
+
+    /// The slot holding position `pos` and `pos`'s index in it.
+    fn locate(&self, pos: u32) -> Option<(usize, usize)> {
+        if pos >= self.chunks {
+            return None;
+        }
+        // The last slot starting at or before `pos`; empty packs share their
+        // start with the next slot, which holds `pos`.
+        let slot = self.starts.partition_point(|&s| s <= pos).checked_sub(1)?;
+        let start = *self.starts.get(slot)?;
+        Some((slot, (pos - start) as usize))
+    }
+
+    /// The chunk at `pos` with its pack.
+    pub(crate) fn chunk_at(&self, pos: u32) -> Option<(PackId, &PendingChunkEntry)> {
+        let (slot, i) = self.locate(pos)?;
+        let pack = self.packs.get(slot)?;
+        Some((pack.pack_id, pack.chunks.get(i)?))
+    }
+
+    /// `len` chunks from `pos` on, crossing into later slots (fewer if the
+    /// journal ends first).
+    pub(crate) fn chunks_from(
+        &self,
+        pos: u32,
+        len: u32,
+    ) -> impl Iterator<Item = (PackId, &PendingChunkEntry)> + '_ {
+        let (slot, skip) = self.locate(pos).unwrap_or((self.packs.len(), 0));
+        self.packs
+            .iter()
+            .skip(slot)
+            .enumerate()
+            .flat_map(move |(k, p)| {
+                let from = if k == 0 { skip } else { 0 };
+                let chunks: &[PendingChunkEntry] = p.chunks.get(from..).unwrap_or_default();
+                chunks.iter().map(move |c| (p.pack_id, c))
+            })
+            .take(len as usize)
     }
 
     /// The current entries, in wire order, sharing their chunk lists with
     /// the journal. [`write_pending_journal`] encodes them.
     pub fn snapshot(&self) -> Vec<Arc<PendingPackEntry>> {
-        self.packs.values().cloned().collect()
+        self.packs.clone()
     }
 
-    /// Serialize to the wire format (`Vec<PendingPackEntry>`).
+    /// Serialize to the wire format (`Vec<PendingPackEntry>`), in the order
+    /// recorded.
     pub fn to_wire(&self) -> Vec<PendingPackEntry> {
         self.packs
-            .values()
+            .iter()
             .map(|e| PendingPackEntry::clone(e))
             .collect()
     }
 
-    /// Deserialize from the wire format.
+    /// Deserialize from the wire format. A later entry for a pack replaces
+    /// the earlier one in its slot.
     pub fn from_wire(entries: Vec<PendingPackEntry>) -> Self {
-        let packs = entries
-            .into_iter()
-            .map(|e| (e.pack_id, Arc::new(e)))
-            .collect();
-        Self { packs, revision: 0 }
+        let mut journal = Self::default();
+        for e in entries {
+            journal.record_pack(e.pack_id, e.chunks);
+        }
+        journal.revision = 0;
+        journal
     }
+}
+
+/// A pack's chunk count as a position count.
+fn chunk_count_u32(chunks: &[PendingChunkEntry]) -> u32 {
+    u32::try_from(chunks.len()).expect("a pack holds fewer than 2^32 chunks")
 }
 
 /// Wire version written by [`encode_pending_journal`]. Version 2 journals
@@ -289,16 +421,6 @@ pub fn decode_pending_journal(bytes: &[u8]) -> Result<DecodedJournal, rmp_serde:
     rmp_serde::from_slice::<Vec<PendingPackEntry>>(bytes).map(|_| DecodedJournal::Legacy)
 }
 
-/// Lightweight entry for recovered chunks (from a previous interrupted session).
-/// Lives in `Repo::recovered_chunks` until promoted into the session on
-/// a dedup hit.
-#[derive(Debug, Clone)]
-pub struct RecoveredChunkEntry {
-    pub stored_size: u32,
-    pub pack_id: PackId,
-    pub pack_offset: u64,
-}
-
 /// Records the index mutations of a write session: the entries it added and
 /// the chunks it reused.
 ///
@@ -346,6 +468,17 @@ impl IndexDelta {
     /// Returns true if this delta records neither an addition nor a reuse.
     pub fn is_empty(&self) -> bool {
         self.new_entries.is_empty() && self.reused.is_empty()
+    }
+
+    /// Reserve room for exactly `additional` more new entries.
+    pub fn reserve_new_entries(&mut self, additional: usize) {
+        self.new_entries.reserve_exact(additional);
+    }
+
+    /// The capacity of the new entries (for testing).
+    #[cfg(test)]
+    pub(crate) fn new_entries_capacity(&self) -> usize {
+        self.new_entries.capacity()
     }
 
     /// Record a new chunk entry.
@@ -483,10 +616,105 @@ mod tests {
         assert_eq!(restored.len(), 2);
         let restored_wire = restored.to_wire();
 
-        // Both packs present (order may differ)
-        let mut pack_ids: Vec<PackId> = restored_wire.iter().map(|e| e.pack_id).collect();
-        pack_ids.sort_by_key(|p| *p.as_bytes());
+        // Both packs present, in the order recorded.
+        let pack_ids: Vec<PackId> = restored_wire.iter().map(|e| e.pack_id).collect();
         assert_eq!(pack_ids, vec![pack1, pack2]);
+    }
+
+    fn chunks_of(ids: &[u8]) -> Vec<PendingChunkEntry> {
+        ids.iter()
+            .map(|&id| PendingChunkEntry {
+                chunk_id: make_chunk_id(id),
+                stored_size: u32::from(id),
+                pack_offset: u64::from(id) * 10,
+            })
+            .collect()
+    }
+
+    /// The chunk IDs at every position, through `chunk_at`.
+    fn positions(journal: &PendingIndexJournal) -> Vec<(PackId, ChunkId)> {
+        (0..)
+            .map_while(|pos| journal.chunk_at(pos))
+            .map(|(pack, c)| (pack, c.chunk_id))
+            .collect()
+    }
+
+    /// Packs come out in the order recorded, and chunks are numbered
+    /// across them in that order: `chunk_at` and `chunks_from` cross pack
+    /// boundaries (and skip empty packs); replacing a pack with another
+    /// chunk count and removing one renumber the later positions.
+    #[test]
+    fn pending_journal_keeps_record_order_and_positions() {
+        let (p1, p2, p3, p4) = (
+            make_pack_id(1),
+            make_pack_id(2),
+            make_pack_id(3),
+            make_pack_id(4),
+        );
+        let mut journal = PendingIndexJournal::new();
+        assert_eq!(journal.push_pack(p3, chunks_of(&[30, 31])), 0);
+        assert_eq!(journal.push_pack(p1, chunks_of(&[])), 2);
+        assert_eq!(journal.push_pack(p2, chunks_of(&[20, 21, 22])), 2);
+        journal.record_pack(p4, chunks_of(&[40]));
+        assert_eq!(journal.pack_start(&p4), Some(5));
+        let order = |j: &PendingIndexJournal| -> Vec<PackId> {
+            j.snapshot().iter().map(|e| e.pack_id).collect()
+        };
+        assert_eq!(order(&journal), vec![p3, p1, p2, p4]);
+        let wire: Vec<PackId> = journal.to_wire().iter().map(|e| e.pack_id).collect();
+        assert_eq!(wire, vec![p3, p1, p2, p4]);
+        let id = make_chunk_id;
+        assert_eq!(
+            positions(&journal),
+            vec![
+                (p3, id(30)),
+                (p3, id(31)),
+                (p2, id(20)),
+                (p2, id(21)),
+                (p2, id(22)),
+                (p4, id(40)),
+            ]
+        );
+        assert!(journal.chunk_at(6).is_none());
+        let run: Vec<(PackId, ChunkId)> = journal
+            .chunks_from(1, 4)
+            .map(|(p, c)| (p, c.chunk_id))
+            .collect();
+        assert_eq!(
+            run,
+            vec![(p3, id(31)), (p2, id(20)), (p2, id(21)), (p2, id(22))]
+        );
+        assert_eq!(journal.chunks_from(5, 9).count(), 1);
+        assert_eq!(journal.chunks_from(6, 1).count(), 0);
+
+        // Replacing with another chunk count renumbers the later packs.
+        journal.record_pack(p2, chunks_of(&[23]));
+        assert_eq!(order(&journal), vec![p3, p1, p2, p4]);
+        assert_eq!(
+            positions(&journal),
+            vec![(p3, id(30)), (p3, id(31)), (p2, id(23)), (p4, id(40))]
+        );
+        // So does a removal.
+        journal.remove_pack(&p3);
+        assert_eq!(order(&journal), vec![p1, p2, p4]);
+        assert_eq!(positions(&journal), vec![(p2, id(23)), (p4, id(40))]);
+        assert_eq!(journal.pack_start(&p4), Some(1));
+        assert_eq!(journal.pack_start(&p3), None);
+
+        // A pack listed twice on the wire is kept once, in its first slot,
+        // with its later list.
+        let mut wire = journal.to_wire();
+        wire.push(PendingPackEntry {
+            pack_id: p1,
+            chunks: chunks_of(&[10]),
+        });
+        let back = PendingIndexJournal::from_wire(wire);
+        assert_eq!(back.len(), 3);
+        assert_eq!(order(&back), vec![p1, p2, p4]);
+        assert_eq!(
+            positions(&back),
+            vec![(p1, id(10)), (p2, id(23)), (p4, id(40))]
+        );
     }
 
     fn sample_entries() -> Vec<PendingPackEntry> {

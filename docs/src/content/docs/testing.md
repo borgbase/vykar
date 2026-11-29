@@ -63,7 +63,7 @@ Unit tests in `vykar-core` cover each subsystem in isolation. Fast feedback (sec
 
 ## Property Tests
 
-8 `proptest` blocks catch edge cases that hand-written examples miss — off-by-one chunk boundaries, serde field-order regressions, AEAD context-binding failures, and segmented index consistency across folds and sweeps. Regressions are reproducible via proptest's seed persistence.
+9 `proptest` blocks catch edge cases that hand-written examples miss — off-by-one chunk boundaries, serde field-order regressions, AEAD context-binding failures, and segmented index consistency across folds and sweeps. Regressions are reproducible via proptest's seed persistence.
 
 | Property | Cases | Invariant verified |
 |---|:-:|---|
@@ -73,6 +73,7 @@ Unit tests in `vykar-core` cover each subsystem in isolation. Fast feedback (sec
 | Chunker completeness & determinism | 1,000 | No gaps or overlaps; same input always produces same boundaries; size bounds respected; stream and slice APIs agree |
 | Compression round-trip | 1,000 | `decompress(compress(codec, data)) == data` for all codecs (None, LZ4, ZSTD); output within size bound |
 | IndexDelta state machine | 500 | Additions applied once; a file's reuse stage restores the reused set exactly |
+| Session chunk table | 300 | Lookups, promotions, stored IDs, the new entries in order and the journal match the three-map model |
 | Backup-restore round-trip | 16 | Arbitrary nested file trees (empty, small, large files; nested directories) restore byte-identical |
 | Segmented index consistency | 16 | Random store/remove/relocate/sweep/fold/backup/age sequences match a cold reload from disk |
 

@@ -14,6 +14,7 @@ pub(crate) mod memory_budget;
 pub mod pack;
 pub mod pack_map;
 pub mod pack_trailer;
+pub(crate) mod session_chunks;
 pub(crate) mod session_journal;
 pub mod sessions;
 pub mod snapshot_cache;

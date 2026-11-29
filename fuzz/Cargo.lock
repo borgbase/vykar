@@ -2043,6 +2043,7 @@ dependencies = [
  "dunce",
  "fastcdc",
  "globset",
+ "hashbrown",
  "hex",
  "ignore",
  "libc",

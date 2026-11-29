@@ -14,7 +14,6 @@ use super::machine::{StepCx, drive_blocking};
 use super::manifest::Manifest;
 use super::snapshot_cache;
 use super::write_session::{SessionView, WriteSession};
-use crate::index::hasher::ChunkIdHashMap;
 use crate::index::head::{IndexHead, SegmentKind};
 use crate::index::segment_v2::Location;
 use crate::index::table::IndexState;
@@ -408,20 +407,28 @@ impl WriteSession {
     pub(super) fn flush_and_take_saved_delta(&mut self, repo: &Repo) -> Result<Option<IndexDelta>> {
         self.flush_packs(repo)?;
         if let Some(delta) = self.index_delta.as_ref() {
-            check_saved_chunks(&self.session_new, delta, &repo.chunk_index)?;
+            let journal = &self.journal.entries;
+            check_saved_chunks(
+                self.chunks.stored_ids(journal),
+                self.chunks.new_entry_ids(journal),
+                &delta.reused,
+                &repo.chunk_index,
+            )?;
         }
         Ok(self.take_delta().0)
     }
 
-    /// Take the delta (with the trailer lengths of the session's packs) and
-    /// the view, and drop the lookup state.
+    /// Take the delta (with the session's new entries, built from its
+    /// journal, and the trailer lengths of its packs) and the view, and drop
+    /// the lookup state.
     fn take_delta(&mut self) -> (Option<IndexDelta>, Option<SessionView>) {
         let mut delta = self.index_delta.take();
+        self.chunks
+            .take_new_entries(&self.journal.entries, delta.as_mut());
         if let Some(delta) = delta.as_mut() {
             delta.pack_trailers = std::mem::take(&mut self.pack_trailers);
         }
         let view = self.view.take();
-        self.session_new = Default::default();
         (delta, view)
     }
 }
@@ -491,13 +498,14 @@ pub(super) fn check_reused_chunks(
 
 /// Repair's save (`RepoWriter::save_session`): every chunk the session
 /// reused must pass [`check_reused_chunks`], the backup commit's recheck,
-/// and every chunk it stored (`stored`: its `session_new`) must be among
-/// the delta's new entries or in `index`. A stored chunk without an entry
+/// and every chunk it stored (`stored`: closed, confirmed or promoted)
+/// must be among its new entries (`new_entries`) or in `index`. A stored chunk without an entry
 /// is in a pack whose upload was never confirmed. A backstop: a failed
 /// upload already fails the session (`WriteSession::refuse_if_failed`).
 pub(super) fn check_saved_chunks(
-    stored: &ChunkIdHashMap<u32>,
-    delta: &IndexDelta,
+    stored: impl IntoIterator<Item = ChunkId>,
+    new_entries: impl IntoIterator<Item = ChunkId>,
+    reused: &ReusedChunks,
     index: &LiveIndex,
 ) -> Result<()> {
     let refuse = || {
@@ -507,11 +515,11 @@ pub(super) fn check_saved_chunks(
                 .into(),
         )
     };
-    let new: std::collections::HashSet<ChunkId> = delta.new_entries().map(|(id, _)| id).collect();
-    check_reused_chunks(&delta.reused, index, |id| new.contains(id)).map_err(|_| refuse())?;
+    let new: std::collections::HashSet<ChunkId> = new_entries.into_iter().collect();
+    check_reused_chunks(reused, index, |id| new.contains(id)).map_err(|_| refuse())?;
     if stored
-        .keys()
-        .any(|id| !new.contains(id) && !index.contains(id))
+        .into_iter()
+        .any(|id| !new.contains(&id) && !index.contains(&id))
     {
         return Err(refuse());
     }

@@ -700,3 +700,229 @@ mod index_delta {
         }
     }
 }
+
+#[cfg(test)]
+mod session_chunks {
+    use std::collections::{HashMap, HashSet};
+
+    use proptest::prelude::*;
+
+    use crate::index::{IndexDelta, PendingChunkEntry, PendingIndexJournal, PendingPackEntry};
+    use crate::repo::pack::PackedChunkEntry;
+    use crate::repo::session_chunks::SessionChunks;
+    use vykar_types::chunk_id::ChunkId;
+    use vykar_types::pack_id::PackId;
+
+    /// A chunk with its location: chunk, stored size, pack, offset.
+    type Entry = (ChunkId, u32, PackId, u64);
+
+    /// Raw operations; `run` turns each into one a session can perform
+    /// (or skips it), as production does: recoveries come before the first
+    /// store, a store never repeats a chunk the session already holds, and
+    /// confirmations come in any order.
+    #[derive(Debug, Clone)]
+    enum Op {
+        /// Recover pack `pack` (from a pool of 4) listing these chunks;
+        /// a pack recovered before lists the same chunks again.
+        Recover {
+            pack: u8,
+            ids: Vec<u8>,
+            sizes: Vec<u32>,
+        },
+        /// Close a pack of these chunks.
+        Close { ids: Vec<u8>, sizes: Vec<u32> },
+        /// Confirm one of the closed, unconfirmed packs.
+        Confirm { pick: usize },
+        /// Look a chunk up: session chunk, else promote a recovered one.
+        Resolve { id: u8 },
+    }
+
+    const POOL: u8 = 16;
+
+    fn arb_op() -> impl Strategy<Value = Op> {
+        let ids = || prop::collection::vec(0..POOL, 0..6);
+        let sizes = || prop::collection::vec(1..1000u32, 6);
+        prop_oneof![
+            1 => (0..4u8, ids(), sizes())
+                .prop_map(|(pack, ids, sizes)| Op::Recover { pack, ids, sizes }),
+            2 => (ids(), sizes()).prop_map(|(ids, sizes)| Op::Close { ids, sizes }),
+            2 => any::<usize>().prop_map(|pick| Op::Confirm { pick }),
+            3 => (0..POOL).prop_map(|id| Op::Resolve { id }),
+        ]
+    }
+
+    fn chunk(b: u8) -> ChunkId {
+        ChunkId::from_bytes([b; 32])
+    }
+
+    /// The logic before `SessionChunks`: three maps and the delta's list.
+    #[derive(Default)]
+    struct Model {
+        session_new: HashMap<ChunkId, u32>,
+        recovered: HashMap<ChunkId, (u32, PackId, u64)>,
+        entries: Vec<Entry>,
+        journal: HashMap<PackId, Vec<(ChunkId, u32, u64)>>,
+    }
+
+    fn wire_set(journal: &PendingIndexJournal) -> HashMap<PackId, Vec<(ChunkId, u32, u64)>> {
+        journal
+            .to_wire()
+            .into_iter()
+            .map(|e| {
+                let chunks = e
+                    .chunks
+                    .iter()
+                    .map(|c| (c.chunk_id, c.stored_size, c.pack_offset))
+                    .collect();
+                (e.pack_id, chunks)
+            })
+            .collect()
+    }
+
+    fn run(ops: Vec<Op>, indexed: HashSet<u8>) -> Result<(), TestCaseError> {
+        let indexed: HashSet<ChunkId> = indexed.into_iter().map(chunk).collect();
+        let mut model = Model::default();
+        let mut journal = PendingIndexJournal::new();
+        let mut chunks = SessionChunks::new();
+        let mut listings: HashMap<u8, Vec<PendingChunkEntry>> = HashMap::new();
+        let mut closed: Vec<(PackId, Vec<PackedChunkEntry>)> = Vec::new();
+        let mut packs = 0u32;
+        let mut stored_any = false;
+        let mut next_pack = || {
+            packs += 1;
+            let mut b = [0xEE; 32];
+            b[..4].copy_from_slice(&packs.to_le_bytes());
+            PackId::from_bytes(b)
+        };
+
+        for op in ops {
+            match op {
+                Op::Recover { pack, ids, sizes } => {
+                    if stored_any {
+                        continue;
+                    }
+                    let list = listings
+                        .entry(pack)
+                        .or_insert_with(|| {
+                            ids.iter()
+                                .zip(&sizes)
+                                .enumerate()
+                                .map(|(i, (&b, &size))| PendingChunkEntry {
+                                    chunk_id: chunk(b),
+                                    stored_size: size,
+                                    pack_offset: 100 * i as u64,
+                                })
+                                .collect()
+                        })
+                        .clone();
+                    let pack_id = PackId::from_bytes([pack; 32]);
+                    let mut expected = 0;
+                    for c in &list {
+                        if !indexed.contains(&c.chunk_id) {
+                            model
+                                .recovered
+                                .insert(c.chunk_id, (c.stored_size, pack_id, c.pack_offset));
+                            expected += 1;
+                        }
+                    }
+                    model.journal.insert(
+                        pack_id,
+                        list.iter()
+                            .map(|c| (c.chunk_id, c.stored_size, c.pack_offset))
+                            .collect(),
+                    );
+                    let entry = PendingPackEntry {
+                        pack_id,
+                        chunks: list,
+                    };
+                    let got =
+                        chunks.record_recovered(&mut journal, entry, |id| indexed.contains(id));
+                    prop_assert_eq!(got, expected);
+                }
+                Op::Close { ids, sizes } => {
+                    let mut seen = HashSet::new();
+                    let entries: Vec<PackedChunkEntry> = ids
+                        .iter()
+                        .zip(&sizes)
+                        .map(|(&b, &size)| (chunk(b), size))
+                        .filter(|(id, _)| {
+                            !model.session_new.contains_key(id)
+                                && !model.recovered.contains_key(id)
+                                && seen.insert(*id)
+                        })
+                        .enumerate()
+                        .map(|(i, (id, size))| (id, size, 13 + 100 * i as u64))
+                        .collect();
+                    stored_any = true;
+                    for &(id, size, _) in &entries {
+                        model.session_new.insert(id, size);
+                    }
+                    chunks.record_closed(&entries);
+                    closed.push((next_pack(), entries));
+                }
+                Op::Confirm { pick } => {
+                    if closed.is_empty() {
+                        continue;
+                    }
+                    let (pack_id, entries) = closed.remove(pick % closed.len());
+                    model.journal.insert(pack_id, entries.clone());
+                    model
+                        .entries
+                        .extend(entries.iter().map(|&(id, s, o)| (id, s, pack_id, o)));
+                    chunks.record_confirmed(&mut journal, pack_id, &entries);
+                }
+                Op::Resolve { id } => {
+                    let id = chunk(id);
+                    let expected = match model.session_new.get(&id) {
+                        Some(&size) => Some(size),
+                        None => model.recovered.remove(&id).map(|(size, pack, offset)| {
+                            model.session_new.insert(id, size);
+                            model.entries.push((id, size, pack, offset));
+                            size
+                        }),
+                    };
+                    let got = chunks
+                        .session_new(&journal, &id)
+                        .or_else(|| chunks.promote_recovered(&journal, &id));
+                    prop_assert_eq!(got, expected);
+                }
+            }
+        }
+
+        let stored: HashSet<ChunkId> = chunks.stored_ids(&journal).collect();
+        let expected: HashSet<ChunkId> = model.session_new.keys().copied().collect();
+        prop_assert_eq!(stored, expected);
+
+        let mut delta = IndexDelta::new();
+        chunks.take_new_entries(&journal, Some(&mut delta));
+        let taken: Vec<Entry> = delta
+            .new_entries()
+            .map(|(id, loc)| (id, loc.stored_size, loc.pack_id, loc.pack_offset))
+            .collect();
+        prop_assert_eq!(&taken, &model.entries);
+
+        // Packs confirmed after the take are journaled only.
+        for (pack_id, entries) in closed {
+            model.journal.insert(pack_id, entries.clone());
+            chunks.record_confirmed(&mut journal, pack_id, &entries);
+        }
+        prop_assert_eq!(chunks.new_entry_ids(&journal).count(), 0);
+        prop_assert_eq!(wire_set(&journal), model.journal);
+        Ok(())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(300))]
+
+        /// Lookups, promotions, the stored chunks, the new entries in the
+        /// order recorded and the journal match the three maps the session
+        /// kept before.
+        #[test]
+        fn matches_the_three_map_model(
+            ops in prop::collection::vec(arb_op(), 0..80),
+            indexed in prop::collection::hash_set(0..POOL, 0..4),
+        ) {
+            run(ops, indexed)?;
+        }
+    }
+}

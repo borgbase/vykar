@@ -3,12 +3,9 @@ use std::collections::HashMap as StdHashMap;
 use tracing::{debug, warn};
 
 use crate::compress;
-use crate::index::{
-    DecodedJournal, LiveIndex, PendingIndexJournal, RecoveredChunkEntry, decode_pending_journal,
-};
+use crate::index::{DecodedJournal, LiveIndex, PendingIndexJournal, decode_pending_journal};
 use vykar_crypto::CryptoEngine;
 use vykar_storage::StorageBackend;
-use vykar_types::chunk_id::ChunkId;
 use vykar_types::error::Result;
 use vykar_types::pack_id::PackId;
 
@@ -18,6 +15,7 @@ use super::format::{ObjectType, unpack_object_expect_with_context};
 use super::host_env::Clock;
 use super::pack_lookup::pack_mtimes;
 use super::pack_recovery::verify_journal_packs_trailers;
+use super::session_chunks::SessionChunks;
 use super::session_journal::PENDING_INDEX_OBJECT_CONTEXT;
 use super::sessions::{
     SESSION_STALE_SECS, SESSIONS_PREFIX, SessionEntry, parse_session_marker_key, session_index_key,
@@ -86,7 +84,8 @@ pub(crate) struct RecoveryTarget<'a> {
     /// The session's cancel token: stops the pack age lookups (a pack not
     /// looked up is of unknown age, so not adopted).
     pub(crate) cancel: &'a CancelToken,
-    pub(crate) recovered_chunks: &'a mut StdHashMap<ChunkId, RecoveredChunkEntry>,
+    /// The recovered chunks not in the index, as positions of `journal`.
+    pub(crate) chunks: &'a mut SessionChunks,
     pub(crate) recovered_index_keys: &'a mut Vec<String>,
     /// Seeded with every accepted pack so a re-interruption preserves it.
     pub(crate) journal: &'a mut PendingIndexJournal,
@@ -402,26 +401,12 @@ fn recover_single_index(
         };
         target.pack_trailers.insert(pack_entry.pack_id, trailer_len);
 
-        for chunk in &pack_entry.chunks {
-            // Only add if not already in the chunk index (e.g. from a
-            // successful prior save that didn't delete pending_index).
-            if !chunk_index.contains(&chunk.chunk_id) {
-                target.recovered_chunks.insert(
-                    chunk.chunk_id,
-                    RecoveredChunkEntry {
-                        stored_size: chunk.stored_size,
-                        pack_id: pack_entry.pack_id,
-                        pack_offset: chunk.pack_offset,
-                    },
-                );
-                recovered += 1;
-            }
-        }
-
-        // Seed journal so re-interruption preserves these entries.
-        target
-            .journal
-            .record_pack(pack_entry.pack_id, pack_entry.chunks);
+        // Seed the journal so a re-interruption preserves the pack; only
+        // chunks not already in the chunk index (e.g. from a successful
+        // prior save that didn't delete pending_index) are recovered.
+        recovered += target
+            .chunks
+            .record_recovered(target.journal, pack_entry, |id| chunk_index.contains(id));
     }
 
     if !none_adopted {
@@ -461,6 +446,7 @@ mod tests {
     use crate::repo::write_session::WriteSession;
     use crate::repo::write_session::tests::{fake_pack, test_crypto};
     use crate::testutil::{MemoryBackend, init_test_environment};
+    use vykar_types::chunk_id::ChunkId;
     use vykar_types::hash::HashAlgorithm;
     use vykar_types::pack_id::PackId;
 
@@ -1014,7 +1000,13 @@ mod tests {
 
         let (ws, recovery) = recover_from(&storage);
         assert_eq!(recovery.recovered_chunks, 1);
-        assert_eq!(ws.recovered_chunks[&chunk_id].pack_id, pack_id);
+        assert_eq!(
+            ws.chunks
+                .recovered_location(&ws.journal.entries, &chunk_id)
+                .unwrap()
+                .pack_id,
+            pack_id
+        );
         assert_eq!(ws.journal.entries.len(), 1, "recovered pack is re-seeded");
     }
 
@@ -1058,7 +1050,13 @@ mod tests {
 
         let (ws, recovery) = recover_from(&storage);
         assert_eq!(recovery.recovered_chunks, 1);
-        assert_eq!(ws.recovered_chunks[&chunk_id].pack_id, sealed.pack_id);
+        assert_eq!(
+            ws.chunks
+                .recovered_location(&ws.journal.entries, &chunk_id)
+                .unwrap()
+                .pack_id,
+            sealed.pack_id
+        );
     }
 
     #[test]
@@ -1080,7 +1078,7 @@ mod tests {
 
         let (ws, recovery) = recover_from(&storage);
         assert_eq!(recovery.recovered_chunks, 0);
-        assert!(ws.recovered_chunks.is_empty());
+        assert!(!ws.chunks.has_recovered());
         assert!(
             ws.journal.entries.is_empty(),
             "skipped pack must not be re-seeded"
@@ -1121,7 +1119,7 @@ mod tests {
         let (ws, recovery) = recover_from(&storage);
         assert_eq!(recovery.recovered_chunks, 0);
         assert!(recovery.recovered_sessions.is_empty());
-        assert!(ws.recovered_chunks.is_empty());
+        assert!(!ws.chunks.has_recovered());
         assert!(ws.journal.entries.is_empty());
         assert!(!storage.exists(&key).unwrap(), "legacy journal is deleted");
     }
@@ -1366,7 +1364,13 @@ mod tests {
             assert_eq!(recovery.recovered_sessions, vec!["old"], "{age_secs}");
             if adopted {
                 assert_eq!(recovery.recovered_chunks, 1);
-                assert_eq!(ws.recovered_chunks[&chunk_id].pack_id, pack_id);
+                assert_eq!(
+                    ws.chunks
+                        .recovered_location(&ws.journal.entries, &chunk_id)
+                        .unwrap()
+                        .pack_id,
+                    pack_id
+                );
                 assert_eq!(recovery.packs_too_old, 0);
                 let age = recovery.oldest_pack_age.expect("an adopted pack's age");
                 assert!(
@@ -1376,7 +1380,7 @@ mod tests {
                 );
             } else {
                 assert_eq!(recovery.recovered_chunks, 0);
-                assert!(ws.recovered_chunks.is_empty());
+                assert!(!ws.chunks.has_recovered());
                 assert!(ws.journal.entries.is_empty(), "not re-seeded");
                 assert_eq!(recovery.packs_too_old, 1);
                 assert_eq!(recovery.oldest_pack_age, None);

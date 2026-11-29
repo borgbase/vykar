@@ -55,6 +55,9 @@ memmap2 = "0.9"
 # Probabilistic filter
 xorf = "0.13"
 
+# HashTable of journal positions for a session's chunks; no default hasher.
+hashbrown.workspace = true
+
 # Small-vec optimization
 # `union` drops the inline/heap tag: SmallVec<[WriteTarget; 1]> is 24 bytes, not 32.
 smallvec = { version = "1", features = ["union"] }

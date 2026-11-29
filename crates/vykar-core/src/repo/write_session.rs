@@ -3,11 +3,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use crate::index::hasher::ChunkIdHashMap;
 use crate::index::table::{IndexState, IndexView};
-use crate::index::{
-    IndexDelta, LiveIndex, PendingChunkEntry, PendingIndexJournal, RecoveredChunkEntry,
-};
+use crate::index::{IndexDelta, LiveIndex, PendingIndexJournal};
 use vykar_crypto::CryptoEngine;
 use vykar_storage::StorageBackend;
 use vykar_types::chunk_id::ChunkId;
@@ -19,6 +16,7 @@ use super::host_env::Clock;
 use super::journal_recovery::{self, PendingIndexRecovery, RecoveryTarget};
 use super::memory_budget::{HeldBytes, MemoryBudget};
 use super::pack::{PackType, PackWriter, PackedChunkEntry};
+use super::session_chunks::SessionChunks;
 use super::session_journal::SessionJournal;
 use super::upload_queue::{ConfirmedPack, PendingUpload, UploadQueue};
 
@@ -88,8 +86,8 @@ pub struct WriteSession {
     /// Pack writer for item-stream metadata chunks.
     pub(crate) tree_pack_writer: PackWriter,
     /// Pack uploads, run on a fixed pool of upload threads; a pack enters
-    /// `journal`, `index_delta` and `pack_trailers` only after its upload
-    /// returns `Ok`. Its first failure fails the session
+    /// `journal`, the new entries of `chunks` and `pack_trailers` only
+    /// after its upload returns `Ok`. Its first failure fails the session
     /// (`refuse_if_failed`).
     pub(crate) uploads: UploadQueue,
     /// The bytes the backup buffers: its pipeline, open packs and sealed
@@ -109,13 +107,14 @@ pub struct WriteSession {
     /// `trailer_len` of every pack whose upload this session confirmed, or
     /// that it recovered.
     pub(crate) pack_trailers: StdHashMap<PackId, u32>,
-    /// Chunks sealed or promoted in this session -> stored size.
-    pub(crate) session_new: ChunkIdHashMap<u32>,
+    /// The chunks sealed, confirmed or promoted in this session, those
+    /// recovered from interrupted sessions' `pending_index`, and the order
+    /// of the session's new entries: positions into `journal`'s entries.
+    pub(crate) chunks: SessionChunks,
     /// Every index mutation of the session; `Some` from
-    /// `begin_write_session` until the commit or save takes it.
+    /// `begin_write_session` until the commit or save takes it. Its new
+    /// entries are filled from `chunks` when it is taken.
     pub(crate) index_delta: Option<IndexDelta>,
-    /// Chunks recovered from a previous interrupted session's `pending_index`.
-    pub(crate) recovered_chunks: StdHashMap<ChunkId, RecoveredChunkEntry>,
     /// `.index` keys to delete after successful commit.
     /// `.json` markers are never deleted here — their lifecycle is managed
     /// exclusively by `deregister_session()` (normal exit) and
@@ -174,9 +173,8 @@ impl WriteSession {
             stream_data_packs: false,
             view: None,
             pack_trailers: StdHashMap::new(),
-            session_new: ChunkIdHashMap::default(),
+            chunks: SessionChunks::new(),
             index_delta: None,
-            recovered_chunks: StdHashMap::new(),
             recovered_index_keys: Vec::new(), // only .index keys, never .json
             persisted_pack_count: 0,
             session_packs_flushed: 0,
@@ -197,7 +195,7 @@ impl WriteSession {
     }
 
     /// Whether an upload or submit of this session failed: its pack is
-    /// lost while its chunks stay dedup hits (`session_new`), so the
+    /// lost while its chunks stay dedup hits (`chunks`), so the
     /// session stores and saves nothing more.
     pub(crate) fn upload_failed(&self) -> bool {
         self.uploads.failure().is_some()
@@ -242,8 +240,8 @@ impl WriteSession {
         let confirmed = UploadQueue::finish(upload).map_err(|e| self.uploads.record_failure(e))?;
         record_confirmed(
             &mut self.journal.entries,
+            &mut self.chunks,
             &mut self.pack_trailers,
-            &mut self.index_delta,
             confirmed,
         );
         Ok(())
@@ -255,13 +253,13 @@ impl WriteSession {
         storage: &Arc<dyn StorageBackend>,
         crypto: &Arc<dyn CryptoEngine>,
     ) -> Result<()> {
-        let (journal, trailers, delta) = (
+        let (journal, chunks, trailers) = (
             &mut self.journal.entries,
+            &mut self.chunks,
             &mut self.pack_trailers,
-            &mut self.index_delta,
         );
         self.uploads
-            .drain_finished(|c| record_confirmed(journal, trailers, delta, c))?;
+            .drain_finished(|c| record_confirmed(journal, chunks, trailers, c))?;
         self.maybe_write_pending_index(storage, crypto);
         Ok(())
     }
@@ -304,14 +302,14 @@ impl WriteSession {
     /// Join every queued upload (journaling the successful ones) and any
     /// background journal write; the first upload error, if any.
     fn join_all_uploads(&mut self) -> Result<()> {
-        let (journal, trailers, delta) = (
+        let (journal, chunks, trailers) = (
             &mut self.journal.entries,
+            &mut self.chunks,
             &mut self.pack_trailers,
-            &mut self.index_delta,
         );
         let result = self
             .uploads
-            .join_all(|c| record_confirmed(journal, trailers, delta, c));
+            .join_all(|c| record_confirmed(journal, chunks, trailers, c));
         self.join_journal_write();
         result
     }
@@ -332,14 +330,14 @@ impl WriteSession {
         incoming: usize,
     ) -> Result<()> {
         self.drain_finished_uploads(storage, crypto)?;
-        let (journal, trailers, delta) = (
+        let (journal, chunks, trailers) = (
             &mut self.journal.entries,
+            &mut self.chunks,
             &mut self.pack_trailers,
-            &mut self.index_delta,
         );
         if self
             .uploads
-            .wait_for_slot(|c| record_confirmed(journal, trailers, delta, c))?
+            .wait_for_slot(|c| record_confirmed(journal, chunks, trailers, c))?
         {
             self.maybe_write_pending_index(storage, crypto);
         }
@@ -348,14 +346,14 @@ impl WriteSession {
         // up and peak RSS jumps by one pack per straggler.
         let mut joined = false;
         while !self.memory.sealed_room(incoming) {
-            let (journal, trailers, delta) = (
+            let (journal, chunks, trailers) = (
                 &mut self.journal.entries,
+                &mut self.chunks,
                 &mut self.pack_trailers,
-                &mut self.index_delta,
             );
             if !self
                 .uploads
-                .join_one(|c| record_confirmed(journal, trailers, delta, c))?
+                .join_one(|c| record_confirmed(journal, chunks, trailers, c))?
             {
                 break;
             }
@@ -396,12 +394,10 @@ impl WriteSession {
 
     // --- Closed and confirmed packs ---
 
-    /// Make a closed pack's chunks dedup hits at once (`session_new`); its
+    /// Make a closed pack's chunks dedup hits at once (`chunks`); its
     /// index entries wait for the upload (`record_confirmed`).
     pub(crate) fn record_closed(&mut self, entries: &[PackedChunkEntry]) {
-        for &(chunk_id, stored_size, _) in entries {
-            self.session_new.insert(chunk_id, stored_size);
-        }
+        self.chunks.record_closed(entries);
     }
 
     /// Recover chunk→pack mappings from interrupted sessions' journals into
@@ -425,7 +421,7 @@ impl WriteSession {
             &mut RecoveryTarget {
                 clock,
                 cancel,
-                recovered_chunks: &mut self.recovered_chunks,
+                chunks: &mut self.chunks,
                 recovered_index_keys: &mut self.recovered_index_keys,
                 journal: &mut self.journal.entries,
                 pack_trailers: &mut self.pack_trailers,
@@ -440,7 +436,7 @@ impl WriteSession {
     /// interrupted sessions (nothing deduplicates against them any more).
     pub(crate) fn release_committed(&mut self) {
         self.journal.entries = PendingIndexJournal::new();
-        self.recovered_chunks = StdHashMap::new();
+        self.chunks = SessionChunks::new();
     }
 
     /// Delete recovered `.index` files from storage after successful commit.
@@ -449,23 +445,12 @@ impl WriteSession {
         journal_recovery::delete_recovered_indices(storage, &mut self.recovered_index_keys);
     }
 
-    /// Promote a recovered chunk into the session (`session_new` and the
-    /// delta, as a new entry). Returns the stored size if
-    /// the chunk was in `recovered_chunks`, None otherwise.
+    /// Promote a recovered chunk into the session (a session chunk and a
+    /// new entry). Returns the stored size if the chunk was recovered and
+    /// not yet promoted, None otherwise.
     pub(crate) fn promote_recovered_chunk(&mut self, chunk_id: &ChunkId) -> Option<u32> {
-        let entry = self.recovered_chunks.remove(chunk_id)?;
-
-        self.session_new.insert(*chunk_id, entry.stored_size);
-        if let Some(ref mut delta) = self.index_delta {
-            delta.add_new_entry(
-                *chunk_id,
-                entry.stored_size,
-                entry.pack_id,
-                entry.pack_offset,
-            );
-        }
-
-        Some(entry.stored_size)
+        self.chunks
+            .promote_recovered(&self.journal.entries, chunk_id)
     }
 
     // --- Dedup query helpers ---
@@ -481,13 +466,13 @@ impl WriteSession {
 }
 
 /// A confirmed upload: its pack enters the journal, its chunks the
-/// session's delta and its trailer length `pack_trailers`. A free function
-/// over the three fields, so a caller can hold `&mut self.uploads` at the
-/// same time.
+/// session's new entries and its trailer length `pack_trailers`. A free
+/// function over the three fields, so a caller can hold `&mut self.uploads`
+/// at the same time.
 fn record_confirmed(
     journal: &mut PendingIndexJournal,
+    chunks: &mut SessionChunks,
     pack_trailers: &mut StdHashMap<PackId, u32>,
-    index_delta: &mut Option<IndexDelta>,
     confirmed: ConfirmedPack,
 ) {
     let ConfirmedPack {
@@ -495,21 +480,8 @@ fn record_confirmed(
         entries,
         trailer_len,
     } = confirmed;
-    let chunks: Vec<PendingChunkEntry> = entries
-        .iter()
-        .map(|&(chunk_id, stored_size, offset)| PendingChunkEntry {
-            chunk_id,
-            stored_size,
-            pack_offset: offset,
-        })
-        .collect();
-    journal.record_pack(pack_id, chunks);
+    chunks.record_confirmed(journal, pack_id, &entries);
     pack_trailers.insert(pack_id, trailer_len);
-    if let Some(delta) = index_delta {
-        for (chunk_id, stored_size, offset) in entries {
-            delta.add_new_entry(chunk_id, stored_size, pack_id, offset);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -517,7 +489,8 @@ pub(super) mod tests {
     use super::*;
     use crate::compress;
     use crate::index::{
-        DecodedJournal, PendingIndexJournal, PendingPackEntry, decode_pending_journal,
+        DecodedJournal, PendingChunkEntry, PendingIndexJournal, PendingPackEntry,
+        decode_pending_journal,
     };
     use crate::repo::format::{ObjectType, unpack_object_expect_with_context};
     use crate::repo::session_journal::{JOURNAL_WRITE_INTERVAL, PENDING_INDEX_OBJECT_CONTEXT};
@@ -811,17 +784,16 @@ pub(super) mod tests {
     fn release_committed_frees_the_journal_and_the_recovered_chunks() {
         let mut ws = journal_session();
         record_packs(&mut ws, 1..4);
-        ws.recovered_chunks.insert(
-            ChunkId::from_bytes([9; 32]),
-            RecoveredChunkEntry {
-                stored_size: 1,
-                pack_id: PackId::from_bytes([9; 32]),
-                pack_offset: 0,
-            },
-        );
+        let entry = PendingPackEntry {
+            pack_id: PackId::from_bytes([9; 32]),
+            chunks: chunk(9),
+        };
+        ws.chunks
+            .record_recovered(&mut ws.journal.entries, entry, |_| false);
+        assert!(ws.chunks.has_recovered());
         assert!(ws.holds_unflushed_work());
         ws.release_committed();
-        assert!(ws.journal.entries.is_empty() && ws.recovered_chunks.is_empty());
+        assert!(ws.journal.entries.is_empty() && !ws.chunks.has_recovered());
         assert!(!ws.holds_unflushed_work());
     }
 

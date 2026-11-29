@@ -7712,6 +7712,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "globset",
+ "hashbrown 0.17.1",
  "hex",
  "hyper",
  "hyper-util",

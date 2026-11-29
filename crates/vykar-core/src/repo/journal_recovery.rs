@@ -318,6 +318,9 @@ fn recover_single_index(
             return Ok(RecoverResult::Corrupt);
         }
     };
+    // Each stage's input is dropped once consumed: the pack checks below
+    // make round trips while only the decoded entries are needed.
+    drop(data);
 
     let serialized = match compress::decompress_metadata(&compressed) {
         Ok(s) => s,
@@ -326,6 +329,7 @@ fn recover_single_index(
             return Ok(RecoverResult::Corrupt);
         }
     };
+    drop(compressed);
 
     let wire = match decode_pending_journal(&serialized) {
         Ok(DecodedJournal::V2(w)) => w,
@@ -342,6 +346,7 @@ fn recover_single_index(
             return Ok(RecoverResult::Corrupt);
         }
     };
+    drop(serialized);
 
     debug!(
         key = %key,

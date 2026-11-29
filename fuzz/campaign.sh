@@ -22,22 +22,22 @@
 # GRACE seconds and was stopped); every target still runs.
 set -u
 
-# Tiers from the 2026-11 campaign (900s each), by feature growth between
-# minute 5 and 15. Re-derive them from the logs when targets change.
+# Tiers from the 2026-11-28 campaign (BASE_SECONDS 1250, on the previous
+# tiers), by feature growth over the second half of each target's run.
+# Re-derive them from the logs when targets change.
 budget_for() {
   if [ "${FUZZ_FLAT:-0}" = 1 ]; then
     echo "$per"
     return
   fi
   case "$1" in
-    # Still growing (+9% features or more).
-    fuzz_restore_paths | fuzz_file_cache_decode | \
-      fuzz_item_stream | fuzz_msgpack_snapshot_meta | fuzz_msgpack_index_blob | \
-      fuzz_metadata_msgpack)
+    # Still growing (+3.5% features or more over the second half).
+    fuzz_item_stream | fuzz_sweep_record | fuzz_repo_config | \
+      fuzz_listing_ext | fuzz_metadata_msgpack | fuzz_file_cache_decode)
       echo $((per * 4)) ;;
-    # Coverage flat from minute 1.
+    # Flat (under +1%, most of them +0%).
     fuzz_pack_scan | fuzz_unpack_object | fuzz_protocol_keys | \
-      fuzz_pack_trailer | fuzz_pack_map | fuzz_index_base_v2 | fuzz_index_segment_v2)
+      fuzz_pack_trailer | fuzz_index_object | fuzz_key_blob | fuzz_decompress)
       echo $((per / 3)) ;;
     *) echo "$per" ;;
   esac

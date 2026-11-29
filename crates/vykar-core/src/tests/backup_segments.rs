@@ -43,9 +43,9 @@ fn open(mem: &Arc<dyn StorageBackend>) -> Repo {
     .unwrap()
 }
 
-/// Commit `ws` as a backup snapshot `name`.
-fn commit(repo: &mut Repo, ws: WriteSession, name: &str) {
-    let entry = crate::repo::manifest::SnapshotEntry {
+/// A snapshot entry named `name`.
+fn snapshot(name: &str) -> crate::repo::manifest::SnapshotEntry {
+    crate::repo::manifest::SnapshotEntry {
         name: name.into(),
         id: vykar_types::snapshot_id::SnapshotId::generate(),
         time: chrono::Utc::now(),
@@ -53,7 +53,12 @@ fn commit(repo: &mut Repo, ws: WriteSession, name: &str) {
         label: String::new(),
         source_paths: Vec::new(),
         hostname: String::new(),
-    };
+    }
+}
+
+/// Commit `ws` as a backup snapshot `name`.
+fn commit(repo: &mut Repo, ws: WriteSession, name: &str) {
+    let entry = snapshot(name);
     let mut file_cache = crate::repo::file_cache::FileCache::new();
     repo.commit_session_blocking(
         ws,
@@ -141,6 +146,62 @@ fn a_chunk_in_an_applied_segment_is_deduplicated() {
         after.segments, head.segments,
         "nothing new, nothing written"
     );
+}
+
+/// A backup run's commit unloads its handle's index once the head is
+/// written instead of applying its own segment to it: the segment is
+/// written all the same, and the next open finds its chunks. A commit whose
+/// handle is kept applies it.
+#[test]
+fn a_commit_that_unloads_the_index_applies_no_segment() {
+    use crate::repo::machine::{StepCx, drive_blocking};
+
+    let mem: Arc<dyn StorageBackend> = Arc::new(MemoryBackend::new());
+    let mut repo = init(&mem);
+    let mut ws = repo.begin_write_session(&WriteSessionOptions::default());
+    let kept = store(&repo, &mut ws, b"a chunk the handle's index keeps");
+    commit(&mut repo, ws, "s1");
+    assert!(repo.chunk_index().contains(&kept));
+
+    let mut ws = repo.begin_write_session(&WriteSessionOptions::default());
+    let added = store(&repo, &mut ws, b"a chunk only the segment holds");
+    let mut m = crate::repo::BackupCommit::new(ws, snapshot("s2"), b"snapshot".to_vec(), None)
+        .unload_index_after(true);
+    let events = |_: crate::repo::control::CommitEvent| {};
+    let committed = drive_blocking(
+        &mut m,
+        &mut StepCx {
+            repo: &mut repo,
+            fence: &crate::repo::Fence::unchecked(),
+            events: &events,
+        },
+    )
+    .unwrap();
+    assert_eq!(repo.chunk_index().len(), 0, "unloaded, not applied");
+    let head = repo.index_head().unwrap().clone();
+    assert_eq!(head.segments.len(), 2, "{head:?}");
+    assert_eq!(
+        last_segment(&repo)
+            .additions
+            .iter()
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>(),
+        vec![added]
+    );
+    repo.finish_backup_commit(
+        committed,
+        m.into_write_session(),
+        &mut crate::repo::file_cache::FileCache::new(),
+        &events,
+        &crate::repo::control::CancelToken::new(),
+        || {},
+    );
+    drop(repo);
+
+    let repo = open(&mem);
+    assert_eq!(repo.index_head(), Some(&head));
+    assert!(repo.chunk_index().contains(&kept) && repo.chunk_index().contains(&added));
+    assert_eq!(repo.manifest().snapshots.len(), 2);
 }
 
 /// A first backup into an empty repository has a prefilter (over the empty

@@ -160,6 +160,7 @@ impl Repo {
         // resurrect it, so none may still be running.
         ws.join_journal_write();
         on_commit_point();
+        ws.release_committed();
 
         // Manifest update is a post-commit in-memory op. Keeping it inline keeps
         // the ordering visible next to the PUT; commit_finalize handles the rest.

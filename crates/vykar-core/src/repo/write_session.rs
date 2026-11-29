@@ -433,6 +433,16 @@ impl WriteSession {
         )
     }
 
+    /// After the commit point, before the post-commit work allocates (the
+    /// file-cache save): free what only an unfinished session needed. The
+    /// journal's entries (its object is being deleted, no write of it is in
+    /// flight and no later one starts) and the chunks recovered from
+    /// interrupted sessions (nothing deduplicates against them any more).
+    pub(crate) fn release_committed(&mut self) {
+        self.journal.entries = PendingIndexJournal::new();
+        self.recovered_chunks = StdHashMap::new();
+    }
+
     /// Delete recovered `.index` files from storage after successful commit.
     /// Never deletes `.json` markers. Best-effort: logs on failure.
     pub(crate) fn cleanup_recovered_indices(&mut self, storage: &dyn StorageBackend) {
@@ -793,6 +803,26 @@ pub(super) mod tests {
             ws.journal.written_rev(),
             Some(ws.journal.entries.revision())
         );
+    }
+
+    /// After the commit point the journal's entries and the recovered
+    /// chunks are freed, and the session holds no work to flush.
+    #[test]
+    fn release_committed_frees_the_journal_and_the_recovered_chunks() {
+        let mut ws = journal_session();
+        record_packs(&mut ws, 1..4);
+        ws.recovered_chunks.insert(
+            ChunkId::from_bytes([9; 32]),
+            RecoveredChunkEntry {
+                stored_size: 1,
+                pack_id: PackId::from_bytes([9; 32]),
+                pack_offset: 0,
+            },
+        );
+        assert!(ws.holds_unflushed_work());
+        ws.release_committed();
+        assert!(ws.journal.entries.is_empty() && ws.recovered_chunks.is_empty());
+        assert!(!ws.holds_unflushed_work());
     }
 
     #[test]

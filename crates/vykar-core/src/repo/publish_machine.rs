@@ -87,6 +87,9 @@ pub(crate) struct PublishMachine {
     wrote_head: bool,
     /// Write a head even when nothing changed (`Self::force_head`).
     force_head: bool,
+    /// Unload the index after the head instead of applying a backup's
+    /// own segment to it (`Self::unload_index`).
+    unload_index: bool,
     /// Just before the head listing that chose this write's generation
     /// (suspend included, [`MarkerStamp::until`]); the machine's first step
     /// when the caller gave none.
@@ -266,6 +269,7 @@ impl PublishMachine {
             head_check: None,
             wrote_head: false,
             force_head: false,
+            unload_index: false,
             listed_at: None,
             start: std::time::Instant::now(),
             state: State::Start { prev, seg },
@@ -295,6 +299,7 @@ impl PublishMachine {
             head_check: None,
             wrote_head: false,
             force_head: false,
+            unload_index: false,
             listed_at: None,
             start: std::time::Instant::now(),
             state,
@@ -311,6 +316,14 @@ impl PublishMachine {
     /// cover a backup whose head read followed compact's.
     pub(crate) fn force_head(mut self) -> Self {
         self.force_head = true;
+        self
+    }
+
+    /// A backup whose handle reads no index after its commit: once the head
+    /// is written its own segment is not applied to the index, which is
+    /// unloaded instead (a later load syncs to the head).
+    pub(crate) fn unload_index(mut self, yes: bool) -> Self {
+        self.unload_index = yes;
         self
     }
 
@@ -737,7 +750,9 @@ impl PublishMachine {
                 return self.bookkeeping(repo, head, true);
             }
             Finish::Segment { name, seg } => {
-                if self.backup {
+                if self.backup && self.unload_index {
+                    repo.clear_chunk_index();
+                } else if self.backup {
                     if let Err(e) = repo.chunk_index.apply_segment(name, &seg) {
                         // The head is published; the next load syncs to it.
                         warn!("cannot apply the index segment just written: {e}");

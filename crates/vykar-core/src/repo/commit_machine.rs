@@ -130,6 +130,9 @@ pub(crate) struct BackupCommit {
     recheck_always: bool,
     /// This attempt's index write is a head only (no chunk added).
     head_only: bool,
+    /// Nothing reads the handle's index after the commit: it is unloaded
+    /// once the head is written (`Self::unload_index_after`).
+    unload_index: bool,
     state: CommitState,
     /// The session being committed; handed back by
     /// [`Self::into_write_session`] for the post-commit work or the abort
@@ -274,6 +277,7 @@ impl BackupCommit {
             delta: None,
             listed_at: None,
             head_only: false,
+            unload_index: false,
             state: CommitState::Flush,
             write,
         }
@@ -283,6 +287,14 @@ impl BackupCommit {
     /// every attempt, whether or not the head moved (`needs_recheck`).
     pub(crate) fn recheck_reuse_always(mut self, yes: bool) -> Self {
         self.recheck_always = yes;
+        self
+    }
+
+    /// The handle reads no index after this commit (it is dropped, as a
+    /// backup run's): once the head is written the index is unloaded, and
+    /// the backup's own segment is not applied to it.
+    pub(crate) fn unload_index_after(mut self, yes: bool) -> Self {
+        self.unload_index = yes;
         self
     }
 
@@ -360,6 +372,9 @@ impl BackupCommit {
                     match published {
                         Published::Head(_) => {
                             self.retry = None;
+                            if self.unload_index {
+                                cx.repo.clear_chunk_index();
+                            }
                             after_index(cx.repo)
                         }
                         Published::Taken { generation, seg } => self.taken(generation, seg)?,
@@ -656,7 +671,8 @@ impl BackupCommit {
         }
 
         // The delta's additions are written at the head. The repository's
-        // index becomes the head's, with the new segment applied.
+        // index becomes the head's, with the new segment applied (or is
+        // unloaded, `Self::unload_index_after`).
         match delta {
             Some(delta) if !delta.is_empty() => {
                 let head = match head {
@@ -843,7 +859,8 @@ impl BackupCommit {
         Ok(CommitState::Publish(Box::new(
             PublishMachine::publish(repo, Some(head), Some(seg), true)
                 .with_head_check(check)
-                .listed_at(self.listed_at),
+                .listed_at(self.listed_at)
+                .unload_index(self.unload_index),
         )))
     }
 }

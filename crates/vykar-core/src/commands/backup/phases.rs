@@ -768,8 +768,11 @@ impl PendingCommit {
             restarted,
             ..
         } = self;
+        // The commit's handle is dropped once it ends: nothing reads its
+        // index after the head.
         let machine = BackupCommit::new(write, snapshot_entry, snapshot_packed, session.marker())
-            .recheck_reuse_always(restarted);
+            .recheck_reuse_always(restarted)
+            .unload_index_after(true);
         CommitInProgress {
             session,
             repo,

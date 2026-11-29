@@ -155,9 +155,11 @@ pub struct PendingPackEntry {
 /// across repeated interruption/recovery cycles.
 ///
 /// Serialized as `Vec<PendingPackEntry>` on the wire (zstd-compressed, encrypted).
+/// Entries are shared, so a [`snapshot`](Self::snapshot) for a background
+/// write copies one pointer per pack instead of every chunk entry.
 #[derive(Debug, Default)]
 pub struct PendingIndexJournal {
-    packs: HashMap<PackId, PendingPackEntry>,
+    packs: HashMap<PackId, Arc<PendingPackEntry>>,
     /// Bumped on every mutation; not serialized. Used to skip rewriting an
     /// unchanged journal (length alone is not enough: removal + insertion
     /// leaves it unchanged).
@@ -193,18 +195,30 @@ impl PendingIndexJournal {
     /// the same `pack_id` (idempotent for recovery seeding).
     pub fn record_pack(&mut self, pack_id: PackId, chunks: Vec<PendingChunkEntry>) {
         self.packs
-            .insert(pack_id, PendingPackEntry { pack_id, chunks });
+            .insert(pack_id, Arc::new(PendingPackEntry { pack_id, chunks }));
         self.revision += 1;
+    }
+
+    /// The current entries, in wire order, sharing their chunk lists with
+    /// the journal. [`write_pending_journal`] encodes them.
+    pub fn snapshot(&self) -> Vec<Arc<PendingPackEntry>> {
+        self.packs.values().cloned().collect()
     }
 
     /// Serialize to the wire format (`Vec<PendingPackEntry>`).
     pub fn to_wire(&self) -> Vec<PendingPackEntry> {
-        self.packs.values().cloned().collect()
+        self.packs
+            .values()
+            .map(|e| PendingPackEntry::clone(e))
+            .collect()
     }
 
     /// Deserialize from the wire format.
     pub fn from_wire(entries: Vec<PendingPackEntry>) -> Self {
-        let packs = entries.into_iter().map(|e| (e.pack_id, e)).collect();
+        let packs = entries
+            .into_iter()
+            .map(|e| (e.pack_id, Arc::new(e)))
+            .collect();
         Self { packs, revision: 0 }
     }
 }
@@ -234,6 +248,24 @@ pub fn encode_pending_journal(
     entries: &[PendingPackEntry],
 ) -> Result<Vec<u8>, rmp_serde::encode::Error> {
     rmp_serde::to_vec(&(PENDING_JOURNAL_VERSION, entries))
+}
+
+/// Write the same bytes as [`encode_pending_journal`] for a journal
+/// [`snapshot`](PendingIndexJournal::snapshot), into `out`.
+pub fn write_pending_journal<W: std::io::Write>(
+    out: &mut W,
+    entries: &[Arc<PendingPackEntry>],
+) -> Result<(), rmp_serde::encode::Error> {
+    /// Serializes like `[PendingPackEntry]`.
+    struct Shared<'a>(&'a [Arc<PendingPackEntry>]);
+
+    impl Serialize for Shared<'_> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.collect_seq(self.0.iter().map(|e| &**e))
+        }
+    }
+
+    rmp_serde::encode::write(out, &(PENDING_JOURNAL_VERSION, Shared(entries)))
 }
 
 /// Decode a journal written by any version. `Err` means neither the
@@ -478,6 +510,28 @@ mod tests {
     #[test]
     fn pending_journal_garbage_is_error() {
         assert!(decode_pending_journal(b"\xc1garbage").is_err());
+    }
+
+    /// The snapshot encoder writes exactly what `encode_pending_journal`
+    /// writes for `to_wire`, across msgpack's integer and length widths.
+    #[test]
+    fn write_pending_journal_matches_encode_pending_journal() {
+        for packs in [0usize, 1, 3, 20] {
+            let mut journal = PendingIndexJournal::new();
+            for p in 0..packs {
+                let chunks = (0..p * 1000)
+                    .map(|i| PendingChunkEntry {
+                        chunk_id: ChunkId::from_bytes([(i % 251) as u8; 32]),
+                        stored_size: (i as u32).wrapping_mul(2_654_435_761) >> (i % 32),
+                        pack_offset: (i as u64) << (i % 40),
+                    })
+                    .collect();
+                journal.record_pack(make_pack_id(p as u8), chunks);
+            }
+            let mut written = Vec::new();
+            write_pending_journal(&mut written, &journal.snapshot()).unwrap();
+            assert_eq!(written, encode_pending_journal(&journal.to_wire()).unwrap());
+        }
     }
 
     #[test]

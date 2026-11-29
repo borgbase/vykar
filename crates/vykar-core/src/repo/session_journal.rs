@@ -4,12 +4,12 @@ use std::thread::JoinHandle;
 use tracing::{debug, warn};
 
 use crate::compress;
-use crate::index::{PendingIndexJournal, PendingPackEntry, encode_pending_journal};
+use crate::index::{PendingIndexJournal, PendingPackEntry, write_pending_journal};
 use vykar_crypto::CryptoEngine;
 use vykar_storage::StorageBackend;
 use vykar_types::error::Result;
 
-use super::format::{ObjectType, pack_object_with_context};
+use super::format::{ObjectType, pack_object_streaming_with_context};
 use super::sessions::session_index_key;
 
 /// Number of new packs between debounced `pending_index` writes.
@@ -96,14 +96,14 @@ impl SessionJournal {
         crypto: &Arc<dyn CryptoEngine>,
     ) {
         debug_assert!(self.write.is_none());
-        let wire = self.entries.to_wire();
+        let entries = self.entries.snapshot();
         let key = session_index_key(session_id);
         let storage = Arc::clone(storage);
         let crypto = Arc::clone(crypto);
         self.write = Some(JournalWrite {
             revision: self.entries.revision(),
             len: self.entries.len(),
-            handle: std::thread::spawn(move || write_journal(&wire, &key, &*storage, &*crypto)),
+            handle: std::thread::spawn(move || write_journal(&entries, &key, &*storage, &*crypto)),
         });
     }
 
@@ -154,7 +154,7 @@ impl SessionJournal {
         crypto: &dyn CryptoEngine,
     ) -> Result<()> {
         write_journal(
-            &self.entries.to_wire(),
+            &self.entries.snapshot(),
             &session_index_key(session_id),
             storage,
             crypto,
@@ -173,28 +173,53 @@ impl SessionJournal {
 }
 
 /// Serialize, compress, encrypt, and write a pending index journal.
+///
+/// The msgpack goes into a buffer sized by a counting pass, and is
+/// compressed straight into the object buffer, which is encrypted in place:
+/// the plaintext and the stored object are the only journal-sized buffers.
+/// The one-shot encoder keeps the frame identical to [`compress::compress`]'s
+/// and is faster than streaming through ZSTD.
 fn write_journal(
-    wire: &[PendingPackEntry],
+    entries: &[Arc<PendingPackEntry>],
     key: &str,
     storage: &dyn StorageBackend,
     crypto: &dyn CryptoEngine,
 ) -> Result<()> {
-    let serialized = encode_pending_journal(wire)?;
-    let compressed = compress::compress(compress::Compression::Zstd { level: 3 }, &serialized)?;
-    let packed = pack_object_with_context(
+    let mut counter = ByteCounter(0);
+    write_pending_journal(&mut counter, entries)?;
+    let mut serialized = Vec::with_capacity(counter.0);
+    write_pending_journal(&mut serialized, entries)?;
+    let zstd = compress::Compression::Zstd { level: 3 };
+    let packed = pack_object_streaming_with_context(
         ObjectType::PendingIndex,
         PENDING_INDEX_OBJECT_CONTEXT,
-        &compressed,
+        compress::compressed_size_bound(zstd, serialized.len()),
         crypto,
+        |buf| compress::compress_append(zstd, &serialized, buf),
     )?;
+    drop(serialized);
     storage.put(key, &packed)?;
     debug!(
-        packs = wire.len(),
+        packs = entries.len(),
         bytes = packed.len(),
         key = %key,
         "wrote pending_index to storage"
     );
     Ok(())
+}
+
+/// Counts the bytes written to it and discards them.
+struct ByteCounter(usize);
+
+impl std::io::Write for ByteCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Best-effort delete of the session's pending index file from storage.
@@ -304,6 +329,53 @@ pub(super) mod tests {
         drop(journal);
         assert!(backend.put_done.load(Ordering::SeqCst));
         assert!(backend.inner.exists(&session_index_key("s1")).unwrap());
+    }
+
+    /// The stored object decrypts to exactly what the former encoder
+    /// (`encode_pending_journal` of `to_wire`, then `compress`) produced,
+    /// for journals within one ZSTD block and across several.
+    #[test]
+    fn journal_object_matches_former_encoding() {
+        use crate::compress::{self, Compression};
+        use crate::index::encode_pending_journal;
+        use crate::repo::format::unpack_object_expect_with_context;
+
+        init_test_environment();
+        let crypto = test_crypto();
+        for (packs, chunks) in [(1u8, 1u32), (2, 1000), (8, 5000)] {
+            let storage = MemoryBackend::new();
+            let mut journal = SessionJournal::new();
+            for p in 0..packs {
+                let entries = (0..chunks)
+                    .map(|i| {
+                        let mut id = [p; 32];
+                        id[..4].copy_from_slice(&i.wrapping_mul(2_654_435_761).to_le_bytes());
+                        PendingChunkEntry {
+                            chunk_id: ChunkId::from_bytes(id),
+                            stored_size: 1000 + i,
+                            pack_offset: u64::from(i) * 4096,
+                        }
+                    })
+                    .collect();
+                journal
+                    .entries
+                    .record_pack(PackId::from_bytes([p; 32]), entries);
+            }
+            journal.write_best_effort("s", &storage, &crypto);
+            let stored = storage.get(&session_index_key("s")).unwrap().unwrap();
+            let payload = unpack_object_expect_with_context(
+                &stored,
+                ObjectType::PendingIndex,
+                PENDING_INDEX_OBJECT_CONTEXT,
+                &crypto,
+            )
+            .unwrap();
+
+            let msgpack = encode_pending_journal(&journal.entries.to_wire()).unwrap();
+            let former = compress::compress(Compression::Zstd { level: 3 }, &msgpack).unwrap();
+            assert_eq!(payload, former);
+            assert_eq!(compress::decompress_metadata(&payload).unwrap(), msgpack);
+        }
     }
 
     #[test]

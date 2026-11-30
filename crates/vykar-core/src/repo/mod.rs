@@ -33,6 +33,8 @@ pub(crate) mod index_write;
 mod key;
 pub(crate) mod machine;
 mod open;
+#[cfg(test)]
+pub(crate) use open::FILE_CACHE_JOINED_AT_INDEX_GATE;
 pub(crate) mod pack_listing;
 mod pack_lookup;
 mod pack_recovery;

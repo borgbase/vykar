@@ -278,6 +278,29 @@ fn segment_cache_checks_name_and_size() {
     assert!(!path.exists(), "a mismatching file is deleted");
 }
 
+/// A cached segment file is usable when it has the reference's size; one
+/// of another size is deleted, so that a fetched copy can take its place.
+#[test]
+fn cached_segment_usable_checks_the_size_and_deletes_a_mismatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = b"stored segment bytes".to_vec();
+    let r = SegmentRef {
+        name: ObjectName::of(&bytes),
+        size: bytes.len() as u64,
+        kind: SegmentKind::Backup,
+        entries: 1,
+    };
+    assert!(!cached_segment_usable(dir.path(), &r), "absent");
+    write_cached_segment(dir.path(), &r.name, &bytes);
+    assert!(cached_segment_usable(dir.path(), &r));
+    let path = segment_cache_path(dir.path(), &r.name);
+    assert!(path.exists(), "a usable file is kept");
+
+    std::fs::write(&path, b"short").unwrap();
+    assert!(!cached_segment_usable(dir.path(), &r));
+    assert!(!path.exists(), "a file of another size is deleted");
+}
+
 /// TBL-5: trailer lengths and the pack count come from the pack table.
 #[test]
 fn pack_table_answers_trailers_and_counts() {

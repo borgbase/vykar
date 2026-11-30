@@ -771,6 +771,22 @@ pub(crate) fn cached_segment_present(dir: &Path, r: &SegmentRef) -> bool {
         .is_ok_and(|m| m.is_file() && m.len() == r.size)
 }
 
+/// [`cached_segment_present`]; a file of another size is deleted (as
+/// [`read_cached_segment`] deletes one that does not match its name), so
+/// that the fetched copy can be cached in its place.
+pub(crate) fn cached_segment_usable(dir: &Path, r: &SegmentRef) -> bool {
+    let path = segment_cache_path(dir, &r.name);
+    match std::fs::metadata(&path) {
+        Ok(m) if m.is_file() && m.len() == r.size => true,
+        Ok(m) if m.is_file() => {
+            debug!(path = %path.display(), "cached index segment has another size; deleting it");
+            let _ = std::fs::remove_file(&path);
+            false
+        }
+        _ => false,
+    }
+}
+
 /// Cache the bytes of segment `name` in `dir` (written once through a temp
 /// file, never over an existing file). Best-effort.
 pub(crate) fn write_cached_segment(dir: &Path, name: &ObjectName, bytes: &[u8]) {

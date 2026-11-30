@@ -91,6 +91,14 @@ fn wrap_master_key(master_key: &MasterKey, pass: &str) -> Result<EncryptedKey> {
 type FileCacheLoad =
     std::thread::JoinHandle<(FileCache, Option<super::file_cache::FileCacheStamp>)>;
 
+#[cfg(test)]
+thread_local! {
+    /// Set when an open on this thread joined the file cache load at the
+    /// index sync's gate, before the first segment was decrypted.
+    pub(crate) static FILE_CACHE_JOINED_AT_INDEX_GATE: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
 impl Repo {
     /// Initialize a new repository.
     pub fn init(
@@ -373,17 +381,35 @@ impl Repo {
         cache_dir: Option<PathBuf>,
         opts: OpenOptions,
     ) -> Result<Self> {
-        let (mut repo, file_cache_load) = Self::open_inner(storage, passphrase, cache_dir, &opts)?;
-        // Local cache catch-up and segment downloads overlap the file cache
-        // load; the index is built only after it finished.
+        let (mut repo, mut file_cache_load) =
+            Self::open_inner(storage, passphrase, cache_dir, &opts)?;
+        // The file cache loads on its helper thread while open's round trips,
+        // the local index catch-up and the segment downloads run. It is joined
+        // before the first segment is read from the local cache and decrypted,
+        // so its decode buffers and the segment buffers are never held
+        // together; the segments are applied after it finished. A panic of
+        // the loader is re-raised after the sync returns.
+        let mut joined = None;
+        let mut join_file_cache = |at_gate: bool| {
+            if let Some(handle) = file_cache_load.take() {
+                let start = std::time::Instant::now();
+                joined = Some(handle.join());
+                tracing::debug!(
+                    at_gate,
+                    elapsed_ms = start.elapsed().as_millis() as u64,
+                    "waited for the file cache load"
+                );
+                #[cfg(test)]
+                FILE_CACHE_JOINED_AT_INDEX_GATE.with(|c| c.set(at_gate));
+            }
+        };
         let synced = opts.load_index.then(|| {
             let head = repo.index_head.take();
-            repo.sync_index(head, true)
+            repo.sync_index_gated(head, true, &mut || join_file_cache(true))
         });
-        if let Some(handle) = file_cache_load {
-            let (cache, stamp) = handle
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        join_file_cache(false);
+        if let Some(result) = joined {
+            let (cache, stamp) = result.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
             repo.file_cache = cache;
             repo.file_cache_stamp = stamp;
         }

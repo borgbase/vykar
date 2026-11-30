@@ -331,6 +331,32 @@ fn file_cache_on_disk(env: &Env) -> Vec<(String, SnapshotId)> {
         .collect()
 }
 
+/// An open with the index and the file cache joins the file cache load at
+/// the index sync's gate, before the segment is decrypted, and installs
+/// both.
+#[test]
+fn an_open_with_both_joins_the_file_cache_at_the_index_gate() {
+    let (env, mut ids) = Env::new(4);
+    let (mut repo, _) = env.open();
+    ids.extend(store(&mut repo, 50, 3));
+    assert_eq!(repo.index_head().unwrap().segments.len(), 1);
+    drop(repo);
+    back_up_file_cache(&mut env.open_with_file_cache(), "/r", anchor(1));
+
+    crate::repo::FILE_CACHE_JOINED_AT_INDEX_GATE.with(|c| c.set(false));
+    let repo = Repo::open(
+        Box::new(LocalBackend::new(env.repo_dir.to_str().unwrap()).unwrap()),
+        Some(crate::testing::TEST_PASSPHRASE),
+        Some(env.cache.clone()),
+        OpenOptions::new().with_index().with_file_cache(),
+    )
+    .unwrap();
+    assert!(crate::repo::FILE_CACHE_JOINED_AT_INDEX_GATE.with(|c| c.get()));
+    assert_eq!(repo.file_cache().section_keys(), vec!["/r".to_string()]);
+    assert_eq!(repo.chunk_index().len(), ids.len());
+    assert!(ids.iter().all(|id| repo.chunk_index().contains(id)));
+}
+
 #[test]
 fn file_cache_merge_keeps_the_other_openers_section() {
     let (env, _) = Env::new(1);

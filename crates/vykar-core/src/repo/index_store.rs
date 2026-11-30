@@ -532,9 +532,7 @@ pub(crate) fn open_segment_v2(
     crypto: &dyn CryptoEngine,
 ) -> Result<SegmentBytes> {
     verify_object(&r.name, r.size, bytes)?;
-    let bound = 20u64.saturating_add(80u64.saturating_mul(r.entries));
-    let mut body = Vec::new();
-    {
+    let body = {
         // The decrypted copy goes once it is decompressed.
         let compressed = unpack_object_expect_with_context(
             bytes,
@@ -542,17 +540,53 @@ pub(crate) fn open_segment_v2(
             SEGMENT_CONTEXT,
             crypto,
         )?;
-        compress::zstd_metadata_reader(&compressed)?
-            .take(bound.saturating_add(1))
-            .read_to_end(&mut body)
-            .map_err(|e| VykarError::Decompression(format!("zstd: {e}")))?;
-    }
+        decompress_segment_body(r, &compressed)?
+    };
+    check_segment_body(r, body)
+}
+
+/// [`open_segment_v2`] over bytes it may overwrite: once they match the
+/// segment's name, `verified` sees them (the caller caches them), then they
+/// are decrypted in place, so no decrypted copy is made. On error `bytes`
+/// holds unspecified bytes; `verified` has run when the name matched.
+pub(crate) fn open_segment_v2_in_place(
+    r: &SegmentRef,
+    bytes: &mut [u8],
+    crypto: &dyn CryptoEngine,
+    verified: impl FnOnce(&[u8]),
+) -> Result<SegmentBytes> {
+    verify_object(&r.name, r.size, bytes)?;
+    verified(bytes);
+    let compressed = unpack_object_expect_with_context_in_place(
+        bytes,
+        ObjectType::IndexSegment,
+        SEGMENT_CONTEXT,
+        crypto,
+    )?;
+    let body = decompress_segment_body(r, compressed)?;
+    check_segment_body(r, body)
+}
+
+/// The decompressed body of a segment, at most the head's bound
+/// (20 + 80 bytes per entry).
+fn decompress_segment_body(r: &SegmentRef, compressed: &[u8]) -> Result<Vec<u8>> {
+    let bound = 20u64.saturating_add(80u64.saturating_mul(r.entries));
+    let mut body = Vec::new();
+    compress::zstd_metadata_reader(compressed)?
+        .take(bound.saturating_add(1))
+        .read_to_end(&mut body)
+        .map_err(|e| VykarError::Decompression(format!("zstd: {e}")))?;
     if body.len() as u64 > bound {
         return Err(invalid(format!(
             "index segment {} is larger than its head allows",
             r.name.to_hex()
         )));
     }
+    Ok(body)
+}
+
+/// Parse `body` and check it is the segment the head names.
+fn check_segment_body(r: &SegmentRef, body: Vec<u8>) -> Result<SegmentBytes> {
     let seg = SegmentBytes::parse(body, r.entries)?;
     if seg.kind() != r.kind || seg.entries() != r.entries {
         return Err(invalid(format!(
@@ -843,9 +877,10 @@ pub(crate) fn prune_local_files(dir: Option<&Path>, head: &IndexHead) {
 /// 2. the applied segments: the live index's when it has the same base and
 ///    its segments are a prefix of `head`'s (only the rest is applied),
 ///    else every segment of `head`;
-/// 3. each needed segment: from the local cache, else fetched (all at
-///    once, up to `width` requests in flight) and cached; decoded and
-///    applied in the head's order.
+/// 3. each needed segment: fetched unless the local cache holds it (all
+///    at once, up to `width` requests in flight) and cached; read from the
+///    local cache when its turn comes, decoded and applied in the head's
+///    order.
 ///
 /// Readers take no lock, so a fold may delete the objects of the head they
 /// read. A missing object is answered by re-reading the head: a head that
@@ -856,13 +891,28 @@ pub(crate) fn prune_local_files(dir: Option<&Path>, head: &IndexHead) {
 pub(crate) fn sync_index(
     storage: &dyn StorageBackend,
     crypto: &dyn CryptoEngine,
-    mut head: IndexHead,
+    head: IndexHead,
     location: CacheLocation<'_>,
     width: usize,
 ) -> Result<SyncedIndex> {
+    sync_index_gated(storage, crypto, head, location, width, &mut || {})
+}
+
+/// [`sync_index`]; each attempt calls `before_apply` once it holds its
+/// table and the bytes of every segment it fetches, before the first segment
+/// is read from the local cache, decrypted or applied. On a retry it is
+/// called again: callers make the later calls no-ops.
+pub(crate) fn sync_index_gated(
+    storage: &dyn StorageBackend,
+    crypto: &dyn CryptoEngine,
+    mut head: IndexHead,
+    location: CacheLocation<'_>,
+    width: usize,
+    before_apply: &mut dyn FnMut(),
+) -> Result<SyncedIndex> {
     let mut retries = 0;
     loop {
-        let missing = match sync_once(storage, crypto, &head, &location, width)? {
+        let missing = match sync_once(storage, crypto, &head, &location, width, before_apply)? {
             Attempt::Synced(index, source) => {
                 if location.use_local {
                     prune_local_files(location.dir, &head);
@@ -916,6 +966,7 @@ fn sync_once(
     head: &IndexHead,
     location: &CacheLocation<'_>,
     width: usize,
+    before_apply: &mut dyn FnMut(),
 ) -> Result<Attempt> {
     let dir = location.dir.filter(|_| location.use_local);
     let live = location
@@ -954,16 +1005,15 @@ fn sync_once(
         .get(from..)
         .ok_or_else(|| invalid("index segment position out of range"))?;
 
-    // 3. The segments: local copies, then one fetch for the rest.
-    let mut bytes: Vec<Option<Vec<u8>>> = pending
+    // 3. The segments: which the local cache holds (read when applied, one
+    // at a time), then one fetch for the rest.
+    let local: Vec<bool> = pending
         .iter()
-        .map(|r| dir.and_then(|d| table::read_cached_segment(d, r)))
+        .map(|r| dir.is_some_and(|d| table::cached_segment_usable(d, r)))
         .collect();
-    let wanted: Vec<usize> = bytes
-        .iter()
-        .enumerate()
-        .filter(|(_, b)| b.is_none())
-        .map(|(i, _)| i)
+    let mut bytes: Vec<Option<Vec<u8>>> = vec![None; pending.len()];
+    let wanted: Vec<usize> = (0..pending.len())
+        .filter(|&i| !local.get(i).copied().unwrap_or(false))
         .collect();
     if !wanted.is_empty() {
         let keys: Vec<String> = wanted
@@ -1025,13 +1075,34 @@ fn sync_once(
             "index base holds another entry count than its head names",
         ));
     }
+    // Everything this attempt fetches is held: the caller's wait (the file
+    // cache load at open) ends before the segments' buffers are built.
+    before_apply();
     for (r, b) in pending.iter().zip(bytes) {
-        let b =
-            b.ok_or_else(|| VykarError::Other("BUG: an index segment was not fetched".into()))?;
-        let seg = open_segment_v2(r, &b, crypto)?;
-        if let Some(d) = dir {
-            table::write_cached_segment(d, &r.name, &b);
-        }
+        let mut b = match b {
+            Some(b) => b,
+            // Found locally above; it can have gone, or not match its name
+            // (read_cached_segment deletes such a file): fetch it.
+            None => match dir.and_then(|d| table::read_cached_segment(d, r)) {
+                Some(b) => b,
+                None => match storage.get(&object_key(&r.name))? {
+                    Some(b) => b,
+                    None => {
+                        return Ok(Attempt::Missing(MissingObject {
+                            name: r.name,
+                            kind: "segment",
+                        }));
+                    }
+                },
+            },
+        };
+        // A fetched segment is cached once it matches its name: it is then
+        // the object storage holds, byte for byte.
+        let seg = open_segment_v2_in_place(r, &mut b, crypto, |verified| {
+            if let Some(d) = dir {
+                table::write_cached_segment(d, &r.name, verified);
+            }
+        })?;
         drop(b);
         index.apply_segment(r.name, &seg)?;
     }

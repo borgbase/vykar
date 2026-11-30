@@ -311,9 +311,12 @@ impl Repo {
         self.chunk_index.is_loaded() && *self.chunk_index.state() == IndexState::of_head(head)
     }
 
-    /// Whether this machine's cache dir holds, verified, every object
-    /// `head` names live: its base's table (or no base) and each segment.
-    /// A sync to `head` then reads nothing from storage.
+    /// Whether this machine's cache dir holds every object `head` names
+    /// live: its base's table (or no base) and each segment, matching its
+    /// name. A sync to `head` then reads nothing from storage. A segment is
+    /// cached once it matches its name, before it is decrypted, so a cached
+    /// one can still fail to decrypt or parse; that sync then fails as the
+    /// download would have.
     fn local_copies_cover(&self, head: &IndexHead) -> bool {
         let Some(dir) = self.cache_dir() else {
             return false;

@@ -93,6 +93,17 @@ impl Repo {
         head: Option<IndexHead>,
         use_local: bool,
     ) -> Result<SyncedIndex> {
+        self.sync_index_gated(head, use_local, &mut || {})
+    }
+
+    /// [`Self::sync_index`], calling `before_apply` as
+    /// [`index_store::sync_index_gated`] does.
+    pub(super) fn sync_index_gated(
+        &mut self,
+        head: Option<IndexHead>,
+        use_local: bool,
+        before_apply: &mut dyn FnMut(),
+    ) -> Result<SyncedIndex> {
         let head = match head {
             Some(head) => head,
             None => index_store::fetch_head(self.storage.as_ref(), self.crypto.as_ref())?,
@@ -104,12 +115,20 @@ impl Repo {
             use_local,
         };
         let start = std::time::Instant::now();
-        let synced = index_store::sync_index(
+        // The time spent in `before_apply` is not the sync's.
+        let mut gated = std::time::Duration::ZERO;
+        let mut gate = || {
+            let t = std::time::Instant::now();
+            before_apply();
+            gated += t.elapsed();
+        };
+        let synced = index_store::sync_index_gated(
             self.storage.as_ref(),
             self.crypto.as_ref(),
             head,
             location,
             self.request_width(),
+            &mut gate,
         )
         .map_err(|e| match e {
             VykarError::InvalidFormat(msg) => VykarError::InvalidFormat(format!(
@@ -123,7 +142,7 @@ impl Repo {
             source = ?synced.source,
             entries = synced.index.len(),
             segments = synced.head.segments.len(),
-            elapsed_ms = start.elapsed().as_millis() as u64,
+            elapsed_ms = start.elapsed().saturating_sub(gated).as_millis() as u64,
             "index cache synced to head"
         );
         Ok(synced)

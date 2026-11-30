@@ -721,6 +721,302 @@ fn a_damaged_cached_segment_is_fetched_again() {
     assert!(table::read_cached_segment(&path, &w.head.segments[0]).is_some());
 }
 
+/// [`sync_index_gated`] with a cache dir, at the width [`sync`] uses.
+fn sync_gated(
+    storage: &dyn StorageBackend,
+    crypto: &dyn CryptoEngine,
+    head: IndexHead,
+    dir: Option<&Path>,
+    before_apply: &mut dyn FnMut(),
+) -> Result<SyncedIndex> {
+    sync_index_gated(
+        storage,
+        crypto,
+        head,
+        CacheLocation {
+            dir,
+            live: None,
+            use_local: true,
+        },
+        2,
+        before_apply,
+    )
+}
+
+/// One committed segment: its reference and its object bytes.
+fn one_segment(crypto: &Arc<dyn CryptoEngine>) -> (SegmentRef, Vec<u8>) {
+    let mem: Arc<dyn StorageBackend> = Arc::new(MemoryBackend::new());
+    let mut w = Writer::new(Arc::clone(&mem), Arc::clone(crypto));
+    w.commit(&index_with(0..80));
+    let r = w.head.segments[0].clone();
+    let bytes = mem.get(&object_key(&r.name)).unwrap().unwrap();
+    (r, bytes)
+}
+
+/// The in-place open gives the copying open's segment, and shows the
+/// caller the object's bytes before it overwrites them.
+#[test]
+fn in_place_segment_open_matches_the_copying_open() {
+    for crypto in [deterministic(), encrypted()] {
+        let (r, bytes) = one_segment(&crypto);
+        let copied = open_segment_v2(&r, &bytes, crypto.as_ref()).unwrap();
+        let mut seen = Vec::new();
+        let mut buf = bytes.clone();
+        let in_place = open_segment_v2_in_place(&r, &mut buf, crypto.as_ref(), |v| {
+            seen = v.to_vec();
+        })
+        .unwrap();
+        assert_eq!(in_place.to_body(), copied.to_body());
+        assert_eq!(seen, bytes);
+    }
+}
+
+/// The in-place open fails as the copying open does: before `verified` on
+/// a name mismatch, after it on damage behind a matching name.
+#[test]
+fn in_place_segment_open_errors_like_the_copying_open() {
+    for crypto in [deterministic(), encrypted()] {
+        let (r, bytes) = one_segment(&crypto);
+
+        let mut other = r.clone();
+        other.name = ObjectName::of(b"another object");
+        let copied = open_segment_v2(&other, &bytes, crypto.as_ref())
+            .err()
+            .expect("name mismatch");
+        let mut calls = 0;
+        let in_place =
+            open_segment_v2_in_place(&other, &mut bytes.clone(), crypto.as_ref(), |_| calls += 1)
+                .err()
+                .expect("name mismatch");
+        assert!(matches!(copied, VykarError::InvalidFormat(_)), "{copied:?}");
+        assert_eq!(in_place.to_string(), copied.to_string());
+        assert_eq!(calls, 0, "verified is not called on a name mismatch");
+
+        let mut flipped = bytes.clone();
+        *flipped.last_mut().unwrap() ^= 1;
+        let damaged = SegmentRef {
+            name: ObjectName::of(&flipped),
+            size: flipped.len() as u64,
+            ..r.clone()
+        };
+        let copied = open_segment_v2(&damaged, &flipped, crypto.as_ref())
+            .err()
+            .expect("damaged ciphertext");
+        let mut calls = 0;
+        let in_place =
+            open_segment_v2_in_place(&damaged, &mut flipped, crypto.as_ref(), |_| calls += 1)
+                .err()
+                .expect("damaged ciphertext");
+        assert!(matches!(copied, VykarError::DecryptionFailed), "{copied:?}");
+        assert!(
+            matches!(in_place, VykarError::DecryptionFailed),
+            "{in_place:?}"
+        );
+        assert_eq!(calls, 1, "verified is called once the name matched");
+    }
+}
+
+/// The gate runs once per attempt, after the base and every segment were
+/// fetched.
+#[test]
+fn the_gate_runs_after_every_fetch() {
+    let crypto = deterministic();
+    let mem: Arc<dyn StorageBackend> = Arc::new(MemoryBackend::new());
+    let log = GetLog::new(Arc::clone(&mem));
+    let mut w = Writer::new(Arc::clone(&mem), Arc::clone(&crypto));
+    w.commit(&index_with(0..40));
+    w.fold();
+    w.commit(&index_with(0..50));
+    let last = index_with(10..60);
+    w.commit(&last);
+    assert_eq!(w.head.segments.len(), 2);
+
+    let mut seen = Vec::new();
+    let synced = sync_gated(&log, crypto.as_ref(), w.head.clone(), None, &mut || {
+        seen.push(index_d_gets(&log.take()));
+    })
+    .unwrap();
+    assert_eq!(seen, vec![3], "one call, after the base and two segments");
+    assert!(log.take().is_empty(), "nothing fetched after the gate");
+    assert_eq!(entries(&synced.index), entries(&last));
+}
+
+/// A segment found in the local cache is read after the gate: one that
+/// went in between is fetched, and cached again.
+#[test]
+fn a_cached_segment_is_read_after_the_gate() {
+    let crypto = deterministic();
+    let mem: Arc<dyn StorageBackend> = Arc::new(MemoryBackend::new());
+    let log = GetLog::new(Arc::clone(&mem));
+    let mut w = Writer::new(Arc::clone(&mem), Arc::clone(&crypto));
+    let s1 = index_with(0..60);
+    w.commit(&s1);
+    let cache_dir = tempfile::tempdir().unwrap();
+    let path = cache_dir.path().to_path_buf();
+    drop(
+        sync(
+            mem.as_ref(),
+            crypto.as_ref(),
+            w.head.clone(),
+            Some(&path),
+            None,
+            true,
+        )
+        .unwrap(),
+    );
+    let seg = w.head.segments[0].clone();
+    let file = table::segment_cache_path(&path, &seg.name);
+    assert!(file.exists());
+
+    let mut calls = 0;
+    let synced = sync_gated(
+        &log,
+        crypto.as_ref(),
+        w.head.clone(),
+        Some(&path),
+        &mut || {
+            calls += 1;
+            std::fs::remove_file(&file).unwrap();
+        },
+    )
+    .unwrap();
+    assert_eq!(calls, 1);
+    assert_eq!(entries(&synced.index), entries(&s1));
+    assert_eq!(index_d_gets(&log.take()), 1, "the in-loop fetch");
+    assert!(table::read_cached_segment(&path, &seg).is_some());
+}
+
+/// A cached segment of another size is deleted and replaced by the fetched
+/// copy.
+#[test]
+fn a_cached_segment_of_another_size_is_replaced() {
+    let crypto = deterministic();
+    let mem: Arc<dyn StorageBackend> = Arc::new(MemoryBackend::new());
+    let log = GetLog::new(Arc::clone(&mem));
+    let mut w = Writer::new(Arc::clone(&mem), Arc::clone(&crypto));
+    let s1 = index_with(0..60);
+    w.commit(&s1);
+    let cache_dir = tempfile::tempdir().unwrap();
+    let path = cache_dir.path().to_path_buf();
+    drop(
+        sync(
+            mem.as_ref(),
+            crypto.as_ref(),
+            w.head.clone(),
+            Some(&path),
+            None,
+            true,
+        )
+        .unwrap(),
+    );
+    let seg = w.head.segments[0].clone();
+    let file = table::segment_cache_path(&path, &seg.name);
+    let mut bytes = std::fs::read(&file).unwrap();
+    bytes.pop();
+    std::fs::write(&file, &bytes).unwrap();
+
+    let synced = sync(
+        &log,
+        crypto.as_ref(),
+        w.head.clone(),
+        Some(&path),
+        None,
+        true,
+    )
+    .unwrap();
+    assert_eq!(entries(&synced.index), entries(&s1));
+    assert_eq!(index_d_gets(&log.take()), 1);
+    assert!(table::read_cached_segment(&path, &seg).is_some());
+}
+
+/// A cached segment that goes after the gate, and is gone from storage
+/// too, under a head that still names it: lost.
+#[test]
+fn a_cached_segment_gone_after_the_gate_under_an_unchanged_head_is_lost() {
+    let crypto = deterministic();
+    let mem: Arc<dyn StorageBackend> = Arc::new(MemoryBackend::new());
+    let mut w = Writer::new(Arc::clone(&mem), Arc::clone(&crypto));
+    w.commit(&index_with(0..60));
+    let cache_dir = tempfile::tempdir().unwrap();
+    let path = cache_dir.path().to_path_buf();
+    drop(
+        sync(
+            mem.as_ref(),
+            crypto.as_ref(),
+            w.head.clone(),
+            Some(&path),
+            None,
+            true,
+        )
+        .unwrap(),
+    );
+    let seg = w.head.segments[0].clone();
+    let key = object_key(&seg.name);
+
+    let err = sync_gated(
+        mem.as_ref(),
+        crypto.as_ref(),
+        w.head.clone(),
+        Some(&path),
+        &mut || {
+            let _ = std::fs::remove_file(table::segment_cache_path(&path, &seg.name));
+            mem.delete(&key).unwrap();
+        },
+    )
+    .err()
+    .expect("lost segment");
+    assert!(
+        matches!(&err, VykarError::IndexObjectMissing { kind: "segment", key: k } if *k == key),
+        "{err:?}"
+    );
+}
+
+/// The same after a fold moved the head: the sync recovers on the new
+/// head, and the gate runs again for that attempt.
+#[test]
+fn a_cached_segment_gone_after_the_gate_under_a_moved_head_recovers() {
+    let crypto = deterministic();
+    let mem: Arc<dyn StorageBackend> = Arc::new(MemoryBackend::new());
+    let mut w = Writer::new(Arc::clone(&mem), Arc::clone(&crypto));
+    let s1 = index_with(0..60);
+    w.commit(&s1);
+    let cache_dir = tempfile::tempdir().unwrap();
+    let path = cache_dir.path().to_path_buf();
+    drop(
+        sync(
+            mem.as_ref(),
+            crypto.as_ref(),
+            w.head.clone(),
+            Some(&path),
+            None,
+            true,
+        )
+        .unwrap(),
+    );
+    let old_head = w.head.clone();
+    let seg = old_head.segments[0].clone();
+    w.fold();
+
+    let mut calls = 0;
+    let synced = sync_gated(
+        mem.as_ref(),
+        crypto.as_ref(),
+        old_head,
+        Some(&path),
+        &mut || {
+            calls += 1;
+            if calls == 1 {
+                std::fs::remove_file(table::segment_cache_path(&path, &seg.name)).unwrap();
+                mem.delete(&object_key(&seg.name)).unwrap();
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(calls, 2, "called again on the retry");
+    assert_eq!(synced.head, w.head, "re-read the head");
+    assert_eq!(entries(&synced.index), entries(&s1));
+}
+
 /// A reader holding a pre-fold head completes after one fold (its objects
 /// are retired, not deleted). Once the next fold deleted them it gets a 404
 /// and recovers by re-reading the head.

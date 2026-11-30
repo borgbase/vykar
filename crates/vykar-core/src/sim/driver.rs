@@ -612,7 +612,13 @@ pub enum Signature {
     /// before a head. Claims those pack deletes, of packs past
     /// `PACK_AGE_LIMIT` at the compact's "now", by the listing run, while
     /// the victim wrote no snapshot and every key of it present was written
-    /// after the listing; nothing else.
+    /// after the listing; nothing else. Or, of those present, a late copy of
+    /// the victim's registration write that landed before the listing (a
+    /// release held more than the session staleness, dated by its body for
+    /// the age judgment), landed within the staleness of the compact's
+    /// "now", and whose horizon as the compact read it (landing − M: a
+    /// registration body's elapsed time is 0) lies after the pack's upload
+    /// (seed `aged-session-reaped-late-marker-copy-lockfree`).
     AgedSessionReaped,
     /// H3: a released write of `index.h/` (a head PUT that timed out and
     /// landed after the next commit), and a committed snapshot lost
@@ -1983,8 +1989,35 @@ pub(crate) fn classify_evidence(ev: &Evidence, report: &Report) -> BTreeSet<Sign
     // Claimed: those deletes, by any run, of a backup run that
     // wrote no snapshot, while every marker key of the victim present at the
     // delete was written after L; nothing else.
+    // Also when the victim's key present at L was a late copy of an earlier
+    // PUT (delayed or duplicated by the transport): L judged the session
+    // live by the copy's mtime, and its horizon (landing - elapsed - M) did
+    // not cover the victim's old uploads; claimed for a copy of the
+    // registration write only (elapsed 0). A late copy's write is dated by
+    // when its body was built (its parked original's `at`), so the same gap
+    // and I8 refusal hold (seed
+    // `aged-session-reaped-late-marker-copy-lockfree`).
     let pack_age_limit = chrono::Duration::from_std(crate::repo::ages::PACK_AGE_LIMIT)
         .expect("PACK_AGE_LIMIT fits a chrono duration");
+    let margin = chrono::Duration::from_std(crate::repo::ages::MARGIN)
+        .expect("MARGIN fits a chrono duration");
+    // When a write's body was built, as far as the age judgment goes: a late
+    // copy (a release that landed more than the session staleness after its
+    // parked original was logged) by that original's record; any other
+    // write, a release held less long included, by its own `at` (a
+    // release's is its landing), so a copy held within the staleness does
+    // not make a session that production judged live look stale.
+    let built_at = |r: &OpRecord| -> DateTime<Utc> {
+        match r.outcome {
+            OpOutcome::Released(id) => log
+                .iter()
+                .find(|p| matches!(p.outcome, OpOutcome::Parked(pid, _) if pid == id))
+                .map(|p| p.at)
+                .filter(|&built| (r.at - built).num_seconds() > STALE_SESSION_SECS)
+                .unwrap_or(r.at),
+            _ => r.at,
+        }
+    };
     let stale_at_listing = |v: &Violation| -> bool {
         if v.kind != ViolationKind::LiveSessionPackDeleted {
             return false;
@@ -2035,15 +2068,19 @@ pub(crate) fn classify_evidence(ev: &Evidence, report: &Report) -> BTreeSet<Sign
             .rfind(|r| mine(r, deleter) && is_marker(&r.key))
             .map(|r| r.at);
         let Some(now) = now else { return false };
-        // The victim's newest marker key before the listing, stale there.
+        // The victim's newest marker write before the listing, by when its
+        // body was built (`built_at`: a late copy's by its parked original),
+        // stale there.
         let Some(newest) = log
             .iter()
             .filter(before)
-            .rfind(|r| mine(r, victim) && is_marker(&r.key))
+            .filter(|r| mine(r, victim) && is_marker(&r.key))
+            .map(built_at)
+            .max()
         else {
             return false;
         };
-        if (now - newest.at).num_seconds() <= STALE_SESSION_SECS {
+        if (now - newest).num_seconds() <= STALE_SESSION_SECS {
             return false;
         }
         // The pack was past the pack-age limit at that "now".
@@ -2057,17 +2094,51 @@ pub(crate) fn classify_evidence(ev: &Evidence, report: &Report) -> BTreeSet<Sign
             return false;
         }
         // Every marker key of the victim present at the delete was written
-        // after the listing.
-        let mut present: BTreeMap<&str, u64> = BTreeMap::new();
+        // after the listing, or is a late copy whose horizon did not hold
+        // the pack. Production at the listing (`sessions::reap_sessions`,
+        // `LiveSession::horizon`, compact's `before_horizons`) judged the
+        // session live by that key's mtime (its landing, `w.at`) only if it
+        // landed within the staleness of "now", and then let an orphan go
+        // only if its mtime (`put.at`) is strictly before
+        // landing - elapsed_secs - M. Only a copy of the session's
+        // registration write (the earliest the victim built) is admitted:
+        // its body carries elapsed_secs 0 exactly, so the horizon is
+        // landing - M. A later body's elapsed_secs is rounded up and may
+        // include a journal or existing-pack pull-back the log does not
+        // show, which put production's horizon before any replay of it; a
+        // copy of such a key stays unclaimed. A key written before the
+        // listing that passes this is a late copy: any other is dated by
+        // its landing, which the check of the newest key above found stale
+        // at "now".
+        let victim_start = log
+            .iter()
+            .filter(|r| r.step < at && mine(r, victim) && is_marker(&r.key))
+            .map(built_at)
+            .min();
+        let Some(victim_start) = victim_start else {
+            return false;
+        };
+        let mut present: BTreeMap<&str, &OpRecord> = BTreeMap::new();
         for r in log.iter().filter(|r| r.step < at && r.applied()) {
             if mine(&r, victim) && is_marker(&r.key) {
-                present.insert(&r.key, r.step);
+                present.insert(&r.key, r);
             }
             for k in r.deleted_keys() {
                 present.remove(k);
             }
         }
-        present.values().all(|&w| w > listing.step)
+        present.values().all(|w| {
+            if w.step > listing.step {
+                return true;
+            }
+            let registration = built_at(w) == victim_start;
+            let live_at_listing = now - w.at <= chrono::Duration::seconds(STALE_SESSION_SECS);
+            let horizon = w.at - margin;
+            matches!(w.outcome, OpOutcome::Released(_))
+                && registration
+                && live_at_listing
+                && put.at < horizon
+        })
     };
     claims.claim(Signature::AgedSessionReaped, stale_at_listing);
 

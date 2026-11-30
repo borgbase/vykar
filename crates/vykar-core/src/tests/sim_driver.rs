@@ -1221,6 +1221,203 @@ fn a_delete_after_a_stale_listing_is_claimed_narrowly() {
     stale_listing_claim_is_narrow("aged-session-reaped-mark-after-listing-lockfree");
 }
 
+/// The same claim when the victim's only marker key present at the deletes
+/// is a late copy of its registration PUT that landed before the listing:
+/// seed `aged-session-reaped-late-marker-copy-lockfree`. Its parked
+/// original made young, held exactly the session staleness, or the copy
+/// made a client write, dates the copy by its landing, so the session is
+/// live at the listing (the newest-key check). The copy landed longer than
+/// the staleness before the deleter's "now", or a copy of a key that is
+/// not the session's registration write (its horizon, landing - elapsed -
+/// M, is not replayed), leaves the deletes `Unknown` too (the present-key
+/// check).
+#[test]
+fn a_delete_after_a_late_marker_copy_is_claimed_narrowly() {
+    let name = "aged-session-reaped-late-marker-copy-lockfree";
+    stale_listing_claim_is_narrow(name);
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("tests/sim-regressions/{name}.json"));
+    let seed: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("the seed")).expect("json");
+    let c: Case = serde_json::from_value(seed["case"].clone()).expect("the seed's case");
+    let o = Templates::new().run(&c);
+    let ev = Evidence::of(&o.sim);
+    let judge = |ev: &Evidence| classify_evidence(ev, &o.report);
+    let unknown = BTreeSet::from([Signature::Unknown]);
+    let stale = chrono::Duration::seconds(crate::repo::sessions::SESSION_STALE_SECS);
+    let margin = chrono::Duration::from_std(crate::repo::ages::MARGIN).expect("MARGIN");
+    let pack_age_limit =
+        chrono::Duration::from_std(crate::repo::ages::PACK_AGE_LIMIT).expect("PACK_AGE_LIMIT");
+    let release = ev
+        .log
+        .iter()
+        .find(|r| matches!(r.outcome, OpOutcome::Released(_)) && r.key.starts_with("sessions/"))
+        .expect("the released marker copy")
+        .clone();
+    let OpOutcome::Released(id) = release.outcome else {
+        unreachable!("found as a release")
+    };
+    let is_original = |r: &OpRecord| matches!(r.outcome, OpOutcome::Parked(p, _) if p == id);
+    let original = ev
+        .log
+        .iter()
+        .find(|r| is_original(r))
+        .expect("the copy's parked original")
+        .clone();
+    let victim = release.run.expect("the victim run");
+    // The deletes the claim covers, their packs' uploads, and the deleter's
+    // "now" (its newest marker key before its last `sessions/` listing).
+    let deletes: Vec<&OpRecord> = o
+        .report
+        .violations
+        .iter()
+        .filter(|v| v.kind == ViolationKind::LiveSessionPackDeleted)
+        .filter_map(|v| v.step)
+        .map(|s| ev.log.iter().find(|r| r.step == s).expect("the delete"))
+        .collect();
+    let deleter = deletes[0].run.expect("the deleting run");
+    assert!(
+        deletes.iter().all(|d| d.run == Some(deleter)),
+        "{name}: one deleting run"
+    );
+    let listing = ev
+        .log
+        .iter()
+        .rfind(|r| {
+            r.step < deletes[0].step
+                && r.run == Some(deleter)
+                && r.op == OpKind::ListMeta
+                && r.key == "sessions/"
+        })
+        .expect("the deleter's listing");
+    let now = ev
+        .log
+        .iter()
+        .filter(|r| r.step < listing.step && r.run == Some(deleter) && r.op.is_write())
+        .rfind(|r| r.applied() && r.key.starts_with("sessions/") && r.key.ends_with(".json"))
+        .expect("the deleter's newest marker key")
+        .at;
+    let uploads: Vec<chrono::DateTime<chrono::Utc>> = deletes
+        .iter()
+        .map(|d| {
+            ev.log
+                .iter()
+                .rfind(|r| r.step < d.step && r.op.is_write() && r.applied() && r.key == d.key)
+                .expect("the pack's upload")
+                .at
+        })
+        .collect();
+    // The seed: a registration copy (elapsed 0) held over the staleness,
+    // landed within the staleness of "now", its horizon after the uploads.
+    assert!(release.at - original.at > stale, "{name}: a late copy");
+    assert!(now - release.at <= stale, "{name}: landed fresh at \"now\"");
+    assert!(
+        uploads.iter().all(|&u| u < release.at - margin),
+        "{name}: uploaded before the copy's horizon"
+    );
+
+    // The copy's original young at the listing: the copy is dated by its
+    // landing and the session is live there.
+    let mut e = ev.clone();
+    for r in e.log.iter_mut().filter(|r| is_original(r)) {
+        r.at = release.at;
+    }
+    assert_eq!(
+        judge(&e),
+        unknown,
+        "{name}: the copy's original was young, the session live by the newest-key check"
+    );
+
+    // The fresh key the client's own write, not a released copy: dated by
+    // its landing as well.
+    let mut e = ev.clone();
+    for r in &mut e.log {
+        if r.step == release.step {
+            r.outcome = OpOutcome::Ok;
+        }
+    }
+    assert_eq!(
+        judge(&e),
+        unknown,
+        "{name}: the fresh key was a client write, the session live by the newest-key check"
+    );
+
+    // a. The copy held exactly the session staleness: not a late copy, so
+    // dated by its landing (`built_at`), live at the listing. Dated by its
+    // original instead, the session would be stale there by a second and
+    // every later check would pass.
+    let mut e = ev.clone();
+    for r in e.log.iter_mut().filter(|r| is_original(r)) {
+        r.at = release.at - stale;
+    }
+    assert!(
+        now - (release.at - stale) > stale,
+        "{name}: a.: stale by the original"
+    );
+    assert_eq!(
+        judge(&e),
+        unknown,
+        "{name}: a.: a copy held exactly the staleness is not late"
+    );
+
+    // b. The victim's session started 12 h before the copy's body was built
+    // (an earlier write of the same key, overwritten by the copy's original):
+    // the copy is not of the registration write, and its horizon as
+    // production reads it, landing - 12 h - M, is before the uploads, which
+    // are still past PACK_AGE_LIMIT at "now". (Moving the uploads or the
+    // copy alone cannot do it: with elapsed 0 a horizon at or before an
+    // upload past PACK_AGE_LIMIT puts the landing more than the staleness
+    // before "now".) The injected record shares the original's step; the
+    // classifier looks up only deletes and head writes by step.
+    let mut e = ev.clone();
+    let mut start = original.clone();
+    start.outcome = OpOutcome::Ok;
+    start.at = original.at - chrono::Duration::hours(12);
+    start.issued = start.at;
+    let pos = e
+        .log
+        .iter()
+        .position(|r| r.step == original.step)
+        .expect("the original");
+    e.log.insert(pos, start.clone());
+    let horizon = release.at - (original.at - start.at) - margin;
+    assert!(
+        uploads
+            .iter()
+            .all(|&u| u >= horizon && now - u >= pack_age_limit),
+        "{name}: b.: uploaded at or after the horizon, past PACK_AGE_LIMIT"
+    );
+    assert_eq!(start.run, Some(victim), "{name}: b.: a write of the victim");
+    assert_eq!(
+        judge(&e),
+        unknown,
+        "{name}: b.: not a copy of the registration write; its horizon held the uploads"
+    );
+
+    // c. The copy landed more than the staleness before "now", still late
+    // and present: a listing then judged the session stale by it, so a key
+    // the listing saw would have been reaped, not left present.
+    let mut e = ev.clone();
+    let landed = now - stale - chrono::Duration::seconds(1);
+    for r in e.log.iter_mut().filter(|r| r.step == release.step) {
+        r.at = landed;
+        r.issued = landed;
+    }
+    assert!(
+        landed - original.at > stale,
+        "{name}: c.: still a late copy"
+    );
+    assert!(
+        uploads.iter().all(|&u| u < landed - margin),
+        "{name}: c.: uploaded before the copy's horizon"
+    );
+    assert_eq!(
+        judge(&e),
+        unknown,
+        "{name}: c.: the copy landed stale at \"now\""
+    );
+}
+
 fn stale_listing_claim_is_narrow(name: &str) {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("tests/sim-regressions/{name}.json"));

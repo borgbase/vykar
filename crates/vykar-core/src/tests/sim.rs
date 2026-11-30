@@ -964,6 +964,7 @@ const TESTED_IDS: &[&str] = &[
     "H-racy",
     "H3-conditional",
     "H3-compact-conditional",
+    "H3-compact-conditional-sweep-skipped",
     "H-committing-reaped",
     "H-late-head-single",
 ];
@@ -2897,7 +2898,9 @@ fn a_refreshed_marker_keeps_uploads_older_than_t_pack() {
 /// packs as orphans older than T_pack and keeps a's segment (written after
 /// the hold, younger than the 12 h `INDEX_OBJECT_GRACE`); the late head then lands and names that segment, so the index
 /// names absent packs. The driver's verdict on this store claims it as
-/// exactly `LateHeadThenCompact` (fixed by 04 step 8).
+/// exactly `LateHeadThenCompact`: the single-writer residual; on a
+/// multi-writer repository put-if-absent heads and the compact orphan fence
+/// close it (`a_late_head_beside_a_committing_backup_is_fenced_out`).
 #[test]
 fn a_late_head_of_a_refreshed_backup_names_packs_compact_deleted() {
     use crate::sim::driver::{Signature, classify as classify_case};
@@ -2965,6 +2968,122 @@ fn a_late_head_of_a_refreshed_backup_names_packs_compact_deleted() {
         BTreeSet::from([Signature::LateHeadThenCompact]),
         "{report:?}"
     );
+}
+
+/// LateHeadThenCompact on a multi-writer repository, with the compact's
+/// sweep skipped: as `a_late_head_of_a_refreshed_backup_names_packs_compact_deleted`
+/// on a conditional store, with c committing (held at its segment PUT,
+/// after its committing mark and its head read) while b compacts. b's sweep
+/// is skipped, so b writes no sweep head; it creates its orphan fence at the
+/// loaded generation + 1 before it deletes a's old orphan packs, and a's
+/// late head create then lands refused. c rebases onto the fence and
+/// commits.
+#[test]
+fn a_late_head_beside_a_committing_backup_is_fenced_out() {
+    use crate::sim::driver::classify as classify_case;
+    const WAIT: Duration = Duration::from_secs(5);
+    crate::sim::with_store_kind(StoreKind::Conditional, || {
+        let mut sim = Sim::new();
+        let (a, b, c) = (sim.client("a"), sim.client("b"), sim.client("c"));
+        sim.backup(b, "t0", &tree("t0")).expect_ok();
+        sim.fault(
+            FaultRule::new(
+                OpMatch::AnyWrite,
+                KeyMatch::Prefix("index.h/".into()),
+                FaultAction::Delay,
+            )
+            .client(a),
+        );
+        let (ga, sa) = hold_after_upload(&mut sim, a);
+        let a_packs = sim.store().keys_written_by(a, "packs/");
+        let polls = (crate::repo::ages::T_PACK.as_secs() + 30 * 60) / 30;
+        assert!(sim.time().wait_for_waiters(1, WAIT));
+        for _ in 0..polls {
+            sim.advance(Duration::from_secs(30));
+            assert!(
+                sim.time().wait_for_waiters(1, WAIT),
+                "the heartbeat waits again"
+            );
+        }
+        sim.resume(ga);
+        let ra = sim.join(sa);
+        assert!(allowed_as(&ra, AllowedError::Injected), "{:?}", ra.outcome);
+        assert!(
+            !sim.store().keys_written_by(a, "index.d/").is_empty(),
+            "a's segment"
+        );
+        // c: the same tree as a, held at its segment PUT (after its
+        // committing mark and its head read).
+        let gc = sim.gate(GateRule::new(
+            c,
+            OpMatch::AnyWrite,
+            KeyMatch::Prefix("index.d/".into()),
+        ));
+        let sc = sim.spawn(
+            c,
+            Call::Backup {
+                snapshot: "c1".into(),
+                tree: tree("a1"),
+            },
+        );
+        sim.expect_paused(gc, "c's segment PUT");
+        let rb = sim.compact(b);
+        rb.expect_ok();
+        assert!(
+            rb.detail().contains("sweep-skipped Some(Committing)"),
+            "{}",
+            rb.detail()
+        );
+        assert_eq!(compact_stat(rb.detail(), "unfenced"), 0, "{}", rb.detail());
+        for k in &a_packs {
+            assert!(sim.store().object(k).is_none(), "{k} kept");
+        }
+        // b's run created exactly one head, its orphan fence, before its
+        // first pack delete.
+        let log = sim.store().log();
+        let in_run = |r: &&crate::sim::log::OpRecord| r.client == b && r.run == Some(rb.index);
+        let heads: Vec<_> = log
+            .iter()
+            .filter(in_run)
+            .filter(|r| r.op == OpKind::PutIfAbsent && r.key.starts_with("index.h/"))
+            .collect();
+        assert_eq!(heads.len(), 1, "{heads:?}");
+        assert_eq!(heads[0].outcome, OpOutcome::Ok, "{heads:?}");
+        let first_delete = log
+            .iter()
+            .filter(in_run)
+            .find(|r| r.deleted_keys().iter().any(|k| k.starts_with("packs/")))
+            .expect("b deleted a pack");
+        assert!(
+            heads[0].step < first_delete.step,
+            "{heads:?} {first_delete:?}"
+        );
+        assert_eq!(sim.release_all().len(), 1, "a's head PUT");
+        assert!(
+            sim.store().log().iter().any(|r| r.client == a
+                && r.key.starts_with("index.h/")
+                && matches!(r.outcome, OpOutcome::ReleasedRefused(_))),
+            "a's late head create lands refused"
+        );
+        sim.resume(gc);
+        sim.join(sc).expect_ok();
+        let report = sim.check_invariants(&[
+            Invariant::CommittedSnapshotsRestore,
+            Invariant::AcknowledgedCommitsDurable,
+            Invariant::NoSilentRemoval,
+            Invariant::IndexIntegrity,
+            Invariant::AllowedErrors,
+            Invariant::ExclusiveSessions,
+            Invariant::OrphanGrace,
+            Invariant::MarkerGapCommit,
+        ]);
+        report.assert_clean();
+        assert!(classify_case(&sim, &report).is_empty(), "{report:?}");
+        sim.restore(b, "c1").expect_ok();
+        let check = sim.check(b);
+        check.expect_ok();
+        assert!(check.detail().starts_with("0 errors"), "{}", check.detail());
+    });
 }
 
 /// I8 at the judgement: a's marker went unrefreshed for 11 h 30 min (one

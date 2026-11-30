@@ -224,6 +224,12 @@ impl RepoWriter<'_> {
         self.repo.persist_maintenance_under(&self.fence)
     }
 
+    /// `Repo::persist_unchanged_head_under` with this writer's fence
+    /// (compact's orphan fence).
+    pub(crate) fn persist_unchanged_head(&mut self) -> Result<MaintenanceWrite> {
+        self.repo.persist_unchanged_head_under(&self.fence)
+    }
+
     /// `Repo::maintain_segmented_index_under` with this writer's
     /// fence.
     pub(crate) fn maintain_segmented_index(&mut self) -> Result<()> {

@@ -67,6 +67,14 @@ pub struct CompactStats {
     /// horizon (counted in `packs_orphan` too; not in the young or
     /// unknown-age counts).
     pub packs_orphan_live: u64,
+    /// Old orphan packs kept because this run's orphan fence (on a
+    /// multi-writer repository, a head of the loaded state at the next
+    /// generation, created before the first orphan delete of a run that
+    /// skipped its sweep) found its generation taken or the head moved
+    /// since the run read it: a late head create of a failed backup may have
+    /// landed and name them (counted in `packs_orphan` too). A later compact
+    /// judges them again.
+    pub packs_orphan_unfenced: u64,
     /// Stale `.tmp.*` upload debris removed by the sweep.
     pub temp_files_removed: u64,
     /// 04 step 9: repack outputs this run wrote that no index
@@ -402,10 +410,20 @@ fn report_marked(repo: &mut Repo, cancel: &CancelToken) -> Result<UnreferencedRe
 /// and is kept. If S is not in it, either S registered after the session
 /// listing, so it PUT P after the pack listing, which then does not show P
 /// (a recovered journal pack adopted after the listing is younger than
-/// T_pack/2 in it and kept by age); or S deregistered before it, which S
-/// does only after its snapshot PUT, after H', which then precedes the
-/// head read: a contradiction. A pack H' names through a reused chunk was
-/// named by the head S loaded; if this run's head no longer names it, a
+/// T_pack/2 in it and kept by age); or S deregistered before it. S
+/// deregisters after its snapshot PUT, after H', which then precedes the
+/// head read: a contradiction; or after a failed commit whose head create
+/// H' may still be in flight. That create was built on a head S read
+/// before it deregistered, so its generation is at most the loaded
+/// generation + 1. On a multi-writer repository the run's first head since
+/// its head read, the sweep head or else the orphan fence
+/// (`compact_packs`), is created put-if-absent at or above that
+/// generation before any orphan delete, so H' is refused or lands below
+/// the latest head, which no reader loads; a taken fence, or a head that
+/// moved since the head read, deletes no orphan this run. On a
+/// single-writer repository heads are plain PUTs and a late PUT can still
+/// replace the run's head (`H3-compact`). A pack H' names through a
+/// reused chunk was named by the head S loaded; if this run's head no longer names it, a
 /// sweep or repack removed it and S's commit re-checks
 /// (`StaleChunksDuringCommit`). The argument needs object names a writer
 /// cannot re-create after the listing saw them (random nonces); listings
@@ -550,7 +568,9 @@ fn take_pack_listing(repo: &Repo, dry_run: bool, concurrency: usize) -> Result<P
 /// 1. mark every live snapshot and sweep the unmarked entries from the
 ///    index (a dry run removes them from the in-memory index only):
 ///    [`mark_and_sweep`];
-/// 2. analyse, repack and delete packs over the swept index;
+/// 2. analyse, repack and delete packs over the swept index; on a
+///    multi-writer repository, unless the sweep head was created, the
+///    orphan fence before the first orphan delete ([`compact_packs`]);
 /// 3. unless `dry_run`: the index upkeep (a fold at the soft limit, the
 ///    age-gated garbage collection), then the deletion of pack maps whose
 ///    packs are all gone.
@@ -565,7 +585,7 @@ fn compact_repo_listed(
     cancel: &CancelToken,
 ) -> Result<CompactStats> {
     let swept = mark_and_sweep(repo, session, opts.dry_run, cancel)?;
-    let mut stats = compact_after_mark(repo, session, listing, opts, cancel)?;
+    let mut stats = compact_after_mark(repo, session, listing, opts, swept.head_created, cancel)?;
     stats.snapshots_marked = swept.snapshots;
     stats.chunks_unreferenced = swept.entries_removed;
     stats.bytes_unreferenced = swept.bytes_removed;
@@ -604,7 +624,10 @@ pub(crate) fn compact_in_session(
 }
 
 /// Tests: [`compact_in_session`] without the mark (pack analysis and repack
-/// over a hand-built index), as `UNREGISTERED_TEST_SESSION`.
+/// over a hand-built index), as `UNREGISTERED_TEST_SESSION`. No mark and no
+/// head read of its own (its callers hand-build the index), so no orphan
+/// fence either: its tests' subject is the repack, and the fence is tested
+/// through `run_on_repo`.
 #[cfg(test)]
 pub(crate) fn compact_repo_without_mark(
     repo: &mut RepoWriter<'_>,
@@ -621,16 +644,20 @@ pub(crate) fn compact_repo_without_mark(
         dry_run,
         concurrency,
     };
-    compact_after_mark(repo, UNREGISTERED_TEST_SESSION, listing, opts, cancel)
+    compact_after_mark(repo, UNREGISTERED_TEST_SESSION, listing, opts, true, cancel)
 }
 
 /// Everything [`compact_repo_listed`] does after the mark-and-sweep, as
-/// session `session`.
+/// session `session`. `orphans_fenced`: a head this run created since its
+/// head read (the sweep head) already fences pending head creates;
+/// otherwise the run creates its orphan fence before it deletes an orphan
+/// ([`compact_packs`]).
 fn compact_after_mark(
     repo: &mut RepoWriter<'_>,
     session: &str,
     listing: PackListing,
     opts: CompactOpts,
+    orphans_fenced: bool,
     cancel: &CancelToken,
 ) -> Result<CompactStats> {
     let CompactOpts {
@@ -638,7 +665,7 @@ fn compact_after_mark(
         concurrency,
         ..
     } = opts;
-    let run = compact_packs(repo, session, listing, opts, cancel);
+    let run = compact_packs(repo, session, listing, opts, orphans_fenced, cancel);
     if dry_run {
         repo.discard_index_edits();
     }
@@ -707,6 +734,9 @@ struct Swept {
     kept_young: u64,
     kept_young_bytes: u64,
     skipped: Option<SweepSkipped>,
+    /// The sweep head was created (this run's first head since its head
+    /// read).
+    head_created: bool,
 }
 
 /// `e` framed as [`VykarError::MarkRefused`], unless [`mark::passes_through`].
@@ -925,9 +955,11 @@ fn reload_index(repo: &mut Repo) -> Result<()> {
 ///
 /// After [`COMPACT_MARK_ATTEMPTS`] the run removes nothing
 /// (`SweepSkipped::Contention`); the index is then at the latest head
-/// loaded. Why nothing a running backup reused can be removed: a backup
-/// flags its marker `committing` before its head read and keeps the flag
-/// until its snapshot is PUT, and a reuse-only commit creates a head too.
+/// loaded. A skipped sweep writes no head, which leaves the orphan fence to
+/// [`compact_packs`]. Why nothing a running backup reused can be removed:
+/// a backup flags its marker `committing` before its head read and keeps
+/// the flag until its snapshot is PUT, and a reuse-only commit creates a
+/// head too.
 /// If sessions #2 followed the flag, the run skips (or the backup had
 /// deregistered and its snapshot is marked); otherwise the backup's head
 /// read followed this run's head read, and either it reads this run's sweep
@@ -1085,6 +1117,7 @@ fn mark_and_sweep(
             kept_young,
             kept_young_bytes,
             skipped: None,
+            head_created: false,
         };
         debug!(
             attempt,
@@ -1108,7 +1141,10 @@ fn mark_and_sweep(
         match repo.persist_maintenance()? {
             MaintenanceWrite::Written => {
                 trim_tree_cache(repo, &plan);
-                return Ok(swept);
+                return Ok(Swept {
+                    head_created: true,
+                    ..swept
+                });
             }
             MaintenanceWrite::Moved => {
                 debug!(
@@ -1143,11 +1179,14 @@ struct PackRun {
     written: HashSet<PackId>,
 }
 
+/// The pack phase of [`compact_after_mark`]: analysis, the orphan fence
+/// (unless `orphans_fenced`), repack and deletes.
 fn compact_packs(
     repo: &mut RepoWriter<'_>,
     session: &str,
     listing: PackListing,
     opts: CompactOpts,
+    orphans_fenced: bool,
     cancel: &CancelToken,
 ) -> Result<PackRun> {
     let CompactOpts {
@@ -1349,10 +1388,12 @@ fn compact_packs(
 
             // A pack with no entry left (never committed, or emptied by this
             // run's sweep) goes only once T_pack old and before every live
-            // horizon (04 I1). Its entries were old (the sweep keeps young
-            // backup segments' additions), but its own age is not bounded by
-            // theirs: a repack output, a base folded from maintenance
-            // segments, or a zero test grace.
+            // horizon (04 I1), and on a multi-writer repository after a head
+            // this run created (the sweep head or the orphan fence below).
+            // Its entries were old (the sweep keeps young backup segments'
+            // additions), but its own age is not bounded by theirs: a repack
+            // output, a base folded from maintenance segments, or a zero test
+            // grace.
             if !old_enough(p.mtime, store_now, pack_grace) {
                 if p.mtime.is_none() || store_now.is_none() {
                     packs_orphan_unknown_age.fetch_add(1, Ordering::Relaxed);
@@ -1463,6 +1504,40 @@ fn compact_packs(
             deleted,
             written,
         });
+    }
+
+    // The orphan fence (04 "Compact", Listing order): a backup whose head
+    // create failed with an unknown outcome deregistered, so its packs can be
+    // old orphans here, while that create may still land, at the loaded
+    // generation + 1 at most. Before the first orphan delete a run on a
+    // multi-writer repository creates a head there itself, unless its sweep
+    // head already did. Taken, or the head moved since the run's head read:
+    // that create may have landed, and this run keeps every orphan. A run
+    // whose sweep was skipped beside a committing backup loses the fence
+    // whenever another writer (usually that backup) created a head since the
+    // run read the head. A single-writer repository creates heads with plain
+    // PUTs, which a late PUT replaces: no fence there.
+    let mut selected = selected;
+    if !orphans_fenced
+        && repo.writer_mode() == WriterMode::Multi
+        && selected.iter().any(|a| a.live_entries.is_empty())
+    {
+        match repo.persist_unchanged_head()? {
+            MaintenanceWrite::Written => {
+                debug!("compact: orphan fence head created");
+            }
+            MaintenanceWrite::Moved => {
+                let before = selected.len();
+                selected.retain(|a| !a.live_entries.is_empty());
+                stats.packs_orphan_unfenced = (before - selected.len()) as u64;
+                info!(
+                    kept = stats.packs_orphan_unfenced,
+                    "compact: another writer created an index head since this run read the \
+                     head; its old orphan packs are kept this run and a later compact \
+                     deletes them"
+                );
+            }
+        }
     }
 
     if try_server_side_repack(

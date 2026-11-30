@@ -202,6 +202,13 @@ fn print_compact_warnings(stats: &commands::compact::CompactStats) {
                 stats.packs_orphan_live,
             );
         }
+        if stats.packs_orphan_unfenced > 0 {
+            eprintln!(
+                "  {} of them kept: another writer published an index head since this compact \
+                 read it; a later compact deletes them",
+                stats.packs_orphan_unfenced,
+            );
+        }
     }
     if stats.temp_files_removed > 0 {
         eprintln!(

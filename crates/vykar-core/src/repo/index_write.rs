@@ -377,6 +377,67 @@ impl Repo {
         written
     }
 
+    /// A head of the loaded state at the loaded generation + 1 and nothing
+    /// else (compact's orphan fence, 04 "Compact"): the latest head must be
+    /// the one the index was loaded from, with no edits and no pending sweep.
+    /// Built as a reuse-only backup's forced head
+    /// ([`PublishMachine::force_head`]): fence (the writer's marker check),
+    /// head create (put-if-absent on a multi-writer repository, else EXISTS,
+    /// plain PUT, read-back), then the head part of the garbage collection.
+    /// A head that moved since the load, or a generation another writer
+    /// created, is [`MaintenanceWrite::Moved`]; nothing local changes then.
+    /// No `index.d/` object is written, so the index-write age bounds do not
+    /// apply. With a fold requested (tests and the simulator only) the head
+    /// may be a fold of the same state.
+    /// `RepoWriter::persist_unchanged_head` calls it with its fence.
+    pub(super) fn persist_unchanged_head_under(
+        &mut self,
+        fence: &Fence,
+    ) -> Result<MaintenanceWrite> {
+        if self.index_dirty || self.chunk_index.is_modified() || self.pending_sweep.is_some() {
+            return Err(VykarError::Other(
+                "BUG: an unchanged index head over an index with edits or a pending sweep".into(),
+            ));
+        }
+        let listed_at = MarkerStamp::now(self.host_env().clock.as_ref());
+        let head = match self.current_head_for_write() {
+            Ok(Some(head)) => head,
+            Ok(None) => {
+                return Err(VykarError::Other(
+                    "BUG: an unchanged index head without a loaded head".into(),
+                ));
+            }
+            Err(e) if is_stale_index_error(&e) => return Ok(MaintenanceWrite::Moved),
+            Err(e) => return Err(e),
+        };
+        if !self.chunk_index.is_loaded() {
+            if !head.is_empty() {
+                return Err(VykarError::Other(
+                    "BUG: the chunk index was not loaded before it was written".into(),
+                ));
+            }
+            self.chunk_index.load_empty();
+        }
+        if *self.chunk_index.state() != IndexState::of_head(&head) {
+            return Ok(MaintenanceWrite::Moved);
+        }
+        let mut m = PublishMachine::publish(self, Some(head), None, false)
+            .force_head()
+            .listed_at(Some(listed_at));
+        let events = |_: CommitEvent| {};
+        match drive_blocking(
+            &mut m,
+            &mut StepCx {
+                repo: self,
+                fence,
+                events: &events,
+            },
+        )? {
+            Published::Head(_) => Ok(MaintenanceWrite::Written),
+            Published::Taken { .. } => Ok(MaintenanceWrite::Moved),
+        }
+    }
+
     /// Rebase a repack batch's pending relocations onto the latest head (04
     /// step 9, compact): take the pending segment (relocations and
     /// their packs' trailers only; anything else is a BUG error), discard

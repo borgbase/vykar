@@ -815,67 +815,18 @@ fn a_compact_stalled_before_its_batch_head_stops_at_its_marker_check() {
     sim.check_invariants(Invariant::STEP8).assert_clean();
 }
 
-/// `AgedSessionReaped` claims the residual's violations and nothing else:
-/// with the victim not in a session (`RunRecord::shared`), or no reap aged
-/// (every record at one instant), they are `Unknown`; an unrelated violation
-/// stays `Unknown`.
-fn assert_narrow_aged_session_claim(sim: &Sim, report: &crate::sim::Report, victim: usize) {
-    use crate::sim::Signature;
-    use crate::sim::driver::{Evidence, classify_evidence};
-    use std::collections::BTreeSet;
-    let ev = Evidence::of(sim);
-    let judge = |e: &Evidence, r: &crate::sim::Report| classify_evidence(e, r);
-    assert_eq!(
-        judge(&ev, report),
-        BTreeSet::from([Signature::AgedSessionReaped]),
-        "{report}"
-    );
-    let mut e = ev.clone();
-    for r in &mut e.runs {
-        if r.index == victim {
-            r.shared = false;
-        }
-    }
-    assert_eq!(
-        judge(&e, report),
-        BTreeSet::from([Signature::Unknown]),
-        "the victim not in a session"
-    );
-    let mut e = ev.clone();
-    let t0 = e.log[0].at;
-    for r in &mut e.log {
-        r.at = t0;
-    }
-    assert_eq!(
-        judge(&e, report),
-        BTreeSet::from([Signature::Unknown]),
-        "no reap aged"
-    );
-    let mut unrelated = report.clone();
-    unrelated.violations.push(crate::sim::Violation {
-        invariant: Invariant::CommittedSnapshotsRestore,
-        kind: ViolationKind::RestoreDiffers,
-        subject: "unrelated".into(),
-        detail: "injected by the test".into(),
-        step: None,
-    });
-    assert_eq!(
-        judge(&ev, &unrelated),
-        BTreeSet::from([Signature::AgedSessionReaped, Signature::Unknown]),
-        "an unrelated violation"
-    );
-}
-
-/// The residual of F1 (a) (documented; signature `AgedSessionReaped`): the
-/// stall falls between the marker check and the head create it guards (a
-/// request in flight while the machine sleeps 12 h). Another compact's
-/// sweep head would take that generation, so the late create would find it
-/// taken and the retry's check would stop the run; here that compact skips
-/// its sweep beside a committing backup (no head), deletes the output as an
-/// old orphan, and the late create lands and names it: `keep` no longer
-/// restores. Claimed by `AgedSessionReaped` alone, as the backup's R1 is.
+/// The F1 (a) route of the residual on a multi-writer repository, closed by
+/// the orphan fence: a's compact stalls between its marker check and its
+/// repack batch's head create (a request in flight while the machine
+/// sleeps 12 h). c skips its sweep beside committing b, creates its orphan
+/// fence at the generation a's stalled batch create targets, and deletes
+/// a's repack output as an old orphan; a's create then finds the generation
+/// taken and its retry's marker check stops it (`MarkerLostDuringCommit`);
+/// b rebases onto the fence and commits. Until the fence c wrote no head
+/// there, the late create landed and named the deleted output, and `keep`
+/// no longer restored (`AgedSessionReaped`).
 #[test]
-fn a_compact_stalled_after_its_marker_check_is_aged_session_reaped() {
+fn a_compact_stalled_after_its_marker_check_is_fenced_out() {
     let mut sim = encrypted(StoreKind::Conditional);
     let (a, b, c) = (sim.client("a"), sim.client("b"), sim.client("c"));
     sim.set_compact_threshold(c, 100.0);
@@ -895,22 +846,196 @@ fn a_compact_stalled_after_its_marker_check_is_aged_session_reaped() {
         "{}",
         rc.detail()
     );
+    let recs = records(&sim, c, rc.index);
+    let fence = head_creates(&recs);
+    assert!(
+        fence.len() == 1 && fence[0].outcome == OpOutcome::Ok,
+        "c created its orphan fence: {fence:?}"
+    );
+    let first_delete = recs
+        .iter()
+        .find(|r| r.deleted_keys().iter().any(|k| k.starts_with("packs/")))
+        .expect("c deleted a's repack output");
+    assert!(
+        fence[0].step < first_delete.step,
+        "the fence before the deletes"
+    );
     sim.resume(hb);
     sim.resume(batch);
     let ra = sim.join(ra);
-    sim.resume(b_head);
-    let _ = sim.join(rb);
-    let victim = ra.index;
+    expect_class(&ra, AllowedError::MarkerLostDuringCommit);
     let recs = records(&sim, a, ra.index);
     let creates = head_creates(&recs);
     assert!(
-        creates.len() == 2 && creates.iter().all(|r| r.outcome == OpOutcome::Ok),
-        "a's late batch create landed: {}",
-        ra.detail()
+        creates.len() == 2 && creates[1].outcome == OpOutcome::Exists,
+        "a's late batch create found its generation taken: {creates:?}"
     );
-    let report = sim.check_invariants(Invariant::STEP8);
-    assert!(!report.violations.is_empty(), "the residual reproduces");
-    assert_narrow_aged_session_claim(&sim, &report, victim);
+    sim.resume(b_head);
+    sim.join(rb).expect_ok();
+    for name in ["keep", "b1"] {
+        sim.restore(a, name).expect_ok();
+    }
+    sim.check_invariants(Invariant::STEP8).assert_clean();
+}
+
+/// The orphan fence's fallback: c's compact skips its sweep beside
+/// committing e and is held at its orphan fence's create; a commits a2 and
+/// takes that generation first. The fence is taken, so c keeps every old
+/// orphan pack this run (b's packs from a commit that failed at its head
+/// create), counts them as `unfenced`, and goes on. The next compact, whose
+/// sweep runs, deletes them.
+#[test]
+fn a_taken_orphan_fence_keeps_every_orphan_this_run() {
+    let mut sim = encrypted(StoreKind::Conditional);
+    let (a, b, c, e) = (
+        sim.client("a"),
+        sim.client("b"),
+        sim.client("c"),
+        sim.client("e"),
+    );
+    sim.backup(a, "keep", &tree("keep")).expect_ok();
+    // b's commit fails at its head create, after its uploads.
+    sim.fault(
+        FaultRule::new(
+            OpMatch::AnyWrite,
+            KeyMatch::Prefix("index.h/".into()),
+            FaultAction::Fail,
+        )
+        .client(b),
+    );
+    let rl = sim.backup(b, "lost", &tree("lost"));
+    expect_class(&rl, AllowedError::Injected);
+    let lost = sim.store().keys_written_by(b, "packs/");
+    assert!(!lost.is_empty(), "b uploaded packs");
+    sim.advance(PAST_T_PACK);
+    // e committing: its head created, its snapshot PUT held.
+    let e_snap = sim.gate(snapshot_put(e));
+    let re = sim.spawn(e, backup_call("e1"));
+    sim.expect_paused(e_snap, "e between its head create and its snapshot PUT");
+    let fence = sim.gate(head_create(c, 1));
+    let rc = sim.spawn(c, Call::Compact);
+    sim.expect_paused(fence, "c's orphan fence");
+    // a's head takes the generation c's fence is for.
+    sim.backup(a, "a2", &tree("a2")).expect_ok();
+    sim.resume(fence);
+    let rc = sim.join(rc);
+    rc.expect_ok();
+    assert!(
+        rc.detail().contains("sweep-skipped Some(Committing)"),
+        "{}",
+        rc.detail()
+    );
+    assert!(
+        rc.detail().contains(&format!("unfenced {}", lost.len())),
+        "{}",
+        rc.detail()
+    );
+    for k in &lost {
+        assert!(sim.store().object(k).is_some(), "{k} deleted unfenced");
+    }
+    let recs = records(&sim, c, rc.index);
+    let creates = head_creates(&recs);
+    assert!(
+        creates.len() == 1 && creates[0].outcome == OpOutcome::Exists,
+        "c's fence found its generation taken: {creates:?}"
+    );
+    sim.resume(e_snap);
+    sim.join(re).expect_ok();
+    for name in ["keep", "a2", "e1"] {
+        sim.restore(a, name).expect_ok();
+    }
+    sim.check_invariants(Invariant::STEP8).assert_clean();
+    let again = sim.compact(c);
+    again.expect_ok();
+    assert!(
+        again.detail().contains("sweep-skipped None") && again.detail().contains("unfenced 0"),
+        "{}",
+        again.detail()
+    );
+    for k in &lost {
+        assert!(
+            sim.store().object(k).is_none(),
+            "{k} kept by a compact whose sweep ran"
+        );
+    }
+    sim.check_invariants(Invariant::STEP8).assert_clean();
+}
+
+/// No orphan fence on a single-writer repository (heads are plain PUTs, which
+/// a late PUT replaces, so a fence would close nothing): e lists before its
+/// commit mark while no compact is registered, and its mark lands after c's
+/// single-writer check, so c's sweep is skipped beside committing e. c
+/// deletes b's old orphan packs (a commit that failed at its head PUT)
+/// without writing a head.
+#[test]
+fn a_single_writer_compact_deletes_orphans_without_a_fence() {
+    let mut sim = encrypted(StoreKind::Plain);
+    let (a, b, c, e) = (
+        sim.client("a"),
+        sim.client("b"),
+        sim.client("c"),
+        sim.client("e"),
+    );
+    sim.backup(a, "keep", &tree("keep")).expect_ok();
+    sim.fault(
+        FaultRule::new(
+            OpMatch::AnyWrite,
+            KeyMatch::Prefix("index.h/".into()),
+            FaultAction::Fail,
+        )
+        .client(b),
+    );
+    let rl = sim.backup(b, "lost", &tree("lost"));
+    expect_class(&rl, AllowedError::Injected);
+    let lost = sim.store().keys_written_by(b, "packs/");
+    assert!(!lost.is_empty(), "b uploaded packs");
+    sim.advance(PAST_T_PACK);
+    // e: its listing before the mark, then its mark held.
+    let listing = sim.gate(before_mark(e, 1));
+    let re = sim.spawn(e, backup_call("e1"));
+    sim.expect_paused(listing, "e's listing before its commit mark");
+    let mark = sim.gate(
+        GateRule::new(e, OpMatch::AnyWrite, KeyMatch::Prefix("sessions/".into()))
+            .filter(|_, k| k.ends_with(".json"))
+            .not_on_thread(crate::repo::sessions::HEARTBEAT_THREAD_NAME),
+    );
+    sim.resume(listing);
+    sim.expect_paused(mark, "e's commit mark");
+    // c passes its single-writer check (e not committing yet).
+    let sessions1 = sim.gate(sessions_listing(c, 3));
+    let rc = sim.spawn(c, Call::Compact);
+    sim.expect_paused(sessions1, "c's sessions #1, after its single-writer check");
+    let after_mark = sim.gate(GateRule::new(
+        e,
+        OpMatch::Kind(OpKind::ListMeta),
+        KeyMatch::Exact("sessions/".into()),
+    ));
+    sim.resume(mark);
+    sim.expect_paused(after_mark, "e's listing after its commit mark");
+    sim.resume(sessions1);
+    let rc = sim.join(rc);
+    rc.expect_ok();
+    assert!(
+        rc.detail().contains("sweep-skipped Some(Committing)")
+            && rc.detail().contains("unfenced 0"),
+        "{}",
+        rc.detail()
+    );
+    for k in &lost {
+        assert!(sim.store().object(k).is_none(), "{k} kept");
+    }
+    assert!(
+        !records(&sim, c, rc.index)
+            .iter()
+            .any(|r| r.op.is_write() && r.key.starts_with("index.h/")),
+        "c wrote no head"
+    );
+    sim.resume(after_mark);
+    sim.join(re).expect_ok();
+    for name in ["keep", "e1"] {
+        sim.restore(a, name).expect_ok();
+    }
+    sim.check_invariants(Invariant::STEP7).assert_clean();
 }
 
 /// The residual of F1 (b), re-derived on a single-writer repository by

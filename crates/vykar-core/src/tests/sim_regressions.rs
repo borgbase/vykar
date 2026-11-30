@@ -44,6 +44,14 @@
 //! second is judged by invariant 11 only since it reads the clock at the
 //! head write's own issue.
 //!
+//! Closed by the compact orphan fence (multi-writer repositories):
+//! `late-head-then-compact-sweep-skipped-lockfree` (a campaign failure: a
+//! compact that skipped its sweep beside a committing backup deleted a
+//! failed backup's old orphan packs, and the backup's parked head create
+//! then landed at the generation the compact left free). The compact now
+//! creates a head at that generation before it deletes an orphan pack, and
+//! the release lands refused: no signature.
+//!
 //! Retired by 10-single-protocol step 7: the seven `mixed-…` seeds
 //! (`mixed-aged-lock-overwrites-lock-free-head`,
 //! `mixed-aged-marker-head-overwritten`, `mixed-aged-marker-late-compact-head`,
@@ -111,10 +119,12 @@ fn fixed_by(s: Signature) -> &'static str {
             "not planned: a snapshot PUT released after its writer ended (R3); young segments \
              narrow it to a segment older than T_pack"
         }
-        Signature::LateHeadWrite
-        | Signature::LateHeadThenCompact
-        | Signature::LateHeadSegmentCollected => {
+        Signature::LateHeadWrite | Signature::LateHeadSegmentCollected => {
             "04 step 8 on multi-writer repositories; single-writer ones keep it (H3)"
+        }
+        Signature::LateHeadThenCompact => {
+            "04 step 8 and the compact orphan fence on multi-writer repositories; \
+             single-writer ones keep it (H3)"
         }
         Signature::SingleWriterHeadRace => {
             "not planned: the single-writer check is best effort (H-late-head-single)"

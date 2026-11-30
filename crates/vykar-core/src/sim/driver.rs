@@ -522,7 +522,9 @@ pub enum Action {
 /// `AgedSessionReaped` and `LateSnapshotWrite`; part 9 (04 step 8: heads
 /// created with put-if-absent) closes `LateHeadWrite`,
 /// `LateHeadThenCompact` and `LateHeadSegmentCollected` on multi-writer
-/// repositories; single-writer ones (`StoreKind::Plain`) keep them.
+/// repositories, and the compact orphan fence closes
+/// `LateHeadThenCompact`'s skipped-sweep route there; single-writer ones
+/// (`StoreKind::Plain`) keep them.
 /// 10-single-protocol step 10 removed the lock's signatures with the lock
 /// and named the single-writer residual (`SingleWriterHeadRace`) and the
 /// reaped exclusive session (`ExclusiveSessionReaped`).
@@ -651,8 +653,11 @@ pub enum Signature {
     /// clock moves only by jumps), and the scripted test
     /// `a_late_head_of_a_refreshed_backup_names_packs_compact_deleted`
     /// (tests/sim.rs) covers it. Closed on conditional stores by 04 step 8
-    /// (phase F part 9): the late create cannot replace compact's head; the
-    /// fallback (`Plain`) keeps it.
+    /// (phase F part 9): the late create cannot replace compact's head; and
+    /// a compact that skipped its sweep creates its orphan fence before it
+    /// deletes an orphan (`H3-compact-conditional-sweep-skipped`, seed
+    /// `late-head-then-compact-sweep-skipped-lockfree`); the fallback
+    /// (`Plain`) keeps it.
     LateHeadThenCompact,
     /// H3 meeting index GC (04 "Current issues" 2 and 3): a head PUT that
     /// timed out names a segment of its failed commit; before the late
@@ -1860,7 +1865,11 @@ pub(crate) fn classify_evidence(ev: &Evidence, report: &Report) -> BTreeSet<Sign
     // guards, the marker reaped meanwhile. The late create lands and names
     // the compact's own repack outputs another client deleted as old orphans
     // after the reap. Claimed: absent outputs and the restores that need
-    // them; nothing else.
+    // them; nothing else. On a multi-writer repository the deleting compact
+    // now creates its orphan fence first, which refuses the late create
+    // (`a_compact_stalled_after_its_marker_check_is_fenced_out`), so no
+    // scripted test reaches this claim there any more; it is kept, and a
+    // regression of the fence would be filed under it instead of `Unknown`.
     // Ages on the store's clock of each record (`OpRecord::at`), which the
     // trace clock equals in a driver run and which a scripted run has too.
     let mut aged_marker_reaps: Vec<(u64, ClientId, Option<usize>)> = Vec::new();

@@ -4,7 +4,8 @@
 //! module doc, one storage PUT per step:
 //!
 //! - head only (a sweep pending, nothing else to write): [record] → fence →
-//!   head; a forced head (a backup that added no chunk,
+//!   head; a forced head (a backup that added no chunk, or compact's
+//!   orphan fence, `Repo::persist_unchanged_head_under`;
 //!   [`PublishMachine::force_head`]): fence → head → old heads deleted;
 //! - segment: [record] → segment → fence → head;
 //! - fold: [list heads] → [base] → [record] → fence → head → garbage
@@ -313,7 +314,11 @@ impl PublishMachine {
     /// no chunk but reused some (04 step 9, Q2): without a head of its own
     /// nothing would conflict with a concurrent sweep that removes a chunk
     /// it reused, since compact's second session listing alone does not
-    /// cover a backup whose head read followed compact's.
+    /// cover a backup whose head read followed compact's. Also compact's
+    /// orphan fence (`Repo::persist_unchanged_head_under`): a run that
+    /// skipped its sweep creates this head before it deletes an orphan pack,
+    /// so that a late head create of a failed backup finds its generation
+    /// taken.
     pub(crate) fn force_head(mut self) -> Self {
         self.force_head = true;
         self

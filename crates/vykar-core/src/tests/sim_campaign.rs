@@ -125,7 +125,9 @@ fn family_counts(cfg: &CampaignConfig, r: &CampaignReport) -> FamilyCounts {
 }
 
 /// Shapes closed on a multi-writer repository: every head is created
-/// put-if-absent, so no late or stalled head replaces another.
+/// put-if-absent, so no late or stalled head replaces another, and a
+/// compact creates a head before it deletes an orphan pack, so a late
+/// create cannot land on a free generation over deleted packs.
 const CLOSED_ON_MULTI: [Signature; 4] = [
     Signature::LateHeadWrite,
     Signature::LateHeadThenCompact,

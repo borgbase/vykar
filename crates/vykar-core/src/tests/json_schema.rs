@@ -192,6 +192,7 @@ fn compact_stats_json() {
   "packs_orphan_young": 0,
   "packs_orphan_unknown_age": 0,
   "packs_orphan_live": 0,
+  "packs_orphan_unfenced": 0,
   "temp_files_removed": 0,
   "packs_abandoned": 0,
   "packs_repack_held": 0,

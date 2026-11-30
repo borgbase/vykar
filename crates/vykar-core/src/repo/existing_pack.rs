@@ -35,7 +35,9 @@
 //!   deletes an accepted pack older than T_pack before the commit makes the
 //!   commit's pack check fail ("missing from storage"); a re-run succeeds.
 //!   With a head PUT that lands after the session ended it is the
-//!   `LateHeadThenCompact` shape, which 04 step 8 closes.
+//!   `LateHeadThenCompact` shape, which put-if-absent heads and compact's
+//!   orphan fence close on multi-writer repositories (single-writer ones
+//!   keep it).
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;

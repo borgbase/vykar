@@ -19,7 +19,9 @@
 //! that honour put-if-absent: each hazard states what it does on the
 //! conditional store ([`OnConditional`]); the scenarios run there under
 //! [`with_store_kind`], and their conditional twins are regressions
-//! (H3-conditional, H3-compact-conditional). Every regression names the
+//! (H3-conditional, H3-compact-conditional, and H3-compact-conditional-sweep-skipped,
+//! where the compact's sweep is skipped and its orphan fence closes the
+//! route). Every regression names the
 //! store kinds it holds on. Since 10-single-protocol step 2 every scenario
 //! runs on an encrypted repository. Since step 7 the fallback store means a
 //! single-writer repository: the session protocol with the single-writer
@@ -139,7 +141,9 @@ pub const KNOWN_HAZARDS: &[KnownHazard] = &[
         summary: "head PUT times out, a compact runs, then the stale head lands \
                   over compact's head and names the packs compact deleted as orphans",
         fixed_by: "04-commit-protocol.md step 8 on multi-writer repositories; single-writer \
-                   ones keep it; step 5 narrowed it to orphans older than T_pack",
+                   ones keep it; step 5 narrowed it to orphans older than T_pack; on \
+                   multi-writer repositories the compact orphan fence closes its \
+                   skipped-sweep route (H3-compact-conditional-sweep-skipped)",
         run: h3_compact_then_late_head,
         conditional: OnConditional::Closed("H3-compact-conditional"),
         signature: Signature::LateHeadThenCompact,
@@ -284,6 +288,15 @@ pub const REGRESSIONS: &[Regression] = &[
         summary: "on a conditional store the late head cannot replace compact's head; the \
                   index names no pack compact deleted",
         run: h3_compact_conditional_regression,
+        kinds: &[StoreKind::Conditional],
+    },
+    Regression {
+        id: "H3-compact-conditional-sweep-skipped",
+        summary: "on a conditional store a compact that skips its sweep beside a committing \
+                  backup creates its orphan fence before it deletes the failed backup's old \
+                  orphans; the late head lands refused and the index names no deleted pack",
+        run: h3_compact_conditional_sweep_skipped_regression,
+        // A single-writer compact refuses beside a committing backup.
         kinds: &[StoreKind::Conditional],
     },
 ];
@@ -1219,6 +1232,103 @@ pub fn h3_compact_conditional_regression() -> Report {
             "scenario",
             "a's late head create did not land refused",
         );
+    }
+    out.extend(sim.check_invariants(Invariant::STEP8));
+    out
+}
+
+/// H3-compact-conditional with the compact's sweep skipped beside a backup
+/// that is committing (held at its segment PUT, after its mark and its head
+/// read): the compact writes no sweep head, deletes a's old orphan packs
+/// after its orphan fence, and a's late create lands refused. Without the
+/// fence the late create took the free generation and named the deleted packs
+/// (LateHeadThenCompact on a multi-writer repository).
+pub fn h3_compact_conditional_sweep_skipped_regression() -> Report {
+    let mut out = Report::default();
+    let scenario = |out: &mut Report, why: String| {
+        out.add(ViolationKind::DisallowedError, "scenario", why);
+    };
+    let mut sim = Sim::new();
+    let (a, c, d) = (sim.client("a"), sim.client("c"), sim.client("d"));
+    let r = sim.backup(c, "c0", &SourceTree::seeded("c0", 3, FILE_SIZE));
+    if !r.is_ok() {
+        scenario(
+            &mut out,
+            format!("control backup c0 failed: {}", r.detail()),
+        );
+        return out;
+    }
+    let step = chrono::Duration::from_std(ORPHANS_OLD).expect("T_pack in range");
+    if let Err(why) = park_a_head_with(&mut sim, a, Some(step)) {
+        scenario(&mut out, why);
+        return out;
+    }
+    let a_packs = sim.store().keys_written_by(a, "packs/");
+    if a_packs.is_empty() {
+        scenario(&mut out, "a wrote no packs".into());
+        return out;
+    }
+    // d commits: held at its segment PUT, after its mark and its head read.
+    let gate = sim.gate(GateRule::new(
+        d,
+        OpMatch::AnyWrite,
+        KeyMatch::Prefix("index.d/".into()),
+    ));
+    let d1 = sim.spawn(
+        d,
+        Call::Backup {
+            snapshot: "d1".into(),
+            tree: SourceTree::seeded("d1", 3, FILE_SIZE),
+        },
+    );
+    match sim.poll_paused(gate, GATE_TIMEOUT) {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            let r = sim.join(d1);
+            scenario(
+                &mut out,
+                format!("d1 ended before its segment PUT: {}", r.detail()),
+            );
+            return out;
+        }
+        Err(why) => {
+            scenario(&mut out, why);
+            return out;
+        }
+    }
+    let run = sim.compact(c);
+    if !run.is_ok() {
+        scenario(&mut out, format!("compact failed: {}", run.detail()));
+        return out;
+    }
+    if !run.detail().contains("sweep-skipped Some(Committing)") {
+        scenario(
+            &mut out,
+            format!("the compact did not skip its sweep: {}", run.detail()),
+        );
+    }
+    let deleted = deleted_in_run(&sim, c, run.index);
+    let kept: Vec<&String> = a_packs.iter().filter(|k| !deleted.contains(*k)).collect();
+    if !kept.is_empty() {
+        scenario(
+            &mut out,
+            format!("the compact kept a's orphan packs {kept:?}: nothing to fence"),
+        );
+    }
+    // No invariant check before the release: d is in flight (the checker
+    // needs every run joined); STEP8 at the end covers it.
+    land(&mut sim, LateHead::AfterB);
+    if !late_head_refused(&sim, a) {
+        out.add(
+            ViolationKind::DisallowedError,
+            "scenario",
+            "a's late head create did not land refused",
+        );
+    }
+    sim.resume(gate);
+    let r = sim.join(d1);
+    if !r.is_ok() {
+        scenario(&mut out, format!("d1 failed: {}", r.detail()));
     }
     out.extend(sim.check_invariants(Invariant::STEP8));
     out

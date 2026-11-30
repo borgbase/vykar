@@ -1019,7 +1019,7 @@ impl Sim {
                             format!(
                                 "packs {} repacked {} deleted_empty {} orphan {} young {} \
                                  unknown_age {} corrupt {} unreferenced {} live {} kept-young {} \
-                                 sweep-skipped {:?} abandoned {} held {}",
+                                 sweep-skipped {:?} unfenced {} abandoned {} held {}",
                                 s.packs_total,
                                 s.packs_repacked,
                                 s.packs_deleted_empty,
@@ -1031,6 +1031,7 @@ impl Sim {
                                 s.packs_orphan_live,
                                 s.chunks_unreferenced_young,
                                 s.sweep_skipped,
+                                s.packs_orphan_unfenced,
                                 s.packs_abandoned,
                                 s.packs_repack_held
                             ),

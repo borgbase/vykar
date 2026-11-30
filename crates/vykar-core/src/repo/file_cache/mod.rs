@@ -16,6 +16,10 @@ use vykar_types::chunk_id::ChunkId;
 use vykar_types::error::Result;
 use vykar_types::snapshot_id::SnapshotId;
 
+mod dense;
+
+use dense::{DenseTable, EntryMeta};
+
 /// Filecache on-disk plaintext format marker. The v2 layout is
 /// `[FORMAT_VERSION_BYTE][compress_stream_zstd(msgpack)]`.
 ///
@@ -152,8 +156,9 @@ use super::format::{
     ObjectType, pack_object_streaming_with_context, unpack_object_expect_with_context,
 };
 
-/// 16-byte BLAKE3 hash of a file path, used as a compact HashMap key.
-/// `Ord` only serves the sorted retained-hit list (see `RetainedHit`).
+/// 16-byte BLAKE3 hash of a file path, the key of a file-cache entry.
+/// `Ord` (lexicographic over the bytes) is the order of a loaded section's
+/// [`DenseTable`], of the saved file and of the sorted retained-hit list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct PathHash([u8; 16]);
 
@@ -376,13 +381,251 @@ pub struct FileCacheEntry {
 }
 
 /// A per-source section of the file cache, keyed by source paths.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// Entries decoded from disk live in `base`, a dense table sorted by path
+/// hash; entries this process inserts live in `overlay`. The two never share
+/// a key: an insert of a key in `base` overwrites it there (`put`),
+/// `insert_reread` writes the read cache's copy wherever it is, and
+/// `merge_retained` drops the base copy of a key the run inserted. The
+/// section is written sorted by path hash with each entry encoded as the
+/// derived `Serialize` of earlier binaries did, which read it unchanged.
+#[derive(Debug, Clone)]
 pub struct CacheSection {
     /// The snapshot ID that anchors this section's validity.
     pub anchor_snapshot_id: SnapshotId,
-    /// The actual cached entries.
-    #[serde(deserialize_with = "deserialize_section_entries")]
-    pub(crate) entries: HashMap<PathHash, FileCacheEntry>,
+    /// Loaded entries (decoded from disk; after `absorb_read_sections` the
+    /// kept loaded entries), dense and sorted.
+    base: DenseTable,
+    /// Entries inserted in memory by this process; never shares a key with
+    /// `base`.
+    overlay: HashMap<PathHash, FileCacheEntry>,
+}
+
+/// Where a section holds an entry.
+enum Slot<'a> {
+    Overlay(&'a FileCacheEntry),
+    Base(usize),
+}
+
+impl CacheSection {
+    fn new_empty(anchor_snapshot_id: SnapshotId) -> Self {
+        Self {
+            anchor_snapshot_id,
+            base: DenseTable::default(),
+            overlay: HashMap::new(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.base.len() + self.overlay.len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.base.is_empty() && self.overlay.is_empty()
+    }
+
+    fn slot(&self, key: &PathHash) -> Option<Slot<'_>> {
+        if !self.overlay.is_empty()
+            && let Some(entry) = self.overlay.get(key)
+        {
+            return Some(Slot::Overlay(entry));
+        }
+        self.base.find(key).map(Slot::Base)
+    }
+
+    fn meta_of(&self, slot: &Slot<'_>) -> EntryMeta {
+        match slot {
+            Slot::Overlay(entry) => EntryMeta::of(entry),
+            Slot::Base(i) => self.base.meta(*i),
+        }
+    }
+
+    fn chunks_of(&self, slot: &Slot<'_>) -> CachedChunks {
+        match slot {
+            Slot::Overlay(entry) => entry.chunk_refs.clone(),
+            Slot::Base(i) => self.base.chunks(*i),
+        }
+    }
+
+    /// Insert or overwrite: in `base` when the key is there, else in
+    /// `overlay`.
+    fn put(&mut self, key: PathHash, entry: FileCacheEntry) {
+        match self.base.find(&key) {
+            Some(i) => self.base.set(i, entry),
+            None => {
+                self.overlay.insert(key, entry);
+            }
+        }
+    }
+
+    /// Every entry, in key order (tests).
+    #[cfg(test)]
+    fn iter_entries(&self) -> Vec<(PathHash, FileCacheEntry)> {
+        let mut all: Vec<(PathHash, FileCacheEntry)> = self.base.iter().collect();
+        all.extend(self.overlay.iter().map(|(k, e)| (*k, e.clone())));
+        all.sort_unstable_by_key(|(k, _)| *k);
+        all
+    }
+}
+
+impl Serialize for CacheSection {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut st = s.serialize_struct("CacheSection", 2)?;
+        st.serialize_field("anchor_snapshot_id", &self.anchor_snapshot_id)?;
+        st.serialize_field(
+            "entries",
+            &SortedEntries {
+                base: &self.base,
+                overlay: &self.overlay,
+            },
+        )?;
+        st.end()
+    }
+}
+
+/// A section's entries as one msgpack map sorted by key: the encoding of
+/// the derived `HashMap` field of earlier binaries, entry by entry, in
+/// key order instead of hash-map order.
+struct SortedEntries<'a> {
+    base: &'a DenseTable,
+    overlay: &'a HashMap<PathHash, FileCacheEntry>,
+}
+
+/// One entry of a merge walk over [`SortedEntries`].
+enum SortedItem<'a> {
+    Base(usize),
+    Overlay(&'a FileCacheEntry),
+}
+
+/// Visit the entries of `base` and of the sorted `overlay` in key order. A
+/// key in both (which the disjointness of a section rules out) is visited
+/// once, with the overlay's value.
+fn walk_sorted<'a, E>(
+    base: &DenseTable,
+    overlay: &[(PathHash, &'a FileCacheEntry)],
+    mut f: impl FnMut(PathHash, SortedItem<'a>) -> std::result::Result<(), E>,
+) -> std::result::Result<(), E> {
+    let mut i = 0;
+    let mut overlay = overlay.iter().peekable();
+    loop {
+        let base_key = (i < base.len()).then(|| base.key(i));
+        match (base_key, overlay.peek()) {
+            (None, None) => return Ok(()),
+            (Some(bk), None) => {
+                f(bk, SortedItem::Base(i))?;
+                i += 1;
+            }
+            (None, Some(&&(ok, entry))) => {
+                f(ok, SortedItem::Overlay(entry))?;
+                overlay.next();
+            }
+            (Some(bk), Some(&&(ok, entry))) => match bk.cmp(&ok) {
+                std::cmp::Ordering::Less => {
+                    f(bk, SortedItem::Base(i))?;
+                    i += 1;
+                }
+                std::cmp::Ordering::Greater => {
+                    f(ok, SortedItem::Overlay(entry))?;
+                    overlay.next();
+                }
+                std::cmp::Ordering::Equal => {
+                    debug_assert_ne!(bk, ok, "file cache section: key in base and overlay");
+                    f(ok, SortedItem::Overlay(entry))?;
+                    i += 1;
+                    overlay.next();
+                }
+            },
+        }
+    }
+}
+
+impl Serialize for SortedEntries<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        // Keys copied inline, so the sort compares contiguous bytes.
+        let mut overlay: Vec<(PathHash, &FileCacheEntry)> =
+            self.overlay.iter().map(|(k, e)| (*k, e)).collect();
+        overlay.sort_unstable_by_key(|(k, _)| *k);
+        // Count with the same walk that writes, so the length prefix always
+        // matches the entries written.
+        let mut count = 0usize;
+        walk_sorted::<std::convert::Infallible>(self.base, &overlay, |_, _| {
+            count += 1;
+            Ok(())
+        })
+        .unwrap_or_else(|never| match never {});
+        let mut map = s.serialize_map(Some(count))?;
+        walk_sorted(self.base, &overlay, |key, item| match item {
+            SortedItem::Base(i) => map.serialize_entry(&key, &self.base.entry(i)),
+            SortedItem::Overlay(entry) => map.serialize_entry(&key, entry),
+        })?;
+        map.end()
+    }
+}
+
+/// The wire shape of a [`CacheSection`] (array or map form, as the derive
+/// of earlier binaries read and wrote it).
+#[derive(Deserialize)]
+#[serde(rename = "CacheSection")]
+struct CacheSectionWire {
+    anchor_snapshot_id: SnapshotId,
+    #[serde(deserialize_with = "deserialize_dense_entries")]
+    entries: DenseTable,
+}
+
+impl<'de> Deserialize<'de> for CacheSection {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        let wire = CacheSectionWire::deserialize(d)?;
+        Ok(CacheSection {
+            anchor_snapshot_id: wire.anchor_snapshot_id,
+            base: wire.entries,
+            overlay: HashMap::new(),
+        })
+    }
+}
+
+/// Decode a section's entry map into a [`DenseTable`], pre-sized from the
+/// msgpack length prefix so the records are allocated once. Keys are
+/// distinct 16-byte path hashes (incompressible), so a genuine section
+/// costs at least 16 input bytes per entry; see [`compress::presize`] for
+/// the bound. A file in an older binary's hash-map order is sorted once
+/// here; a repeated key fails the decode.
+fn deserialize_dense_entries<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<DenseTable, D::Error> {
+    struct EntriesVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for EntriesVisitor {
+        type Value = DenseTable;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a map of file cache entries")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut access: A,
+        ) -> std::result::Result<DenseTable, A::Error> {
+            let cap = compress::presize::claim_vec_capacity::<dense::DenseRecord>(
+                access.size_hint(),
+                std::mem::size_of::<PathHash>(),
+            );
+            let mut records = Vec::with_capacity(cap);
+            let mut side = Vec::new();
+            while let Some((key, entry)) = access.next_entry::<PathHash, FileCacheEntry>()? {
+                if records.len() >= dense::MAX_DENSE_ENTRIES {
+                    return Err(serde::de::Error::custom(
+                        "file cache section exceeds the dense table limit",
+                    ));
+                }
+                DenseTable::push_decoded(&mut records, &mut side, key, entry);
+            }
+            DenseTable::from_decoded(records, side).map_err(serde::de::Error::custom)
+        }
+    }
+
+    deserializer.deserialize_map(EntriesVisitor)
 }
 
 /// Proof that a read-cache lookup matched the stored entry on every metadata
@@ -391,6 +634,8 @@ pub struct CacheSection {
 /// identical to the loaded one, so the write cache records only this path
 /// hash and keeps the loaded entry instead of building a second copy (see
 /// [`FileCache::insert_cache_hit`] and [`FileCache::absorb_read_sections`]).
+/// It is a path hash, not a position in the loaded section's dense table,
+/// so it stays valid however that table is edited.
 ///
 /// Produced only by [`FileCache::lookup_retainable`]. Hits that do not come
 /// from the read cache (parent-reuse index) or that do not compare every
@@ -430,19 +675,24 @@ impl RetainedHits {
     }
 }
 
-/// Build one section's final entry map for `absorb_read_sections`: the
-/// `loaded` entries whose key is in `hits`, overlaid with `inserted`.
-/// Returns the map and the number of loaded entries kept.
+/// One section's final contents for `absorb_read_sections`: the loaded
+/// entries whose key is in `hits`, minus the keys this run inserted, plus
+/// `inserted`. The insert wins on a shared key: `insert_cache_hit` and
+/// `insert_reread` remove earlier inserts, so a key in both was inserted
+/// after its hit. Returns (base, overlay, loaded entries kept); a loaded key
+/// the run also inserted counts as inserted, not as kept.
 ///
-/// The smaller side is folded into the larger allocation, so a mostly
-/// unchanged tree reuses the loaded table and a mostly changed one reuses
-/// the insert table, with no extra table in either case.
+/// The loaded base is filtered in place (one merge walk), so a mostly
+/// unchanged tree keeps the loaded table. A loaded overlay (only caches
+/// built in memory have one) is retained the same way and paired with the
+/// inserts by folding the smaller map into the larger allocation. The base
+/// and the overlay returned are disjoint by construction.
 fn merge_retained(
-    loaded: Option<HashMap<PathHash, FileCacheEntry>>,
+    loaded: Option<CacheSection>,
     mut hits: Vec<PathHash>,
     inserted: HashMap<PathHash, FileCacheEntry>,
-) -> (HashMap<PathHash, FileCacheEntry>, usize) {
-    let Some(mut kept) = loaded else {
+) -> (DenseTable, HashMap<PathHash, FileCacheEntry>, usize) {
+    let Some(loaded) = loaded else {
         // Hits only come from a loaded section, which nothing removes
         // before this point.
         debug_assert!(hits.is_empty(), "retained hits without a loaded section");
@@ -452,44 +702,58 @@ fn merge_retained(
                 "file cache: retained hits without a loaded section; those files will be re-read next run"
             );
         }
-        return (inserted, 0);
+        return (DenseTable::default(), inserted, 0);
     };
     if hits.is_empty() {
-        return (inserted, 0);
+        return (DenseTable::default(), inserted, 0);
     }
     hits.sort_unstable();
+    hits.dedup();
+    let CacheSection {
+        mut base,
+        overlay: mut kept,
+        ..
+    } = loaded;
+    // Only an inserted key that is also a hit would survive the retain, so
+    // only those need their base position dropped.
+    let mut shadowed: Vec<usize> = inserted
+        .keys()
+        .filter(|key| hits.binary_search(key).is_ok())
+        .filter_map(|key| base.find(key))
+        .collect();
+    shadowed.sort_unstable();
+    let kept_base = base.retain_sorted(&hits, &shadowed);
+    drop(shadowed);
     kept.retain(|key, _| hits.binary_search(key).is_ok());
     drop(hits);
-    let carried = kept.len();
-    if kept.capacity() >= inserted.capacity() {
+    let kept_overlay = kept
+        .keys()
+        .filter(|key| !inserted.contains_key(*key))
+        .count();
+    let overlay = if kept.capacity() >= inserted.capacity() {
         // Plain inserts, not `extend`: its size-hint reservation could
         // reallocate a table whose freed slots already fit the inserts.
         for (key, entry) in inserted {
             kept.insert(key, entry);
         }
-        (kept, carried)
+        kept
     } else {
         let mut inserted = inserted;
         for (key, entry) in kept {
             inserted.entry(key).or_insert(entry);
         }
-        (inserted, carried)
-    }
-}
-
-/// Pre-size a section's table from the msgpack length prefix so it is
-/// allocated once instead of grown by doubling (old and new table both live
-/// at each rehash). Keys are distinct 16-byte path hashes — incompressible —
-/// so a genuine section costs at least 16 input bytes per entry; see
-/// [`compress::presize`] for the bound.
-fn deserialize_section_entries<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> std::result::Result<HashMap<PathHash, FileCacheEntry>, D::Error> {
-    compress::presize::deserialize_hash_map(deserializer, std::mem::size_of::<PathHash>())
+        inserted
+    };
+    (base, overlay, kept_base + kept_overlay)
 }
 
 /// Maps path hashes to their cached metadata and chunk references,
 /// scoped by individual canonicalized source paths.
+///
+/// A loaded section keeps its entries in a dense table sorted by path hash
+/// and the entries inserted by this process in a disjoint overlay (see
+/// [`CacheSection`]); the file lists each section's entries sorted by path
+/// hash.
 ///
 /// Each canonicalized source path gets its own `CacheSection` so that
 /// adding or removing paths preserves cache for unchanged paths.
@@ -657,10 +921,7 @@ impl FileCache {
         for (root, &hint) in roots.iter().zip(capacity_hints.iter()) {
             self.sections.insert(
                 root.clone(),
-                CacheSection {
-                    anchor_snapshot_id: SnapshotId::from_bytes([0u8; 32]),
-                    entries: HashMap::new(),
-                },
+                CacheSection::new_empty(SnapshotId::from_bytes([0u8; 32])),
             );
             self.retained_hits.insert(
                 root.clone(),
@@ -733,14 +994,15 @@ impl FileCache {
         let key = self.find_section_key(path)?;
         let section = self.sections.get(key)?;
         let key = hash_path(path);
-        let entry = section.entries.get(&key)?;
-        if entry.device == device
-            && entry.inode == inode
-            && entry.mtime_ns == mtime_ns
-            && entry.ctime_ns == ctime_ns
-            && entry.size == size
+        let slot = section.slot(&key)?;
+        let m = section.meta_of(&slot);
+        if m.device == device
+            && m.inode == inode
+            && m.mtime_ns == mtime_ns
+            && m.ctime_ns == ctime_ns
+            && m.size == size
         {
-            Some((entry.chunk_refs.clone(), RetainedHit(key)))
+            Some((section.chunks_of(&slot), RetainedHit(key)))
         } else {
             None
         }
@@ -769,13 +1031,10 @@ impl FileCache {
         }
         let section_key = self.find_section_key(path)?;
         let section = self.sections.get(section_key)?;
-        let entry = section.entries.get(&hash_path(path))?;
-        if entry.device == device
-            && entry.inode == inode
-            && entry.mtime_ns == mtime_ns
-            && entry.size == size
-        {
-            Some(entry.chunk_refs.clone())
+        let slot = section.slot(&hash_path(path))?;
+        let m = section.meta_of(&slot);
+        if m.device == device && m.inode == inode && m.mtime_ns == mtime_ns && m.size == size {
+            Some(section.chunks_of(&slot))
         } else {
             None
         }
@@ -820,18 +1079,17 @@ impl FileCache {
         // Insert into all matching sections (handles overlapping roots).
         // Clone for all but the last, move for the last.
         while let Some(key) = matching.next() {
-            let entries = &mut self
+            let section = self
                 .sections
                 .get_mut(key.as_str())
-                .expect("insert called without active section")
-                .entries;
+                .expect("insert called without active section");
             if let Some(retained) = self.retained_hits.get(key.as_str()) {
-                retained.reserve_for_miss(entries);
+                retained.reserve_for_miss(&mut section.overlay);
             }
             if matching.peek().is_some() {
-                entries.insert(path_hash, entry.clone());
+                section.put(path_hash, entry.clone());
             } else {
-                entries.insert(path_hash, entry);
+                section.put(path_hash, entry);
                 break;
             }
         }
@@ -874,8 +1132,10 @@ impl FileCache {
             {
                 // Last write wins, as with `insert`: drop an entry this run
                 // already wrote for the same path so it cannot shadow the
-                // retained one at absorb time.
-                section.entries.remove(&path_hash);
+                // retained one at absorb time. A write section has no base
+                // before absorb.
+                debug_assert!(section.base.is_empty());
+                section.overlay.remove(&path_hash);
                 hits.hashes.push(path_hash);
                 return;
             }
@@ -891,8 +1151,9 @@ impl FileCache {
     /// [`absorb_read_sections`](Self::absorb_read_sections) keeps it: a run
     /// that re-reads most files (mtimes touched, inodes changed) fills the
     /// loaded table instead of building a second one beside it. The
-    /// overwrite replaces an existing key, so the table never grows or
-    /// rehashes. Each path is looked up in `read` once per walk, by the walk
+    /// overwrite replaces an existing record of the dense table in place
+    /// (or an entry of a section built in memory), so the table never grows
+    /// or moves. Each path is looked up in `read` once per walk, by the walk
     /// thread, before its content is read, so no lookup sees the new entry.
     /// Any other case (a new path, overlapping or duplicated roots, no
     /// loaded section) falls back to a plain [`insert`](Self::insert).
@@ -921,8 +1182,9 @@ impl FileCache {
             )
         {
             let path_hash = hash_path(path);
-            if let Some(slot) = loaded.entries.get_mut(&path_hash) {
-                *slot = FileCacheEntry {
+            let position = loaded.base.find(&path_hash);
+            if position.is_some() || loaded.overlay.contains_key(&path_hash) {
+                let entry = FileCacheEntry {
                     device,
                     inode,
                     mtime_ns,
@@ -930,8 +1192,15 @@ impl FileCache {
                     size,
                     chunk_refs,
                 };
+                match position {
+                    Some(i) => loaded.base.set(i, entry),
+                    None => {
+                        loaded.overlay.insert(path_hash, entry);
+                    }
+                }
                 // Last write wins, as with `insert_cache_hit`.
-                section.entries.remove(&path_hash);
+                debug_assert!(section.base.is_empty());
+                section.overlay.remove(&path_hash);
                 hits.hashes.push(path_hash);
                 return;
             }
@@ -959,7 +1228,12 @@ impl FileCache {
     /// being depleted afterwards, or written over by `insert_reread`
     /// during the walk, only affects memory.
     ///
-    /// Returns the number of loaded entries carried over.
+    /// The kept loaded entries stay in the loaded section's dense table,
+    /// which becomes the write section's base; the inserts stay in its
+    /// overlay.
+    ///
+    /// Returns the number of loaded entries carried over (a loaded key this
+    /// run also inserted counts as inserted, not as carried over).
     pub(crate) fn absorb_read_sections(&mut self, read: &mut FileCache) -> usize {
         read.active_keys.clear();
         let mut retained_hits = std::mem::take(&mut self.retained_hits);
@@ -968,15 +1242,17 @@ impl FileCache {
             let Some(section) = self.sections.get_mut(key) else {
                 continue;
             };
-            let loaded = read.sections.remove(key).map(|s| s.entries);
+            let loaded = read.sections.remove(key);
             let hits = retained_hits
                 .remove(key)
                 .map(|r| r.hashes)
                 .unwrap_or_default();
-            let inserted = std::mem::take(&mut section.entries);
-            let (entries, n) = merge_retained(loaded, hits, inserted);
+            debug_assert!(section.base.is_empty());
+            let inserted = std::mem::take(&mut section.overlay);
+            let (base, overlay, n) = merge_retained(loaded, hits, inserted);
             carried += n;
-            section.entries = entries;
+            section.base = base;
+            section.overlay = overlay;
         }
         carried
     }
@@ -989,7 +1265,7 @@ impl FileCache {
         let Some(section) = self.sections.get(key) else {
             return false;
         };
-        section.entries.contains_key(&hash_path(path))
+        section.slot(&hash_path(path)).is_some()
     }
 
     /// Finalize all active sections with a snapshot ID.
@@ -1105,16 +1381,16 @@ impl FileCache {
 
     /// Entry count for the section matching `root`, or 0 if absent.
     pub fn section_len(&self, root: &str) -> usize {
-        self.sections.get(root).map_or(0, |s| s.entries.len())
+        self.sections.get(root).map_or(0, CacheSection::len)
     }
 
     /// Total entries across all sections.
     pub fn len(&self) -> usize {
-        self.sections.values().map(|s| s.entries.len()).sum()
+        self.sections.values().map(CacheSection::len).sum()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.sections.values().all(|s| s.entries.is_empty())
+        self.sections.values().all(CacheSection::is_empty)
     }
 
     /// Minimum plaintext bytes per serialized entry. Used as a post-decode
@@ -1303,7 +1579,7 @@ impl FileCache {
     fn decode_logged(path: &Path, plaintext: &[u8]) -> Self {
         match Self::decode_from_plaintext_outcome(plaintext) {
             CacheDecode::Loaded(cache) => {
-                let total_entries: usize = cache.sections.values().map(|s| s.entries.len()).sum();
+                let total_entries = cache.len();
                 info!(
                     sections = cache.sections.len(),
                     entries = total_entries,
@@ -1313,7 +1589,7 @@ impl FileCache {
                     info!(
                         key,
                         anchor = %hex::encode(&section.anchor_snapshot_id.as_bytes()[..8]),
-                        entries = section.entries.len(),
+                        entries = section.len(),
                         "file cache section"
                     );
                 }
@@ -2072,20 +2348,12 @@ mod tests {
 
         let key_a = "/a".to_string();
         let key_b = "/b".to_string();
-        cache.sections.insert(
-            key_a.clone(),
-            CacheSection {
-                anchor_snapshot_id: id_a,
-                entries: HashMap::new(),
-            },
-        );
-        cache.sections.insert(
-            key_b.clone(),
-            CacheSection {
-                anchor_snapshot_id: id_b,
-                entries: HashMap::new(),
-            },
-        );
+        cache
+            .sections
+            .insert(key_a.clone(), CacheSection::new_empty(id_a));
+        cache
+            .sections
+            .insert(key_b.clone(), CacheSection::new_empty(id_b));
 
         // Only id_a exists — id_b's section should be invalidated.
         let removed = cache.invalidate_missing_snapshots(&|id| *id == id_a);
@@ -2131,18 +2399,11 @@ mod tests {
 
         let key_a = "/a".to_string();
         let key_b = "/b".to_string();
-        cache.sections.insert(
-            key_a.clone(),
-            CacheSection {
-                anchor_snapshot_id: id_a,
-                entries: HashMap::new(),
-            },
-        );
+        cache
+            .sections
+            .insert(key_a.clone(), CacheSection::new_empty(id_a));
 
-        let new_section = CacheSection {
-            anchor_snapshot_id: id_b,
-            entries: HashMap::new(),
-        };
+        let new_section = CacheSection::new_empty(id_b);
         cache.merge_section(&key_b, new_section);
 
         assert_eq!(cache.sections.len(), 2);
@@ -2157,18 +2418,11 @@ mod tests {
         let id_new = SnapshotId::from_bytes([0xBB; 32]);
         let key = "/data".to_string();
 
-        cache.sections.insert(
-            key.clone(),
-            CacheSection {
-                anchor_snapshot_id: id_old,
-                entries: HashMap::new(),
-            },
-        );
+        cache
+            .sections
+            .insert(key.clone(), CacheSection::new_empty(id_old));
 
-        let new_section = CacheSection {
-            anchor_snapshot_id: id_new,
-            entries: HashMap::new(),
-        };
+        let new_section = CacheSection::new_empty(id_new);
         cache.merge_section(&key, new_section);
 
         // Only one section — natural key overwrite, no duplicates.
@@ -2187,7 +2441,7 @@ mod tests {
         assert_eq!(taken.len(), 1);
         let (key, section) = &taken[0];
         assert_eq!(key, "/src");
-        assert_eq!(section.entries.len(), 1);
+        assert_eq!(section.len(), 1);
         assert_eq!(
             section.anchor_snapshot_id,
             SnapshotId::from_bytes([0x42; 32])
@@ -2198,6 +2452,11 @@ mod tests {
     #[test]
     fn absorb_moves_only_the_backed_up_roots_out_of_the_read_cache() {
         // Read cache with sections /a, /b; this run backs up /a and /new.
+        // Built by `insert`, so its entries are in the overlay: this covers
+        // `merge_retained`'s loaded-overlay branch. A loaded section from
+        // disk (base only) is covered by `reread_writes_over_the_dense_base`,
+        // `later_insert_drops_the_base_copy` and the decoded variant of
+        // `retained_hits_match_reinsert_randomized`.
         let mut read = FileCache::new();
         read.begin_sections(&roots(&["/a", "/b"]), &[0, 0]);
         read.insert("/a/f.txt", 1, 1, 1, 1, 100, sample_chunk_refs());
@@ -2219,11 +2478,7 @@ mod tests {
         assert_eq!(write.absorb_read_sections(&mut read), 1);
         // /a/g.txt was not walked (deleted): gone. /a/f.txt carried over.
         assert_eq!(write.section_len("/a"), 1);
-        assert!(
-            write.sections["/a"]
-                .entries
-                .contains_key(&hash_path("/a/f.txt"))
-        );
+        assert!(section_has(&write, "/a", "/a/f.txt"));
         assert_eq!(write.section_len("/new"), 1);
         // Read cache: /a moved out, /b (not part of this run) kept, lookups off.
         assert!(!read.sections.contains_key("/a"));
@@ -2245,11 +2500,11 @@ mod tests {
 
     fn section_view(cache: &FileCache, key: &str) -> Option<SectionView> {
         cache.sections.get(key).map(|s| {
-            s.entries
-                .iter()
+            s.iter_entries()
+                .into_iter()
                 .map(|(k, e)| {
                     (
-                        *k,
+                        k,
                         (
                             e.device,
                             e.inode,
@@ -2262,6 +2517,20 @@ mod tests {
                 })
                 .collect()
         })
+    }
+
+    /// The entry `cache` holds for `path` in section `root`, in its base or
+    /// its overlay.
+    fn section_entry(cache: &FileCache, root: &str, path: &str) -> Option<FileCacheEntry> {
+        let section = cache.sections.get(root)?;
+        match section.slot(&hash_path(path))? {
+            Slot::Overlay(e) => Some(e.clone()),
+            Slot::Base(i) => Some(section.base.entry(i)),
+        }
+    }
+
+    fn section_has(cache: &FileCache, root: &str, path: &str) -> bool {
+        section_entry(cache, root, path).is_some()
     }
 
     /// Deterministic xorshift so a failure reproduces from the printed seed.
@@ -2310,7 +2579,8 @@ mod tests {
     /// see it now (`insert_reread` may have written over the loaded one).
     fn read_meta(read: &FileCache, path: &str) -> Option<Meta> {
         let key = read.find_section_key(path)?;
-        let e = read.sections.get(key)?.entries.get(&hash_path(path))?;
+        let section = read.sections.get(key)?;
+        let e = section.meta_of(&section.slot(&hash_path(path))?);
         Some(Meta {
             device: e.device,
             inode: e.inode,
@@ -2320,13 +2590,34 @@ mod tests {
         })
     }
 
+    /// Where the entries of the read cache in
+    /// [`check_retained_matches_reinsert`] live.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum ReadShape {
+        /// Built in memory by `insert`: overlay only.
+        Built,
+        /// Round-tripped through the encoding: base only, as in a backup.
+        Decoded,
+        /// Decoded, then inserted into: both a base and an overlay, the
+        /// shape `merge_section` can leave on a handle that runs a second
+        /// backup.
+        DecodedWithOverlay,
+    }
+
     /// Feed one randomized backup walk over a loaded cache through both the
     /// previous code path (every walked file, hit or not, `insert`ed into a
     /// fresh write cache; loaded sections dropped afterwards) and the
     /// retained-hit path (`insert_cache_hit` and `insert_reread` +
     /// `absorb_read_sections`). The sections must be identical field by
     /// field for every root.
-    fn check_retained_matches_reinsert(seed: u64, read_roots: &[&str], walk_roots: &[&str]) {
+    ///
+    /// `shape` picks where the read cache's entries live (see [`ReadShape`]).
+    fn check_retained_matches_reinsert(
+        seed: u64,
+        read_roots: &[&str],
+        walk_roots: &[&str],
+        shape: ReadShape,
+    ) {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let walk_roots = roots(walk_roots);
         // Paths under each walk root (overlapping roots share some).
@@ -2366,7 +2657,41 @@ mod tests {
         read.insert("/other/x", 1, 1, 1, 1, 1, sample_chunk_refs());
         read.finalize_sections(SnapshotId::from_bytes([0x10; 32]));
         // Round-trip so the read cache is a loaded one, as in a backup.
-        let mut read = FileCache::decode_from_plaintext(&encode_plaintext_v2(&read)).unwrap();
+        if shape != ReadShape::Built {
+            read = FileCache::decode_from_plaintext(&encode_plaintext_v2(&read)).unwrap();
+            assert!(read.sections.values().all(|s| s.overlay.is_empty()));
+        }
+        if shape == ReadShape::DecodedWithOverlay {
+            // Insert into the loaded sections, as a second backup on the
+            // same handle does after `merge_section`: a loaded path is
+            // written over in the base, a new path (walked or not) goes to
+            // the overlay.
+            read.activate_for_walk_roots(&all_read_roots);
+            let extra: Vec<String> = all_read_roots
+                .iter()
+                .flat_map(|root| {
+                    let root = root.trim_end_matches('/');
+                    (0..5).map(move |i| format!("{root}/extra{i}"))
+                })
+                .collect();
+            for path in paths.iter().chain(&extra) {
+                let p = Path::new(path);
+                if !read.active_keys.iter().any(|k| p.starts_with(k)) || rng.below(3) != 0 {
+                    continue;
+                }
+                let refs = random_refs(&mut rng);
+                let (d, i, mt, ct) = (1 + rng.below(2), rng.next(), rng.next() as i64, 0);
+                read.insert(path, d, i, mt, ct, 1 + rng.below(1 << 30), refs);
+            }
+            for (key, s) in &read.sections {
+                if key != "/other" {
+                    assert!(
+                        !s.base.is_empty() && !s.overlay.is_empty(),
+                        "seed {seed}: {key}"
+                    );
+                }
+            }
+        }
         read.activate_for_walk_roots(&walk_roots);
         let other_before = section_view(&read, "/other");
 
@@ -2493,28 +2818,45 @@ mod tests {
         ];
         for seed in 1..=60u64 {
             for (read_roots, walk_roots) in layouts {
-                check_retained_matches_reinsert(seed, read_roots, walk_roots);
+                for shape in [
+                    ReadShape::Built,
+                    ReadShape::Decoded,
+                    ReadShape::DecodedWithOverlay,
+                ] {
+                    check_retained_matches_reinsert(seed, read_roots, walk_roots, shape);
+                }
             }
         }
     }
 
     #[test]
     fn hit_after_insert_of_same_path_wins() {
-        let mut read = FileCache::new();
-        read.begin_sections(&roots(&["/a"]), &[0]);
-        read.insert("/a/f", 1, 1, 1, 1, 10, sample_chunk_refs());
-        read.activate_for_walk_roots(&roots(&["/a"]));
+        // Both a read cache built in memory (loaded overlay) and one decoded
+        // from disk (base).
+        for decoded in [false, true] {
+            let mut read = FileCache::new();
+            read.begin_sections(&roots(&["/a"]), &[0]);
+            read.insert("/a/f", 1, 1, 1, 1, 10, sample_chunk_refs());
+            if decoded {
+                read = FileCache::decode_from_plaintext(&encode_plaintext_v2(&read)).unwrap();
+            }
+            read.activate_for_walk_roots(&roots(&["/a"]));
 
-        let mut write = FileCache::new();
-        write.begin_sections(&roots(&["/a"]), &[1]);
-        write.insert("/a/f", 9, 9, 9, 9, 99, sample_chunk_refs());
-        let (refs, hit) = read.lookup_retainable("/a/f", 1, 1, 1, 1, 10).unwrap();
-        write.insert_cache_hit("/a/f", Some(hit), 1, 1, 1, 1, 10, refs);
-        write.absorb_read_sections(&mut read);
-        let e = &write.sections["/a"].entries[&hash_path("/a/f")];
-        assert_eq!((e.device, e.inode, e.size), (1, 1, 10));
+            let mut write = FileCache::new();
+            write.begin_sections(&roots(&["/a"]), &[1]);
+            write.insert("/a/f", 9, 9, 9, 9, 99, sample_chunk_refs());
+            let (refs, hit) = read.lookup_retainable("/a/f", 1, 1, 1, 1, 10).unwrap();
+            write.insert_cache_hit("/a/f", Some(hit), 1, 1, 1, 1, 10, refs);
+            assert_eq!(write.absorb_read_sections(&mut read), 1);
+            let e = section_entry(&write, "/a", "/a/f").unwrap();
+            assert_eq!((e.device, e.inode, e.size), (1, 1, 10));
+            assert_eq!(write.section_len("/a"), 1);
+        }
     }
 
+    /// The read cache here is built by `insert` (loaded overlay); what this
+    /// pins is the sizing of the write overlay, which does not depend on
+    /// where the loaded entries are.
     #[test]
     fn mostly_misses_grow_the_write_map_to_the_loaded_size() {
         let mut write = FileCache::new();
@@ -2523,7 +2865,7 @@ mod tests {
             write.insert(&format!("/a/f{i}"), 1, i, 1, 1, 1, sample_chunk_refs());
         }
         // Reserved in one step instead of doubling up to it.
-        assert!(write.sections["/a"].entries.capacity() >= 100_000);
+        assert!(write.sections["/a"].overlay.capacity() >= 100_000);
 
         // With hits keeping pace, misses stay in a small map.
         let mut read = FileCache::new();
@@ -2540,7 +2882,7 @@ mod tests {
             write.insert_cache_hit(&path, Some(hit), 1, i, 1, 1, 1, refs);
             write.insert(&format!("/a/m{i}"), 1, i, 1, 1, 1, sample_chunk_refs());
         }
-        assert!(write.sections["/a"].entries.capacity() < 100_000);
+        assert!(write.sections["/a"].overlay.capacity() < 100_000);
         assert_eq!(write.absorb_read_sections(&mut read), 2_000);
         assert_eq!(write.section_len("/a"), 4_000);
     }
@@ -2552,8 +2894,11 @@ mod tests {
         for i in 0..20_000u64 {
             read.insert(&format!("/a/f{i}"), 1, i, 1, 1, 1, sample_chunk_refs());
         }
+        // Loaded from disk, as in a backup: every entry is in the base.
+        let mut read = FileCache::decode_from_plaintext(&encode_plaintext_v2(&read)).unwrap();
         read.activate_for_walk_roots(&roots(&["/a"]));
-        let loaded_capacity = read.sections["/a"].entries.capacity();
+        let loaded_len = read.sections["/a"].base.len();
+        let loaded_capacity = read.sections["/a"].base.capacity();
 
         let mut write = FileCache::new();
         write.begin_sections(&roots(&["/a"]), &[20_000]);
@@ -2565,9 +2910,11 @@ mod tests {
         write.insert_reread(&mut read, "/a/new", 1, 0, 2, 1, 1, sample_chunk_refs());
         // Only the new path went to the write map; the loaded table took
         // the rest in place, without growing.
-        assert_eq!(write.sections["/a"].entries.len(), 1);
-        assert!(write.sections["/a"].entries.capacity() < 20_000);
-        assert_eq!(read.sections["/a"].entries.capacity(), loaded_capacity);
+        assert_eq!(write.sections["/a"].overlay.len(), 1);
+        assert!(write.sections["/a"].overlay.capacity() < 20_000);
+        assert_eq!(read.sections["/a"].base.len(), loaded_len);
+        assert_eq!(read.sections["/a"].base.capacity(), loaded_capacity);
+        assert!(read.sections["/a"].overlay.is_empty());
         assert!(read.contains("/a/f7"), "verbose New/Modified still sees it");
 
         assert_eq!(write.absorb_read_sections(&mut read), 20_000);
@@ -2595,6 +2942,683 @@ mod tests {
         assert_eq!(write.section_len("/data/sub"), 1);
         assert_eq!(write.absorb_read_sections(&mut read), 0);
         assert!(write.lookup("/data/sub/f", 1, 1, 2, 1, 1).is_some());
+    }
+
+    /// A chunk list of 0-4 refs with random ids and sizes, including the
+    /// sizes the dense table cannot keep inline.
+    fn random_refs_any(rng: &mut Rng) -> CachedChunks {
+        let refs = |rng: &mut Rng, n: usize| -> Vec<CachedChunkRef> {
+            (0..n)
+                .map(|_| {
+                    let mut id = [0u8; 32];
+                    id[..8].copy_from_slice(&rng.next().to_le_bytes());
+                    id[24..].copy_from_slice(&rng.next().to_be_bytes());
+                    CachedChunkRef {
+                        id: ChunkId::from_bytes(id),
+                        size: rng.next() as u32,
+                    }
+                })
+                .collect()
+        };
+        match rng.below(8) {
+            0 => CachedChunks::Many(Arc::new(Vec::new())),
+            1..=3 => CachedChunks::from_vec(refs(rng, 1)),
+            4 => {
+                let mut one = refs(rng, 1);
+                one[0].size = u32::MAX - rng.below(2) as u32;
+                CachedChunks::from_vec(one)
+            }
+            _ => {
+                let n = 2 + rng.below(3) as usize;
+                CachedChunks::from_vec(refs(rng, n))
+            }
+        }
+    }
+
+    fn random_entry(rng: &mut Rng) -> FileCacheEntry {
+        FileCacheEntry {
+            device: rng.next(),
+            inode: rng.next(),
+            mtime_ns: rng.next() as i64,
+            ctime_ns: rng.next() as i64,
+            size: rng.next(),
+            chunk_refs: random_refs_any(rng),
+        }
+    }
+
+    fn insert_entry(cache: &mut FileCache, path: &str, e: &FileCacheEntry) {
+        cache.insert(
+            path,
+            e.device,
+            e.inode,
+            e.mtime_ns,
+            e.ctime_ns,
+            e.size,
+            e.chunk_refs.clone(),
+        );
+    }
+
+    fn refs_of(c: Option<CachedChunks>) -> Option<Vec<CachedChunkRef>> {
+        c.map(|c| c.as_slice().to_vec())
+    }
+
+    #[test]
+    fn dense_lookups_match_inserted_randomized() {
+        for n in [0usize, 1, 7, 8, 9, 1000, 50_000] {
+            for seed in 1..=3u64 {
+                let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ n as u64 | 1);
+                let mut inserted = FileCache::new();
+                inserted.begin_sections(&roots(&["/r"]), &[0]);
+                let mut entries = Vec::with_capacity(n);
+                for i in 0..n {
+                    let path = format!("/r/f{i}");
+                    let e = random_entry(&mut rng);
+                    insert_entry(&mut inserted, &path, &e);
+                    entries.push((path, e));
+                }
+                inserted.finalize_sections(SnapshotId::from_bytes([0x31; 32]));
+                let mut decoded =
+                    FileCache::decode_from_plaintext(&encode_plaintext_v2(&inserted)).unwrap();
+                assert_eq!(decoded.len(), n);
+                if n > 0 {
+                    let section = &decoded.sections["/r"];
+                    assert!(section.overlay.is_empty());
+                    assert_eq!(section.base.len(), n);
+                }
+                assert!(inserted.activate_for_walk_roots(&roots(&["/r"])) || n == 0);
+                decoded.activate_for_walk_roots(&roots(&["/r"]));
+                let check = |path: &str, e: &FileCacheEntry| {
+                    let (dev, ino, mt, ct, sz) =
+                        (e.device, e.inode, e.mtime_ns, e.ctime_ns, e.size);
+                    assert_eq!(
+                        refs_of(decoded.lookup(path, dev, ino, mt, ct, sz)),
+                        refs_of(inserted.lookup(path, dev, ino, mt, ct, sz)),
+                        "n {n} seed {seed} {path}"
+                    );
+                    assert_eq!(
+                        refs_of(
+                            decoded
+                                .lookup_retainable(path, dev, ino, mt, ct, sz)
+                                .map(|(c, _)| c)
+                        ),
+                        refs_of(
+                            inserted
+                                .lookup_retainable(path, dev, ino, mt, ct, sz)
+                                .map(|(c, _)| c)
+                        ),
+                    );
+                    assert_eq!(
+                        refs_of(decoded.lookup_dataless(path, dev, ino, mt, sz)),
+                        refs_of(inserted.lookup_dataless(path, dev, ino, mt, sz)),
+                    );
+                    // A changed field misses.
+                    assert!(
+                        decoded
+                            .lookup(path, dev, ino, mt, ct, sz.wrapping_add(1))
+                            .is_none()
+                    );
+                    assert_eq!(decoded.contains(path), inserted.contains(path));
+                };
+                for (path, e) in &entries {
+                    assert!(decoded.contains(path));
+                    assert_eq!(
+                        refs_of(
+                            decoded.lookup(path, e.device, e.inode, e.mtime_ns, e.ctime_ns, e.size)
+                        ),
+                        Some(e.chunk_refs.as_slice().to_vec())
+                    );
+                    check(path, e);
+                }
+                for i in 0..1000 {
+                    let path = format!("/r/absent{i}");
+                    let e = random_entry(&mut rng);
+                    assert!(!decoded.contains(&path));
+                    check(&path, &e);
+                }
+            }
+        }
+    }
+
+    /// The derived encoding of earlier binaries, with the entries of each
+    /// section in key order.
+    #[derive(Serialize)]
+    #[serde(rename = "CacheSection")]
+    struct OldSection {
+        anchor_snapshot_id: SnapshotId,
+        entries: BTreeMap<PathHash, FileCacheEntry>,
+    }
+
+    #[derive(Serialize)]
+    #[serde(rename = "FileCache")]
+    struct OldCache {
+        sections: BTreeMap<String, OldSection>,
+    }
+
+    /// Model of a cache: per root, path hash -> entry.
+    type Model = BTreeMap<String, (SnapshotId, BTreeMap<PathHash, FileCacheEntry>)>;
+
+    fn old_cache(model: &Model) -> OldCache {
+        OldCache {
+            sections: model
+                .iter()
+                .map(|(root, (anchor, entries))| {
+                    (
+                        root.clone(),
+                        OldSection {
+                            anchor_snapshot_id: *anchor,
+                            entries: entries.clone(),
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    fn assert_same_encoding(cache: &FileCache, model: &Model) {
+        let old = old_cache(model);
+        assert_eq!(
+            rmp_serde::to_vec(cache).unwrap(),
+            rmp_serde::to_vec(&old).unwrap()
+        );
+        assert_eq!(
+            rmp_serde::to_vec_named(cache).unwrap(),
+            rmp_serde::to_vec_named(&old).unwrap()
+        );
+    }
+
+    fn many(ids: &[u8]) -> CachedChunks {
+        CachedChunks::Many(Arc::new(
+            ids.iter()
+                .map(|&b| CachedChunkRef {
+                    id: ChunkId::from_bytes([b; 32]),
+                    size: u32::from(b) * 10,
+                })
+                .collect(),
+        ))
+    }
+
+    fn single(b: u8) -> CachedChunks {
+        CachedChunks::Single(CachedChunkRef {
+            id: ChunkId::from_bytes([b; 32]),
+            size: u32::from(b),
+        })
+    }
+
+    fn entry_with(n: u64, chunk_refs: CachedChunks) -> FileCacheEntry {
+        FileCacheEntry {
+            device: 1,
+            inode: n,
+            mtime_ns: n as i64,
+            ctime_ns: n as i64,
+            size: n * 100,
+            chunk_refs,
+        }
+    }
+
+    /// A cache of three sections: `/o` built by `insert` (overlay only),
+    /// `/b` decoded (base only) and `/m` after an absorb (base and overlay,
+    /// with hits, re-reads across chunk shapes and new paths); and its model.
+    fn mixed_cache() -> (FileCache, Model) {
+        let mut model = Model::new();
+        let mut cache = FileCache::new();
+
+        // /o: overlay only.
+        let anchor_o = SnapshotId::from_bytes([0x0a; 32]);
+        let mut o = FileCache::new();
+        o.begin_sections(&roots(&["/o"]), &[0]);
+        let mut entries = BTreeMap::new();
+        for i in 0..40u64 {
+            let e = entry_with(
+                i,
+                if i % 3 == 0 {
+                    many(&[1, 2, 3])
+                } else {
+                    single(i as u8)
+                },
+            );
+            insert_entry(&mut o, &format!("/o/f{i}"), &e);
+            entries.insert(hash_path(&format!("/o/f{i}")), e);
+        }
+        o.finalize_sections(anchor_o);
+        for (key, section) in o.take_active_sections() {
+            assert!(section.base.is_empty());
+            cache.merge_section(&key, section);
+        }
+        model.insert("/o".into(), (anchor_o, entries));
+
+        // /b: base only.
+        let anchor_b = SnapshotId::from_bytes([0x0b; 32]);
+        let mut b = FileCache::new();
+        b.begin_sections(&roots(&["/b"]), &[0]);
+        let mut entries = BTreeMap::new();
+        for i in 0..40u64 {
+            let e = entry_with(
+                i,
+                if i % 4 == 0 {
+                    many(&[])
+                } else {
+                    single(i as u8)
+                },
+            );
+            insert_entry(&mut b, &format!("/b/f{i}"), &e);
+            entries.insert(hash_path(&format!("/b/f{i}")), e);
+        }
+        b.finalize_sections(anchor_b);
+        let mut b = FileCache::decode_from_plaintext(&encode_plaintext_v2(&b)).unwrap();
+        let section = b.sections.remove("/b").unwrap();
+        assert!(section.overlay.is_empty());
+        cache.merge_section("/b", section);
+        model.insert("/b".into(), (anchor_b, entries));
+
+        // /m: base and overlay after an absorb.
+        let anchor_m = SnapshotId::from_bytes([0x0c; 32]);
+        let shapes = [
+            single(1),
+            many(&[2, 3]),
+            many(&[4, 5]),
+            single(6),
+            many(&[7, 8]),
+        ];
+        let mut read = FileCache::new();
+        read.begin_sections(&roots(&["/m"]), &[0]);
+        for i in 0..50u64 {
+            let e = entry_with(i, shapes[i as usize % shapes.len()].clone());
+            insert_entry(&mut read, &format!("/m/f{i}"), &e);
+        }
+        read.finalize_sections(SnapshotId::from_bytes([0x01; 32]));
+        let mut read = FileCache::decode_from_plaintext(&encode_plaintext_v2(&read)).unwrap();
+        read.activate_for_walk_roots(&roots(&["/m"]));
+        let mut write = FileCache::new();
+        write.begin_sections(&roots(&["/m"]), &[50]);
+        let mut entries = BTreeMap::new();
+        // New values by old shape: single -> many, many -> single,
+        // many -> many, single -> none, many -> none.
+        let reread_to = [
+            many(&[9, 10]),
+            single(11),
+            many(&[12, 13, 14]),
+            many(&[]),
+            many(&[]),
+        ];
+        for i in 0..50u64 {
+            let path = format!("/m/f{i}");
+            match i % 5 {
+                // Not walked (deleted): dropped.
+                0 if i % 10 == 0 => {}
+                // Unchanged hit.
+                0 | 1 => {
+                    let (refs, hit) = read
+                        .lookup_retainable(&path, 1, i, i as i64, i as i64, i * 100)
+                        .unwrap();
+                    write.insert_cache_hit(
+                        &path,
+                        Some(hit),
+                        1,
+                        i,
+                        i as i64,
+                        i as i64,
+                        i * 100,
+                        refs,
+                    );
+                    entries.insert(
+                        hash_path(&path),
+                        entry_with(i, shapes[i as usize % 5].clone()),
+                    );
+                }
+                // Re-read with new content.
+                _ => {
+                    let mut e = entry_with(i, reread_to[(i as usize + i as usize / 5) % 5].clone());
+                    e.mtime_ns += 1;
+                    write.insert_reread(
+                        &mut read,
+                        &path,
+                        e.device,
+                        e.inode,
+                        e.mtime_ns,
+                        e.ctime_ns,
+                        e.size,
+                        e.chunk_refs.clone(),
+                    );
+                    entries.insert(hash_path(&path), e);
+                }
+            }
+        }
+        for i in 0..10u64 {
+            let path = format!("/m/new{i}");
+            let e = entry_with(
+                1000 + i,
+                if i % 2 == 0 {
+                    single(20)
+                } else {
+                    many(&[21, 22])
+                },
+            );
+            write.insert_reread(
+                &mut read,
+                &path,
+                e.device,
+                e.inode,
+                e.mtime_ns,
+                e.ctime_ns,
+                e.size,
+                e.chunk_refs.clone(),
+            );
+            entries.insert(hash_path(&path), e);
+        }
+        write.absorb_read_sections(&mut read);
+        write.finalize_sections(anchor_m);
+        for (key, section) in write.take_active_sections() {
+            assert_eq!(section.overlay.len(), 10);
+            assert_eq!(section.base.len(), 45);
+            cache.merge_section(&key, section);
+        }
+        model.insert("/m".into(), (anchor_m, entries));
+        (cache, model)
+    }
+
+    /// The view of a section through its entries, for comparison with a
+    /// model.
+    fn model_of(cache: &FileCache) -> Vec<(String, SnapshotId, SectionView)> {
+        cache
+            .sections
+            .iter()
+            .map(|(root, s)| {
+                (
+                    root.clone(),
+                    s.anchor_snapshot_id,
+                    section_view(cache, root).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    fn view_of_model(model: &Model) -> Vec<(String, SnapshotId, SectionView)> {
+        model
+            .iter()
+            .map(|(root, (anchor, entries))| {
+                let view = entries
+                    .iter()
+                    .map(|(k, e)| {
+                        let fields = (
+                            e.device,
+                            e.inode,
+                            e.mtime_ns,
+                            e.ctime_ns,
+                            e.size,
+                            e.chunk_refs.as_slice().to_vec(),
+                        );
+                        (*k, fields)
+                    })
+                    .collect();
+                (root.clone(), *anchor, view)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn section_encoding_matches_sorted_derive() {
+        let (cache, model) = mixed_cache();
+        assert_eq!(model_of(&cache), view_of_model(&model));
+        assert_same_encoding(&cache, &model);
+        // And so does the cache decoded from those bytes.
+        let decoded = FileCache::decode_from_plaintext(&encode_plaintext_v2(&cache)).unwrap();
+        assert_eq!(model_of(&decoded), view_of_model(&model));
+        assert_same_encoding(&decoded, &model);
+    }
+
+    #[test]
+    fn unsorted_old_file_is_sorted_on_load() {
+        /// What earlier binaries wrote: each section's map in hash-map order.
+        #[derive(Serialize)]
+        #[serde(rename = "CacheSection")]
+        struct HashMapSection {
+            anchor_snapshot_id: SnapshotId,
+            entries: HashMap<PathHash, FileCacheEntry>,
+        }
+        #[derive(Serialize)]
+        #[serde(rename = "FileCache")]
+        struct HashMapCache {
+            sections: BTreeMap<String, HashMapSection>,
+        }
+
+        let (_, model) = mixed_cache();
+        let old = (0..20)
+            .map(|_| HashMapCache {
+                sections: model
+                    .iter()
+                    .map(|(root, (anchor, entries))| {
+                        let entries: HashMap<PathHash, FileCacheEntry> =
+                            entries.iter().map(|(k, e)| (*k, e.clone())).collect();
+                        let section = HashMapSection {
+                            anchor_snapshot_id: *anchor,
+                            entries,
+                        };
+                        (root.clone(), section)
+                    })
+                    .collect(),
+            })
+            .find(|old| old.sections.values().all(|s| !s.entries.keys().is_sorted()))
+            .expect("a hash-map order that is not sorted");
+        let mut plaintext = vec![FORMAT_VERSION_BYTE];
+        crate::compress::compress_stream_zstd(&mut plaintext, 3, |enc| {
+            rmp_serde::encode::write(enc, &old)?;
+            Ok(())
+        })
+        .unwrap();
+        let mut decoded = FileCache::decode_from_plaintext(&plaintext).unwrap();
+        assert_eq!(model_of(&decoded), view_of_model(&model));
+        assert!(decoded.sections.values().all(|s| s.overlay.is_empty()));
+        assert_same_encoding(&decoded, &model);
+        decoded.activate_for_walk_roots(&roots(&["/m"]));
+        let e = &model["/m"].1[&hash_path("/m/new3")];
+        assert_eq!(
+            refs_of(decoded.lookup("/m/new3", e.device, e.inode, e.mtime_ns, e.ctime_ns, e.size)),
+            Some(e.chunk_refs.as_slice().to_vec())
+        );
+    }
+
+    #[test]
+    fn duplicate_path_hash_is_malformed() {
+        let section_bytes = |keys: &[&str]| {
+            let mut msgpack = Vec::new();
+            // FileCache [ {"/a": CacheSection [anchor, {entries}]} ]
+            rmp::encode::write_array_len(&mut msgpack, 1).unwrap();
+            rmp::encode::write_map_len(&mut msgpack, 1).unwrap();
+            rmp::encode::write_str(&mut msgpack, "/a").unwrap();
+            rmp::encode::write_array_len(&mut msgpack, 2).unwrap();
+            msgpack.extend(rmp_serde::to_vec(&SnapshotId::from_bytes([1; 32])).unwrap());
+            rmp::encode::write_map_len(&mut msgpack, keys.len() as u32).unwrap();
+            for (i, path) in keys.iter().enumerate() {
+                msgpack.extend(rmp_serde::to_vec(&hash_path(path)).unwrap());
+                let e = entry_with(i as u64, single(i as u8));
+                msgpack.extend(rmp_serde::to_vec(&e).unwrap());
+            }
+            let mut blob = vec![FORMAT_VERSION_BYTE];
+            crate::compress::compress_stream_zstd(&mut blob, 3, |enc| {
+                std::io::Write::write_all(enc, &msgpack)?;
+                Ok(())
+            })
+            .unwrap();
+            blob
+        };
+        // The hand-written layout decodes with distinct keys ...
+        match FileCache::decode_from_plaintext_outcome(&section_bytes(&["/a/x", "/a/y"])) {
+            CacheDecode::Loaded(cache) => assert_eq!(cache.section_len("/a"), 2),
+            _ => panic!("distinct keys must load"),
+        }
+        // ... and is malformed with a repeated one, adjacent or not.
+        for keys in [&["/a/x", "/a/x"][..], &["/a/x", "/a/y", "/a/x"]] {
+            assert!(matches!(
+                FileCache::decode_from_plaintext_outcome(&section_bytes(keys)),
+                CacheDecode::Malformed { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn reread_writes_over_the_dense_base() {
+        // Paths f0..f6 with chunk shapes; the re-reads move them through
+        // single -> many, many -> single, many -> many, single -> none,
+        // many -> none and none -> many; f6 is an unchanged hit and f7 is
+        // not walked.
+        let before = [
+            single(1),
+            many(&[2, 3]),
+            many(&[4, 5]),
+            single(6),
+            many(&[7, 8]),
+            many(&[]),
+            single(9),
+            many(&[10, 11]),
+        ];
+        let after = [
+            many(&[20, 21]),
+            single(22),
+            many(&[23, 24, 25]),
+            many(&[]),
+            many(&[]),
+            many(&[26, 27]),
+        ];
+        let mut read = FileCache::new();
+        read.begin_sections(&roots(&["/a"]), &[0]);
+        for (i, shape) in before.iter().enumerate() {
+            insert_entry(
+                &mut read,
+                &format!("/a/f{i}"),
+                &entry_with(i as u64, shape.clone()),
+            );
+        }
+        read.finalize_sections(SnapshotId::from_bytes([0x01; 32]));
+        let mut read = FileCache::decode_from_plaintext(&encode_plaintext_v2(&read)).unwrap();
+        read.activate_for_walk_roots(&roots(&["/a"]));
+        assert_eq!(read.sections["/a"].base.len(), 8);
+        // f1, f2, f4 and f7 use the side list.
+        assert_eq!(read.sections["/a"].base.side_len(), 4);
+
+        let mut write = FileCache::new();
+        write.begin_sections(&roots(&["/a"]), &[8]);
+        let reread = |i: usize, shape: &CachedChunks| {
+            let mut e = entry_with(i as u64, shape.clone());
+            e.mtime_ns += 1;
+            e
+        };
+        for (i, shape) in after.iter().enumerate() {
+            let e = reread(i, shape);
+            write.insert_reread(
+                &mut read,
+                &format!("/a/f{i}"),
+                e.device,
+                e.inode,
+                e.mtime_ns,
+                e.ctime_ns,
+                e.size,
+                e.chunk_refs.clone(),
+            );
+        }
+        let (refs, hit) = read.lookup_retainable("/a/f6", 1, 6, 6, 6, 600).unwrap();
+        write.insert_cache_hit("/a/f6", Some(hit), 1, 6, 6, 6, 600, refs);
+        let new = entry_with(99, many(&[30, 31]));
+        write.insert_reread(
+            &mut read,
+            "/a/new",
+            new.device,
+            new.inode,
+            new.mtime_ns,
+            new.ctime_ns,
+            new.size,
+            new.chunk_refs.clone(),
+        );
+
+        // The base took the re-reads in place; only the new path went to
+        // the write overlay.
+        assert_eq!(read.sections["/a"].base.len(), 8);
+        assert!(read.sections["/a"].overlay.is_empty());
+        assert_eq!(write.sections["/a"].overlay.len(), 1);
+        assert!(write.sections["/a"].base.is_empty());
+        for (i, shape) in after.iter().enumerate() {
+            let e = reread(i, shape);
+            let path = format!("/a/f{i}");
+            assert_eq!(
+                refs_of(read.lookup(&path, e.device, e.inode, e.mtime_ns, e.ctime_ns, e.size)),
+                Some(shape.as_slice().to_vec()),
+                "{path}"
+            );
+            assert!(
+                read.lookup(&path, 1, i as u64, i as i64, i as i64, i as u64 * 100)
+                    .is_none()
+            );
+        }
+
+        assert_eq!(write.absorb_read_sections(&mut read), 7);
+        let section = &write.sections["/a"];
+        assert_eq!(section.base.len(), 7);
+        assert_eq!(section.overlay.len(), 1);
+        // The kept lists: f0, f2 and f5 (re-read to many). The lists of
+        // f1 and f4 (re-read to single or none) and of f7 (dropped) are gone.
+        assert_eq!(section.base.side_len(), 3);
+        assert!(!section_has(&write, "/a", "/a/f7"));
+
+        let check = |cache: &FileCache| {
+            for (i, shape) in after.iter().enumerate() {
+                let e = section_entry(cache, "/a", &format!("/a/f{i}")).unwrap();
+                assert_eq!(e.mtime_ns, i as i64 + 1);
+                assert_eq!(e.chunk_refs.as_slice(), shape.as_slice());
+            }
+            let e = section_entry(cache, "/a", "/a/f6").unwrap();
+            assert_eq!(e.chunk_refs.as_slice(), before[6].as_slice());
+            let e = section_entry(cache, "/a", "/a/new").unwrap();
+            assert_eq!(e.chunk_refs.as_slice(), new.chunk_refs.as_slice());
+            assert_eq!(cache.section_len("/a"), 8);
+        };
+        check(&write);
+        write.finalize_sections(SnapshotId::from_bytes([0x02; 32]));
+        let decoded = FileCache::decode_from_plaintext(&encode_plaintext_v2(&write)).unwrap();
+        check(&decoded);
+        assert_eq!(decoded.sections["/a"].base.len(), 8);
+    }
+
+    #[test]
+    fn later_insert_drops_the_base_copy() {
+        let mut read = FileCache::new();
+        read.begin_sections(&roots(&["/a"]), &[0]);
+        insert_entry(&mut read, "/a/p", &entry_with(1, single(1)));
+        insert_entry(&mut read, "/a/q", &entry_with(2, many(&[2, 3])));
+        read.finalize_sections(SnapshotId::from_bytes([0x01; 32]));
+        let mut read = FileCache::decode_from_plaintext(&encode_plaintext_v2(&read)).unwrap();
+        read.activate_for_walk_roots(&roots(&["/a"]));
+
+        let mut write = FileCache::new();
+        write.begin_sections(&roots(&["/a"]), &[2]);
+        for (path, n) in [("/a/p", 1u64), ("/a/q", 2)] {
+            let (refs, hit) = read
+                .lookup_retainable(path, 1, n, n as i64, n as i64, n * 100)
+                .unwrap();
+            write.insert_cache_hit(path, Some(hit), 1, n, n as i64, n as i64, n * 100, refs);
+        }
+        // A later insert of the same path (overlapping walk, say) wins.
+        let other = entry_with(7, many(&[8, 9]));
+        insert_entry(&mut write, "/a/p", &other);
+
+        // q was kept; p counts as inserted.
+        assert_eq!(write.absorb_read_sections(&mut read), 1);
+        let section = &write.sections["/a"];
+        assert_eq!(section.base.len(), 1);
+        assert!(section.base.find(&hash_path("/a/p")).is_none());
+        assert_eq!(section.overlay.len(), 1);
+        assert_eq!(write.section_len("/a"), 2);
+        let check = |cache: &FileCache| {
+            let p = section_entry(cache, "/a", "/a/p").unwrap();
+            assert_eq!(
+                (p.inode, p.chunk_refs.as_slice()),
+                (7, other.chunk_refs.as_slice())
+            );
+            let q = section_entry(cache, "/a", "/a/q").unwrap();
+            assert_eq!(q.chunk_refs.as_slice(), many(&[2, 3]).as_slice());
+        };
+        check(&write);
+        let decoded = FileCache::decode_from_plaintext(&encode_plaintext_v2(&write)).unwrap();
+        assert_eq!(decoded.section_len("/a"), 2);
+        check(&decoded);
     }
 
     #[test]
@@ -2643,7 +3667,9 @@ mod tests {
         assert_eq!(decoded.sections.len(), 1);
         assert!(decoded.sections.contains_key(&key));
         let section = &decoded.sections[&key];
-        assert_eq!(section.entries.len(), 10);
+        assert_eq!(section.len(), 10);
+        assert!(section.overlay.is_empty());
+        assert_eq!(section.base.len(), 10);
         assert_eq!(
             section.anchor_snapshot_id,
             SnapshotId::from_bytes([0xDD; 32])
@@ -2701,14 +3727,12 @@ mod tests {
         let decoded = FileCache::decode_from_plaintext(&encode_plaintext_v2(&cache)).unwrap();
         assert_eq!(decoded.len(), 25_000);
         for (key, n) in [("/a", 20_000), ("/b", 5_000)] {
-            let entries = &decoded.sections[key].entries;
-            assert_eq!(entries.len(), n);
+            let section = &decoded.sections[key];
+            assert!(section.overlay.is_empty());
+            assert_eq!(section.base.len(), n);
             // Allocated once at the exact size rather than grown by doubling
             // from serde's cautious hint.
-            assert_eq!(
-                entries.capacity(),
-                HashMap::<PathHash, FileCacheEntry>::with_capacity(n).capacity()
-            );
+            assert_eq!(section.base.capacity(), n);
         }
     }
 
@@ -2874,6 +3898,8 @@ mod tests {
     const _CACHED_CHUNK_REF_SIZE_OK: () = assert!(std::mem::size_of::<CachedChunkRef>() == 36);
     const _CACHED_CHUNKS_SIZE_OK: () = assert!(std::mem::size_of::<CachedChunks>() <= 48);
     const _PARENT_ENTRY_SIZE_OK: () = assert!(std::mem::size_of::<ParentEntry>() <= 88);
+    const _DENSE_RECORD_SIZE_OK: () = assert!(std::mem::size_of::<dense::DenseRecord>() == 92);
+    const _DENSE_RECORD_ALIGN_OK: () = assert!(std::mem::align_of::<dense::DenseRecord>() == 1);
 
     /// Pins the 16-byte file-cache path key (truncated BLAKE3). A change here
     /// silently invalidates every user's local file cache, so this is a
@@ -3524,12 +4550,12 @@ mod tests {
 
         assert!(cache.retained_hits["/data"].hashes.capacity() >= 100);
         assert!(cache.retained_hits["/data/sub"].hashes.capacity() >= 50);
-        assert_eq!(cache.sections["/data"].entries.capacity(), 0);
+        assert_eq!(cache.sections["/data"].overlay.capacity(), 0);
 
         // Zero hint produces no allocation (same as cold start).
         let mut cache2 = FileCache::new();
         cache2.begin_sections(&roots(&["/x"]), &[0]);
-        assert_eq!(cache2.sections["/x"].entries.capacity(), 0);
+        assert_eq!(cache2.sections["/x"].overlay.capacity(), 0);
         assert_eq!(cache2.retained_hits["/x"].hashes.capacity(), 0);
     }
 }

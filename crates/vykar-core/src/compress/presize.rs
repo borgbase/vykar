@@ -64,6 +64,17 @@ fn claim_capacity<T>(hint: Option<usize>, min_input_bytes_per_entry: usize) -> u
     })
 }
 
+/// Capacity to reserve for a sequence of `T` decoded from a map or array whose
+/// length prefix claims `hint` entries, each costing at least
+/// `min_input_bytes_per_entry` bytes of input. Deducts the claim from the
+/// active budget exactly like the pre-sized maps (see [`claim_capacity`]).
+pub(crate) fn claim_vec_capacity<T>(
+    hint: Option<usize>,
+    min_input_bytes_per_entry: usize,
+) -> usize {
+    claim_capacity::<T>(hint, min_input_bytes_per_entry)
+}
+
 /// Deserialize a `HashMap` pre-sized from its length prefix, within the
 /// active input budget. Wire-compatible with the stock `HashMap` impl (and
 /// like it, a duplicate key keeps the last value).

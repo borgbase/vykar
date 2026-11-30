@@ -58,7 +58,7 @@ use super::snapshot_cache::{self, SnapshotRefresh};
 use super::write_session::{SessionView, WriteSession};
 use crate::index::head::{IndexHead, SegmentKind};
 use crate::index::segment_v2::{Location, SegmentBody};
-use crate::index::table::IndexState;
+use crate::index::table::{IndexState, LiveIndex};
 use crate::index::{IndexDelta, ReusedChunks};
 use vykar_types::chunk_id::ChunkId;
 use vykar_types::error::{Result, VykarError};
@@ -133,6 +133,9 @@ pub(crate) struct BackupCommit {
     /// Nothing reads the handle's index after the commit: it is unloaded
     /// once the head is written (`Self::unload_index_after`).
     unload_index: bool,
+    /// Where the reuse of segment additions was turned into keys (tests).
+    #[cfg(test)]
+    reuse_resolved_at: Option<&'static str>,
     state: CommitState,
     /// The session being committed; handed back by
     /// [`Self::into_write_session`] for the post-commit work or the abort
@@ -278,9 +281,28 @@ impl BackupCommit {
             listed_at: None,
             head_only: false,
             unload_index: false,
+            #[cfg(test)]
+            reuse_resolved_at: None,
             state: CommitState::Flush,
             write,
         }
+    }
+
+    /// Log (and, in tests, record) where the reuse of segment additions was
+    /// turned into keys.
+    fn note_reuse_resolved(&mut self, at: &'static str) {
+        debug!(at, "reuse of segment additions resolved to keys");
+        #[cfg(test)]
+        {
+            self.reuse_resolved_at = Some(at);
+        }
+    }
+
+    /// Where the reuse of segment additions was turned into keys (tests):
+    /// `None` when it never was.
+    #[cfg(test)]
+    pub(crate) fn reuse_resolved_at(&self) -> Option<&'static str> {
+        self.reuse_resolved_at
     }
 
     /// The suspend rule: check every reused chunk against the synced index on
@@ -377,7 +399,9 @@ impl BackupCommit {
                             }
                             after_index(cx.repo)
                         }
-                        Published::Taken { generation, seg } => self.taken(generation, seg)?,
+                        Published::Taken { generation, seg } => {
+                            self.taken(&cx.repo.chunk_index, generation, seg)?
+                        }
                     }
                 } else {
                     CommitState::Publish(m)
@@ -431,13 +455,23 @@ impl BackupCommit {
     /// The head create found `generation` taken: rebuild the delta from the
     /// additions the publish handed back and what [`RetryDelta`] kept, and
     /// back off; after [`HEAD_CREATE_ATTEMPTS`] the "index changed" error.
-    fn taken(&mut self, generation: u64, seg: Option<SegmentBody>) -> Result<CommitState> {
+    fn taken(
+        &mut self,
+        index: &LiveIndex,
+        generation: u64,
+        seg: Option<SegmentBody>,
+    ) -> Result<CommitState> {
         if self.attempt >= HEAD_CREATE_ATTEMPTS {
             return Err(head_contention_error(generation, self.attempt));
         }
         // A head-only write (a commit that added no chunk) hands
         // back no segment: the delta is what `RetryDelta` kept.
-        let Some(kept) = self.retry.take() else {
+        let Some(RetryDelta {
+            mut reused,
+            dropped,
+            pack_trailers,
+        }) = self.retry.take()
+        else {
             return Err(VykarError::Other(
                 "BUG: a backup's taken index write kept no retry delta".into(),
             ));
@@ -456,13 +490,24 @@ impl BackupCommit {
         for (id, loc) in seg
             .iter()
             .flat_map(|seg| seg.additions.iter())
-            .chain(kept.dropped.iter())
+            .chain(dropped.iter())
         {
             delta.add_new_entry(*id, loc.stored_size, loc.pack_id, loc.pack_offset);
         }
         drop(seg);
-        delta.reused = kept.reused;
-        delta.pack_trailers = kept.pack_trailers;
+        if reused.has_unresolved_added() {
+            // The synced index this attempt installed is the view's state
+            // (`Self::sync` kept the bits only then) and the publish left its
+            // applied layer alone (a fold's additions were edits, discarded).
+            if !reused.resolve_added(index.applied_added()) {
+                return Err(VykarError::Other(
+                    "BUG: the index changed under a backup's reuse record before its retry".into(),
+                ));
+            }
+            self.note_reuse_resolved("taken");
+        }
+        delta.reused = reused;
+        delta.pack_trailers = pack_trailers;
         self.delta = Some(delta);
         Ok(CommitState::Backoff)
     }
@@ -710,6 +755,26 @@ impl BackupCommit {
             };
         if self.attempt == 1 {
             self.start_view = view.as_ref().map(|v| (v.state.clone(), v.sweep_gen));
+        }
+        // Reuse of segment additions is bits over the view's state. Kept as
+        // bits only when no ID is needed (no re-check) and the synced index
+        // is that same state (a retry resolves it then, `Self::taken`);
+        // else keys now, while the view still exists.
+        if delta.reused.has_unresolved_added() {
+            let same = view
+                .as_ref()
+                .is_some_and(|v| v.view.added().stamp() == synced.index.applied_added().stamp());
+            if recheck || !same {
+                if !view
+                    .as_ref()
+                    .is_some_and(|v| delta.reused.resolve_added(v.view.added()))
+                {
+                    return Err(VykarError::Other(
+                        "BUG: a backup's reuse record does not match its session view".into(),
+                    ));
+                }
+                self.note_reuse_resolved("sync");
+            }
         }
         // Nothing else may hold the view's applied layer when the segment
         // is applied (`Arc::make_mut` would copy it).

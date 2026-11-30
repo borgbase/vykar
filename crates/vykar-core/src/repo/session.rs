@@ -78,10 +78,11 @@ impl Repo {
     /// Over an unedited index the session resolves existing chunks against
     /// the repository's index view as it is now (the table and the head's
     /// segments applied over it), and records reuse of table chunks by table
-    /// position (see `ReusedChunks`), of segment additions by key; backup
-    /// workers get a prefilter over the same view. Over an index with unsaved
-    /// edits (repair) every lookup and every reuse goes through the live index
-    /// by key, and there is no prefilter.
+    /// position and of segment additions by their position among the view's
+    /// additions (see `ReusedChunks`); backup workers get a prefilter over
+    /// the same view. Over an index with unsaved edits (repair) every lookup
+    /// and every reuse goes through the live index by key, and there is no
+    /// prefilter.
     ///
     /// Applies every field of `opts`. No I/O.
     pub fn begin_write_session(&self, opts: &WriteSessionOptions) -> WriteSession {
@@ -117,7 +118,7 @@ impl Repo {
             ws.view = None;
         }
         ws.index_delta = Some(match &ws.view {
-            Some(v) => IndexDelta::with_table(std::sync::Arc::clone(v.view.table())),
+            Some(v) => IndexDelta::for_view(&v.view),
             None => IndexDelta::new(),
         });
         ws
@@ -156,7 +157,7 @@ impl Repo {
             state: self.chunk_index.state().clone(),
             sweep_gen: self.index_head.as_ref().map_or(0, |h| h.sweep.generation),
         };
-        ws.index_delta = Some(IndexDelta::with_table(Arc::clone(&table)));
+        ws.index_delta = Some(IndexDelta::for_view(&view.view));
         ws.view = Some(view);
     }
 }
@@ -301,12 +302,18 @@ impl WriteSession {
         self.index_delta.as_ref().unwrap()
     }
 
-    /// Whether the session's delta records `id` as reused, by key or by
-    /// table position (for testing).
+    /// Whether the session's delta records `id` as reused, by key, by
+    /// table position or by position among the view's additions (for
+    /// testing).
     pub(crate) fn delta_reuses(&self, id: &ChunkId) -> bool {
-        self.index_delta
-            .as_ref()
-            .is_some_and(|delta| delta.reused.contains(id))
+        self.index_delta.as_ref().is_some_and(|delta| {
+            delta.reused.contains(id)
+                || self
+                    .view
+                    .as_ref()
+                    .and_then(|v| v.view.find_added_at(id))
+                    .is_some_and(|(_, p)| delta.reused.contains_added(p))
+        })
     }
 
     /// True while a file's reuse is staged (for testing).
@@ -741,6 +748,49 @@ mod tests {
         let err = repo.unchecked_writer().save_session(ws).unwrap_err();
         assert!(err.to_string().contains("no index entry"), "{err}");
         assert!(!repo.chunk_index().contains(&lost));
+    }
+
+    /// Repair's save over a segments-only index: reuse of an addition is a
+    /// bit, which the save turns into a key from the session's view before
+    /// it checks; the check passes while the index holds the chunk and
+    /// refuses once an edit removed it.
+    #[test]
+    fn save_session_resolves_addition_reuse_from_its_view() {
+        use crate::compress::Compression;
+        use crate::repo::pack::PackType;
+
+        for remove in [false, true] {
+            let (mut repo, mut ws) = test_repo_with_session();
+            let data = b"added by an earlier save";
+            let (id, _, _) = ws
+                .store_chunk(&repo, data, Compression::None, PackType::Data)
+                .unwrap();
+            repo.unchecked_writer().save_session(ws).unwrap();
+            assert!(repo.chunk_index().table().unwrap().is_empty(), "no base");
+
+            let mut ws = repo.begin_write_session(&WriteSessionOptions::default());
+            let (again, _, is_new) = ws
+                .store_chunk(&repo, data, Compression::None, PackType::Data)
+                .unwrap();
+            assert_eq!((again, is_new), (id, false));
+            let (_, p) = ws.view.as_ref().unwrap().view.find_added_at(&id).unwrap();
+            let delta = ws.index_delta.as_ref().unwrap();
+            assert!(delta.reused.contains_added(p), "remove {remove}");
+            assert!(!delta.reused.is_keyed(&id), "remove {remove}");
+            if remove {
+                assert!(
+                    repo.unchecked_writer()
+                        .chunk_index_mut()
+                        .remove(&id)
+                        .is_some()
+                );
+                let err = repo.unchecked_writer().save_session(ws).unwrap_err();
+                assert!(err.to_string().contains("no index entry"), "{err}");
+            } else {
+                repo.unchecked_writer().save_session(ws).unwrap();
+                assert!(repo.chunk_index().contains(&id));
+            }
+        }
     }
 
     /// Many packs reuse the same few upload threads.

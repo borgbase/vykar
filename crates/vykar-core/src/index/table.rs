@@ -48,9 +48,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
+use hashbrown::{HashTable, hash_table};
 use memmap2::Mmap;
 use tempfile::{NamedTempFile, TempPath};
 use tracing::{debug, warn};
@@ -865,37 +867,121 @@ impl PackList {
     }
 }
 
+/// Source of [`AddedEntries::stamp`] values: unique per process, never 0.
+static NEXT_ADDED_STAMP: AtomicU64 = AtomicU64::new(1);
+
+fn fresh_stamp() -> u64 {
+    NEXT_ADDED_STAMP.fetch_add(1, Ordering::Relaxed)
+}
+
+fn added_hash(e: &(ChunkId, AddedLoc)) -> u64 {
+    chunk_id_to_u64(&e.0)
+}
+
 /// The entries of one layer that are absent from the table, compactly.
 /// Invariant: a key maps to `pack == WIDE` exactly when `wide` holds it;
 /// every other slot is below `packs.len()`.
-#[derive(Clone, Default)]
+///
+/// Positions: an entry's bucket index in `table`, fixed while the table is
+/// unchanged. `stamp` names one state of the table: fresh on creation and
+/// on every clone, 0 (no state) after any change that can move a bucket,
+/// and fresh again once an applied layer is finished
+/// ([`LiveIndex::apply_segment`], [`LiveIndex::mark_written`]). So equal
+/// non-zero stamps mean the same table with the same positions.
 struct AddedEntries {
-    map: ChunkIdHashMap<AddedLoc>,
+    table: HashTable<(ChunkId, AddedLoc)>,
     packs: PackList,
     /// Pack and offset of the [`WIDE`] entries (normally empty).
     wide: ChunkIdHashMap<(PackId, u64)>,
+    stamp: u64,
+}
+
+impl Default for AddedEntries {
+    fn default() -> Self {
+        Self {
+            table: HashTable::new(),
+            packs: PackList::default(),
+            wide: ChunkIdHashMap::default(),
+            stamp: fresh_stamp(),
+        }
+    }
+}
+
+impl Clone for AddedEntries {
+    /// A copy is another state: its positions are never trusted to be the
+    /// original's.
+    fn clone(&self) -> Self {
+        Self {
+            table: self.table.clone(),
+            packs: self.packs.clone(),
+            wide: self.wide.clone(),
+            stamp: fresh_stamp(),
+        }
+    }
 }
 
 impl AddedEntries {
     fn len(&self) -> usize {
-        self.map.len()
+        self.table.len()
+    }
+
+    fn find(&self, id: &ChunkId) -> Option<&AddedLoc> {
+        self.table
+            .find(chunk_id_to_u64(id), |e| e.0 == *id)
+            .map(|e| &e.1)
     }
 
     fn contains(&self, id: &ChunkId) -> bool {
-        self.map.contains_key(id)
+        self.find(id).is_some()
     }
 
     fn reserve(&mut self, additional: usize) {
-        self.map.reserve(additional);
+        self.stamp = 0;
+        self.table.reserve(additional, added_hash);
     }
 
-    /// The stored size alone (the dedup hot path: no decode).
+    /// The stored size alone (tests; the dedup path uses [`Self::find_at`]).
+    #[cfg(test)]
     fn stored_size(&self, id: &ChunkId) -> Option<u32> {
-        self.map.get(id).map(|l| l.stored_size)
+        self.find(id).map(|l| l.stored_size)
+    }
+
+    /// The stored size and bucket position of `id`.
+    fn find_at(&self, id: &ChunkId) -> Option<(u32, usize)> {
+        let i = self
+            .table
+            .find_bucket_index(chunk_id_to_u64(id), |e| e.0 == *id)?;
+        Some((self.table.get_bucket(i)?.1.stored_size, i))
+    }
+
+    /// The chunk in bucket `position`; `None` for an empty bucket or one
+    /// out of range.
+    fn id_at(&self, position: usize) -> Option<ChunkId> {
+        self.table.get_bucket(position).map(|e| e.0)
+    }
+
+    /// Buckets of the table: every position is below it.
+    fn num_buckets(&self) -> usize {
+        self.table.num_buckets()
+    }
+
+    /// The state's stamp; 0 for none (changed since it was last stamped).
+    fn stamp(&self) -> u64 {
+        self.stamp
+    }
+
+    /// Name the current state (an applied layer, once its change is done).
+    fn restamp(&mut self) {
+        self.stamp = fresh_stamp();
+    }
+
+    /// Mark the state changing (no positions until restamped).
+    fn unstamp(&mut self) {
+        self.stamp = 0;
     }
 
     fn get(&self, id: &ChunkId) -> Option<ChunkIndexEntry> {
-        self.map.get(id).map(|&l| self.decode(id, l))
+        self.find(id).map(|&l| self.decode(id, l))
     }
 
     /// The entry of a compact value of this layer.
@@ -933,17 +1019,31 @@ impl AddedEntries {
 
     /// Insert or replace.
     fn insert(&mut self, id: ChunkId, pack_id: PackId, pack_offset: u64, stored_size: u32) {
+        self.stamp = 0;
         let loc = self.encode(pack_id, pack_offset, stored_size);
         if loc.pack == WIDE {
             self.wide.insert(id, (pack_id, pack_offset));
         } else if !self.wide.is_empty() {
             self.wide.remove(&id);
         }
-        self.map.insert(id, loc);
+        match self
+            .table
+            .entry(chunk_id_to_u64(&id), |e| e.0 == id, added_hash)
+        {
+            hash_table::Entry::Occupied(mut o) => o.get_mut().1 = loc,
+            hash_table::Entry::Vacant(v) => {
+                v.insert((id, loc));
+            }
+        }
     }
 
     fn remove(&mut self, id: &ChunkId) -> Option<ChunkIndexEntry> {
-        let loc = self.map.remove(id)?;
+        self.stamp = 0;
+        let ((_, loc), _) = self
+            .table
+            .find_entry(chunk_id_to_u64(id), |e| e.0 == *id)
+            .ok()?
+            .remove();
         let entry = self.decode(id, loc);
         if loc.pack == WIDE {
             self.wide.remove(id);
@@ -953,7 +1053,7 @@ impl AddedEntries {
 
     /// Move a present entry; `false` when absent.
     fn set_location(&mut self, id: &ChunkId, loc: (PackId, u64, u32)) -> bool {
-        if !self.map.contains_key(id) {
+        if !self.contains(id) {
             return false;
         }
         self.insert(*id, loc.0, loc.1, loc.2);
@@ -962,39 +1062,40 @@ impl AddedEntries {
 
     /// Remove every entry in `pack`; how many were removed.
     fn remove_pack(&mut self, pack: &PackId) -> usize {
-        let before = self.map.len();
+        self.stamp = 0;
+        let before = self.table.len();
         let slot = self.packs.find(pack);
         self.wide.retain(|_, (p, _)| p != pack);
         let wide = &self.wide;
-        self.map.retain(|id, l| {
+        self.table.retain(|(id, l)| {
             if l.pack == WIDE {
                 wide.contains_key(id)
             } else {
                 Some(l.pack) != slot
             }
         });
-        before - self.map.len()
+        before - self.table.len()
     }
 
-    /// Chunk IDs, in map order.
+    /// Chunk IDs, in table order.
     fn ids(&self) -> impl Iterator<Item = &ChunkId> + '_ {
-        self.map.keys()
+        self.table.iter().map(|(id, _)| id)
     }
 
-    /// Entries, in map order, decoded.
+    /// Entries, in table order, decoded.
     fn iter(&self) -> impl Iterator<Item = (ChunkId, ChunkIndexEntry)> + '_ {
-        self.map.iter().map(|(id, &l)| (*id, self.decode(id, l)))
+        self.table.iter().map(|(id, l)| (*id, self.decode(id, *l)))
     }
 
-    /// Compact entries, in map order (for `LiveIter`).
+    /// Compact entries, in table order (for `LiveIter`).
     fn iter_compact(&self) -> impl Iterator<Item = (ChunkId, AddedLoc)> + '_ {
-        self.map.iter().map(|(id, &l)| (*id, l))
+        self.table.iter().copied()
     }
 
     /// The distinct packs of the live entries (each once).
     fn distinct_packs(&self) -> Vec<PackId> {
         let mut used = vec![false; self.packs.len()];
-        for l in self.map.values() {
+        for (_, l) in &self.table {
             if l.pack != WIDE {
                 used[l.pack as usize] = true;
             }
@@ -1200,6 +1301,30 @@ impl IndexState {
     }
 }
 
+/// Read access to one state of a layer's additions, for the reuse record:
+/// its stamp and the chunk at a bucket position. Borrowed only for the call
+/// that records or resolves; never stored.
+#[derive(Clone, Copy)]
+pub(crate) struct AddedRef<'a>(&'a AddedEntries);
+
+impl AddedRef<'_> {
+    /// The state's stamp; 0: no state positions can be recorded against.
+    pub(crate) fn stamp(self) -> u64 {
+        self.0.stamp()
+    }
+
+    /// The size of the position space.
+    pub(crate) fn num_positions(self) -> usize {
+        self.0.num_buckets()
+    }
+
+    /// The chunk at `position`; `None` for an empty bucket or one out of
+    /// range.
+    pub(crate) fn id_at(self, position: u32) -> Option<ChunkId> {
+        self.0.id_at(position as usize)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // LiveIndex
 // ---------------------------------------------------------------------------
@@ -1250,9 +1375,24 @@ impl IndexView {
         Arc::ptr_eq(&self.table, &other.table) && Arc::ptr_eq(&self.applied, &other.applied)
     }
 
-    /// An addition of the view's segments, by key.
+    /// An addition of the view's segments, by key (tests).
+    #[cfg(test)]
     pub(crate) fn find_added(&self, id: &ChunkId) -> Option<u32> {
         self.applied.added.stored_size(id)
+    }
+
+    /// An addition of the view's segments: its stored size and position
+    /// among the view's additions ([`Self::added`]). The position is
+    /// `u32::MAX` when the bucket index does not fit u32 (more than 2^32
+    /// buckets); the reuse record then keeps it by key.
+    pub(crate) fn find_added_at(&self, id: &ChunkId) -> Option<(u32, u32)> {
+        let (stored_size, position) = self.applied.added.find_at(id)?;
+        Some((stored_size, u32::try_from(position).unwrap_or(u32::MAX)))
+    }
+
+    /// The view's additions (their positions and stamp).
+    pub(crate) fn added(&self) -> AddedRef<'_> {
+        AddedRef(&self.applied.added)
     }
 
     /// A table hit already found at `position`, unless the view's segments
@@ -1340,6 +1480,18 @@ impl LiveIndex {
 
     fn layer(&self) -> &Overlay {
         self.edits.as_ref().unwrap_or(&self.applied)
+    }
+
+    /// The applied layer's additions (not the edits): what a reuse record
+    /// taken from a view of this index refers to.
+    pub(crate) fn applied_added(&self) -> AddedRef<'_> {
+        AddedRef(&self.applied.added)
+    }
+
+    /// The applied layer's address (tests: whether a change copied it).
+    #[cfg(test)]
+    pub(crate) fn applied_ptr(&self) -> *const () {
+        Arc::as_ptr(&self.applied).cast()
     }
 
     /// The edits layer, created from `applied` on first use.
@@ -1512,6 +1664,9 @@ impl LiveIndex {
         }
         let table = self.table.as_deref();
         let layer = Arc::make_mut(&mut self.applied);
+        // Positions of the old state do not survive the change (a copy is
+        // another state anyway); restamped once the segment is applied.
+        layer.added.unstamp();
         let damaged = |what: &str, id: &ChunkId| {
             invalid(format!(
                 "index segment {}: {what} absent chunk {id}",
@@ -1558,6 +1713,7 @@ impl LiveIndex {
             }
             layer.note_pack_trailer(table, pack, trailer_len);
         }
+        layer.added.restamp();
         self.state.segments.push(name);
         Ok(())
     }
@@ -1659,7 +1815,8 @@ impl LiveIndex {
     /// After the head naming `segment` was written: the edits become the
     /// applied layer, so the index equals one loaded from the head.
     pub(crate) fn mark_written(&mut self, segment: ObjectName) {
-        if let Some(edits) = self.edits.take() {
+        if let Some(mut edits) = self.edits.take() {
+            edits.added.restamp();
             self.applied = Arc::new(edits);
         }
         self.state.segments.push(segment);
@@ -1856,9 +2013,9 @@ pub(crate) enum PrefilterVerdict {
     /// In the view's table at `position` and not removed by its segments
     /// (what the consumer records the reuse by).
     Present { stored_size: u32, position: u32 },
-    /// Added by a segment of the view (not in the table): reuse is recorded
-    /// by key.
-    PresentAdded { stored_size: u32 },
+    /// Added by a segment of the view (not in the table), at `position`
+    /// among its additions (what the consumer records the reuse by).
+    PresentAdded { stored_size: u32, position: u32 },
 }
 
 /// Read-only dedup state that parallel backup workers can query without the
@@ -1889,8 +2046,11 @@ impl DedupPrefilter {
     /// Classify `id` against the view: its additions, then the filter, then
     /// the table.
     pub(crate) fn lookup(&self, id: &ChunkId) -> PrefilterVerdict {
-        if let Some(stored_size) = self.view.find_added(id) {
-            return PrefilterVerdict::PresentAdded { stored_size };
+        if let Some((stored_size, position)) = self.view.find_added_at(id) {
+            return PrefilterVerdict::PresentAdded {
+                stored_size,
+                position,
+            };
         }
         if let Some(filter) = &self.filter
             && !filter.contains(&chunk_id_to_u64(id))

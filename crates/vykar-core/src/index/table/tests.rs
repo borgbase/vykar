@@ -332,10 +332,15 @@ fn prefilter_covers_table_and_applied_additions() {
             other => panic!("{n}: {other:?}"),
         }
     }
+    let (_, position) = prefilter.view().find_added_at(&id(50)).unwrap();
     assert_eq!(
         prefilter.lookup(&id(50)),
-        PrefilterVerdict::PresentAdded { stored_size: 33 }
+        PrefilterVerdict::PresentAdded {
+            stored_size: 33,
+            position
+        }
     );
+    assert_eq!(prefilter.view().added().id_at(position), Some(id(50)));
     for n in 60..80 {
         assert_eq!(prefilter.lookup(&id(n)), PrefilterVerdict::Absent);
     }
@@ -345,10 +350,13 @@ fn prefilter_covers_table_and_applied_additions() {
     add.removals.clear();
     empty.apply_segment(name(2), &add).unwrap();
     let prefilter = DedupPrefilter::new(empty.view().unwrap());
-    assert_eq!(
+    assert!(matches!(
         prefilter.lookup(&id(50)),
-        PrefilterVerdict::PresentAdded { stored_size: 33 }
-    );
+        PrefilterVerdict::PresentAdded {
+            stored_size: 33,
+            ..
+        }
+    ));
     assert_eq!(prefilter.lookup(&id(1)), PrefilterVerdict::Absent);
 }
 
@@ -819,13 +827,13 @@ proptest! {
             prop_assert_eq!(pack_set, oracle.values().map(|e| e.pack_id).collect::<HashSet<_>>());
             let wide_keys: HashSet<ChunkId> = subject.wide.keys().copied().collect();
             let wide_slots: HashSet<ChunkId> = subject
-                .map
+                .table
                 .iter()
                 .filter(|(_, l)| l.pack == WIDE)
                 .map(|(id, _)| *id)
                 .collect();
             prop_assert_eq!(wide_keys, wide_slots);
-            prop_assert!(subject.map.values().all(|l| l.pack == WIDE || (l.pack as usize) < subject.packs.len()));
+            prop_assert!(subject.table.iter().all(|(_, l)| l.pack == WIDE || (l.pack as usize) < subject.packs.len()));
         }
     }
 }
@@ -882,4 +890,177 @@ fn wide_offsets_round_trip_and_still_refuse_at_write() {
     seg.validate().unwrap();
     seg.encode().unwrap();
     live.write_base_body(Vec::<u8>::new()).unwrap();
+}
+
+// ── Positions of overlay additions (reuse bits) ────────────────────────
+
+/// A backup segment adding chunks `ns` (pack 1).
+fn additions_of(ns: impl IntoIterator<Item = u8>) -> SegmentBody {
+    SegmentBody {
+        kind: SegmentKind::Backup,
+        additions: sorted(
+            ns.into_iter()
+                .map(|n| (id(n), loc(1, u64::from(n) * 10, 100 + u32::from(n))))
+                .collect(),
+        ),
+        removals: Vec::new(),
+        relocations: Vec::new(),
+        pack_trailers: vec![(pack(1), 12)],
+    }
+}
+
+/// An index over an empty table with `ns` applied as one segment.
+fn added_index(ns: impl IntoIterator<Item = u8>) -> LiveIndex {
+    let mut live = LiveIndex::from_table(Arc::new(ChunkTable::empty()));
+    live.apply_segment(name(1), &additions_of(ns)).unwrap();
+    live
+}
+
+/// T1: every addition has a position that names it; an absent chunk has
+/// none, and an empty or out-of-range bucket names no chunk.
+#[test]
+fn added_positions_name_their_entries() {
+    let live = added_index(0..200);
+    let view = live.view().unwrap();
+    let added = view.added();
+    assert_ne!(added.stamp(), 0);
+    for n in 0..200u8 {
+        let (size, p) = view.find_added_at(&id(n)).unwrap();
+        assert_eq!(size, 100 + u32::from(n));
+        assert!((p as usize) < added.num_positions());
+        assert_eq!(added.id_at(p), Some(id(n)));
+    }
+    assert_eq!(view.find_added_at(&id(250)), None);
+    let n = u32::try_from(added.num_positions()).unwrap();
+    assert!(
+        (0..n).any(|p| added.id_at(p).is_none()),
+        "some bucket is empty"
+    );
+    assert_eq!(added.id_at(n), None);
+}
+
+/// T2: a stamp names one state: shared by everything that shares the
+/// applied layer, new for a copy and after every change of it.
+#[test]
+fn stamps_change_with_every_new_state() {
+    let mut live = added_index(0..20);
+    let stamp = live.applied_added().stamp();
+    assert_ne!(stamp, 0);
+    let view = live.view().unwrap();
+    assert_eq!(view.added().stamp(), stamp);
+    assert_eq!(live.clone().applied_added().stamp(), stamp);
+    assert_eq!(live.loaded_state().applied_added().stamp(), stamp);
+    assert_ne!(live.applied.added.clone().stamp(), stamp, "a copy");
+
+    // An edit changes a copy, not the applied layer.
+    let mut edited = live.clone();
+    edited.add(id(90), 7, pack(2), 0);
+    assert_eq!(edited.applied_added().stamp(), stamp);
+    // Written, the edits are a new applied state.
+    edited.mark_written(name(9));
+    let written = edited.applied_added().stamp();
+    assert_ne!(written, stamp);
+    assert_ne!(written, 0);
+
+    // A segment applied with a view alive (a copy) and without (in place).
+    let ptr = live.applied_ptr();
+    live.apply_segment(name(2), &additions_of(30..40)).unwrap();
+    assert_ne!(live.applied_ptr(), ptr, "copied: the view shares it");
+    let copied = live.applied_added().stamp();
+    assert_ne!(copied, stamp);
+    assert_eq!(view.added().stamp(), stamp, "the view is unchanged");
+    drop(view);
+    let ptr = live.applied_ptr();
+    live.apply_segment(name(3), &additions_of(40..50)).unwrap();
+    assert_eq!(live.applied_ptr(), ptr, "in place");
+    let in_place = live.applied_added().stamp();
+    assert!(in_place != copied && in_place != 0);
+}
+
+/// A layer changed and not restamped (a failed apply, or any change
+/// outside `apply_segment` and `mark_written`) has no stamp: a record
+/// over it keeps reuse by key, and positions recorded against the state
+/// before do not resolve against it.
+#[test]
+fn an_unstamped_layer_yields_no_positions() {
+    let mut live = added_index(0..20);
+    let mut rec = crate::index::ReusedChunks::for_view(&live.view().unwrap());
+    {
+        let view = live.view().unwrap();
+        let (_, p) = view.find_added_at(&id(3)).unwrap();
+        rec.insert_added(view.added(), &id(3), p);
+        assert!(rec.has_unresolved_added());
+    }
+    Arc::get_mut(&mut live.applied)
+        .unwrap()
+        .added
+        .insert(id(91), pack(2), 0, 5);
+    assert_eq!(live.applied_added().stamp(), 0);
+    assert!(!rec.resolve_added(live.applied_added()));
+
+    let view = live.view().unwrap();
+    let mut keyed = crate::index::ReusedChunks::for_view(&view);
+    let (_, p) = view.find_added_at(&id(4)).unwrap();
+    keyed.insert_added(view.added(), &id(4), p);
+    assert!(!keyed.has_unresolved_added());
+    assert!(keyed.is_keyed(&id(4)));
+}
+
+/// T3: a reuse record holds no reference to the overlay: once its view is
+/// gone a segment applies in place, and the record then refuses the new
+/// state; without a change it resolves to the chunks it recorded.
+#[test]
+fn a_reuse_record_does_not_pin_the_overlay() {
+    let mut live = added_index(0..20);
+    let view = live.view().unwrap();
+    let mut rec = crate::index::ReusedChunks::for_view(&view);
+    let (_, p) = view.find_added_at(&id(5)).unwrap();
+    rec.insert_added(view.added(), &id(5), p);
+    drop(view);
+    let ptr = live.applied_ptr();
+    live.apply_segment(name(2), &additions_of(30..40)).unwrap();
+    assert_eq!(live.applied_ptr(), ptr, "in place, no copy");
+    assert!(!rec.resolve_added(live.applied_added()), "another state");
+
+    let view = live.view().unwrap();
+    let mut rec = crate::index::ReusedChunks::for_view(&view);
+    let (_, p) = view.find_added_at(&id(31)).unwrap();
+    rec.insert_added(view.added(), &id(31), p);
+    assert!(!rec.is_empty());
+    drop(view);
+    assert!(rec.resolve_added(live.applied_added()));
+    assert!(!rec.has_unresolved_added());
+    assert_eq!(rec.iter().collect::<Vec<_>>(), vec![id(31)]);
+}
+
+/// T5: resolving refuses the state of another view, and a position that
+/// holds no entry in a state with the recorded stamp.
+#[test]
+fn resolve_refuses_another_state() {
+    let a = added_index(0..20);
+    let b = added_index(0..20);
+    let view = a.view().unwrap();
+    let mut rec = crate::index::ReusedChunks::for_view(&view);
+    let (_, p) = view.find_added_at(&id(7)).unwrap();
+    rec.insert_added(view.added(), &id(7), p);
+    assert!(
+        !rec.resolve_added(b.applied_added()),
+        "another view's state"
+    );
+    assert!(rec.has_unresolved_added(), "nothing taken on a refusal");
+    drop(view);
+
+    // The same stamp over a bucket emptied behind its back (a test seam:
+    // every real change unstamps).
+    let mut a = a;
+    let layer = Arc::get_mut(&mut a.applied).unwrap();
+    let stamp = layer.added.stamp;
+    layer.added.remove(&id(7));
+    layer.added.stamp = stamp;
+    assert!(!rec.resolve_added(a.applied_added()), "an empty bucket");
+
+    // A record without bits resolves against anything.
+    let mut none = crate::index::ReusedChunks::for_view(&b.view().unwrap());
+    assert!(!none.has_unresolved_added());
+    assert!(none.resolve_added(a.applied_added()));
 }

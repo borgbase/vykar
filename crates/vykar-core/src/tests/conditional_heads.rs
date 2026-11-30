@@ -469,8 +469,63 @@ fn taken_generation_after_a_sweep_rechecks_reuse() {
     let snapshots = sim.store().keys("snapshots/");
     let err = step_until(&mut ra, &mut ma, |_| false).unwrap_err();
     assert!(matches!(err, VykarError::StaleChunksDuringCommit), "{err}");
+    // The reuse was a bit until the retry needed it as a key.
+    assert_eq!(ma.reuse_resolved_at(), Some("taken"));
     assert_eq!(latest_head(&sim).generation, generation);
     assert_eq!(sim.store().keys("snapshots/"), snapshots);
+}
+
+/// T8: a backup that reused a chunk of a segment, whose generation
+/// another backup takes: the retry turns the reuse into keys from the
+/// installed index (the view's state) and commits.
+#[test]
+fn taken_generation_after_a_backup_keeps_segment_reuse() {
+    let mut sim = sim_of(StoreKind::Conditional);
+    let (a, b) = (sim.client("a"), sim.client("b"));
+    let mut rb = open(&sim, b, sim.host_env(b));
+    commit_whole(&mut rb, "b0", &[b"shared chunk"]);
+    let mut ra = open(&sim, a, sim.host_env(a));
+    assert!(
+        ra.index_head().unwrap().base.is_none(),
+        "a segment, no base"
+    );
+    let mut ma = session(&mut ra, "a1", &[b"shared chunk", b"own chunk of a"]);
+    step_until(&mut ra, &mut ma, at_put_head).unwrap();
+    assert_eq!(ma.reuse_resolved_at(), None, "no ID needed yet");
+    let mut rb = open(&sim, b, sim.host_env(b));
+    commit_whole(&mut rb, "b1", &[b"new chunk of b"]);
+    let steps = step_until(&mut ra, &mut ma, |_| false).unwrap();
+    assert!(ma.take_output().is_some(), "{steps:?}");
+    assert_eq!(steps.get(1), Some(&StepKind::Backoff), "{steps:?}");
+    assert_eq!(ma.reuse_resolved_at(), Some("taken"));
+    let report = sim.check_invariants(&[Invariant::HeadsImmutable, Invariant::IndexIntegrity]);
+    assert!(report.is_clean(), "{report}");
+    let check = open(&sim, a, sim.host_env(a));
+    let shared =
+        vykar_types::chunk_id::ChunkId::compute(check.crypto().chunk_hasher(), b"shared chunk");
+    assert!(check.chunk_index().contains(&shared));
+}
+
+/// T9: a backup that reused a chunk of a segment, whose head another
+/// backup moved before its commit began: the sync applies that segment to a
+/// copy (another state), so the reuse becomes keys there, and the commit
+/// goes on.
+#[test]
+fn a_head_moved_by_a_backup_resolves_reuse_at_sync() {
+    let mut sim = sim_of(StoreKind::Conditional);
+    let (a, b) = (sim.client("a"), sim.client("b"));
+    let mut rb = open(&sim, b, sim.host_env(b));
+    commit_whole(&mut rb, "b0", &[b"shared chunk"]);
+    let mut ra = open(&sim, a, sim.host_env(a));
+    let mut ma = session(&mut ra, "a1", &[b"shared chunk", b"own chunk of a"]);
+    let mut rb = open(&sim, b, sim.host_env(b));
+    commit_whole(&mut rb, "b1", &[b"new chunk of b"]);
+    let steps = step_until(&mut ra, &mut ma, |_| false).unwrap();
+    assert!(ma.take_output().is_some(), "{steps:?}");
+    assert!(!steps.contains(&StepKind::Backoff), "{steps:?}");
+    assert_eq!(ma.reuse_resolved_at(), Some("sync"));
+    let report = sim.check_invariants(&[Invariant::HeadsImmutable, Invariant::IndexIntegrity]);
+    assert!(report.is_clean(), "{report}");
 }
 
 /// A generation taken on each of eight attempts: the backup gives up with
@@ -841,7 +896,9 @@ fn index_agrees(sim: &Sim, c: ClientId, handle: &Repo, chunks: &[&[u8]]) {
 /// fold's segment, whose additions it had added to the index as edits and
 /// dropped again) and the retry folds over the new head. After it the
 /// handle's index, a warm reopen and a cold open agree, and every chunk,
-/// the backup's own included, reads back.
+/// the backup's own included, reads back. The backup also reused b0's
+/// chunk of a segment: the fold left the applied layer alone, so the retry
+/// turns that reuse into keys from the installed index.
 #[test]
 fn taken_generation_during_a_fold_rebases_and_commits() {
     for full in [false, true] {
@@ -853,7 +910,7 @@ fn taken_generation_during_a_fold_rebases_and_commits() {
         // b0's and b1's segments are old: the prefix a partial fold folds.
         sim.advance(crate::repo::ages::T_PACK + Duration::from_secs(60));
         let mut ra = open(&sim, a, sim.host_env(a));
-        let mut ma = session(&mut ra, "a1", &[b"chunk of a"]);
+        let mut ma = session(&mut ra, "a1", &[b"chunk of a", b"chunk b0"]);
         ra.set_store_time(Some(vykar_storage::StoreNow::at(sim.store().now().into())));
         if full {
             // Every segment foldable, the backup's own too: a full fold.
@@ -870,6 +927,7 @@ fn taken_generation_during_a_fold_rebases_and_commits() {
             Some(&StepKind::Backoff),
             "full {full}: {steps:?}"
         );
+        assert_eq!(ma.reuse_resolved_at(), Some("taken"), "full {full}");
         // Both attempts fold: a base, and (partial) the backup's own segment.
         for attempt in [first.as_slice(), &steps[1..]] {
             assert!(

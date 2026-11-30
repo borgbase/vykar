@@ -465,6 +465,15 @@ impl IndexDelta {
         }
     }
 
+    /// A delta whose reuse record indexes `view` (its table and its
+    /// additions by position).
+    pub(crate) fn for_view(view: &table::IndexView) -> Self {
+        Self {
+            reused: ReusedChunks::for_view(view),
+            ..Self::default()
+        }
+    }
+
     /// Returns true if this delta records neither an addition nor a reuse.
     pub fn is_empty(&self) -> bool {
         self.new_entries.is_empty() && self.reused.is_empty()

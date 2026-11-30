@@ -406,6 +406,19 @@ impl WriteSession {
     /// index entry ([`check_saved_chunks`]). Not on the backup commit's path.
     pub(super) fn flush_and_take_saved_delta(&mut self, repo: &Repo) -> Result<Option<IndexDelta>> {
         self.flush_packs(repo)?;
+        // Reuse of segment additions is bits over the view's state: keys
+        // now, while the view still exists.
+        if let Some(delta) = self.index_delta.as_mut()
+            && delta.reused.has_unresolved_added()
+            && !self
+                .view
+                .as_ref()
+                .is_some_and(|v| delta.reused.resolve_added(v.view.added()))
+        {
+            return Err(VykarError::Other(
+                "BUG: a session's reuse record does not match its view".into(),
+            ));
+        }
         if let Some(delta) = self.index_delta.as_ref() {
             let journal = &self.journal.entries;
             check_saved_chunks(
@@ -485,11 +498,18 @@ pub(super) fn is_addition(additions: &[(ChunkId, Location)], id: &ChunkId) -> bo
 
 /// Every chunk the session reused (`reused`) must be in `index` or among
 /// its new entries (`is_new`); else [`VykarError::StaleChunksDuringCommit`].
+/// A record whose addition bits were not turned into keys is refused as a
+/// BUG (a missed resolution must not pass a re-check).
 pub(super) fn check_reused_chunks(
     reused: &ReusedChunks,
     index: &LiveIndex,
     is_new: impl Fn(&ChunkId) -> bool,
 ) -> Result<()> {
+    if reused.has_unresolved_added() {
+        return Err(VykarError::Other(
+            "BUG: reuse of segment additions checked before it was resolved".into(),
+        ));
+    }
     if reused.iter().any(|id| !index.contains(&id) && !is_new(&id)) {
         return Err(VykarError::StaleChunksDuringCommit);
     }
@@ -516,7 +536,10 @@ pub(super) fn check_saved_chunks(
         )
     };
     let new: std::collections::HashSet<ChunkId> = new_entries.into_iter().collect();
-    check_reused_chunks(reused, index, |id| new.contains(id)).map_err(|_| refuse())?;
+    check_reused_chunks(reused, index, |id| new.contains(id)).map_err(|e| match e {
+        VykarError::StaleChunksDuringCommit => refuse(),
+        e => e,
+    })?;
     if stored
         .into_iter()
         .any(|id| !new.contains(&id) && !index.contains(&id))
@@ -653,6 +676,41 @@ mod tests {
         assert_eq!(dropped.len(), 1);
         assert_eq!(dropped[0].0, id(2));
         assert!(delta.is_empty(), "the new entries are taken");
+    }
+
+    /// T6: a record whose addition bits were never resolved is refused as a
+    /// BUG, neither passed nor reported stale.
+    #[test]
+    fn unresolved_addition_reuse_is_refused_as_a_bug() {
+        let id = ChunkId::from_bytes([5; 32]);
+        let pack = PackId::from_bytes([9; 32]);
+        let mut live = LiveIndex::from_table(Arc::new(crate::index::table::ChunkTable::empty()));
+        let seg = crate::index::segment_v2::SegmentBody {
+            kind: SegmentKind::Backup,
+            additions: vec![(
+                id,
+                Location {
+                    pack_id: pack,
+                    pack_offset: 0,
+                    stored_size: 10,
+                },
+            )],
+            removals: Vec::new(),
+            relocations: Vec::new(),
+            pack_trailers: vec![(pack, 12)],
+        };
+        live.apply_segment(name(1), &seg).unwrap();
+        let view = live.view().unwrap();
+        let mut delta = IndexDelta::for_view(&view);
+        let (_, p) = view.find_added_at(&id).unwrap();
+        delta.reused.insert_added(view.added(), &id, p);
+        assert!(delta.reused.has_unresolved_added());
+        match check_reused_chunks(&delta.reused, &live, |_| false) {
+            Err(VykarError::Other(m)) => assert!(m.contains("BUG"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(delta.reused.resolve_added(view.added()));
+        assert!(check_reused_chunks(&delta.reused, &live, |_| false).is_ok());
     }
 
     /// The additions and the left-out entries are what a set of the chunks

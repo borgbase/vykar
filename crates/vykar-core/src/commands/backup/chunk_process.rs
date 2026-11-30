@@ -36,12 +36,15 @@ pub(super) fn classify_chunk(
                 at: ExistingAt::Table(position),
             }));
         }
-        Some(PrefilterVerdict::PresentAdded { stored_size }) => {
+        Some(PrefilterVerdict::PresentAdded {
+            stored_size,
+            position,
+        }) => {
             return Ok(WorkerChunk::Existing(ExistingChunk {
                 chunk_id,
                 uncompressed_size: data.len() as u32,
                 stored_size,
-                at: ExistingAt::Added,
+                at: ExistingAt::Added(position),
             }));
         }
     }

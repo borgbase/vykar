@@ -388,9 +388,10 @@ mod tests {
         }
 
         /// BK-2 (worker path): a chunk added by an applied segment is a
-        /// data-less hit recorded by key.
+        /// data-less hit recorded by its position among the view's
+        /// additions.
         #[test]
-        fn presession_hit_on_an_applied_addition_records_keyed_reuse() {
+        fn presession_hit_on_an_applied_addition_records_positional_reuse() {
             let (mut repo, mut ws) = test_repo_with_session();
             let data = b"added by an earlier write".to_vec();
             let (id, size, _) = ws
@@ -405,10 +406,10 @@ mod tests {
             let WorkerChunk::Existing(existing) = &chunk else {
                 panic!("an applied addition must be a data-less hit");
             };
-            assert_eq!(
+            assert!(matches!(
                 existing.at,
-                crate::commands::backup::chunk_process::ExistingAt::Added
-            );
+                crate::commands::backup::chunk_process::ExistingAt::Added(_)
+            ));
             let mut item = empty_item();
             let mut stats = SnapshotStats::default();
             process_worker_chunks(
@@ -423,7 +424,8 @@ mod tests {
             assert_eq!(item.chunks[0].csize, size);
             assert_eq!(stats.deduplicated_size, 0);
             let delta = ws.write_session_delta_for_test();
-            assert!(delta.reused.is_keyed(&id));
+            assert!(!delta.reused.is_keyed(&id));
+            assert!(ws.delta_reuses(&id));
             ws.flush_packs(&repo).unwrap();
         }
 

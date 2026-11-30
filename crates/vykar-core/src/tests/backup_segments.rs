@@ -96,7 +96,8 @@ fn frame_len(repo: &Repo, pack: &vykar_types::pack_id::PackId) -> u32 {
 
 /// BK-2 and R7: a chunk that exists only in an applied segment (no base) is
 /// deduplicated by the next backup, through the prefilter (PresentAdded)
-/// and by key on the consumer path, and its reuse recorded by key.
+/// and by key on the consumer path, and its reuse recorded by its position
+/// among the view's additions.
 #[test]
 fn a_chunk_in_an_applied_segment_is_deduplicated() {
     let mem: Arc<dyn StorageBackend> = Arc::new(MemoryBackend::new());
@@ -115,9 +116,13 @@ fn a_chunk_in_an_applied_segment_is_deduplicated() {
         .dedup_prefilter()
         .expect("a prefilter over a segments-only index");
     let size = repo.chunk_index().get(&a).unwrap().stored_size;
+    let (_, position) = prefilter.view().find_added_at(&a).unwrap();
     assert_eq!(
         prefilter.lookup(&a),
-        PrefilterVerdict::PresentAdded { stored_size: size }
+        PrefilterVerdict::PresentAdded {
+            stored_size: size,
+            position
+        }
     );
     assert_eq!(
         ws.store_chunk(
@@ -130,6 +135,7 @@ fn a_chunk_in_an_applied_segment_is_deduplicated() {
         (a, size, false)
     );
     assert!(ws.delta_reuses(&a));
+    assert!(!ws.write_session_delta_for_test().reused.is_keyed(&a));
     commit(&mut repo, ws, "s2");
     assert_eq!(
         mem.list("packs/").unwrap().len(),
@@ -146,6 +152,45 @@ fn a_chunk_in_an_applied_segment_is_deduplicated() {
         after.segments, head.segments,
         "nothing new, nothing written"
     );
+}
+
+/// T10: a backup that reuses a chunk of a segment, with no other writer,
+/// commits without turning that reuse into keys; under the suspend rule
+/// (every attempt re-checks) the sync turns it into keys first.
+#[test]
+fn an_uncontended_commit_keeps_segment_reuse_as_bits() {
+    use crate::repo::machine::{StepCx, drive_blocking};
+
+    for always in [false, true] {
+        let mem: Arc<dyn StorageBackend> = Arc::new(MemoryBackend::new());
+        let mut repo = init(&mem);
+        let mut ws = repo.begin_write_session(&WriteSessionOptions::default());
+        let shared = store(&repo, &mut ws, b"a chunk both backups store");
+        commit(&mut repo, ws, "s1");
+        drop(repo);
+
+        let mut repo = open(&mem);
+        assert!(repo.index_head().unwrap().base.is_none(), "a segment");
+        let mut ws = repo.begin_write_session(&WriteSessionOptions::default());
+        assert_eq!(store(&repo, &mut ws, b"a chunk both backups store"), shared);
+        store(&repo, &mut ws, b"a chunk of the second backup");
+        assert!(ws.delta_reuses(&shared));
+        assert!(!ws.write_session_delta_for_test().reused.is_keyed(&shared));
+        let mut m = crate::repo::BackupCommit::new(ws, snapshot("s2"), b"snapshot".to_vec(), None)
+            .recheck_reuse_always(always);
+        let events = |_: crate::repo::control::CommitEvent| {};
+        drive_blocking(
+            &mut m,
+            &mut StepCx {
+                repo: &mut repo,
+                fence: &crate::repo::Fence::unchecked(),
+                events: &events,
+            },
+        )
+        .unwrap();
+        let want = if always { Some("sync") } else { None };
+        assert_eq!(m.reuse_resolved_at(), want, "always {always}");
+    }
 }
 
 /// A backup run's commit unloads its handle's index once the head is

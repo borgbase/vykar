@@ -1171,7 +1171,8 @@ fn concurrent_commit_of_the_same_chunks_writes_nothing_for_them() {
 /// finds reused chunks that are gone and fails the commit before any index
 /// write. Also when the session only reuses chunks (a delta of reuse only
 /// still runs the check, BK-2/R4; CM-1), and (BK-4) whether the session
-/// found them in an applied segment (reuse by key) or, after a fold, in the
+/// found them in an applied segment (reuse by position, turned into keys for
+/// the re-check) or, after a fold, in the
 /// table (reuse by position).
 ///
 /// The backup's handle offers no put-if-absent, so the repository is

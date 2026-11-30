@@ -417,6 +417,37 @@ fn index_delta_is_empty() {
         .reused
         .insert_key(&vykar_types::chunk_id::ChunkId::from_bytes([0xAA; 32]));
     assert!(!with_reuse.is_empty());
+
+    // Reuse of a segment addition, recorded only as a bit: not empty (a
+    // reuse-only commit still writes its head, Q2).
+    let id = vykar_types::chunk_id::ChunkId::from_bytes([0xBB; 32]);
+    let pack = vykar_types::pack_id::PackId::from_bytes([1; 32]);
+    let mut live = crate::index::table::LiveIndex::from_table(std::sync::Arc::new(
+        crate::index::table::ChunkTable::empty(),
+    ));
+    let seg = crate::index::segment_v2::SegmentBody {
+        kind: crate::index::head::SegmentKind::Backup,
+        additions: vec![(
+            id,
+            crate::index::segment_v2::Location {
+                pack_id: pack,
+                pack_offset: 0,
+                stored_size: 10,
+            },
+        )],
+        removals: Vec::new(),
+        relocations: Vec::new(),
+        pack_trailers: vec![(pack, 12)],
+    };
+    live.apply_segment(crate::index::head::ObjectName([1; 32]), &seg)
+        .unwrap();
+    let view = live.view().unwrap();
+    let mut with_bit = IndexDelta::for_view(&view);
+    assert!(with_bit.is_empty());
+    let (_, p) = view.find_added_at(&id).unwrap();
+    with_bit.reused.insert_added(view.added(), &id, p);
+    assert!(with_bit.reused.has_unresolved_added());
+    assert!(!with_bit.is_empty());
 }
 
 /// Compute the file cache path the same way `FileCache::cache_path` does.

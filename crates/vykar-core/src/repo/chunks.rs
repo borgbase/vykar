@@ -25,8 +25,9 @@ pub(crate) enum ExistingAt {
     /// At this position of the view's table, so the consumer can record the
     /// reuse without a second lookup.
     Table(u32),
-    /// Among the additions of the view's segments: reuse recorded by key.
-    Added,
+    /// At this position among the additions of the view's segments (what
+    /// the consumer records the reuse by).
+    Added(u32),
 }
 
 /// A chunk the worker confirmed in the session's view.
@@ -128,8 +129,8 @@ impl WriteSession {
                     ExistingAt::Table(position) => {
                         self.reuse_table_hit(repo, &e.chunk_id, e.stored_size, position, prefilter)?
                     }
-                    ExistingAt::Added => {
-                        self.reuse_added_hit(repo, &e.chunk_id, e.stored_size, prefilter)?
+                    ExistingAt::Added(position) => {
+                        self.reuse_added_hit(repo, &e.chunk_id, e.stored_size, position, prefilter)?
                     }
                 }
                 Ok(StoredChunk {
@@ -214,10 +215,10 @@ impl WriteSession {
 
     /// An existing chunk `id` for a new reference: stored earlier in the
     /// session, else (index unedited) in the session's view: an addition of
-    /// its segments (recorded by key), or its table, found through the filter
-    /// (unless `skip_filter`) and recorded by table position; else (index
-    /// edited after the session began: repair, tests) in the live index by
-    /// key. Records the reuse in the session delta and returns the stored
+    /// its segments (recorded by position among the view's additions), or
+    /// its table, found through the filter (unless `skip_filter`) and
+    /// recorded by table position; else (index edited after the session
+    /// began: repair, tests) in the live index by key. Records the reuse in the session delta and returns the stored
     /// size; `None` when not found.
     fn reuse_existing(&mut self, repo: &Repo, id: &ChunkId, skip_filter: bool) -> Option<u32> {
         let edited = repo.chunk_index.is_modified();
@@ -238,8 +239,8 @@ impl WriteSession {
             return Some(stored_size);
         }
         let view = &ws.view.as_ref()?.view;
-        if let Some(stored_size) = view.find_added(id) {
-            delta.reused.insert_key(id);
+        if let Some((stored_size, position)) = view.find_added_at(id) {
+            delta.reused.insert_added(view.added(), id, position);
             return Some(stored_size);
         }
         let table = view.table();
@@ -309,22 +310,27 @@ impl WriteSession {
     }
 
     /// A worker found `chunk_id` among the additions of the session's view
-    /// (`PrefilterVerdict::PresentAdded`): record the reference by key.
-    /// The same identity check as [`Self::reuse_table_hit`].
+    /// (`PrefilterVerdict::PresentAdded`) at `position`: record the
+    /// reference by position (the record re-checks that the entry there is
+    /// `chunk_id` and otherwise records it by key). The same identity check
+    /// as [`Self::reuse_table_hit`].
     fn reuse_added_hit(
         &mut self,
         repo: &Repo,
         chunk_id: &ChunkId,
         stored_size: u32,
+        position: u32,
         prefilter: &DedupPrefilter,
     ) -> Result<()> {
         debug_assert_eq!(
-            prefilter.view().find_added(chunk_id),
-            Some(stored_size),
+            prefilter.view().find_added_at(chunk_id),
+            Some((stored_size, position)),
             "pre-session hit must resolve to the worker's addition"
         );
         let delta = self.session_delta_for(repo, chunk_id, prefilter)?;
-        delta.reused.insert_key(chunk_id);
+        delta
+            .reused
+            .insert_added(prefilter.view().added(), chunk_id, position);
         Ok(())
     }
 

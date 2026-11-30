@@ -1,29 +1,42 @@
 //! Deciding which packs named in a recovered `pending_index` journal are safe
 //! to adopt.
 //!
-//! A journal entry claims "pack P holds these chunks at these offsets". A
-//! journal lists a pack only after its atomic upload returned `Ok`, so the
+//! A journal lists a pack only after its atomic upload returned `Ok`, so the
 //! object at P's key is a complete upload of P. The length check here guards
 //! against a rename lost to a server power failure and anything foreign at
-//! the key. A pack is the end of its last chunk long (written before pack
-//! trailers), or that plus exactly the trailer frame listing the entry's
-//! chunks; the trailer's length is known from the chunk count, so no content
-//! is read.
+//! the key.
+//!
+//! A version-2 entry claims "pack P holds these chunks at these offsets". A
+//! pack is the end of its last chunk long (written before pack trailers), or
+//! that plus exactly the trailer frame listing the entry's chunks; the
+//! trailer's length is known from the chunk count, so no content is read.
+//!
+//! A version-3 entry claims "pack P is this long and holds this many blobs".
+//! A pack is adopted when its stored length is exactly the journaled one and
+//! its trailer, read with one range read of exactly the frame for that blob
+//! count, opens under the repository key and lists that many blobs of a data
+//! or tree pack; the chunk lists come from the trailer.
 //!
 //! Sizes come from `pack_lookup` (batch, else the cost model); every failure
 //! rejects the pack, none aborts.
 
-use std::collections::HashMap;
-#[cfg(test)]
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, PoisonError};
 
-use tracing::warn;
+use tracing::{debug, warn};
 
-use crate::index::PendingPackEntry;
-use crate::repo::pack_trailer::trailer_blob_len;
+use crate::index::{JournalPack, PendingChunkEntry, PendingPackEntry};
+use crate::repo::pack_trailer::{
+    MAX_TRAILER_ENTRIES, TrailerPackType, TrailerRead, read_pack_trailer_frame, trailer_blob_len,
+    trailer_frame_len, trailer_frame_size,
+};
+use vykar_crypto::CryptoEngine;
 use vykar_storage::StorageBackend;
+use vykar_types::error::VykarError;
 use vykar_types::pack_id::PackId;
 
+use super::bounded;
+use super::control::CancelToken;
 use super::pack_lookup::{self, OnFailure, Strategy};
 
 /// End of the last blob of a pack: `header | (u32 len | blob)*`, which is
@@ -137,10 +150,185 @@ fn verify_journal_packs_with(
     accepted
 }
 
+/// The `JournalPack` a version-3 journal records for `entry`: its ID, the
+/// length of a pack sealed by this binary with exactly these chunks (the end
+/// of the last chunk plus the trailer frame for their count), and the count.
+/// `None` for an empty list or an overflow.
+pub(crate) fn journal_pack(entry: &PendingPackEntry) -> Option<JournalPack> {
+    let pack_len =
+        expected_pack_len(entry)?.checked_add(u64::from(trailer_frame_len(entry.chunks.len())))?;
+    Some(JournalPack {
+        pack_id: entry.pack_id,
+        pack_len,
+        blobs: u32::try_from(entry.chunks.len()).ok()?,
+    })
+}
+
+/// Smallest pack that can end in the trailer frame for `blobs` blobs: the
+/// pack header, one blob's length prefix, and the frame.
+fn min_pack_len(blobs: usize) -> u64 {
+    vykar_protocol::PACK_HEADER_SIZE as u64 + 4 + trailer_frame_size(blobs) as u64
+}
+
+/// The entries of a version-3 journal whose stored length is exactly the
+/// journaled one, in journal order (shape-checked first: no request for a
+/// pack whose frame cannot fit). Rejections are logged here;
+/// `persisted_packs` only steers the request pattern.
+///
+/// A pack listed more than once is judged by its first entry alone: later
+/// entries for its ID are ignored, even when the first is rejected, so a
+/// pack is only adopted with the length and blob count of that entry.
+/// Callers use the returned entries, never the journal's list, so this is
+/// the one place the rule is applied.
+pub(crate) fn verify_journal_pack_lens(
+    storage: &dyn StorageBackend,
+    packs: &[JournalPack],
+    persisted_packs: usize,
+    width: usize,
+) -> Vec<JournalPack> {
+    verify_journal_pack_lens_with(storage, packs, persisted_packs, width, None)
+}
+
+/// [`verify_journal_pack_lens`] with an optional forced strategy (tests).
+fn verify_journal_pack_lens_with(
+    storage: &dyn StorageBackend,
+    packs: &[JournalPack],
+    persisted_packs: usize,
+    width: usize,
+    force: Option<Strategy>,
+) -> Vec<JournalPack> {
+    let mut seen = HashSet::with_capacity(packs.len());
+    let mut sized: Vec<&JournalPack> = Vec::with_capacity(packs.len());
+    for p in packs {
+        if !seen.insert(p.pack_id) {
+            debug!(pack_id = %p.pack_id, "pending_index: pack listed twice, judging the first entry only");
+            continue;
+        }
+        let blobs = p.blobs as usize;
+        if blobs == 0 || blobs > MAX_TRAILER_ENTRIES || p.pack_len < min_pack_len(blobs) {
+            warn!(
+                pack_id = %p.pack_id,
+                blobs = p.blobs,
+                journaled = p.pack_len,
+                "pending_index: pack length or blob count cannot hold a trailer, skipping"
+            );
+            continue;
+        }
+        sized.push(p);
+    }
+
+    let ids: Vec<PackId> = sized.iter().map(|p| p.pack_id).collect();
+    let actual = pack_lookup::lookup(
+        storage,
+        &ids,
+        persisted_packs.saturating_add(ids.len()),
+        width,
+        force,
+        OnFailure::Continue,
+    );
+    let mut accepted = Vec::with_capacity(sized.len());
+    for p in sized {
+        match actual.get(&p.pack_id) {
+            Some(Ok(Some(size))) if *size == p.pack_len => accepted.push(*p),
+            Some(Ok(Some(size))) => warn!(
+                pack_id = %p.pack_id,
+                journaled = p.pack_len,
+                actual = *size,
+                "pending_index: pack length mismatch, skipping"
+            ),
+            Some(Err(e)) => warn!(
+                pack_id = %p.pack_id,
+                journaled = p.pack_len,
+                error = %e,
+                "pending_index: pack size lookup failed, skipping"
+            ),
+            // Absent, or (unreachable under `Continue`) not looked up.
+            Some(Ok(None)) | None => warn!(
+                pack_id = %p.pack_id,
+                journaled = p.pack_len,
+                "pending_index: pack missing from storage, skipping"
+            ),
+        }
+    }
+    accepted
+}
+
+/// The chunk lists of `packs` read from their trailers (one range read
+/// each, up to `width` at once, none started after `cancel`). A pack is in
+/// the result only when its trailer opens under the repository key, lists
+/// exactly `blobs` chunks and says `Data` or `Tree`; every other outcome,
+/// request errors included, rejects it with a warning and never aborts.
+pub(crate) fn read_journal_trailers(
+    storage: &dyn StorageBackend,
+    crypto: &dyn CryptoEngine,
+    packs: &[JournalPack],
+    width: usize,
+    cancel: &CancelToken,
+) -> HashMap<PackId, Vec<PendingChunkEntry>> {
+    let out = Mutex::new(HashMap::with_capacity(packs.len()));
+    bounded::for_each_bounded(width.max(1), packs, cancel, |p| {
+        let read = read_pack_trailer_frame(
+            storage,
+            &p.pack_id.storage_key(),
+            p.pack_len,
+            p.blobs as usize,
+            crypto,
+        );
+        let trailer = match read {
+            Ok(TrailerRead::Found(t)) => t,
+            Ok(TrailerRead::Absent) => {
+                warn!(pack_id = %p.pack_id, "pending_index: pack has no trailer, skipping");
+                return;
+            }
+            Ok(TrailerRead::PackMissing) => {
+                warn!(pack_id = %p.pack_id, "pending_index: pack missing from storage, skipping");
+                return;
+            }
+            Ok(TrailerRead::Damaged(VykarError::UnsupportedVersion(v))) => {
+                warn!(
+                    pack_id = %p.pack_id,
+                    version = v,
+                    "pending_index: pack trailer written by a newer vykar, skipping"
+                );
+                return;
+            }
+            Ok(TrailerRead::Damaged(e)) => {
+                warn!(pack_id = %p.pack_id, error = %e, "pending_index: pack trailer damaged, skipping");
+                return;
+            }
+            Err(e) => {
+                warn!(pack_id = %p.pack_id, error = %e, "pending_index: pack trailer read failed, skipping");
+                return;
+            }
+        };
+        if !matches!(
+            trailer.pack_type,
+            TrailerPackType::Data | TrailerPackType::Tree
+        ) {
+            warn!(pack_id = %p.pack_id, "pending_index: trailer of a repacked pack, skipping");
+            return;
+        }
+        // `read_pack_trailer_frame` checked the count; held as 48 B per chunk.
+        let chunks: Vec<PendingChunkEntry> = trailer
+            .entries
+            .iter()
+            .map(|e| PendingChunkEntry {
+                chunk_id: e.chunk_id,
+                stored_size: e.stored_size,
+                pack_offset: u64::from(e.offset),
+            })
+            .collect();
+        drop(trailer);
+        out.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(p.pack_id, chunks);
+    });
+    out.into_inner().unwrap_or_else(PoisonError::into_inner)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::index::PendingChunkEntry;
     use crate::repo::pack_lookup::tests::{Probe, pack};
     use vykar_types::chunk_id::ChunkId;
 
@@ -468,5 +656,293 @@ mod tests {
             chunks: Vec::new(),
         };
         assert_eq!(expected_pack_len(&empty), None);
+    }
+
+    /// A pack sealed by `PackWriter` with `n` blobs of `pack_type` under
+    /// `writer`, its entry and bytes.
+    fn sealed_n(
+        mut writer: crate::repo::pack::PackWriter,
+        seed: u8,
+        n: usize,
+        crypto: &dyn vykar_crypto::CryptoEngine,
+    ) -> (PendingPackEntry, Vec<u8>) {
+        for i in 0..n {
+            let mut id = [seed; 32];
+            id[..4].copy_from_slice(&(i as u32).to_le_bytes());
+            writer
+                .add_blob(ChunkId::from_bytes(id), vec![seed; 15 + i % 9])
+                .unwrap();
+        }
+        let sealed = writer.seal(crypto).unwrap();
+        let entry = PendingPackEntry {
+            pack_id: sealed.pack_id,
+            chunks: sealed
+                .entries
+                .iter()
+                .map(|&(chunk_id, stored_size, pack_offset)| PendingChunkEntry {
+                    chunk_id,
+                    stored_size,
+                    pack_offset,
+                })
+                .collect(),
+        };
+        (entry, sealed.data.as_bytes().unwrap().to_vec())
+    }
+
+    fn writer(pack_type: crate::repo::pack::PackType) -> crate::repo::pack::PackWriter {
+        crate::repo::pack::PackWriter::new(
+            pack_type,
+            usize::MAX,
+            vykar_types::hash::HashAlgorithm::Blake2b,
+        )
+    }
+
+    fn det() -> vykar_crypto::testing::DeterministicEngine {
+        vykar_crypto::testing::DeterministicEngine::new(crate::testutil::chunk_hasher_for(
+            [0xAA; 32],
+        ))
+    }
+
+    fn chunk_tuples(chunks: &[PendingChunkEntry]) -> Vec<(ChunkId, u32, u64)> {
+        chunks
+            .iter()
+            .map(|c| (c.chunk_id, c.stored_size, c.pack_offset))
+            .collect()
+    }
+
+    #[test]
+    fn journal_pack_matches_the_sealed_length() {
+        let crypto = det();
+        for n in [1, 3, 1_000] {
+            let (entry, data) = sealed_n(writer(crate::repo::pack::PackType::Data), 1, n, &crypto);
+            let p = journal_pack(&entry).unwrap();
+            assert_eq!(p.pack_id, entry.pack_id);
+            assert_eq!(p.pack_len, data.len() as u64, "{n}");
+            assert_eq!(p.blobs as usize, n);
+        }
+        let empty = PendingPackEntry {
+            pack_id: pack(1),
+            chunks: Vec::new(),
+        };
+        assert_eq!(journal_pack(&empty), None);
+    }
+
+    /// The v3 counterpart of [`fixture`]: 100 packs stored at their
+    /// journaled length except 3/4 (one byte short/long) and 5 (missing),
+    /// a pack listed twice, one of 0 blobs and a foreign object in storage.
+    fn v3_fixture(storage: &Probe) -> (Vec<JournalPack>, HashSet<PackId>) {
+        let mut packs = Vec::new();
+        let mut exact = HashSet::new();
+        for i in 0..100 {
+            let len = u64::from(1_000 + i);
+            packs.push(JournalPack {
+                pack_id: pack(i),
+                pack_len: len,
+                blobs: 1,
+            });
+            let stored = match i {
+                3 => Some(len - 1),
+                4 => Some(len + 1),
+                5 => None,
+                _ => {
+                    exact.insert(pack(i));
+                    Some(len)
+                }
+            };
+            if let Some(n) = stored {
+                storage
+                    .inner
+                    .put(&pack(i).storage_key(), &vec![0u8; n as usize])
+                    .unwrap();
+            }
+        }
+        // A later duplicate with another length does not override the first.
+        packs.push(JournalPack {
+            pack_id: pack(0),
+            pack_len: 7_000,
+            blobs: 1,
+        });
+        packs.push(JournalPack {
+            pack_id: pack(200),
+            pack_len: 1_000,
+            blobs: 0,
+        });
+        storage
+            .inner
+            .put(&pack(500).storage_key(), b"foreign")
+            .unwrap();
+        (packs, exact)
+    }
+
+    #[test]
+    fn v3_lengths_accept_exactly_the_journaled_length() {
+        let forces = [None, Some(Strategy::PerPack), Some(Strategy::ShardLists)];
+        for (name, make) in configs() {
+            for force in forces {
+                for width in [1, 6] {
+                    let storage = make();
+                    let (packs, exact) = v3_fixture(&storage);
+                    let accepted = verify_journal_pack_lens_with(&storage, &packs, 0, width, force);
+                    let ids: HashSet<PackId> = accepted.iter().map(|p| p.pack_id).collect();
+                    assert_eq!(accepted.len(), ids.len(), "{name}/{force:?}/{width}");
+                    assert_eq!(ids, exact, "{name}/{force:?}/{width}");
+                }
+            }
+        }
+    }
+
+    /// A pack listed twice is judged by its first entry alone: a later
+    /// entry never rescues a rejected first one, nor replaces an accepted
+    /// one's length or blob count.
+    #[test]
+    fn v3_duplicate_pack_is_judged_by_its_first_entry() {
+        let storage = Probe::with_batch();
+        for i in 1..=3 {
+            storage
+                .inner
+                .put(&pack(i).storage_key(), &vec![0u8; 1_000])
+                .unwrap();
+        }
+        let good = |i: u32, blobs: u32| JournalPack {
+            pack_id: pack(i),
+            pack_len: 1_000,
+            blobs,
+        };
+        let packs = [
+            // Bad shape, then a good one: rejected.
+            JournalPack {
+                blobs: 0,
+                ..good(1, 1)
+            },
+            good(1, 1),
+            // Good, then good with another count: the first, unchanged.
+            good(2, 1),
+            good(2, 2),
+            // Wrong length, then the right one: rejected.
+            JournalPack {
+                pack_len: 999,
+                ..good(3, 1)
+            },
+            good(3, 1),
+        ];
+        for width in [1, 6] {
+            assert_eq!(
+                verify_journal_pack_lens(&storage, &packs, 0, width),
+                vec![good(2, 1)],
+                "{width}"
+            );
+        }
+    }
+
+    #[test]
+    fn v3_shapes_that_cannot_hold_a_trailer_issue_no_requests() {
+        let storage = Probe::with_batch();
+        let packs = [
+            JournalPack {
+                pack_id: pack(1),
+                pack_len: 1 << 20,
+                blobs: 0,
+            },
+            JournalPack {
+                pack_id: pack(2),
+                pack_len: u64::MAX,
+                blobs: MAX_TRAILER_ENTRIES as u32 + 1,
+            },
+            JournalPack {
+                pack_id: pack(3),
+                pack_len: min_pack_len(2) - 1,
+                blobs: 2,
+            },
+        ];
+        assert!(verify_journal_pack_lens(&storage, &packs, 0, 6).is_empty());
+        assert_eq!(Probe::count(&storage.batches), 0);
+        assert_eq!(Probe::count(&storage.lists), 0);
+        assert_eq!(Probe::count(&storage.sizes), 0);
+    }
+
+    #[test]
+    fn read_journal_trailers_adopts_only_valid_trailers() {
+        use crate::repo::pack::PackType;
+        let crypto = det();
+        for width in [1, 6] {
+            let storage = crate::testutil::MemoryBackend::new();
+            let mut packs = Vec::new();
+            let mut store = |id: PackId, data: &[u8], p: JournalPack| {
+                storage.put(&id.storage_key(), data).unwrap();
+                packs.push(JournalPack { pack_id: id, ..p });
+            };
+            let (data_pack, bytes) = sealed_n(writer(PackType::Data), 1, 4, &crypto);
+            store(data_pack.pack_id, &bytes, journal_pack(&data_pack).unwrap());
+            let (tree_pack, bytes) = sealed_n(writer(PackType::Tree), 2, 3, &crypto);
+            store(tree_pack.pack_id, &bytes, journal_pack(&tree_pack).unwrap());
+
+            let repack = crate::repo::pack::PackWriter::new_repack(
+                usize::MAX,
+                vykar_types::hash::HashAlgorithm::Blake2b,
+            );
+            let (e, bytes) = sealed_n(repack, 3, 3, &crypto);
+            store(e.pack_id, &bytes, journal_pack(&e).unwrap());
+
+            let (e, bytes) = sealed_n(writer(PackType::Data), 4, 12, &crypto);
+            let end = expected_pack_len(&e).unwrap();
+            store(
+                pack(4),
+                &bytes[..end as usize],
+                JournalPack {
+                    pack_id: pack(4),
+                    pack_len: end,
+                    blobs: 3,
+                },
+            );
+
+            let (e, mut bytes) = sealed_n(writer(PackType::Data), 5, 3, &crypto);
+            let n = bytes.len();
+            bytes[n - 30] ^= 1;
+            store(pack(5), &bytes, journal_pack(&e).unwrap());
+
+            let (e, mut bytes) = sealed_n(writer(PackType::Data), 6, 3, &crypto);
+            crate::repo::pack_trailer::reseal_trailer_body(&mut bytes, &crypto, |b| b[0] = 9);
+            store(pack(6), &bytes, journal_pack(&e).unwrap());
+
+            let (e, bytes) = sealed_n(writer(PackType::Data), 8, 3, &crypto);
+            store(
+                e.pack_id,
+                &bytes,
+                JournalPack {
+                    blobs: 2,
+                    ..journal_pack(&e).unwrap()
+                },
+            );
+
+            // Missing from storage.
+            let (e, _) = sealed_n(writer(PackType::Data), 7, 3, &crypto);
+            packs.push(journal_pack(&e).unwrap());
+
+            let got = read_journal_trailers(&storage, &crypto, &packs, width, &CancelToken::new());
+            assert_eq!(got.len(), 2, "{width}");
+            assert_eq!(
+                chunk_tuples(&got[&data_pack.pack_id]),
+                chunk_tuples(&data_pack.chunks)
+            );
+            assert_eq!(
+                chunk_tuples(&got[&tree_pack.pack_id]),
+                chunk_tuples(&tree_pack.chunks)
+            );
+        }
+    }
+
+    #[test]
+    fn read_journal_trailers_stops_on_cancel() {
+        let crypto = det();
+        let (backend, log) = crate::testutil::RecordingBackend::new();
+        let (e, bytes) = sealed_n(writer(crate::repo::pack::PackType::Data), 1, 3, &crypto);
+        backend.put(&e.pack_id.storage_key(), &bytes).unwrap();
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let packs = [journal_pack(&e).unwrap()];
+        for width in [1, 6] {
+            assert!(read_journal_trailers(&backend, &crypto, &packs, width, &cancel).is_empty());
+        }
+        assert_eq!(log.get_range_count(), 0);
     }
 }

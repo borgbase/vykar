@@ -3,7 +3,10 @@ use std::collections::HashMap as StdHashMap;
 use tracing::{debug, warn};
 
 use crate::compress;
-use crate::index::{DecodedJournal, LiveIndex, PendingIndexJournal, decode_pending_journal};
+use crate::index::{
+    DecodedJournal, JournalPack, LiveIndex, PENDING_JOURNAL_V2, PENDING_JOURNAL_VERSION,
+    PendingIndexJournal, PendingPackEntry, decode_pending_journal,
+};
 use vykar_crypto::CryptoEngine;
 use vykar_storage::StorageBackend;
 use vykar_types::error::Result;
@@ -14,7 +17,10 @@ use super::control::CancelToken;
 use super::format::{ObjectType, unpack_object_expect_with_context};
 use super::host_env::Clock;
 use super::pack_lookup::pack_mtimes;
-use super::pack_recovery::verify_journal_packs_trailers;
+use super::pack_recovery::{
+    read_journal_trailers, verify_journal_pack_lens, verify_journal_packs_trailers,
+};
+use super::pack_trailer::trailer_frame_len;
 use super::session_chunks::SessionChunks;
 use super::session_journal::PENDING_INDEX_OBJECT_CONTEXT;
 use super::sessions::{
@@ -110,6 +116,10 @@ pub(crate) struct RecoveryTarget<'a> {
 /// this session's own marker not listed), stays an orphan for compact and
 /// its chunks are uploaded again. The oldest adopted pack's age is returned
 /// so the caller pulls the session's start back by it.
+///
+/// A version-3 journal names each pack's ID, length and blob count only:
+/// its chunk lists are read from the packs' trailers after the size and age
+/// checks.
 ///
 /// Must be called after the session is registered, before any chunk is
 /// stored.
@@ -332,6 +342,20 @@ fn recover_single_index(
 
     let wire = match decode_pending_journal(&serialized) {
         Ok(DecodedJournal::V2(w)) => w,
+        Ok(DecodedJournal::V3(packs)) => {
+            drop(serialized);
+            return Ok(recover_v3(
+                storage,
+                crypto,
+                chunk_index,
+                key,
+                &packs,
+                store_now,
+                persisted_packs,
+                width,
+                target,
+            ));
+        }
         Ok(DecodedJournal::Legacy) => return Ok(RecoverResult::Legacy),
         Ok(DecodedJournal::Unknown(v)) => {
             warn!(
@@ -349,47 +373,17 @@ fn recover_single_index(
 
     debug!(
         key = %key,
+        version = PENDING_JOURNAL_V2,
         packs = wire.len(),
         "found pending index from interrupted session, verifying packs\u{2026}"
     );
 
     let mut accepted = verify_journal_packs_trailers(storage, &wire, persisted_packs, width);
-    // 04 "Crash-recovery journals": only packs at most T_pack/2 old on the
-    // store's clock; unknown age is too old (fail closed).
     let ids: Vec<PackId> = accepted.keys().copied().collect();
-    let mtimes = pack_mtimes(storage, &ids, width, target.cancel);
-    let mut packs_too_old = 0usize;
-    let mut oldest_pack_age: Option<std::time::Duration> = None;
-    accepted.retain(|id, _| {
-        let age = store_now
-            .zip(mtimes.get(id).copied().flatten())
-            .map(|(now, mtime)| now.age_of(mtime));
-        match age {
-            Some(age) if age <= RECOVERY_MAX_PACK_AGE => {
-                oldest_pack_age = oldest_pack_age.max(Some(age));
-                true
-            }
-            _ => {
-                packs_too_old += 1;
-                false
-            }
-        }
-    });
-    let none_adopted = packs_too_old > 0 && accepted.is_empty();
-    if none_adopted {
-        warn!(
-            key = %key,
-            "pending index journal not adopted ({packs_too_old} packs too old or of unknown age); \
-             their chunks are uploaded again"
-        );
-    } else if packs_too_old > 0 {
-        warn!(
-            key = %key,
-            packs = packs_too_old,
-            "journal pack(s) older than T_pack/2 or of unknown age are not recovered; \
-             their chunks are uploaded again"
-        );
-    }
+    let (ages, packs_too_old) = packs_young_enough(storage, &ids, store_now, width, target.cancel);
+    accepted.retain(|id, _| ages.contains_key(id));
+    let oldest_pack_age = ages.values().max().copied();
+    let none_adopted = warn_too_old(key, packs_too_old, accepted.is_empty());
 
     let mut recovered = 0usize;
     let pack_count = wire.len();
@@ -412,6 +406,7 @@ fn recover_single_index(
     if !none_adopted {
         debug!(
             key = %key,
+            version = PENDING_JOURNAL_V2,
             packs = pack_count,
             recovered_chunks = recovered,
             "recovered pending_index entries"
@@ -422,6 +417,132 @@ fn recover_single_index(
         packs_too_old,
         oldest_pack_age,
     })
+}
+
+/// Recover a version-3 journal: size check against the journaled lengths,
+/// age filter, then each remaining pack's chunk list from its trailer.
+/// Packs are re-seeded in journal order; every rejection is logged and none
+/// aborts.
+#[allow(clippy::too_many_arguments)]
+fn recover_v3(
+    storage: &dyn StorageBackend,
+    crypto: &dyn CryptoEngine,
+    chunk_index: &LiveIndex,
+    key: &str,
+    packs: &[JournalPack],
+    store_now: Option<vykar_storage::StoreNow>,
+    persisted_packs: usize,
+    width: usize,
+    target: &mut RecoveryTarget<'_>,
+) -> RecoverResult {
+    debug!(
+        key = %key,
+        version = PENDING_JOURNAL_VERSION,
+        packs = packs.len(),
+        "found pending index from interrupted session, verifying packs\u{2026}"
+    );
+
+    // One entry per pack, in journal order: `verify_journal_pack_lens`
+    // owns the duplicate rule.
+    let sized = verify_journal_pack_lens(storage, packs, persisted_packs, width);
+    let ids: Vec<PackId> = sized.iter().map(|p| p.pack_id).collect();
+    let (ages, packs_too_old) = packs_young_enough(storage, &ids, store_now, width, target.cancel);
+    let to_read: Vec<JournalPack> = sized
+        .into_iter()
+        .filter(|p| ages.contains_key(&p.pack_id))
+        .collect();
+    let mut chunk_lists = read_journal_trailers(storage, crypto, &to_read, width, target.cancel);
+    let oldest_pack_age = to_read
+        .iter()
+        .filter(|p| chunk_lists.contains_key(&p.pack_id))
+        .filter_map(|p| ages.get(&p.pack_id).copied())
+        .max();
+    let none_adopted = warn_too_old(key, packs_too_old, chunk_lists.is_empty());
+
+    let mut recovered = 0usize;
+    for p in &to_read {
+        // Rejected packs were logged by `verify_journal_pack_lens` or
+        // `read_journal_trailers` and are not re-seeded.
+        let Some(chunks) = chunk_lists.remove(&p.pack_id) else {
+            continue;
+        };
+        target
+            .pack_trailers
+            .insert(p.pack_id, trailer_frame_len(chunks.len()));
+        recovered += target.chunks.record_recovered(
+            target.journal,
+            PendingPackEntry {
+                pack_id: p.pack_id,
+                chunks,
+            },
+            |id| chunk_index.contains(id),
+        );
+    }
+
+    if !none_adopted {
+        debug!(
+            key = %key,
+            version = PENDING_JOURNAL_VERSION,
+            packs = packs.len(),
+            recovered_chunks = recovered,
+            "recovered pending_index entries"
+        );
+    }
+    RecoverResult::Ok {
+        chunks: recovered,
+        packs_too_old,
+        oldest_pack_age,
+    }
+}
+
+/// The packs of `ids` at most `RECOVERY_MAX_PACK_AGE` old on the store's
+/// clock, with their ages, and how many were older or of unknown age.
+fn packs_young_enough(
+    storage: &dyn StorageBackend,
+    ids: &[PackId],
+    store_now: Option<vykar_storage::StoreNow>,
+    width: usize,
+    cancel: &CancelToken,
+) -> (StdHashMap<PackId, std::time::Duration>, usize) {
+    // 04 "Crash-recovery journals": only packs at most T_pack/2 old on the
+    // store's clock; unknown age is too old (fail closed).
+    let mtimes = pack_mtimes(storage, ids, width, cancel);
+    let mut young = StdHashMap::with_capacity(ids.len());
+    let mut too_old = 0usize;
+    for id in ids {
+        let age = store_now
+            .zip(mtimes.get(id).copied().flatten())
+            .map(|(now, mtime)| now.age_of(mtime));
+        match age {
+            Some(age) if age <= RECOVERY_MAX_PACK_AGE => {
+                young.insert(*id, age);
+            }
+            _ => too_old += 1,
+        }
+    }
+    (young, too_old)
+}
+
+/// Log the packs not adopted for their age. Returns whether the journal
+/// was not adopted at all on that account (`too_old > 0` and nothing
+/// adopted).
+fn warn_too_old(key: &str, too_old: usize, nothing_adopted: bool) -> bool {
+    let none_adopted = too_old > 0 && nothing_adopted;
+    if none_adopted {
+        warn!(
+            key = %key,
+            "pending index journal not adopted ({too_old} packs too old or of unknown age); \
+             their chunks are uploaded again"
+        );
+    } else if too_old > 0 {
+        warn!(
+            key = %key,
+            packs = too_old,
+            "journal pack(s) older than T_pack/2 or of unknown age are not recovered; \
+             their chunks are uploaded again"
+        );
+    }
+    none_adopted
 }
 
 /// Delete recovered `.index` files from storage after successful commit.
@@ -439,9 +560,11 @@ pub(crate) fn delete_recovered_indices(storage: &dyn StorageBackend, keys: &mut 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::index::{PendingPackEntry, encode_pending_journal};
+    use crate::index::{PendingChunkEntry, encode_pending_journal, encode_pending_journal_v2};
     use crate::repo::format::pack_object_with_context;
     use crate::repo::host_env::SystemClock;
+    use crate::repo::pack::{PackType, PackWriter};
+    use crate::repo::pack_recovery::journal_pack;
     use crate::repo::sessions::{session_marker_key, session_marker_key_at};
     use crate::repo::write_session::WriteSession;
     use crate::repo::write_session::tests::{fake_pack, test_crypto};
@@ -453,6 +576,7 @@ mod tests {
     #[derive(Clone, Copy)]
     enum Wire {
         V2,
+        V3,
         Legacy,
     }
 
@@ -464,7 +588,12 @@ mod tests {
         wire: Wire,
     ) {
         let serialized = match wire {
-            Wire::V2 => encode_pending_journal(entries).unwrap(),
+            Wire::V2 => encode_pending_journal_v2(entries).unwrap(),
+            Wire::V3 => {
+                let packs: Vec<JournalPack> =
+                    entries.iter().map(|e| journal_pack(e).unwrap()).collect();
+                encode_pending_journal(&packs).unwrap()
+            }
             Wire::Legacy => rmp_serde::to_vec(entries).unwrap(),
         };
         put_journal_bytes(storage, crypto, key, &serialized);
@@ -1290,7 +1419,9 @@ mod tests {
         let (pack_id, data, entry) = fake_pack(0x11);
         storage.put(&pack_id.storage_key(), &data).unwrap();
         let key = session_index_key("future");
-        let serialized = rmp_serde::to_vec(&(3u8, vec![entry])).unwrap();
+        // Version 4 stands for any version this binary does not know: what an
+        // older binary does with version 3.
+        let serialized = rmp_serde::to_vec(&(4u8, vec![entry])).unwrap();
         put_journal_bytes(&storage, &crypto, &key, &serialized);
 
         let (mut ws, recovery) = recover_from(&storage);
@@ -1301,6 +1432,643 @@ mod tests {
 
         ws.cleanup_recovered_indices(&storage);
         assert!(storage.exists(&key).unwrap(), "kept after cleanup");
+    }
+
+    // ── Version-3 journals ───────────────────────────────────────────────
+
+    /// A pack sealed by `PackWriter` with `blobs` blobs (seeded by `seed`),
+    /// and its journal entry.
+    fn sealed(pack_type: PackType, seed: u8, blobs: usize) -> (PendingPackEntry, Vec<u8>) {
+        sealed_with(
+            PackWriter::new(pack_type, usize::MAX, HashAlgorithm::Blake2b),
+            seed,
+            blobs,
+        )
+    }
+
+    fn sealed_with(mut writer: PackWriter, seed: u8, blobs: usize) -> (PendingPackEntry, Vec<u8>) {
+        for i in 0..blobs {
+            let mut id = [seed; 32];
+            id[..4].copy_from_slice(&(i as u32).to_le_bytes());
+            writer
+                .add_blob(ChunkId::from_bytes(id), vec![seed; 20 + i % 7])
+                .unwrap();
+        }
+        let sealed = writer.seal(&test_crypto()).unwrap();
+        let entry = PendingPackEntry {
+            pack_id: sealed.pack_id,
+            chunks: sealed
+                .entries
+                .iter()
+                .map(|&(chunk_id, stored_size, pack_offset)| PendingChunkEntry {
+                    chunk_id,
+                    stored_size,
+                    pack_offset,
+                })
+                .collect(),
+        };
+        (entry, sealed.data.as_bytes().unwrap().to_vec())
+    }
+
+    /// Seal and store packs, returning their entries.
+    fn store_sealed(
+        storage: &dyn StorageBackend,
+        packs: &[(PackType, u8, usize)],
+    ) -> Vec<PendingPackEntry> {
+        packs
+            .iter()
+            .map(|&(t, seed, n)| {
+                let (entry, data) = sealed(t, seed, n);
+                storage.put(&entry.pack_id.storage_key(), &data).unwrap();
+                entry
+            })
+            .collect()
+    }
+
+    fn put_journal_v3(
+        storage: &dyn StorageBackend,
+        crypto: &dyn CryptoEngine,
+        key: &str,
+        packs: &[JournalPack],
+    ) {
+        put_journal_bytes(
+            storage,
+            crypto,
+            key,
+            &encode_pending_journal(packs).unwrap(),
+        );
+    }
+
+    /// Recover as session "current" (its marker written now) against
+    /// `chunk_index`, with `cancel`.
+    fn recover_with(
+        storage: &dyn StorageBackend,
+        chunk_index: &LiveIndex,
+        cancel: &CancelToken,
+    ) -> (WriteSession, PendingIndexRecovery) {
+        own_marker(storage, "current");
+        let crypto = test_crypto();
+        let mut ws = WriteSession::new(1024, 1024, 1, HashAlgorithm::Blake2b);
+        ws.session_id = "current".to_string();
+        let recovery = ws
+            .recover_pending_index_from(storage, &crypto, chunk_index, 1, &SystemClock, cancel)
+            .unwrap();
+        (ws, recovery)
+    }
+
+    /// What a recovery left in the session, comparable across versions.
+    type Recovered = (
+        usize,
+        Vec<(PackId, Vec<(ChunkId, u32, u64)>)>,
+        Vec<(PackId, u32)>,
+        Vec<String>,
+        Vec<String>,
+        usize,
+        bool,
+        Vec<Option<PackId>>,
+    );
+
+    fn recovered_state(
+        ws: &WriteSession,
+        recovery: &PendingIndexRecovery,
+        chunks: &[ChunkId],
+    ) -> Recovered {
+        let wire = ws
+            .journal
+            .entries
+            .to_wire()
+            .into_iter()
+            .map(|e| {
+                let chunks = e
+                    .chunks
+                    .iter()
+                    .map(|c| (c.chunk_id, c.stored_size, c.pack_offset))
+                    .collect();
+                (e.pack_id, chunks)
+            })
+            .collect();
+        let mut trailers: Vec<(PackId, u32)> =
+            ws.pack_trailers.iter().map(|(k, v)| (*k, *v)).collect();
+        trailers.sort_by_key(|(k, _)| *k.as_bytes());
+        let locations = chunks
+            .iter()
+            .map(|id| {
+                ws.chunks
+                    .recovered_location(&ws.journal.entries, id)
+                    .map(|l| l.pack_id)
+            })
+            .collect();
+        (
+            recovery.recovered_chunks,
+            wire,
+            trailers,
+            recovery.recovered_sessions.clone(),
+            ws.recovered_index_keys.clone(),
+            recovery.packs_too_old,
+            recovery.oldest_pack_age.is_some(),
+            locations,
+        )
+    }
+
+    /// The same sealed packs (a data pack, a tree pack, and one whose frame
+    /// exceeds a 64 KiB tail read), journaled as v2 and as v3: the session
+    /// ends up in the same state, with or without a chunk already indexed.
+    #[test]
+    fn v3_recovery_equals_v2_recovery() {
+        init_test_environment();
+        let layout = [
+            (PackType::Data, 0x31, 5),
+            (PackType::Tree, 0x32, 3),
+            (PackType::Data, 0x33, 1_600),
+        ];
+        for pre_indexed in [false, true] {
+            let mut states = Vec::new();
+            for wire in [Wire::V2, Wire::V3] {
+                let storage = MemoryBackend::with_mtimes();
+                let crypto = test_crypto();
+                let entries = store_sealed(&storage, &layout);
+                put_journal(&storage, &crypto, &session_index_key("old"), &entries, wire);
+                let mut index = LiveIndex::empty();
+                if pre_indexed {
+                    let c = &entries[1].chunks[0];
+                    index.add(c.chunk_id, c.stored_size, entries[1].pack_id, c.pack_offset);
+                }
+                let chunks: Vec<ChunkId> = entries
+                    .iter()
+                    .flat_map(|e| e.chunks.iter().map(|c| c.chunk_id))
+                    .collect();
+                let (ws, recovery) = recover_with(&storage, &index, &CancelToken::new());
+                assert_eq!(
+                    recovery.recovered_chunks,
+                    1_608 - usize::from(pre_indexed),
+                    "{pre_indexed}"
+                );
+                states.push(recovered_state(&ws, &recovery, &chunks));
+            }
+            assert_eq!(states[0], states[1], "{pre_indexed}");
+        }
+    }
+
+    /// Counts `get_range()` calls on `packs/`.
+    struct RangeCountingBackend {
+        inner: MemoryBackend,
+        ranges: std::sync::atomic::AtomicUsize,
+    }
+
+    impl RangeCountingBackend {
+        fn new() -> Self {
+            Self {
+                inner: MemoryBackend::with_mtimes(),
+                ranges: Default::default(),
+            }
+        }
+
+        fn ranges(&self) -> usize {
+            self.ranges.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl vykar_storage::InnerBackend for RangeCountingBackend {
+        fn inner_backend(&self) -> &dyn StorageBackend {
+            &self.inner
+        }
+    }
+
+    vykar_storage::delegate_storage_backend! {
+        for RangeCountingBackend;
+        except [get_range];
+
+        fn get_range(&self, key: &str, offset: u64, length: u64) -> Result<Option<Vec<u8>>> {
+            if key.starts_with("packs/") {
+                self.ranges.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            self.inner.get_range(key, offset, length)
+        }
+    }
+
+    /// A v3 journal naming one good pack among bad ones: only the good pack
+    /// is adopted, the journal is processed (deleted after the commit), and
+    /// nothing fails.
+    #[test]
+    fn v3_rejects_bad_packs_and_keeps_going() {
+        init_test_environment();
+        let storage = MemoryBackend::with_mtimes();
+        let crypto = test_crypto();
+        let id = |b: u8| PackId::from_bytes([b; 32]);
+        let mut packs = Vec::new();
+
+        // Good.
+        let good = store_sealed(&storage, &[(PackType::Data, 0x41, 3)]).remove(0);
+        packs.push(journal_pack(&good).unwrap());
+
+        // Missing.
+        let (missing, _) = sealed(PackType::Data, 0x42, 3);
+        packs.push(journal_pack(&missing).unwrap());
+
+        // Stored one byte short, journaled at its full length.
+        let (short, data) = sealed(PackType::Data, 0x43, 3);
+        storage
+            .put(&short.pack_id.storage_key(), &data[..data.len() - 1])
+            .unwrap();
+        packs.push(journal_pack(&short).unwrap());
+
+        // No trailer, journaled at its real length with a count whose
+        // frame fits: the size check passes, the trailer read says Absent.
+        let (plain, data) = sealed(PackType::Data, 0x44, 12);
+        let end = crate::repo::pack_recovery::expected_pack_len(&plain).unwrap() as usize;
+        storage.put(&id(0x44).storage_key(), &data[..end]).unwrap();
+        packs.push(JournalPack {
+            pack_id: id(0x44),
+            pack_len: end as u64,
+            blobs: 3,
+        });
+
+        // A damaged trailer: its footer's length no longer matches.
+        let (entry, mut data) = sealed(PackType::Data, 0x45, 3);
+        let n = data.len();
+        data[n - 12] ^= 1;
+        storage.put(&id(0x45).storage_key(), &data).unwrap();
+        packs.push(JournalPack {
+            pack_id: id(0x45),
+            ..journal_pack(&entry).unwrap()
+        });
+
+        // A trailer written by a newer vykar.
+        let (entry, mut data) = sealed(PackType::Data, 0x46, 3);
+        crate::repo::pack_trailer::reseal_trailer_body(&mut data, &crypto, |b| b[0] = 9);
+        storage.put(&id(0x46).storage_key(), &data).unwrap();
+        packs.push(JournalPack {
+            pack_id: id(0x46),
+            ..journal_pack(&entry).unwrap()
+        });
+
+        // Journaled with another blob count than its trailer lists.
+        let (entry, data) = sealed(PackType::Data, 0x47, 3);
+        storage.put(&entry.pack_id.storage_key(), &data).unwrap();
+        packs.push(JournalPack {
+            blobs: 4,
+            ..journal_pack(&entry).unwrap()
+        });
+
+        // A compact output.
+        let (entry, data) = sealed_with(
+            PackWriter::new_repack(usize::MAX, HashAlgorithm::Blake2b),
+            0x48,
+            3,
+        );
+        storage.put(&entry.pack_id.storage_key(), &data).unwrap();
+        packs.push(journal_pack(&entry).unwrap());
+
+        // Shapes that cannot hold a trailer: never looked up.
+        packs.push(JournalPack {
+            pack_id: id(0x49),
+            pack_len: 1 << 20,
+            blobs: 0,
+        });
+        packs.push(JournalPack {
+            pack_id: id(0x4a),
+            pack_len: 20,
+            blobs: 1,
+        });
+
+        let key = session_index_key("old");
+        put_journal_v3(&storage, &crypto, &key, &packs);
+        let (ws, recovery) = recover_from(&storage);
+        assert_eq!(recovery.recovered_chunks, 3);
+        assert_eq!(recovery.recovered_sessions, vec!["old"]);
+        assert_eq!(ws.recovered_index_keys, vec![key]);
+        assert_eq!(
+            ws.journal.entries.len(),
+            1,
+            "only the good pack is re-seeded"
+        );
+        assert_eq!(
+            ws.journal.entries.to_wire()[0].pack_id,
+            good.pack_id,
+            "the good pack"
+        );
+        assert_eq!(
+            ws.pack_trailers.get(&good.pack_id).copied(),
+            Some(crate::repo::pack_trailer::trailer_frame_len(3))
+        );
+        assert_eq!(ws.pack_trailers.len(), 1);
+        for c in &good.chunks {
+            assert_eq!(
+                ws.chunks
+                    .recovered_location(&ws.journal.entries, &c.chunk_id)
+                    .unwrap()
+                    .pack_id,
+                good.pack_id
+            );
+        }
+    }
+
+    /// Fails the ranged read of one pack and returns one byte too few for
+    /// another; everything else passes through.
+    struct FailingRangeBackend {
+        inner: MemoryBackend,
+        fail: String,
+        short: String,
+    }
+
+    impl vykar_storage::InnerBackend for FailingRangeBackend {
+        fn inner_backend(&self) -> &dyn StorageBackend {
+            &self.inner
+        }
+    }
+
+    vykar_storage::delegate_storage_backend! {
+        for FailingRangeBackend;
+        except [get_range];
+
+        fn get_range(&self, key: &str, offset: u64, length: u64) -> Result<Option<Vec<u8>>> {
+            if key == self.fail {
+                return Err(vykar_types::error::VykarError::Other("injected range failure".into()));
+            }
+            let mut data = self.inner.get_range(key, offset, length)?;
+            if key == self.short
+                && let Some(d) = data.as_mut()
+            {
+                d.pop();
+            }
+            Ok(data)
+        }
+    }
+
+    /// A trailer read that fails, or comes back short, skips that pack
+    /// alone: recovery succeeds, the pack is neither re-seeded nor named
+    /// anywhere in the session, and the intact pack is adopted.
+    #[test]
+    fn v3_failed_or_short_trailer_read_skips_only_that_pack() {
+        init_test_environment();
+        let (failed, failed_data) = sealed(PackType::Data, 0x51, 3);
+        let (short, short_data) = sealed(PackType::Data, 0x52, 4);
+        let (good, good_data) = sealed(PackType::Data, 0x53, 5);
+        let storage = FailingRangeBackend {
+            inner: MemoryBackend::with_mtimes(),
+            fail: failed.pack_id.storage_key(),
+            short: short.pack_id.storage_key(),
+        };
+        let crypto = test_crypto();
+        for (e, data) in [
+            (&failed, &failed_data),
+            (&short, &short_data),
+            (&good, &good_data),
+        ] {
+            storage.put(&e.pack_id.storage_key(), data).unwrap();
+        }
+        let key = session_index_key("old");
+        put_journal(
+            &storage,
+            &crypto,
+            &key,
+            &[failed.clone(), short.clone(), good.clone()],
+            Wire::V3,
+        );
+        let (ws, recovery) = recover_from(&storage);
+        assert_eq!(recovery.recovered_chunks, 5);
+        assert_eq!(recovery.recovered_sessions, vec!["old"]);
+        assert_eq!(ws.recovered_index_keys, vec![key]);
+        let wire = ws.journal.entries.to_wire();
+        assert_eq!(wire.len(), 1);
+        assert_eq!(wire[0].pack_id, good.pack_id);
+        assert_eq!(
+            ws.pack_trailers.keys().copied().collect::<Vec<_>>(),
+            vec![good.pack_id]
+        );
+        for skipped in [&failed, &short] {
+            for c in &skipped.chunks {
+                assert!(
+                    ws.chunks
+                        .recovered_location(&ws.journal.entries, &c.chunk_id)
+                        .is_none()
+                );
+            }
+        }
+        for c in &good.chunks {
+            assert_eq!(
+                ws.chunks
+                    .recovered_location(&ws.journal.entries, &c.chunk_id)
+                    .unwrap()
+                    .pack_id,
+                good.pack_id
+            );
+        }
+    }
+
+    /// Recovery follows the first entry of a pack listed twice: with its
+    /// true count first the pack is adopted once, with a wrong count first
+    /// it is not adopted at all.
+    #[test]
+    fn v3_duplicate_pack_follows_its_first_entry() {
+        init_test_environment();
+        for true_count_first in [true, false] {
+            let storage = MemoryBackend::with_mtimes();
+            let crypto = test_crypto();
+            let entry = store_sealed(&storage, &[(PackType::Data, 0x61, 3)]).remove(0);
+            let right = journal_pack(&entry).unwrap();
+            let wrong = JournalPack { blobs: 4, ..right };
+            let packs = if true_count_first {
+                [right, wrong]
+            } else {
+                [wrong, right]
+            };
+            put_journal_v3(&storage, &crypto, &session_index_key("old"), &packs);
+            let (ws, recovery) = recover_from(&storage);
+            let adopted = if true_count_first { 3 } else { 0 };
+            assert_eq!(recovery.recovered_chunks, adopted, "{true_count_first}");
+            assert_eq!(
+                ws.journal.entries.len(),
+                usize::from(true_count_first),
+                "{true_count_first}"
+            );
+            assert_eq!(
+                ws.pack_trailers.len(),
+                usize::from(true_count_first),
+                "{true_count_first}"
+            );
+        }
+    }
+
+    /// A too-old pack gets no ranged read and counts as too old; the young
+    /// one is adopted with exactly one.
+    #[test]
+    fn v3_old_pack_is_not_read() {
+        init_test_environment();
+        let storage = RangeCountingBackend::new();
+        let crypto = test_crypto();
+        let entries = store_sealed(
+            &storage,
+            &[(PackType::Data, 0x51, 3), (PackType::Data, 0x52, 4)],
+        );
+        storage.inner.set_mtime(
+            &entries[0].pack_id.storage_key(),
+            std::time::SystemTime::now() - std::time::Duration::from_secs(6 * 3600 + 60),
+        );
+        put_journal(
+            &storage,
+            &crypto,
+            &session_index_key("old"),
+            &entries,
+            Wire::V3,
+        );
+        let (ws, recovery) = recover_from(&storage);
+        assert_eq!(recovery.recovered_chunks, 4);
+        assert_eq!(recovery.packs_too_old, 1);
+        assert!(recovery.oldest_pack_age.is_some());
+        assert_eq!(storage.ranges(), 1);
+        assert_eq!(ws.journal.entries.len(), 1);
+        assert_eq!(ws.journal.entries.to_wire()[0].pack_id, entries[1].pack_id);
+    }
+
+    #[test]
+    fn v3_reads_one_range_per_adopted_pack() {
+        init_test_environment();
+        let storage = RangeCountingBackend::new();
+        let crypto = test_crypto();
+        let layout: Vec<(PackType, u8, usize)> =
+            (0..5u8).map(|i| (PackType::Data, 0x60 + i, 2)).collect();
+        let entries = store_sealed(&storage, &layout);
+        put_journal(
+            &storage,
+            &crypto,
+            &session_index_key("old"),
+            &entries,
+            Wire::V3,
+        );
+        let (ws, recovery) = recover_from(&storage);
+        assert_eq!(recovery.recovered_chunks, 10);
+        assert_eq!(storage.ranges(), 5);
+        let order: Vec<PackId> = ws
+            .journal
+            .entries
+            .to_wire()
+            .iter()
+            .map(|e| e.pack_id)
+            .collect();
+        let journaled: Vec<PackId> = entries.iter().map(|e| e.pack_id).collect();
+        assert_eq!(order, journaled, "re-seeded in journal order");
+    }
+
+    /// A cancelled session adopts nothing it did not read, and reads nothing.
+    #[test]
+    fn v3_recovery_stops_on_cancel() {
+        init_test_environment();
+        let storage = RangeCountingBackend::new();
+        let crypto = test_crypto();
+        let entries = store_sealed(&storage, &[(PackType::Data, 0x71, 3)]);
+        put_journal(
+            &storage,
+            &crypto,
+            &session_index_key("old"),
+            &entries,
+            Wire::V3,
+        );
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let (ws, recovery) = recover_with(&storage, &LiveIndex::empty(), &cancel);
+        assert_eq!(recovery.recovered_chunks, 0);
+        assert!(ws.journal.entries.is_empty());
+        assert_eq!(storage.ranges(), 0);
+    }
+
+    #[test]
+    fn malformed_v3_body_is_corrupt_and_deleted() {
+        init_test_environment();
+        let storage = MemoryBackend::with_mtimes();
+        let crypto = test_crypto();
+        let key = session_index_key("old");
+        put_journal_bytes(
+            &storage,
+            &crypto,
+            &key,
+            &rmp_serde::to_vec(&(3u8, "x")).unwrap(),
+        );
+        let (ws, recovery) = recover_from(&storage);
+        assert_eq!(recovery.recovered_chunks, 0);
+        assert!(recovery.recovered_sessions.is_empty());
+        assert!(ws.recovered_index_keys.is_empty());
+        assert!(!storage.exists(&key).unwrap(), "corrupt journal is deleted");
+    }
+
+    /// Old reads new: the reader of every v6 binary before version 3
+    /// (`git show ceaf83fe:crates/vykar-core/src/index/mod.rs`, lines
+    /// 281-290) takes `[fixarray, fixint v != 2, ..]` as a version it does not
+    /// know and leaves the journal in place (pinned for this binary by
+    /// `unknown_journal_version_is_left_in_place`). A real v3 journal is
+    /// refused by version there, never decoded.
+    #[test]
+    fn v3_journal_is_unknown_to_a_v2_reader() {
+        let (entry, _) = sealed(PackType::Data, 0x81, 3);
+        let bytes = encode_pending_journal(&[journal_pack(&entry).unwrap()]).unwrap();
+        assert!(matches!(
+            *bytes,
+            [0x91..=0x9f, v @ 0x00..=0x7f, ..] if v != 2
+        ));
+    }
+
+    /// A trailerless pack recovered from a v2 journal is re-journaled as v3
+    /// with the length of a pack with a trailer, so the next recovery
+    /// rejects it by length: lossy, never a failure (plan D9).
+    #[test]
+    fn trailerless_pack_from_v2_is_rejected_after_a_v3_round() {
+        init_test_environment();
+        let storage = MemoryBackend::with_mtimes();
+        let crypto = test_crypto();
+        let first = session_index_key("old");
+        let (pack_id, chunk_id) = write_journal(&storage, &crypto, &first, Wire::V2);
+
+        // The second session adopts it by length and is interrupted too:
+        // its own journal is v3.
+        let (mut ws, recovery) = recover_from(&storage);
+        assert_eq!(recovery.recovered_chunks, 1);
+        assert_eq!(ws.pack_trailers.get(&pack_id).copied(), Some(0));
+        ws.journal.write_best_effort("current", &storage, &crypto);
+        let second = session_index_key("current");
+        let stored = storage.get(&second).unwrap().unwrap();
+        let payload = unpack_object_expect_with_context(
+            &stored,
+            ObjectType::PendingIndex,
+            PENDING_INDEX_OBJECT_CONTEXT,
+            &crypto,
+        )
+        .unwrap();
+        let packs = match decode_pending_journal(&compress::decompress_metadata(&payload).unwrap())
+            .unwrap()
+        {
+            DecodedJournal::V3(packs) => packs,
+            other => panic!("expected V3, got {other:?}"),
+        };
+        assert_eq!(packs.len(), 1);
+        assert_eq!(packs[0].pack_id, pack_id);
+        drop(ws);
+
+        // The second session's marker is gone and the first journal reaped
+        // (as an orphan); a third session recovers the second journal.
+        storage.delete(&session_marker_key("current")).unwrap();
+        storage.delete(&first).unwrap();
+        own_marker(&storage, "third");
+        let mut ws = WriteSession::new(1024, 1024, 1, HashAlgorithm::Blake2b);
+        ws.session_id = "third".to_string();
+        let recovery = ws
+            .recover_pending_index_from(
+                &storage,
+                &crypto,
+                &LiveIndex::empty(),
+                1,
+                &SystemClock,
+                &CancelToken::new(),
+            )
+            .unwrap();
+        assert_eq!(recovery.recovered_chunks, 0);
+        assert_eq!(recovery.recovered_sessions, vec!["current"]);
+        assert!(ws.journal.entries.is_empty(), "not adopted");
+        assert!(
+            ws.chunks
+                .recovered_location(&ws.journal.entries, &chunk_id)
+                .is_none()
+        );
+        assert!(storage.exists(&pack_id.storage_key()).unwrap());
     }
 
     #[test]

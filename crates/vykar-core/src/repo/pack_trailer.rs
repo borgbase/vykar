@@ -478,6 +478,60 @@ pub fn read_pack_trailer(
     )
 }
 
+/// The trailer of a `pack_len`-byte pack that ends in the trailer frame for
+/// `blobs` blobs (a journal names both): one range read of exactly that
+/// frame. The variants mean what they mean for [`read_pack_trailer`]. A
+/// frame that does not fit (`blobs` outside `1..=MAX_TRAILER_ENTRIES`, or a
+/// pack too short for its header, one blob prefix and the frame) is
+/// `Damaged` without a request, and so is a trailer that lists another
+/// number of blobs.
+///
+/// `Err` only for a failed request or a short read.
+pub fn read_pack_trailer_frame(
+    storage: &dyn StorageBackend,
+    pack_key: &str,
+    pack_len: u64,
+    blobs: usize,
+    crypto: &dyn CryptoEngine,
+) -> Result<TrailerRead> {
+    if blobs == 0 || blobs > MAX_TRAILER_ENTRIES {
+        return Ok(TrailerRead::Damaged(invalid(format!(
+            "{blobs} blobs outside 1..={MAX_TRAILER_ENTRIES}"
+        ))));
+    }
+    let frame_len = trailer_frame_size(blobs) as u64;
+    let Some(start) = pack_len
+        .checked_sub(frame_len)
+        .filter(|&s| s >= FIRST_BLOB_OFFSET)
+    else {
+        return Ok(TrailerRead::Damaged(invalid(format!(
+            "a frame for {blobs} blobs does not fit a pack of {pack_len} bytes"
+        ))));
+    };
+    let Some(frame) = read_exact(storage, pack_key, start, frame_len)? else {
+        return Ok(TrailerRead::PackMissing);
+    };
+    if parse_footer(&frame).is_none() {
+        return Ok(TrailerRead::Absent);
+    }
+    let opened = open_trailer_frame(&frame, crypto)
+        .and_then(|t| t.check_within(start).map(|()| t))
+        .and_then(|t| {
+            if t.entries.len() == blobs {
+                Ok(t)
+            } else {
+                Err(invalid(format!(
+                    "trailer lists {} blobs, expected {blobs}",
+                    t.entries.len()
+                )))
+            }
+        });
+    Ok(match opened {
+        Ok(t) => TrailerRead::Found(t),
+        Err(e) => TrailerRead::Damaged(e),
+    })
+}
+
 /// A range read that must return exactly `len` bytes; `None` when the key
 /// does not exist.
 fn read_exact(
@@ -822,5 +876,111 @@ mod tests {
             read_pack_trailer(&backend, "packs/00/bad", n as u64, &crypto).unwrap(),
             TrailerRead::Damaged(VykarError::InvalidFormat(_))
         ));
+    }
+
+    #[test]
+    fn read_pack_trailer_frame_reads_once() {
+        let crypto = det();
+        let (backend, log) = RecordingBackend::new();
+        // 1 500 and 3 000 blobs: frames longer than one tail read, which
+        // `read_pack_trailer` would fetch with a second request.
+        for n in [1, 1_500, 3_000] {
+            let (pack, entries) = sealed_pack(n, &crypto);
+            let key = format!("packs/00/{n}");
+            backend.put(&key, &pack).unwrap();
+            log.reset_get_range_count();
+            match read_pack_trailer_frame(&backend, &key, pack.len() as u64, n, &crypto).unwrap() {
+                TrailerRead::Found(t) => assert_eq!(entries_of(&t), entries, "{n}"),
+                other => panic!("{n}: {other:?}"),
+            }
+            assert_eq!(log.get_range_count(), 1, "{n}");
+        }
+    }
+
+    #[test]
+    fn read_pack_trailer_frame_rejects() {
+        let crypto = det();
+        let (backend, log) = RecordingBackend::new();
+        let (pack, entries) = sealed_pack(3, &crypto);
+        let n = pack.len() as u64;
+        backend.put("packs/00/p", &pack).unwrap();
+        let read = |key: &str, len: u64, blobs: usize| {
+            read_pack_trailer_frame(&backend, key, len, blobs, &crypto)
+        };
+
+        // Another blob count: the frame read is not the trailer's frame.
+        for blobs in [2, 4] {
+            assert!(
+                !matches!(read("packs/00/p", n, blobs), Ok(TrailerRead::Found(_))),
+                "{blobs}"
+            );
+        }
+        // One byte short: the frame read starts one byte early.
+        assert!(!matches!(
+            read("packs/00/p", n - 1, 3),
+            Ok(TrailerRead::Found(_))
+        ));
+        // One byte long: the read runs past the end.
+        assert!(read("packs/00/p", n + 1, 3).is_err());
+
+        // The same pack without its trailer, journaled at its real length
+        // with a count whose frame fits.
+        let end = entries.iter().map(|e| e.2 + u64::from(e.1)).max().unwrap() as usize;
+        let mut old = pack[..end].to_vec();
+        old.extend_from_slice(&[0u8; 300]);
+        backend.put("packs/00/old", &old).unwrap();
+        assert!(matches!(
+            read("packs/00/old", old.len() as u64, 3).unwrap(),
+            TrailerRead::Absent
+        ));
+
+        assert!(matches!(
+            read("packs/00/gone", n, 3).unwrap(),
+            TrailerRead::PackMissing
+        ));
+
+        let mut newer = pack.clone();
+        reseal_trailer_body(&mut newer, &crypto, |b| b[0] = 9);
+        backend.put("packs/00/newer", &newer).unwrap();
+        assert!(matches!(
+            read("packs/00/newer", n, 3).unwrap(),
+            TrailerRead::Damaged(VykarError::UnsupportedVersion(9))
+        ));
+
+        // A flipped byte inside the sealed object fails the AEAD.
+        let mut flipped = pack.clone();
+        let at = flipped.len() - 30;
+        flipped[at] ^= 1;
+        backend.put("packs/00/flipped", &flipped).unwrap();
+        assert!(matches!(
+            read("packs/00/flipped", n, 3).unwrap(),
+            TrailerRead::Damaged(_)
+        ));
+        // So does a byte in the footer's length.
+        let mut footer = pack.clone();
+        footer[pack.len() - 12] ^= 1;
+        backend.put("packs/00/footer", &footer).unwrap();
+        assert!(matches!(
+            read("packs/00/footer", n, 3).unwrap(),
+            TrailerRead::Damaged(_)
+        ));
+
+        // Shapes that cannot fit are refused without a request.
+        log.reset_get_range_count();
+        for (len, blobs) in [
+            (n, 0),
+            (u64::MAX, MAX_TRAILER_ENTRIES + 1),
+            (trailer_frame_size(3) as u64, 3),
+            (10, 3),
+        ] {
+            assert!(
+                matches!(
+                    read("packs/00/p", len, blobs).unwrap(),
+                    TrailerRead::Damaged(_)
+                ),
+                "{len}/{blobs}"
+            );
+        }
+        assert_eq!(log.get_range_count(), 0);
     }
 }

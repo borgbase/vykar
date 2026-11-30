@@ -568,7 +568,6 @@ fn init_rejects_oversized_max_pack_size() {
 #[test]
 fn flush_on_abort_writes_pending_index() {
     use crate::compress;
-    use crate::index::PendingPackEntry;
     use crate::repo::InitOptions;
     use crate::repo::format::{ObjectType, unpack_object_expect_with_context};
 
@@ -633,26 +632,27 @@ fn flush_on_abort_writes_pending_index() {
     )
     .unwrap();
     let serialized = compress::decompress_metadata(&compressed).unwrap();
-    let entries: Vec<PendingPackEntry> =
-        match crate::index::decode_pending_journal(&serialized).unwrap() {
-            crate::index::DecodedJournal::V2(entries) => entries,
-            other => panic!("expected a v2 journal, got {other:?}"),
-        };
+    let packs = match crate::index::decode_pending_journal(&serialized).unwrap() {
+        crate::index::DecodedJournal::V3(packs) => packs,
+        other => panic!("expected a v3 journal, got {other:?}"),
+    };
 
     // Should have 2 packs: the first (auto-flushed) and the partial (sealed by abort).
     assert_eq!(
-        entries.len(),
+        packs.len(),
         2,
-        "pending_index should contain 2 pack entries, got {}: {entries:?}",
-        entries.len()
+        "pending_index should contain 2 pack entries, got {}: {packs:?}",
+        packs.len()
     );
 
-    // Each pack should contain exactly 1 chunk.
-    for entry in &entries {
+    // Each pack should contain exactly 1 chunk, and be stored at its
+    // journaled length.
+    for pack in &packs {
+        assert_eq!(pack.blobs, 1, "each pack should have 1 chunk: {pack:?}");
         assert_eq!(
-            entry.chunks.len(),
-            1,
-            "each pack should have 1 chunk: {entry:?}"
+            repo.storage().size(&pack.pack_id.storage_key()).unwrap(),
+            Some(pack.pack_len),
+            "{pack:?}"
         );
     }
 }

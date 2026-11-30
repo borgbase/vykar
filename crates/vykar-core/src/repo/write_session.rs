@@ -618,8 +618,8 @@ pub(super) mod tests {
         .unwrap();
         let serialized = compress::decompress_metadata(&compressed).unwrap();
         match decode_pending_journal(&serialized).unwrap() {
-            DecodedJournal::V2(wire) => wire.into_iter().map(|e| e.pack_id).collect(),
-            other => panic!("session journal must be v2, got {other:?}"),
+            DecodedJournal::V3(packs) => packs.into_iter().map(|p| p.pack_id).collect(),
+            other => panic!("session journal must be v3, got {other:?}"),
         }
     }
 

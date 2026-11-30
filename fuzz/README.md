@@ -28,7 +28,7 @@ Coverage-guided fuzz tests for vykar's parser, deserializer, and decrypt paths. 
 | `fuzz_repo_config` | Repository `config` decode (map and positional, `RepoConfig::decode`) and `DecodedConfig::validate`, re-encode of a v6 map, pack-size targets, then backup's chunker gate and both chunkers (checked to cut identically) |
 | `fuzz_key_blob` | Key blob screening (`inspect_key_blob`), checked against the KDF bounds; never runs the KDF |
 | `fuzz_restore_paths` | Restore path sanitizer and symlink audit over an item stream, against an independent model |
-| `fuzz_pending_journal` | Session journal decode (`decode_pending_journal`), re-encode and recovery seeding |
+| `fuzz_pending_journal` | Session journal decode (`decode_pending_journal`, versions 2 and 3), re-encode and recovery seeding |
 | `fuzz_protocol_keys` | Server storage-key validators, pack-key temp paths, `Range` parsing (`parse_byte_range`), `validate_pack_header` |
 | `fuzz_metadata_msgpack` | Streaming `decode_metadata_msgpack::<IndexBlob>` against the buffered decode |
 

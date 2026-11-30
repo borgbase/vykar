@@ -22,8 +22,8 @@ use vykar_core::index::head::{
 use vykar_core::index::segment_v2::{Location, SegmentBody};
 use vykar_core::index::sweep_record::{SWEEP_RECORD_VERSION, SweepRecord};
 use vykar_core::index::{
-    ChunkIndex, IndexBlob, LegacyChunkIndex, LegacyIndexEntry, PendingChunkEntry, PendingPackEntry,
-    encode_pending_journal,
+    ChunkIndex, IndexBlob, JournalPack, LegacyChunkIndex, LegacyIndexEntry, PendingChunkEntry,
+    PendingPackEntry, encode_pending_journal, encode_pending_journal_v2,
 };
 use vykar_core::repo::file_cache::{CachedChunkRef, CachedChunks, FileCache};
 use vykar_core::repo::format::{ObjectType, unpack_object_expect_with_context};
@@ -1113,7 +1113,24 @@ fn seed_pending_journal() {
     write_seed(
         "fuzz_pending_journal",
         "v2",
-        &encode_pending_journal(&entries).unwrap(),
+        &encode_pending_journal_v2(&entries).unwrap(),
+    );
+    let packs = [
+        JournalPack {
+            pack_id: PackId::from_bytes([1; 32]),
+            pack_len: 70_000,
+            blobs: 3,
+        },
+        JournalPack {
+            pack_id: PackId::from_bytes([2; 32]),
+            pack_len: u64::from(u32::MAX) + 5,
+            blobs: 10_000,
+        },
+    ];
+    write_seed(
+        "fuzz_pending_journal",
+        "v3",
+        &encode_pending_journal(&packs).unwrap(),
     );
     write_seed(
         "fuzz_pending_journal",
@@ -1123,7 +1140,7 @@ fn seed_pending_journal() {
     write_seed(
         "fuzz_pending_journal",
         "unknown_version",
-        &[0x92, 0x03, 0x90],
+        &[0x92, 0x04, 0x90],
     );
 }
 

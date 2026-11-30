@@ -4,12 +4,13 @@ use std::thread::JoinHandle;
 use tracing::{debug, warn};
 
 use crate::compress;
-use crate::index::{PendingIndexJournal, PendingPackEntry, write_pending_journal};
+use crate::index::{JournalPack, PendingIndexJournal, PendingPackEntry, encode_pending_journal};
 use vykar_crypto::CryptoEngine;
 use vykar_storage::StorageBackend;
 use vykar_types::error::Result;
 
-use super::format::{ObjectType, pack_object_streaming_with_context};
+use super::format::{ObjectType, pack_object_with_context};
+use super::pack_recovery::journal_pack;
 use super::sessions::session_index_key;
 
 /// Number of new packs between debounced `pending_index` writes.
@@ -172,32 +173,24 @@ impl SessionJournal {
     }
 }
 
-/// Serialize, compress, encrypt, and write a pending index journal.
-///
-/// The msgpack goes into a buffer sized by a counting pass, and is
-/// compressed straight into the object buffer, which is encrypted in place:
-/// the plaintext and the stored object are the only journal-sized buffers.
-/// The one-shot encoder keeps the frame identical to [`compress::compress`]'s
-/// and is faster than streaming through ZSTD.
+/// Encode, compress, encrypt, and write a version-3 journal of the
+/// snapshot: one `JournalPack` per pack, no chunk lists.
 fn write_journal(
     entries: &[Arc<PendingPackEntry>],
     key: &str,
     storage: &dyn StorageBackend,
     crypto: &dyn CryptoEngine,
 ) -> Result<()> {
-    let mut counter = ByteCounter(0);
-    write_pending_journal(&mut counter, entries)?;
-    let mut serialized = Vec::with_capacity(counter.0);
-    write_pending_journal(&mut serialized, entries)?;
-    let zstd = compress::Compression::Zstd { level: 3 };
-    let packed = pack_object_streaming_with_context(
+    let packs: Vec<JournalPack> = entries.iter().filter_map(|e| journal_pack(e)).collect();
+    debug_assert_eq!(packs.len(), entries.len(), "a journaled pack has chunks");
+    let msgpack = encode_pending_journal(&packs)?;
+    let compressed = compress::compress(compress::Compression::Zstd { level: 3 }, &msgpack)?;
+    let packed = pack_object_with_context(
         ObjectType::PendingIndex,
         PENDING_INDEX_OBJECT_CONTEXT,
-        compress::compressed_size_bound(zstd, serialized.len()),
+        &compressed,
         crypto,
-        |buf| compress::compress_append(zstd, &serialized, buf),
     )?;
-    drop(serialized);
     storage.put(key, &packed)?;
     debug!(
         packs = entries.len(),
@@ -206,20 +199,6 @@ fn write_journal(
         "wrote pending_index to storage"
     );
     Ok(())
-}
-
-/// Counts the bytes written to it and discards them.
-struct ByteCounter(usize);
-
-impl std::io::Write for ByteCounter {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0 += buf.len();
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
 }
 
 /// Best-effort delete of the session's pending index file from storage.
@@ -331,13 +310,12 @@ pub(super) mod tests {
         assert!(backend.inner.exists(&session_index_key("s1")).unwrap());
     }
 
-    /// The stored object decrypts to exactly what the former encoder
-    /// (`encode_pending_journal` of `to_wire`, then `compress`) produced,
-    /// for journals within one ZSTD block and across several.
+    /// The stored object is the version-3 encoding of the snapshot's packs,
+    /// in slot order, and carries no per-chunk content.
     #[test]
-    fn journal_object_matches_former_encoding() {
+    fn journal_object_is_v3_of_the_snapshot() {
         use crate::compress::{self, Compression};
-        use crate::index::encode_pending_journal;
+        use crate::index::{DecodedJournal, decode_pending_journal};
         use crate::repo::format::unpack_object_expect_with_context;
 
         init_test_environment();
@@ -371,10 +349,33 @@ pub(super) mod tests {
             )
             .unwrap();
 
-            let msgpack = encode_pending_journal(&journal.entries.to_wire()).unwrap();
-            let former = compress::compress(Compression::Zstd { level: 3 }, &msgpack).unwrap();
-            assert_eq!(payload, former);
+            let expected: Vec<JournalPack> = journal
+                .entries
+                .snapshot()
+                .iter()
+                .map(|e| journal_pack(e).unwrap())
+                .collect();
+            let msgpack = encode_pending_journal(&expected).unwrap();
             assert_eq!(compress::decompress_metadata(&payload).unwrap(), msgpack);
+            assert_eq!(
+                payload,
+                compress::compress(Compression::Zstd { level: 3 }, &msgpack).unwrap()
+            );
+            match decode_pending_journal(&msgpack).unwrap() {
+                DecodedJournal::V3(back) => {
+                    let ids: Vec<PackId> = back.iter().map(|p| p.pack_id).collect();
+                    let slots: Vec<PackId> =
+                        (0..packs).map(|p| PackId::from_bytes([p; 32])).collect();
+                    assert_eq!(ids, slots);
+                    assert!(back.iter().all(|p| p.blobs == chunks));
+                }
+                other => panic!("expected V3, got {other:?}"),
+            }
+            assert!(
+                stored.len() < 100 * usize::from(packs) + 100,
+                "{packs}x{chunks}: {} bytes",
+                stored.len()
+            );
         }
     }
 

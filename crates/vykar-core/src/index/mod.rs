@@ -152,6 +152,54 @@ pub struct PendingPackEntry {
     pub chunks: Vec<PendingChunkEntry>,
 }
 
+/// One pack of a version-3 journal: what recovery needs that the pack's
+/// trailer cannot give. Encoded as the positional array
+/// `[pack_id (bin 32), pack_len, blobs]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JournalPack {
+    #[serde(with = "pack_id_bin")]
+    pub pack_id: PackId,
+    /// The pack's exact stored length, trailer frame included.
+    pub pack_len: u64,
+    /// Blobs in the pack: the entry count of its trailer.
+    pub blobs: u32,
+}
+
+/// A `PackId` as msgpack bin of exactly 32 bytes. The 32-integer array form
+/// of the derived encoding is refused when decoding; the journal body
+/// around it is authenticated, so only a bin written by this code reaches
+/// it.
+mod pack_id_bin {
+    use serde::de::{Error, Visitor};
+    use serde::{Deserializer, Serializer};
+    use vykar_types::pack_id::PackId;
+
+    pub(super) fn serialize<S: Serializer>(id: &PackId, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_bytes(id.as_bytes())
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<PackId, D::Error> {
+        struct Bin32;
+
+        impl Visitor<'_> for Bin32 {
+            type Value = PackId;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("32 bytes")
+            }
+
+            fn visit_bytes<E: Error>(self, v: &[u8]) -> Result<PackId, E> {
+                let bytes: [u8; 32] = v
+                    .try_into()
+                    .map_err(|_| E::invalid_length(v.len(), &self))?;
+                Ok(PackId::from_bytes(bytes))
+            }
+        }
+
+        d.deserialize_bytes(Bin32)
+    }
+}
+
 /// In-memory journal of pack→chunk mappings for packs flushed during an
 /// incomplete backup session, in the order recorded. One entry per
 /// `PackId` (the `slots` map), to prevent duplicate growth across
@@ -161,7 +209,8 @@ pub struct PendingPackEntry {
 /// session can name a chunk of its journal by a `u32` instead of copying
 /// its location (`SessionChunks`).
 ///
-/// Serialized as `Vec<PendingPackEntry>` on the wire (zstd-compressed, encrypted).
+/// Written as version 3: one [`JournalPack`] per slot (zstd-compressed,
+/// encrypted).
 /// Entries are shared, so a [`snapshot`](Self::snapshot) for a background
 /// write copies one pointer per pack instead of every chunk entry.
 #[derive(Debug, Default)]
@@ -326,7 +375,7 @@ impl PendingIndexJournal {
     }
 
     /// The current entries, in wire order, sharing their chunk lists with
-    /// the journal. [`write_pending_journal`] encodes them.
+    /// the journal.
     pub fn snapshot(&self) -> Vec<Arc<PendingPackEntry>> {
         self.packs.clone()
     }
@@ -357,11 +406,17 @@ fn chunk_count_u32(chunks: &[PendingChunkEntry]) -> u32 {
     u32::try_from(chunks.len()).expect("a pack holds fewer than 2^32 chunks")
 }
 
-/// Wire version written by [`encode_pending_journal`]. Version 2 journals
-/// list only packs whose upload was confirmed (atomic publish), so recovery
-/// can trust them after a size check. Unversioned (legacy) journals were
-/// written before that guarantee and are discarded.
-pub const PENDING_JOURNAL_VERSION: u8 = 2;
+/// Wire version of the journal this binary writes ([`encode_pending_journal`]):
+/// version 3 lists each confirmed pack's ID, exact length and blob count; the
+/// chunk lists are read back from the packs' trailers.
+pub const PENDING_JOURNAL_VERSION: u8 = 3;
+
+/// Version 2: each confirmed pack with its chunk list. Written by binaries
+/// before version 3, still read (a session interrupted before an upgrade).
+/// Version 2 journals list only packs whose upload was confirmed (atomic
+/// publish), so recovery can trust them after a size check. Unversioned
+/// (legacy) journals were written before that guarantee and are discarded.
+pub const PENDING_JOURNAL_V2: u8 = 2;
 
 /// A decoded `pending_index` journal, tagged by wire version.
 #[derive(Debug)]
@@ -369,37 +424,27 @@ pub enum DecodedJournal {
     /// Bare `Vec<PendingPackEntry>` from binaries before the version marker.
     Legacy,
     V2(Vec<PendingPackEntry>),
+    /// Version 3: packs in the order recorded.
+    V3(Vec<JournalPack>),
     /// `[v, ...]` with a version this binary does not understand.
     Unknown(u8),
 }
 
-/// Serialize journal entries as the positional tuple
-/// `(PENDING_JOURNAL_VERSION, entries)`, i.e. msgpack `[2, [...]]`.
-///
-/// An older binary expects a bare array of entries; this shape fails its
-/// decode, so it treats the journal as corrupt and re-uploads the chunks.
-pub fn encode_pending_journal(
+/// Serialize journal entries in the version-2 encoding older binaries
+/// write, msgpack `[2, [...]]`; kept for tests, the fuzz corpus and
+/// cross-version checks.
+pub fn encode_pending_journal_v2(
     entries: &[PendingPackEntry],
 ) -> Result<Vec<u8>, rmp_serde::encode::Error> {
-    rmp_serde::to_vec(&(PENDING_JOURNAL_VERSION, entries))
+    rmp_serde::to_vec(&(PENDING_JOURNAL_V2, entries))
 }
 
-/// Write the same bytes as [`encode_pending_journal`] for a journal
-/// [`snapshot`](PendingIndexJournal::snapshot), into `out`.
-pub fn write_pending_journal<W: std::io::Write>(
-    out: &mut W,
-    entries: &[Arc<PendingPackEntry>],
-) -> Result<(), rmp_serde::encode::Error> {
-    /// Serializes like `[PendingPackEntry]`.
-    struct Shared<'a>(&'a [Arc<PendingPackEntry>]);
-
-    impl Serialize for Shared<'_> {
-        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            serializer.collect_seq(self.0.iter().map(|e| &**e))
-        }
-    }
-
-    rmp_serde::encode::write(out, &(PENDING_JOURNAL_VERSION, Shared(entries)))
+/// Serialize a version-3 journal: msgpack `[3, [[pack_id, pack_len, blobs], ...]]`.
+///
+/// Every v6 binary before version 3 reads the first two bytes `0x92 0x03`
+/// as a version it does not know and leaves the journal in place.
+pub fn encode_pending_journal(packs: &[JournalPack]) -> Result<Vec<u8>, rmp_serde::encode::Error> {
+    rmp_serde::to_vec(&(PENDING_JOURNAL_VERSION, packs))
 }
 
 /// Decode a journal written by any version. `Err` means neither the
@@ -412,11 +457,17 @@ pub fn write_pending_journal<W: std::io::Write>(
 /// recognised as versioned.
 pub fn decode_pending_journal(bytes: &[u8]) -> Result<DecodedJournal, rmp_serde::decode::Error> {
     if let [0x91..=0x9f, version @ 0x00..=0x7f, ..] = *bytes {
-        if version != PENDING_JOURNAL_VERSION {
-            return Ok(DecodedJournal::Unknown(version));
-        }
-        let (_, entries): (u8, Vec<PendingPackEntry>) = rmp_serde::from_slice(bytes)?;
-        return Ok(DecodedJournal::V2(entries));
+        return match version {
+            PENDING_JOURNAL_V2 => {
+                let (_, entries): (u8, Vec<PendingPackEntry>) = rmp_serde::from_slice(bytes)?;
+                Ok(DecodedJournal::V2(entries))
+            }
+            PENDING_JOURNAL_VERSION => {
+                let (_, packs): (u8, Vec<JournalPack>) = rmp_serde::from_slice(bytes)?;
+                Ok(DecodedJournal::V3(packs))
+            }
+            v => Ok(DecodedJournal::Unknown(v)),
+        };
     }
     rmp_serde::from_slice::<Vec<PendingPackEntry>>(bytes).map(|_| DecodedJournal::Legacy)
 }
@@ -739,7 +790,7 @@ mod tests {
 
     #[test]
     fn pending_journal_v2_round_trip() {
-        let bytes = encode_pending_journal(&sample_entries()).unwrap();
+        let bytes = encode_pending_journal_v2(&sample_entries()).unwrap();
         // msgpack: fixarray(2), positive fixint 2, ...
         assert_eq!(&bytes[..2], &[0x92, 0x02]);
         match decode_pending_journal(&bytes).unwrap() {
@@ -771,10 +822,10 @@ mod tests {
 
     #[test]
     fn pending_journal_unknown_version_is_not_decoded() {
-        let bytes = rmp_serde::to_vec(&(3u8, sample_entries())).unwrap();
+        let bytes = rmp_serde::to_vec(&(4u8, sample_entries())).unwrap();
         assert!(matches!(
             decode_pending_journal(&bytes).unwrap(),
-            DecodedJournal::Unknown(3)
+            DecodedJournal::Unknown(4)
         ));
         // A future body shape is still recognised as versioned.
         let bytes = rmp_serde::to_vec(&(7u8, "something else", 42u32)).unwrap();
@@ -788,7 +839,7 @@ mod tests {
     fn pending_journal_v2_rejected_by_legacy_reader() {
         // What a pre-v2 binary does with a v2 journal: a decode error, which
         // it handles as a corrupt journal (deleted, chunks re-uploaded).
-        let bytes = encode_pending_journal(&sample_entries()).unwrap();
+        let bytes = encode_pending_journal_v2(&sample_entries()).unwrap();
         assert!(rmp_serde::from_slice::<Vec<PendingPackEntry>>(&bytes).is_err());
     }
 
@@ -797,26 +848,110 @@ mod tests {
         assert!(decode_pending_journal(b"\xc1garbage").is_err());
     }
 
-    /// The snapshot encoder writes exactly what `encode_pending_journal`
-    /// writes for `to_wire`, across msgpack's integer and length widths.
+    /// Format pin of the version-3 journal. The first two bytes, fixarray(2)
+    /// and positive fixint 3, are what every v6 reader since journal
+    /// versioning (adc41036) refuses by version.
     #[test]
-    fn write_pending_journal_matches_encode_pending_journal() {
-        for packs in [0usize, 1, 3, 20] {
-            let mut journal = PendingIndexJournal::new();
-            for p in 0..packs {
-                let chunks = (0..p * 1000)
-                    .map(|i| PendingChunkEntry {
-                        chunk_id: ChunkId::from_bytes([(i % 251) as u8; 32]),
-                        stored_size: (i as u32).wrapping_mul(2_654_435_761) >> (i % 32),
-                        pack_offset: (i as u64) << (i % 40),
-                    })
-                    .collect();
-                journal.record_pack(make_pack_id(p as u8), chunks);
-            }
-            let mut written = Vec::new();
-            write_pending_journal(&mut written, &journal.snapshot()).unwrap();
-            assert_eq!(written, encode_pending_journal(&journal.to_wire()).unwrap());
+    fn pending_journal_v3_bytes_are_pinned() {
+        let pack = JournalPack {
+            pack_id: PackId::from_bytes([0x11; 32]),
+            pack_len: 1000,
+            blobs: 7,
+        };
+        let bytes = encode_pending_journal(&[pack]).unwrap();
+        let mut expected = vec![0x92, 0x03, 0x91, 0x93, 0xc4, 0x20];
+        expected.extend_from_slice(&[0x11; 32]);
+        expected.extend_from_slice(&[0xcd, 0x03, 0xe8, 0x07]);
+        assert_eq!(bytes, expected);
+        match decode_pending_journal(&bytes).unwrap() {
+            DecodedJournal::V3(packs) => assert_eq!(packs, vec![pack]),
+            other => panic!("expected V3, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn pending_journal_v3_round_trip() {
+        let lens = [0, 1 << 16, (1 << 32) + 5, u64::MAX];
+        let blobs = [1, u32::MAX];
+        for n in [0usize, 1, 16, 70_000] {
+            let packs: Vec<JournalPack> = (0..n)
+                .map(|i| {
+                    let mut id = [0u8; 32];
+                    id[..8].copy_from_slice(&(i as u64).to_le_bytes());
+                    JournalPack {
+                        pack_id: PackId::from_bytes(id),
+                        pack_len: lens[i % lens.len()],
+                        blobs: blobs[i % blobs.len()],
+                    }
+                })
+                .collect();
+            let bytes = encode_pending_journal(&packs).unwrap();
+            match decode_pending_journal(&bytes).unwrap() {
+                DecodedJournal::V3(back) => assert_eq!(back, packs, "{n}"),
+                other => panic!("{n}: expected V3, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn pending_journal_v3_is_strict() {
+        let id = [0x22u8; 32];
+        let bin = |len: usize| serde_bytes_of(&vec![0x22u8; len]);
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            (
+                "pack id as an integer array",
+                rmp_serde::to_vec(&(3u8, vec![(id, 10u64, 1u32)])).unwrap(),
+            ),
+            ("31-byte id", journal_of(&[bin(31), uint(10), uint(1)])),
+            ("33-byte id", journal_of(&[bin(33), uint(10), uint(1)])),
+            ("2 fields", journal_of(&[bin(32), uint(10)])),
+            (
+                "4 fields",
+                journal_of(&[bin(32), uint(10), uint(1), uint(1)]),
+            ),
+            (
+                "negative length",
+                journal_of(&[bin(32), vec![0xff], uint(1)]),
+            ),
+            (
+                "string count",
+                journal_of(&[bin(32), uint(10), vec![0xa1, b'x']]),
+            ),
+            (
+                "v2 body under version 3",
+                rmp_serde::to_vec(&(3u8, sample_entries())).unwrap(),
+            ),
+        ];
+        for (what, bytes) in cases {
+            assert!(decode_pending_journal(&bytes).is_err(), "{what}");
+        }
+        // The helpers build a valid journal from valid fields.
+        assert!(matches!(
+            decode_pending_journal(&journal_of(&[bin(32), uint(10), uint(1)])).unwrap(),
+            DecodedJournal::V3(_)
+        ));
+    }
+
+    /// msgpack bin8 of `bytes`.
+    fn serde_bytes_of(bytes: &[u8]) -> Vec<u8> {
+        let mut out = vec![0xc4, bytes.len() as u8];
+        out.extend_from_slice(bytes);
+        out
+    }
+
+    /// msgpack positive fixint.
+    fn uint(v: u8) -> Vec<u8> {
+        assert!(v < 0x80);
+        vec![v]
+    }
+
+    /// `[3, [[fields...]]]` with the fields' encodings as given.
+    fn journal_of(fields: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = vec![0x92, 0x03, 0x91, 0x90 | fields.len() as u8];
+        for f in fields {
+            out.extend_from_slice(f);
+        }
+        out
     }
 
     #[test]

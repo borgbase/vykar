@@ -8,6 +8,7 @@
 //! `Skipped` / `SegmentSkipped` variants here so the consumer can count
 //! them without aborting the whole backup.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -23,7 +24,7 @@ use vykar_types::error::{Result, VykarError};
 
 use crate::repo::memory_budget::{MemoryBudget, PipelineGuard};
 
-use super::super::chunk_process::classify_chunk;
+use super::super::chunk_process::{WorkerChunk, classify_chunk};
 use super::super::drift::{ReadPlan, open_checked, read_range_drift_checked};
 use super::super::instrument::StageClock;
 use super::super::walk::{WalkEntry, into_lossy_string};
@@ -38,13 +39,73 @@ fn estimate_chunk_count(data_len: u64, avg_chunk_size: u32) -> usize {
     est.min(4096) as usize
 }
 
+/// What a file read needs from the backup: borrowed, so building it per
+/// entry copies a few pointers and nothing per chunk.
+struct ChunkJob<'a> {
+    chunk_hasher: &'a ChunkHasher,
+    crypto: &'a dyn CryptoEngine,
+    compression: Compression,
+    chunker_config: &'a ChunkerParams,
+    budget: &'a MemoryBudget,
+    prefilter: Option<&'a DedupPrefilter>,
+    transform_clock: &'a StageClock,
+}
+
+/// The metadata at open, the classified chunks, and the pipeline bytes the
+/// result now owns.
+type ReadChunks = (fs::MetadataSummary, Vec<WorkerChunk>, usize);
+
+impl ChunkJob<'_> {
+    /// Open `abs_path` (drift-checked against the walk's `metadata`), read
+    /// the range `plan` picks from the opened file's metadata (with a chunk
+    /// capacity hint), and hash and classify each chunk. The pre-acquired
+    /// budget is released if this fails.
+    fn read_file(
+        &self,
+        abs_path: &Path,
+        metadata: &fs::MetadataSummary,
+        pre_acquired_bytes: usize,
+        plan: impl FnOnce(&fs::MetadataSummary) -> (ReadPlan, usize),
+    ) -> Result<ReadChunks> {
+        // Budget was pre-acquired by the walk thread. Wrap in a guard for
+        // error safety — if we `?`-bail, the guard drops and releases bytes.
+        let guard = PipelineGuard::from_pre_acquired(self.budget, pre_acquired_bytes);
+        let (mut source, pre_meta) = open_checked(abs_path, metadata)?;
+        let (plan, capacity) = plan(&pre_meta);
+        let mut worker_chunks = Vec::with_capacity(capacity);
+        read_range_drift_checked(
+            &mut source,
+            &abs_path.to_string_lossy(),
+            &pre_meta,
+            plan,
+            self.chunker_config,
+            |data| {
+                let start = Instant::now();
+                let chunk_id = ChunkId::compute(self.chunk_hasher, &data);
+                let classified = classify_chunk(
+                    chunk_id,
+                    data,
+                    self.prefilter,
+                    self.compression,
+                    self.crypto,
+                );
+                self.transform_clock.add(start.elapsed());
+                worker_chunks.push(classified?);
+                Ok(())
+            },
+        )?;
+        let acquired_bytes = guard.defuse();
+        Ok((pre_meta, worker_chunks, acquired_bytes))
+    }
+}
+
 /// Process a single walk entry in a parallel worker thread.
 ///
 /// Soft I/O / drift errors are converted into `Skipped` / `SegmentSkipped`
 /// variants in-line. Each `WalkEntry` arm destructures `abs_path` once,
-/// runs the work in a closure that borrows it, and then either constructs
-/// the success variant or the skip variant — eliminating the upfront clone
-/// the previous wrapper needed.
+/// runs the read through `ChunkJob::read_file`, which borrows it, and then
+/// either constructs the success variant or the skip variant — eliminating
+/// the upfront clone the previous wrapper needed.
 ///
 /// For segment N>0 the orchestrator drops the file (its staged reuse and stats)
 /// before draining the rest, so soft errors are converted at any segment
@@ -66,6 +127,15 @@ pub(super) fn process_file_worker(
     prefilter: Option<&DedupPrefilter>,
     transform_clock: &StageClock,
 ) -> Result<ProcessedEntry> {
+    let job = ChunkJob {
+        chunk_hasher,
+        crypto,
+        compression,
+        chunker_config,
+        budget,
+        prefilter,
+        transform_clock,
+    };
     match entry {
         WalkEntry::File {
             item,
@@ -75,44 +145,17 @@ pub(super) fn process_file_worker(
         } => {
             // Open via the real OS path (may be non-UTF-8 on Unix); the lossy
             // string is only the cache key / display form, built after the read.
-            let work = (|| -> Result<(fs::MetadataSummary, Vec<super::super::chunk_process::WorkerChunk>, usize)> {
-                // Budget was pre-acquired by the walk thread. Wrap in a guard for
-                // error safety — if we `?`-bail, the guard drops and releases bytes.
-                let guard = PipelineGuard::from_pre_acquired(budget, pre_acquired_bytes);
-
-                let (mut source, pre_meta) = open_checked(&abs_path, &metadata)?;
-
+            let work = job.read_file(&abs_path, &metadata, pre_acquired_bytes, |pre_meta| {
                 // Small file (< min_chunk_size): read whole, single chunk.
-                let (plan, capacity) = if pre_meta.size < chunker_config.min_size as u64 {
+                if pre_meta.size < chunker_config.min_size as u64 {
                     (ReadPlan::Whole, 1)
                 } else {
                     (
                         ReadPlan::Chunked,
                         estimate_chunk_count(pre_meta.size, chunker_config.avg_size),
                     )
-                };
-
-                let mut worker_chunks = Vec::with_capacity(capacity);
-                read_range_drift_checked(
-                    &mut source,
-                    &abs_path.to_string_lossy(),
-                    &pre_meta,
-                    plan,
-                    chunker_config,
-                    |data| {
-                        let start = Instant::now();
-                        let chunk_id = ChunkId::compute(chunk_hasher, &data);
-                        let classified =
-                            classify_chunk(chunk_id, data, prefilter, compression, crypto);
-                        transform_clock.add(start.elapsed());
-                        worker_chunks.push(classified?);
-                        Ok(())
-                    },
-                )?;
-
-                let acquired_bytes = guard.defuse();
-                Ok((pre_meta, worker_chunks, acquired_bytes))
-            })();
+                }
+            });
             let abs_path = into_lossy_string(abs_path);
 
             match work {
@@ -144,37 +187,16 @@ pub(super) fn process_file_worker(
             offset,
             len,
         } => {
-            let work = (|| -> Result<(fs::MetadataSummary, Vec<super::super::chunk_process::WorkerChunk>, usize)> {
-                let guard = PipelineGuard::from_pre_acquired(budget, pre_acquired_bytes);
-
-                // Segmented reads are a plan driven by walk-time size
-                // (`num_segments`/`offset`/`len`). Any drift — before or
-                // during the read — invalidates the plan, so the segment is
-                // skipped and the consumer rolls back its siblings.
-                let (mut source, pre_meta) = open_checked(&abs_path, &metadata)?;
-
-                let mut worker_chunks =
-                    Vec::with_capacity(estimate_chunk_count(len, chunker_config.avg_size));
-                read_range_drift_checked(
-                    &mut source,
-                    &abs_path.to_string_lossy(),
-                    &pre_meta,
+            // Segmented reads are a plan driven by walk-time size
+            // (`num_segments`/`offset`/`len`). Any drift — before or
+            // during the read — invalidates the plan, so the segment is
+            // skipped and the consumer rolls back its siblings.
+            let work = job.read_file(&abs_path, &metadata, pre_acquired_bytes, |_| {
+                (
                     ReadPlan::Segment { offset, len },
-                    chunker_config,
-                    |data| {
-                        let start = Instant::now();
-                        let chunk_id = ChunkId::compute(chunk_hasher, &data);
-                        let classified =
-                            classify_chunk(chunk_id, data, prefilter, compression, crypto);
-                        transform_clock.add(start.elapsed());
-                        worker_chunks.push(classified?);
-                        Ok(())
-                    },
-                )?;
-
-                let acquired_bytes = guard.defuse();
-                Ok((pre_meta, worker_chunks, acquired_bytes))
-            })();
+                    estimate_chunk_count(len, chunker_config.avg_size),
+                )
+            });
             let abs_path: Arc<str> = Arc::from(abs_path.to_string_lossy());
 
             match work {

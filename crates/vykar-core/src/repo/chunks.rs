@@ -3,12 +3,13 @@ use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use super::Repo;
-use super::format::{ObjectType, pack_object_with_context};
+use super::format::{ObjectType, pack_object_streaming_with_context};
 use super::pack::{ClosedPack, PackType, compute_data_pack_target};
 use super::write_session::{WriteSession, duration_nanos};
 use crate::compress;
 use crate::index::table::DedupPrefilter;
 use crate::snapshot::item::ChunkRef;
+use vykar_crypto::CryptoEngine;
 use vykar_types::chunk_id::ChunkId;
 use vykar_types::error::{Result, VykarError};
 
@@ -75,6 +76,27 @@ pub(crate) struct StoredChunk {
     /// Packed by this call: found neither in the session, nor in its view
     /// of the index, nor among recovered or pending chunks.
     pub(crate) new: bool,
+}
+
+/// Compress and encrypt a chunk into a single allocation.
+///
+/// Uses `pack_object_streaming_with_context` so the compressed data is written
+/// directly into the output buffer and then encrypted in-place, avoiding the
+/// intermediate Vec allocations of the separate compress → pack_object chain.
+pub(crate) fn pack_chunk_data(
+    chunk_id: &ChunkId,
+    data: &[u8],
+    compression: compress::Compression,
+    crypto: &dyn CryptoEngine,
+) -> Result<Vec<u8>> {
+    let estimate = compress::compressed_size_bound(compression, data.len());
+    pack_object_streaming_with_context(
+        ObjectType::ChunkData,
+        chunk_id.as_bytes(),
+        estimate,
+        crypto,
+        |buf| compress::compress_append(compression, data, buf),
+    )
 }
 
 impl WriteSession {
@@ -153,14 +175,9 @@ impl WriteSession {
                         new: false,
                     });
                 }
-                let compressed = compress::compress(compression, data)?;
-                // Encrypt and wrap in repo object envelope
-                let packed = pack_object_with_context(
-                    ObjectType::ChunkData,
-                    id.as_bytes(),
-                    &compressed,
-                    repo.crypto.as_ref(),
-                )?;
+                // Compress, encrypt and wrap in the repo object envelope in
+                // one buffer.
+                let packed = pack_chunk_data(&id, data, compression, repo.crypto.as_ref())?;
                 let csize = self.add_new(repo, id, packed, pack_type)?;
                 Ok(StoredChunk {
                     chunk_ref: ChunkRef { id, size, csize },
@@ -216,36 +233,28 @@ impl WriteSession {
     /// An existing chunk `id` for a new reference: stored earlier in the
     /// session, else (index unedited) in the session's view: an addition of
     /// its segments (recorded by position among the view's additions), or
-    /// its table, found through the filter (unless `skip_filter`) and
-    /// recorded by table position; else (index edited after the session
-    /// began: repair, tests) in the live index by key. Records the reuse in the session delta and returns the stored
-    /// size; `None` when not found.
-    fn reuse_existing(&mut self, repo: &Repo, id: &ChunkId, skip_filter: bool) -> Option<u32> {
-        let edited = repo.chunk_index.is_modified();
-        let keyed_hit = if edited {
-            repo.chunk_index.get(id).map(|e| e.stored_size)
-        } else {
-            None
-        };
-        let ws = self;
-        let delta = ws.index_delta.as_mut()?;
-        if let Some(stored_size) = ws.chunks.session_new(&ws.journal.entries, id) {
+    /// its table, found through the filter and recorded by table position;
+    /// else (index edited after the session began: repair, tests) in the
+    /// live index by key. Records the reuse in the session delta and returns
+    /// the stored size; `None` when not found or the session has no delta.
+    fn reuse_existing(&mut self, repo: &Repo, id: &ChunkId) -> Option<u32> {
+        let delta = self.index_delta.as_mut()?;
+        if let Some(stored_size) = self.chunks.session_new(&self.journal.entries, id) {
             delta.reused.insert_key(id);
             return Some(stored_size);
         }
-        if edited {
-            let stored_size = keyed_hit?;
+        if repo.chunk_index.is_modified() {
+            let stored_size = repo.chunk_index.get(id)?.stored_size;
             delta.reused.insert_key(id);
             return Some(stored_size);
         }
-        let view = &ws.view.as_ref()?.view;
+        let view = &self.view.as_ref()?.view;
         if let Some((stored_size, position)) = view.find_added_at(id) {
             delta.reused.insert_added(view.added(), id, position);
             return Some(stored_size);
         }
         let table = view.table();
-        if !skip_filter
-            && let Some(filter) = table.filter()
+        if let Some(filter) = table.filter()
             && !xorf::Filter::contains(
                 filter.as_ref(),
                 &crate::index::dedup_cache::chunk_id_to_u64(id),
@@ -264,7 +273,7 @@ impl WriteSession {
     /// chunks from a previous interrupted session, then to the pending pack
     /// writers.
     pub(super) fn reuse_if_exists(&mut self, repo: &Repo, chunk_id: &ChunkId) -> Option<u32> {
-        if let Some(stored_size) = self.reuse_existing(repo, chunk_id, false) {
+        if let Some(stored_size) = self.reuse_existing(repo, chunk_id) {
             return Some(stored_size);
         }
         if let Some(stored_size) = self.promote_recovered_chunk(chunk_id) {
@@ -348,8 +357,7 @@ impl WriteSession {
             !repo.chunk_index.is_modified(),
             "pre-session dedup hit over an index edited during the session"
         );
-        let ws = self;
-        if !ws
+        if !self
             .view
             .as_ref()
             .is_some_and(|v| v.view.same_as(prefilter.view()))
@@ -359,7 +367,7 @@ impl WriteSession {
                  the active session's index view"
             )));
         }
-        ws.index_delta
+        self.index_delta
             .as_mut()
             .ok_or_else(|| VykarError::Other("BUG: write session without an index delta".into()))
     }
@@ -368,26 +376,19 @@ impl WriteSession {
     /// a filter miss, or a false positive the worker ruled out in the table)
     /// — session-new → recovered → pending only.
     fn reuse_after_prefilter_miss(&mut self, repo: &Repo, chunk_id: &ChunkId) -> Option<u32> {
-        let found = {
-            let ws = &mut *self;
-            match ws.chunks.session_new(&ws.journal.entries, chunk_id) {
-                Some(stored_size) => {
-                    if let Some(ref mut delta) = ws.index_delta {
-                        delta.reused.insert_key(chunk_id);
-                    }
-                    Some(stored_size)
-                }
-                None => None,
+        if let Some(stored_size) = self.chunks.session_new(&self.journal.entries, chunk_id) {
+            if let Some(delta) = self.index_delta.as_mut() {
+                delta.reused.insert_key(chunk_id);
             }
-        };
-        if found.is_some() {
-            return found;
+            return Some(stored_size);
         }
-        if repo.chunk_index.is_modified() {
-            // Edits after the session began are only seen by key.
-            if let Some(stored_size) = self.reuse_existing(repo, chunk_id, true) {
-                return Some(stored_size);
-            }
+        // Edits after the session began are only seen by key.
+        if repo.chunk_index.is_modified()
+            && let Some(delta) = self.index_delta.as_mut()
+            && let Some(stored_size) = repo.chunk_index.get(chunk_id).map(|e| e.stored_size)
+        {
+            delta.reused.insert_key(chunk_id);
+            return Some(stored_size);
         }
         if let Some(stored_size) = self.promote_recovered_chunk(chunk_id) {
             return Some(stored_size);
@@ -408,17 +409,16 @@ impl WriteSession {
 
         // Add blob and check flush in a scoped borrow
         let should_flush = {
-            let ws = &mut *self;
             // Tree packs are small (<= 4 MiB) and stay on the heap.
             let (writer, stage) = match pack_type {
                 PackType::Data => (
-                    &mut ws.data_pack_writer,
-                    ws.stream_data_packs.then_some(&*repo.storage),
+                    &mut self.data_pack_writer,
+                    self.stream_data_packs.then_some(&*repo.storage),
                 ),
-                PackType::Tree => (&mut ws.tree_pack_writer, None),
+                PackType::Tree => (&mut self.tree_pack_writer, None),
             };
             writer.add_blob_to(stage, chunk_id, packed)?;
-            ws.memory.set_open(pack_type, writer.heap_len());
+            self.memory.set_open(pack_type, writer.heap_len());
             writer.should_flush()
         };
 
@@ -451,7 +451,6 @@ impl WriteSession {
         self.wait_for_pack_room(&repo.storage, &repo.crypto, incoming)?;
         let cap_wait = cap_start.elapsed();
 
-        let ws = &mut *self;
         let seal_start = Instant::now();
         let ClosedPack {
             entries,
@@ -459,13 +458,13 @@ impl WriteSession {
             trailer_len,
             tail,
         } = match pack_type {
-            PackType::Data => ws.data_pack_writer.close()?,
-            PackType::Tree => ws.tree_pack_writer.close()?,
+            PackType::Data => self.data_pack_writer.close()?,
+            PackType::Tree => self.tree_pack_writer.close()?,
         };
         let seal_time = seal_start.elapsed();
-        ws.memory.set_open(pack_type, 0);
+        self.memory.set_open(pack_type, 0);
 
-        let counters = &mut ws.metrics.counters;
+        let counters = &mut self.metrics.counters;
         counters.upload_cap_wait += cap_wait;
         counters.seal += seal_time;
         match pack_type {
@@ -481,15 +480,15 @@ impl WriteSession {
 
         // Recalculate data pack target after each data pack flush.
         if pack_type == PackType::Data {
-            ws.session_packs_flushed += 1;
-            let total = ws.persisted_pack_count + ws.session_packs_flushed;
+            self.session_packs_flushed += 1;
+            let total = self.persisted_pack_count + self.session_packs_flushed;
             let new_target = compute_data_pack_target(
                 total,
                 repo.config.min_pack_size,
                 repo.config.max_pack_size,
             );
-            ws.data_pack_writer.set_target_size(new_target);
-            ws.memory.set_pack_target(new_target);
+            self.data_pack_writer.set_target_size(new_target);
+            self.memory.set_pack_target(new_target);
         }
 
         self.record_closed(&entries);

@@ -518,22 +518,16 @@ impl PackWriter {
             return Err(VykarError::Other("cannot seal empty pack writer".into()));
         }
 
-        // Build results from blob_meta.
-        let mut results: Vec<PackedChunkEntry> = Vec::with_capacity(self.blob_meta.len());
-        let mut running_offset = PACK_HEADER_SIZE;
-        for meta in &self.blob_meta {
-            let offset = running_offset as u64 + 4;
-            running_offset += 4 + meta.stored_size as usize;
-
-            results.push((meta.chunk_id, meta.stored_size, offset));
-        }
-
         let trailer = PackTrailer::for_blobs(
             self.trailer_type,
             self.blob_meta.iter().map(|m| (m.chunk_id, m.stored_size)),
         )?;
-        debug_assert!(trailer.offsets().eq(results.iter().map(|r| r.2)));
-        Ok((results, trailer))
+        let entries = trailer
+            .entries
+            .iter()
+            .map(|e| (e.chunk_id, e.stored_size, u64::from(e.offset)))
+            .collect();
+        Ok((entries, trailer))
     }
 
     /// Take the buffer and reset the writer for the next pack.
@@ -643,16 +637,17 @@ impl PackWriter {
     }
 }
 
-/// Read a single blob from a pack file using a range read.
-pub fn read_blob_from_pack(
+/// The stored bytes of one blob, `None` when the pack answers 404; a
+/// short read is `PackShortRead`.
+pub(crate) fn try_read_blob_from_pack(
     storage: &dyn StorageBackend,
     pack_id: &PackId,
     offset: u64,
     length: u32,
-) -> Result<Vec<u8>> {
-    let data = storage
-        .get_range(&pack_id.storage_key(), offset, length as u64)?
-        .ok_or(VykarError::PackNotFound(*pack_id))?;
+) -> Result<Option<Vec<u8>>> {
+    let Some(data) = storage.get_range(&pack_id.storage_key(), offset, u64::from(length))? else {
+        return Ok(None);
+    };
     if data.len() != length as usize {
         return Err(VykarError::PackShortRead {
             pack_id: *pack_id,
@@ -661,7 +656,18 @@ pub fn read_blob_from_pack(
             actual: data.len() as u64,
         });
     }
-    Ok(data)
+    Ok(Some(data))
+}
+
+/// Read a single blob from a pack file using a range read.
+pub fn read_blob_from_pack(
+    storage: &dyn StorageBackend,
+    pack_id: &PackId,
+    offset: u64,
+    length: u32,
+) -> Result<Vec<u8>> {
+    try_read_blob_from_pack(storage, pack_id, offset, length)?
+        .ok_or(VykarError::PackNotFound(*pack_id))
 }
 
 /// Forward-scan pack bytes using per-blob length prefixes.

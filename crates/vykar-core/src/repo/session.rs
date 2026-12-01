@@ -1153,4 +1153,67 @@ mod tests {
         assert!(!repo.chunk_index().contains(&removed));
         assert!(repo.chunk_index().contains(&kept));
     }
+
+    /// A prefilter taken before the index was edited: a `Prepared` chunk
+    /// is looked up by key in the edited index, and a keyed miss still falls
+    /// through to the session's pending chunks.
+    #[test]
+    fn prefilter_miss_over_an_edited_index_reuses_by_key() {
+        use crate::compress::Compression;
+        use crate::repo::pack::PackType;
+        use crate::repo::{ChunkInput, PreparedChunk, WorkerChunk, pack_chunk_data};
+
+        let (mut repo, mut ws) = test_repo_with_session();
+        let (kept, kept_size, _) = ws
+            .store_chunk(&repo, b"kept chunk", Compression::None, PackType::Data)
+            .unwrap();
+        let (removed, _, _) = ws
+            .store_chunk(&repo, b"removed chunk", Compression::None, PackType::Data)
+            .unwrap();
+        repo.unchecked_writer().save_session(ws).unwrap();
+
+        ws = repo.begin_write_session(&WriteSessionOptions::default());
+        let prefilter = ws
+            .dedup_prefilter()
+            .expect("prefilter over an unedited index");
+        assert!(
+            repo.unchecked_writer()
+                .chunk_index_mut()
+                .remove(&removed)
+                .is_some()
+        );
+        assert!(repo.chunk_index().is_modified());
+
+        let input = |chunk_id, data: &[u8]| ChunkInput::Worker {
+            chunk: WorkerChunk::Prepared(PreparedChunk {
+                chunk_id,
+                uncompressed_size: data.len() as u32,
+                packed: pack_chunk_data(&chunk_id, data, Compression::None, repo.crypto.as_ref())
+                    .unwrap(),
+            }),
+            prefilter: Some(&prefilter),
+        };
+
+        let stored = ws
+            .store(&repo, input(kept, b"kept chunk"), PackType::Data)
+            .unwrap();
+        assert!(!stored.new);
+        assert_eq!(stored.chunk_ref.csize, kept_size);
+        assert!(ws.index_delta.as_ref().unwrap().reused.is_keyed(&kept));
+
+        let first = ws
+            .store(&repo, input(removed, b"removed chunk"), PackType::Data)
+            .unwrap();
+        assert!(first.new, "the removal is seen");
+        let again = ws
+            .store(&repo, input(removed, b"removed chunk"), PackType::Data)
+            .unwrap();
+        assert!(
+            !again.new,
+            "a keyed miss falls through to the session's chunks"
+        );
+        assert_eq!(again.chunk_ref.csize, first.chunk_ref.csize);
+
+        drop(ws);
+    }
 }

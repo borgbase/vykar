@@ -1,8 +1,8 @@
 use std::borrow::Cow;
 
-use crate::compress::{Compression, compress_append, compressed_size_bound};
+use crate::compress::Compression;
 use crate::index::table::{DedupPrefilter, PrefilterVerdict};
-use crate::repo::format::{ObjectType, pack_object_streaming_with_context};
+use crate::repo::pack_chunk_data;
 use vykar_crypto::CryptoEngine;
 use vykar_types::chunk_id::ChunkId;
 use vykar_types::error::Result;
@@ -63,31 +63,11 @@ pub(super) fn classify_chunk(
     }))
 }
 
-/// Compress and encrypt a chunk into a single allocation.
-///
-/// Uses `pack_object_streaming_with_context` so the compressed data is written
-/// directly into the output buffer and then encrypted in-place, avoiding the
-/// intermediate Vec allocations of the separate compress → pack_object chain.
-fn pack_chunk_data(
-    chunk_id: &ChunkId,
-    data: &[u8],
-    compression: Compression,
-    crypto: &dyn CryptoEngine,
-) -> Result<Vec<u8>> {
-    let estimate = compressed_size_bound(compression, data.len());
-    pack_object_streaming_with_context(
-        ObjectType::ChunkData,
-        chunk_id.as_bytes(),
-        estimate,
-        crypto,
-        |buf| compress_append(compression, data, buf),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compress::decompress;
+    use crate::compress::{compressed_size_bound, decompress};
+    use crate::repo::format::ObjectType;
     use crate::repo::format::unpack_object_expect_with_context;
     use vykar_crypto::testing::DeterministicEngine;
 

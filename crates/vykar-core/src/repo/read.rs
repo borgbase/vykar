@@ -10,7 +10,7 @@ use super::blob_read::{
 };
 use super::control::CancelToken;
 use super::format::{BlobLocation, decode_chunk_into};
-use super::pack::read_blob_from_pack;
+use super::pack::{read_blob_from_pack, try_read_blob_from_pack};
 use super::relocate::{Located, MAX_RELOCATE_ROUNDS, Relocator, pack_not_found};
 use super::tree_cache::TreeChunkCache;
 use vykar_crypto::CryptoEngine;
@@ -186,27 +186,6 @@ fn fetch_relocated(
     Ok(decoded)
 }
 
-/// The stored bytes of one blob, `None` when the pack answers 404.
-fn try_read_blob(
-    storage: &dyn vykar_storage::StorageBackend,
-    pack_id: &PackId,
-    offset: u64,
-    length: u32,
-) -> Result<Option<Vec<u8>>> {
-    let Some(data) = storage.get_range(&pack_id.storage_key(), offset, u64::from(length))? else {
-        return Ok(None);
-    };
-    if data.len() != length as usize {
-        return Err(VykarError::PackShortRead {
-            pack_id: *pack_id,
-            offset,
-            expected: u64::from(length),
-            actual: data.len() as u64,
-        });
-    }
-    Ok(Some(data))
-}
-
 /// Holds out-of-order plaintext until every earlier chunk has arrived;
 /// `out` always ends with `chunks[..next_emit]` in order.
 struct Assembler<'a> {
@@ -316,7 +295,7 @@ impl Repo {
         let mut rounds = 0;
         let mut blob_data = loop {
             if let Some(data) =
-                try_read_blob(self.storage.as_ref(), &pack_id, pack_offset, stored_size)?
+                try_read_blob_from_pack(self.storage.as_ref(), &pack_id, pack_offset, stored_size)?
             {
                 break data;
             }

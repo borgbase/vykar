@@ -59,7 +59,7 @@ pub(crate) mod write_check;
 mod writer;
 pub(crate) mod writer_mode;
 pub(crate) use chunks::{
-    ChunkInput, ExistingAt, ExistingChunk, PreparedChunk, StoredChunk, WorkerChunk,
+    ChunkInput, ExistingAt, ExistingChunk, PreparedChunk, StoredChunk, WorkerChunk, pack_chunk_data,
 };
 pub use write_session::WriteSession;
 pub use writer::RepoWriter;

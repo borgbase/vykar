@@ -172,7 +172,10 @@ impl S3Backend {
 /// diagnostics on 4xx/5xx responses.
 ///
 /// Returns `Ok(())` for success status codes (< 400). For error statuses,
-/// reads the S3 XML error body before classifying for retry.
+/// reads the S3 XML error body and classifies for retry: an S3 `<Code>` that
+/// [`multipart::is_retryable_s3_code`] accepts is retryable whatever the
+/// status (S3 answers a stalled upload with `400 RequestTimeout`); otherwise
+/// the status decides ([`crate::retry::classify_status`]: 429 and 5xx retry).
 fn s3_check_status(
     resp: &mut http::Response<ureq::Body>,
     op: &str,
@@ -192,7 +195,15 @@ fn s3_check_status(
         &body
     };
     tracing::debug!("S3 {op} {key}: HTTP {status}: {display_body}");
-    crate::retry::classify_status(status, format!("HTTP {status}: {display_body}"))
+    let message = format!("HTTP {status}: {display_body}");
+    // Parse the full body: a truncated one is not valid XML.
+    if multipart::parse_s3_error_code(&body).is_some_and(|c| multipart::is_retryable_s3_code(&c)) {
+        return Err(HttpRetryError::RetryableStatus {
+            code: status,
+            message,
+        });
+    }
+    crate::retry::classify_status(status, message)
 }
 
 /// Convert an [`HttpRetryError`] into a `VykarError` for S3 operations.
@@ -1651,6 +1662,77 @@ mod tests {
         let err = backend.delete("testkey").unwrap_err().to_string();
         assert!(err.contains("AccessDenied"), "got: {err}");
         handle.join().unwrap();
+    }
+
+    /// Body S3 sends with `400 RequestTimeout` when an upload stalls.
+    fn request_timeout_xml() -> String {
+        s3_error_xml(
+            "RequestTimeout",
+            "Your socket connection to the server was not read from or written to within the timeout period.",
+        )
+    }
+
+    #[test]
+    fn put_400_request_timeout_retries_then_succeeds() {
+        let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls = n.clone();
+        let port = serve(move |_| {
+            if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                ("400 Bad Request", request_timeout_xml())
+            } else {
+                ("200 OK", String::new())
+            }
+        });
+        let backend = s3_backend(port, fast_retry(), false);
+        backend.put("testkey", b"data").unwrap();
+        assert_eq!(n.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn put_400_non_retryable_code_fails_without_retry() {
+        let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls = n.clone();
+        let port = serve(move |_| {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            ("400 Bad Request", s3_error_xml("InvalidArgument", "bad"))
+        });
+        let backend = s3_backend(port, fast_retry(), false);
+        let err = backend.put("testkey", b"data").unwrap_err().to_string();
+        assert!(err.contains("HTTP 400"), "got: {err}");
+        assert!(err.contains("InvalidArgument"), "got: {err}");
+        assert_eq!(n.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn put_400_request_timeout_exhausts_retries_with_body_in_message() {
+        let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls = n.clone();
+        let port = serve(move |_| {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            ("400 Bad Request", request_timeout_xml())
+        });
+        let backend = s3_backend(port, fast_retry(), false);
+        let err = backend.put("testkey", b"data").unwrap_err().to_string();
+        assert!(err.contains("S3 PUT testkey: HTTP 400:"), "got: {err}");
+        assert!(err.contains("RequestTimeout"), "got: {err}");
+        // fast_retry(): the first attempt plus max_retries (2).
+        assert_eq!(n.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn get_400_request_timeout_retries_then_succeeds() {
+        let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls = n.clone();
+        let port = serve(move |_| {
+            if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                ("400 Bad Request", request_timeout_xml())
+            } else {
+                ("200 OK", "ok".to_string())
+            }
+        });
+        let backend = s3_backend(port, fast_retry(), false);
+        assert_eq!(backend.get("testkey").unwrap(), Some(b"ok".to_vec()));
+        assert_eq!(n.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     // ── 7. Range header signing ─────────────────────────────────────

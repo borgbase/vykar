@@ -3546,10 +3546,10 @@ fn cli_backup_failed_source_is_reported_once() {
 }
 
 /// A single failing source with nothing created: the step's error carries the
-/// raw error without the label, so the buffered `warning: [backup]` line names
-/// the source, exactly once.
+/// raw error without the label, and no `warning: [backup]` line is printed.
+/// The core's own log line is what names the source.
 #[test]
-fn cli_bare_single_failed_source_is_named_once() {
+fn cli_bare_single_failed_source_is_named_by_the_log_line() {
     let fx = CliFixture::new();
     write_sources_config(&fx.config_path, &fx.repo_dir, &fx.source_a, &fx.source_b, 5);
     std::fs::remove_dir_all(&fx.source_b).unwrap();
@@ -3571,9 +3571,13 @@ fn cli_bare_single_failed_source_is_named_once() {
         .count();
     let warnings = err
         .lines()
-        .filter(|l| l.starts_with("warning: [backup] source 'src-b':"))
+        .filter(|l| l.starts_with("warning: [backup]"))
         .count();
-    assert_eq!((error_names, warnings), (0, 1), "{out}\n{err}");
+    assert_eq!((error_names, warnings), (0, 0), "{out}\n{err}");
+    assert!(
+        err.contains("backup of source 'src-b' failed"),
+        "{out}\n{err}"
+    );
     assert!(!out.contains("Snapshot created"), "{out}\n{err}");
 }
 

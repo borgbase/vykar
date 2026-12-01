@@ -70,7 +70,7 @@ pub fn configured_passphrase(config: &VykarConfig) -> Result<Option<Zeroizing<St
         return Ok(Some(pass));
     }
 
-    if let Some(pass) = take_env_passphrase() {
+    if let Some(pass) = env_passphrase() {
         return Ok(Some(pass));
     }
 
@@ -80,12 +80,12 @@ pub fn configured_passphrase(config: &VykarConfig) -> Result<Option<Zeroizing<St
 /// Whether `config` names a non-interactive passphrase source, without
 /// running `encryption.passcommand`. Only when neither `encryption.passphrase`
 /// nor `encryption.passcommand` is set does it read `VYKAR_PASSPHRASE`, as
-/// [`configured_passphrase`] does: into the process memo, removing it from
-/// the environment, so the value stays available to later lookups.
+/// [`configured_passphrase`] does, through the process memo (see
+/// [`init_env_passphrase`]); it never changes the environment.
 pub fn has_configured_source(config: &VykarConfig) -> bool {
     config.encryption.passphrase.is_some()
         || config.encryption.passcommand.is_some()
-        || take_env_passphrase().is_some()
+        || env_passphrase().is_some()
 }
 
 /// Whether [`configured_passphrase`] would run `encryption.passcommand` for
@@ -94,38 +94,57 @@ pub fn resolving_runs_command(config: &VykarConfig) -> bool {
     config.encryption.passphrase.is_none() && config.encryption.passcommand.is_some()
 }
 
-/// Cache for `VYKAR_PASSPHRASE`: `None` = not yet read, `Some(v)` = already consumed.
+/// Memo for `VYKAR_PASSPHRASE`: `None` = not yet read, `Some(v)` = read
+/// (by [`init_env_passphrase`] or by the first lazy lookup).
 static ENV_PASSPHRASE: Mutex<Option<Option<Zeroizing<String>>>> = Mutex::new(None);
 
-/// Read `VYKAR_PASSPHRASE` from the process environment on first call,
-/// remove it from the environment, and cache the value for subsequent calls.
-fn take_env_passphrase() -> Option<Zeroizing<String>> {
+const ENV_PASSPHRASE_VAR: &str = "VYKAR_PASSPHRASE";
+
+fn read_env_passphrase() -> Option<Zeroizing<String>> {
+    std::env::var(ENV_PASSPHRASE_VAR)
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(Zeroizing::new)
+}
+
+/// Move `VYKAR_PASSPHRASE` into the process memo and remove it from the
+/// environment, so no child process inherits it. Front ends call this first
+/// thing in `main`; later lookups ([`configured_passphrase`],
+/// [`has_configured_source`]) read the memo. Calling it again only removes a
+/// variable set since; the first value read stays in the memo.
+///
+/// Without this call the lookups read the variable lazily and leave the
+/// environment alone (library users, tests).
+///
+/// # Safety
+///
+/// Removes an environment variable, so no other thread may read or write the
+/// environment while it runs: call it before the process starts any thread
+/// (including runtimes and signal-handling threads), or under a lock every
+/// environment user in the process honours.
+#[allow(unsafe_code)]
+pub unsafe fn init_env_passphrase() {
     let mut cache = ENV_PASSPHRASE
         .lock()
         .expect("passphrase cache lock not poisoned");
-    if let Some(ref cached) = *cache {
-        return cached.clone();
+    if cache.is_none() {
+        *cache = Some(read_env_passphrase());
     }
-    let val = std::env::var("VYKAR_PASSPHRASE")
-        .ok()
-        .filter(|s| !s.is_empty());
-    if val.is_some() {
-        // SAFETY: `remove_var` is unsound while another thread reads or
-        // writes the environment. Single-repo CLI commands and daemon startup
-        // (`load_daemon_config`, through `has_configured_source`) get here
-        // before spawning threads, and the cache above makes every later call
-        // return early. Not guaranteed in the GUI (passphrases resolve on its
-        // worker thread while the UI thread runs), in multi-repo CLI runs (an
-        // earlier repo may already have started the storage runtime), or for a
-        // daemon whose first env lookup comes after a SIGHUP reload.
-        #[allow(unsafe_code)]
-        unsafe {
-            std::env::remove_var("VYKAR_PASSPHRASE");
-        }
+    if std::env::var_os(ENV_PASSPHRASE_VAR).is_some() {
+        // SAFETY: the caller guarantees no other thread touches the
+        // environment concurrently (see the function's # Safety section).
+        unsafe { std::env::remove_var(ENV_PASSPHRASE_VAR) };
     }
-    let result = val.map(Zeroizing::new);
-    *cache = Some(result.clone());
-    result
+}
+
+/// `VYKAR_PASSPHRASE` from the memo; on the first call without a prior
+/// [`init_env_passphrase`], read from the environment (which is left
+/// unchanged) and memoised.
+fn env_passphrase() -> Option<Zeroizing<String>> {
+    let mut cache = ENV_PASSPHRASE
+        .lock()
+        .expect("passphrase cache lock not poisoned");
+    cache.get_or_insert_with(read_env_passphrase).clone()
 }
 
 /// Reset the cached env passphrase. Only used by tests.

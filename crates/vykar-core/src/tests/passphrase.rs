@@ -5,7 +5,7 @@ use zeroize::Zeroizing;
 
 use crate::app::passphrase::{
     InitPassphrase, InitPromptStage, PromptContext, configured_passphrase, has_configured_source,
-    reset_env_passphrase_cache, resolve_init_passphrase, resolve_passphrase,
+    init_env_passphrase, reset_env_passphrase_cache, resolve_init_passphrase, resolve_passphrase,
     resolving_runs_command,
 };
 use crate::config::EncryptionModeConfig;
@@ -375,7 +375,7 @@ fn has_configured_source_does_not_run_the_passcommand() {
 }
 
 #[test]
-fn has_configured_source_reads_env_into_the_memo() {
+fn has_configured_source_reads_env_without_removing_it() {
     let _lock = CWD_LOCK.lock().unwrap();
     let tmp = tempfile::tempdir().unwrap();
     let config = config_without_passphrase(tmp.path());
@@ -383,12 +383,81 @@ fn has_configured_source_reads_env_into_the_memo() {
 
     set_vykar_passphrase(Some("env-pass"));
     assert!(has_configured_source(&config));
-    assert!(std::env::var_os("VYKAR_PASSPHRASE").is_none());
+    assert_eq!(
+        std::env::var("VYKAR_PASSPHRASE").as_deref(),
+        Ok("env-pass"),
+        "the lazy lookup leaves the environment alone"
+    );
     let pass = configured_passphrase(&config).unwrap().unwrap();
     assert_eq!(pass.as_str(), "env-pass");
 
     set_vykar_passphrase(None);
     assert!(!has_configured_source(&config));
+}
+
+#[test]
+fn lazy_env_lookup_leaves_the_environment_alone() {
+    let _lock = CWD_LOCK.lock().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let config = config_without_passphrase(tmp.path());
+
+    set_vykar_passphrase(Some("env-pass"));
+    let pass = configured_passphrase(&config).unwrap().unwrap();
+    assert_eq!(pass.as_str(), "env-pass");
+    assert_eq!(std::env::var("VYKAR_PASSPHRASE").as_deref(), Ok("env-pass"));
+
+    set_vykar_passphrase(None);
+}
+
+#[test]
+fn init_env_passphrase_moves_the_variable_into_the_memo() {
+    let _lock = CWD_LOCK.lock().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let config = config_without_passphrase(tmp.path());
+
+    set_vykar_passphrase(Some("env-pass"));
+    // SAFETY: `CWD_LOCK` is held, as for every env-mutating test.
+    unsafe { init_env_passphrase() };
+    assert!(std::env::var_os("VYKAR_PASSPHRASE").is_none());
+    assert!(has_configured_source(&config));
+    let pass = configured_passphrase(&config).unwrap().unwrap();
+    assert_eq!(pass.as_str(), "env-pass");
+
+    set_vykar_passphrase(None);
+}
+
+#[test]
+fn init_env_passphrase_keeps_the_memo_on_a_second_call() {
+    let _lock = CWD_LOCK.lock().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let config = config_without_passphrase(tmp.path());
+
+    set_vykar_passphrase(Some("first"));
+    // SAFETY: `CWD_LOCK` is held, as for every env-mutating test.
+    unsafe {
+        init_env_passphrase();
+        std::env::set_var("VYKAR_PASSPHRASE", "second");
+        init_env_passphrase();
+    }
+    assert!(std::env::var_os("VYKAR_PASSPHRASE").is_none());
+    let pass = configured_passphrase(&config).unwrap().unwrap();
+    assert_eq!(pass.as_str(), "first");
+
+    set_vykar_passphrase(None);
+}
+
+#[test]
+fn init_env_passphrase_with_the_variable_unset_memoises_none() {
+    let _lock = CWD_LOCK.lock().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let config = config_without_passphrase(tmp.path());
+
+    set_vykar_passphrase(None);
+    // SAFETY: `CWD_LOCK` is held, as for every env-mutating test.
+    unsafe { init_env_passphrase() };
+    assert!(!has_configured_source(&config));
+
+    set_vykar_passphrase(None);
 }
 
 #[test]

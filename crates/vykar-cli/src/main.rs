@@ -17,6 +17,12 @@ mod mimalloc_tuning;
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> ExitCode {
+    // SAFETY: first statement of main, before any thread exists (signal
+    // handlers, logging and runtimes start inside `vykar_cli::run`).
+    #[allow(unsafe_code)]
+    unsafe {
+        vykar_core::app::passphrase::init_env_passphrase();
+    }
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     allocator::configure();
     #[cfg(target_env = "musl")]

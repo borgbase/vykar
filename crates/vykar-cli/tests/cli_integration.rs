@@ -3653,6 +3653,38 @@ fn cli_bare_present_encrypted_repo_resolves_passphrase_after_before_hooks() {
     );
 }
 
+/// With a passcommand configured, `VYKAR_PASSPHRASE` is never needed, but
+/// the binary still removes it at startup: a command dump (which, unlike
+/// hooks and passcommands, does not strip it itself) must not see it.
+#[test]
+#[cfg(unix)]
+fn cli_scrubs_vykar_passphrase_when_a_passcommand_is_configured() {
+    let fx = CliFixture::new();
+    let tmp = fx._tmp.path();
+    let seen = tmp.join("seen");
+    std::fs::write(fx.source_a.join("a.txt"), b"aaa").unwrap();
+    // Unbraced `$VYKAR_PASSPHRASE`: vykar expands `${...}` placeholders
+    // at config load, which would no longer probe the child's environment.
+    let probe = format!(
+        "if [ -n \"$VYKAR_PASSPHRASE\" ]; then printf leak; else printf unset; fi > '{}'; echo dump",
+        seen.display()
+    );
+    let config = format!(
+        "repositories:\n  - url: {}\nencryption:\n  mode: aes256gcm\n  passcommand: 'echo secret'\nsources:\n  - path: {}\n    label: src\n    command_dumps:\n      - name: seen.txt\n        command: {}\n",
+        yaml_single(&fx.repo_dir.to_string_lossy()),
+        yaml_single(&fx.source_a.to_string_lossy()),
+        yaml_single(&probe),
+    );
+    std::fs::write(&fx.config_path, config).unwrap();
+    let cfg = fx.config_path.to_string_lossy().to_string();
+    fx.init_repos(&cfg);
+
+    let output = fx.run_encrypted(&["--config", &cfg, "backup"], "leak");
+    let (out, err) = (stdout(&output), stderr(&output));
+    assert!(output.status.success(), "{out}\n{err}");
+    assert_eq!(std::fs::read_to_string(&seen).unwrap(), "unset");
+}
+
 #[test]
 #[cfg(unix)]
 fn cli_bare_mounted_encrypted_repo_passphrase_failure_fails_the_backup() {

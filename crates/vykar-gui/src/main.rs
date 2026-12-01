@@ -92,6 +92,12 @@ fn main() {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
+    // SAFETY: first statement of `run`, which is only called from `main`:
+    // before Slint, the tray, the worker and the scheduler threads start.
+    #[allow(unsafe_code)]
+    unsafe {
+        vykar_core::app::passphrase::init_env_passphrase();
+    }
     let gui_state = state::load();
     let runtime = config_helpers::resolve_or_create_config(gui_state.config_path.as_deref())?;
 

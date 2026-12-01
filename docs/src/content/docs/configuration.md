@@ -41,7 +41,7 @@ Vykar automatically finds config files in this order:
    - Unix: `/etc/vykar/config.yaml`
    - Windows: `%PROGRAMDATA%\vykar\config.yaml`
 
-You can also set `VYKAR_PASSPHRASE` to supply the passphrase non-interactively.
+You can also set `VYKAR_PASSPHRASE` to supply the passphrase non-interactively. vykar removes it from its own process environment at startup, so it is not available to `${VAR}` expansion in the config or to child commands (hooks, passcommands, command dumps). A config that needs the value elsewhere should take it from another variable or an `env_file`.
 
 Override the local cache directory with `cache_dir` at the top level:
 

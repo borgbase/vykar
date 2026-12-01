@@ -14,12 +14,9 @@ flowchart TB
         Int["Integration & Memory Regression"]
     end
 
-    subgraph PostPush["After a protocol change on main (separate CI workflow, not gating)"]
+    subgraph PostPush["After a protocol or parser change on main (separate CI workflows, not gating)"]
         SimLong["Simulation Campaign (DFS K=2-4 + random, 35 min, resumes)"]
-    end
-
-    subgraph Nightly["Nightly Scheduled CI"]
-        Fuzz["Fuzz Campaign (21 libFuzzer targets, 3 shards of ~30 min)"]
+        Fuzz["Fuzz Campaign (21 libFuzzer targets, 3 shards of ~10 min; ~30 min every 5 days)"]
     end
 
     subgraph Manual["On-Demand / Release"]
@@ -27,7 +24,7 @@ flowchart TB
         Probe["Put-if-Absent Backend Probe"]
     end
 
-    PR --> PostPush --> Nightly --> Manual
+    PR --> PostPush --> Manual
 ```
 
 | Tier | Primary defect class | How to run | Cadence |
@@ -36,7 +33,7 @@ flowchart TB
 | [Property Tests](#property-tests) | Boundary, serde, crypto, and index edge cases | `make pre-commit` / `cargo test` | Every PR |
 | [Protocol Simulation](#protocol-simulation) | Multi-client concurrency, crash, and fault bugs | `make pre-commit` (smoke), `make pre-commit-full` (bounded searches, random exploration), `make sim-campaign` (long) | Every PR & after protocol changes on main |
 | [Corruption Matrix](#corruption-matrix-tests) | On-disk corruption detection and repair | `make pre-commit` / `cargo test` | Every PR |
-| [Fuzz Tests](#fuzz-tests) | Crashes, hangs, and OOM on untrusted bytes | `make fuzz-check` / `make fuzz` | Nightly CI (nightly toolchain) |
+| [Fuzz Tests](#fuzz-tests) | Crashes, hangs, and OOM on untrusted bytes | `make fuzz-check` / `make fuzz` / `fuzz/campaign.sh` (long) | After parser changes on main & every 5 days (nightly toolchain); PRs check that targets compile |
 | [Integration Tests](#integration-tests) | End-to-end command, CLI, and RSS regressions | `make pre-commit` / `cargo test` | Every PR |
 | [Scenario & Stress Tests](#scenario--stress-tests) | Multi-backend drift and long-cycle accumulation | `scripts/testbench` (`uv run ...`) | On-demand / release |
 
@@ -158,7 +155,7 @@ After every run, the checker evaluates the store and operation log against the p
 
 ### Test Modes & Schedule
 
-CI (every push to main and pull request against main) and `make pre-commit-full` run the first four modes in full; `make pre-commit` runs the scripted scenarios, the regression seeds (`regression_seeds_hold`), one gate-stepped and one driver search (`exclusive_registrations_race`, `backup_against_compact_is_clean`) and the replay check of random exploration (`random_cases_replay_identically`); the long campaign runs for 35 minutes after each push to main that touches the code it simulates (`.github/workflows/sim.yml`, a separate workflow that gates nothing; a newer push cancels a run in progress; no schedule), or on demand via `make sim-campaign`; long local runs (hours, all scenarios and millions of random cases) belong after protocol changes and before releases. The CI job cannot reach the end of the scenario list, so each run resumes where the last one stopped (a cached `VYKAR_SIM_RESUME_FILE`; the cheap `pair-distinct-k2` search always runs first), runs with `TMPDIR` on tmpfs, and uploads its report (`sim-report`: the log, with the random cases' yield per shape, and the next start). Its deadline is checked only between random rounds, and the single-writer searches are not bound by it at all, so they set the campaign's floor; the CI length (and `FULL_BUDGET` with it) is to be tuned from the first runs' job durations.
+CI (every push to main and pull request against main) and `make pre-commit-full` run the first four modes in full; `make pre-commit` runs the scripted scenarios, the regression seeds (`regression_seeds_hold`), one gate-stepped and one driver search (`exclusive_registrations_race`, `backup_against_compact_is_clean`) and the replay check of random exploration (`random_cases_replay_identically`); the long campaign runs for 35 minutes after each push to main that touches the code it simulates (`.github/workflows/sim.yml`, a separate workflow that gates nothing; runs queue and are never cancelled, since a cancelled run saves no resume point; no schedule), or on demand via `make sim-campaign`; long local runs (hours, all scenarios and millions of random cases) belong after protocol changes and before releases. The CI job cannot reach the end of the scenario list, so each run resumes where the last one stopped (a cached `VYKAR_SIM_RESUME_FILE`; the cheap `pair-distinct-k2` search always runs first), runs with `TMPDIR` on tmpfs, and uploads its report (`sim-report`: the log, with the random cases' yield per shape, and the next start). Its deadline is checked only between random rounds, and the single-writer searches are not bound by it at all, so they set the campaign's floor; the CI length (and `FULL_BUDGET` with it) is to be tuned from the first runs' job durations.
 
 | Mode | Module | What it explores |
 |---|---|---|
@@ -228,7 +225,7 @@ CI (every push to main and pull request against main) and `make pre-commit-full`
 | Crypto, config & wire | `fuzz_pending_journal` | `decode_pending_journal`, recovery seeding | `sessions/<id>.index` from other clients: version 3, version 2 and legacy shapes |
 | Crypto, config & wire | `fuzz_protocol_keys` | Storage-key validators, pack-key temp paths, `parse_byte_range`, `validate_pack_header` | Server keys escaping repository root, `Range` header parsing |
 
-Corpus seeds are committed and deterministic. Nightly CI (`.github/workflows/fuzz.yml`) runs `fuzz/campaign.sh` in three parallel shards of about 30 minutes each, with the grown corpus kept in a GitHub Actions cache (see `fuzz/README.md`). Locally: `make fuzz` (60s per target), `make fuzz-check` (replay corpus without new fuzzing), and `make fuzz-list`.
+Corpus seeds are committed and deterministic. `.github/workflows/fuzz.yml` runs `fuzz/campaign.sh` in three parallel shards after a push to main that touches the fuzzed crates (about 10 minutes each) and every 5 days (about 30), with the grown corpus and the unfixed findings kept in a GitHub Actions cache. A finding fails that run and every later one until it is fixed (see `fuzz/README.md`). Long campaigns run locally. Locally: `make fuzz` (60s per target), `make fuzz-check` (replay corpus without new fuzzing), and `make fuzz-list`.
 
 ## Integration Tests
 

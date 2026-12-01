@@ -39,6 +39,10 @@ jobs:
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            fuzz -> target
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -51,6 +55,13 @@ jobs:
 
       - name: Lint (clippy)
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+      # fuzz/ is outside the workspace, with its own lockfile: nothing else
+      # here builds it (fuzz.yml runs only after a push to main). A check on
+      # stable is enough to catch a target an API change broke.
+      - name: Check fuzz targets
+        working-directory: fuzz
+        run: cargo check --bins
 
       # Not part of make pre-commit; make pre-commit-full runs it.
       - name: Check docs

@@ -26,12 +26,13 @@ on:
 permissions:
   contents: read
 
-# A newer push cancels a campaign still testing an older commit: a burst of
-# pushes costs one full run. A cancelled run writes no resume point; the
-# restored one is saved again.
+# One run at a time, never cancelled: a cancelled run writes no resume
+# point, so with pushes coming faster than a run lasts the scenario list
+# would never advance. Pushes during a run queue up as one run of the
+# newest commit (GitHub keeps only the newest pending run).
 concurrency:
   group: sim-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   campaign:

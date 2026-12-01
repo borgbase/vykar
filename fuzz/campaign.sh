@@ -17,9 +17,17 @@
 # budgets add up to at most S (a CI job with less time left than planned
 # shortens every target instead of being stopped in the middle of one).
 #
+# Before a target is fuzzed, every finding already in its artifacts
+# directory (from an earlier run, or restored by CI) is replayed: one that
+# still fails stays there and fails this run too, so every later run
+# fails until it is fixed; one that passes now moves to
+# $FUZZ_WORK/fixed/<target>/.
+#
 # Exits 1 if any target found something (a new file in its artifacts
-# directory) or its run failed (a non-zero exit, or overran its time by
-# GRACE seconds and was stopped); every target still runs.
+# directory), still fails on an earlier finding, or its run failed (a
+# non-zero exit, or overran its time by GRACE seconds and was stopped);
+# every target still runs. On GitHub Actions each of these is also an
+# error annotation.
 set -u
 
 # Tiers from the 2026-11-28 campaign (BASE_SECONDS 1250, on the previous
@@ -121,11 +129,42 @@ echo "$(date -Is) ${#targets[@]} targets, $((total / 60)) min in total"
 
 cargo +nightly fuzz build || exit 1
 
+# An error annotation on GitHub Actions, and the line in any case.
+report() {
+  if [ -n "${GITHUB_ACTIONS:-}" ]; then
+    echo "::error title=fuzz $1::$2"
+  fi
+  echo "$(date -Is) $1: $2"
+}
+
+# Replays target $1's earlier findings, one at a time; sets known to how
+# many still fail.
+replay_known() {
+  local t=$1 f
+  known=0
+  for f in "$work/artifacts/$t"/*; do
+    [ -f "$f" ] || continue
+    if timeout --kill-after=30 300 \
+      cargo +nightly fuzz run "$t" "$f" -- \
+      -rss_limit_mb="$rss" -max_len=1048576 -timeout=10 \
+      >>"$work/logs/$t.replay.log" 2>&1; then
+      mkdir -p "$work/fixed/$t"
+      mv "$f" "$work/fixed/$t/"
+      echo "$(date -Is) $t: $(basename "$f") passes now, moved to fixed/"
+    else
+      known=$((known + 1))
+      report "$t" "earlier finding $(basename "$f") still fails"
+    fi
+  done
+}
+
 failed=()
 for t in "${targets[@]}"; do
   secs=$(budget_for "$t")
   mkdir -p "$work/corpus/$t" "$work/artifacts/$t" "$work/logs"
   log="$work/logs/$t.log"
+  : >"$work/logs/$t.replay.log"
+  replay_known "$t"
   before=$(find "$work/artifacts/$t" -type f | wc -l)
   echo "$(date -Is) start $t (${secs}s)"
   # The first corpus dir receives new inputs. -ignore_* keep a fork run
@@ -141,7 +180,12 @@ for t in "${targets[@]}"; do
   found=$(($(find "$work/artifacts/$t" -type f | wc -l) - before))
   echo "$(date -Is) done $t, exit $status, new artifacts: $found"
   grep -E '^#[0-9]+' "$log" | tail -n 1
-  if [ "$status" -ne 0 ] || [ "$found" -gt 0 ]; then
+  if [ "$found" -gt 0 ]; then
+    report "$t" "$found new finding(s) in artifacts/$t"
+  elif [ "$status" -ne 0 ]; then
+    report "$t" "run failed (exit $status)"
+  fi
+  if [ "$status" -ne 0 ] || [ "$found" -gt 0 ] || [ "$known" -gt 0 ]; then
     failed+=("$t")
     tail -n 40 "$log"
   fi
@@ -154,7 +198,7 @@ for t in "${targets[@]}"; do
       cargo +nightly fuzz run "$t" "$merged" "$work/corpus/$t" -- \
       -merge=1 -artifact_prefix="$work/artifacts/$t/" \
       -rss_limit_mb="$rss" -max_len=1048576 -timeout=10 \
-      >>"$work/logs/$t.merge.log" 2>&1; then
+      >"$work/logs/$t.merge.log" 2>&1; then
       rm -rf "$work/corpus/$t"
       mv "$merged" "$work/corpus/$t"
       echo "$(date -Is) merged $t: $n_before -> $(find "$work/corpus/$t" -type f | wc -l) inputs"

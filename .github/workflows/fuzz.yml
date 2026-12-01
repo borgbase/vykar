@@ -1,8 +1,26 @@
 name: fuzz
 
+# After a push to main that can change a fuzzed parser (the crates the
+# fuzz targets link, the targets, this workflow): a short run per shard
+# that replays the cached corpus and every earlier finding, then fuzzes
+# briefly. Every 5 days a longer run, which also keeps the cached corpus
+# from expiring (GitHub drops a cache entry unused for 7 days). The long
+# campaigns run locally (fuzz/README.md). Separate from ci.yml and gating
+# nothing; a finding fails this workflow, and every later run, until it
+# is fixed.
 on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/vykar-core/**"
+      - "crates/vykar-crypto/**"
+      - "crates/vykar-types/**"
+      - "crates/vykar-protocol/**"
+      - "fuzz/**"
+      - ".github/workflows/fuzz.yml"
   schedule:
-    - cron: "17 1 * * *" # Daily, 01:17 UTC (sim runs at 03:47)
+    # Days 1, 6, 11, ... of the month: never more than 5 days apart.
+    - cron: "17 1 */5 * *"
   workflow_dispatch:
     inputs:
       seconds:
@@ -13,24 +31,33 @@ on:
 permissions:
   contents: read
 
+# One run at a time, never cancelled: a cancelled run saves no corpus.
+# Pushes during a run queue up as one run of the newest commit.
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   fuzz:
     runs-on: ubuntu-latest
-    # Each shard: toolchain and cargo-fuzz (~3 min), a cold build (nightly
-    # changes daily, so only the corpus is cached; ~10 min), about 30 min of
-    # fuzzing, cache and upload: three shards, about 3 runner-hours at most.
-    # A scheduled run gets 60 minutes; a dispatched one 6 hours. The same
-    # expression is in JOB_MINUTES (timeout-minutes cannot read env).
+    # Each shard: toolchain and cargo-fuzz (cached), the build (cached per
+    # nightly; ~10 min cold), the replay and the fuzzing (BASE_SECONDS 50
+    # after a push: about 10 minutes a shard; 150 on the schedule: about
+    # 30), the merges, cache and upload. A dispatched run gets 6 hours,
+    # any other 60 minutes. The same expression is in JOB_MINUTES
+    # (timeout-minutes cannot read env).
     timeout-minutes: ${{ inputs.seconds && 360 || 60 }}
     strategy:
+      # Every shard finishes and saves its corpus, whatever another found.
       fail-fast: false
       matrix:
         # The shard count is also in FUZZ_SHARD and the restore steps below.
         shard: [0, 1, 2]
     env:
       CARGO_TERM_COLOR: always
+      CARGO_FUZZ_VERSION: "0.13.2"
       JOB_MINUTES: ${{ inputs.seconds && 360 || 60 }}
-      FUZZ_SECONDS: ${{ inputs.seconds || '150' }}
+      FUZZ_SECONDS: ${{ inputs.seconds || (github.event_name == 'schedule' && '150' || '50') }}
       FUZZ_SHARD: ${{ matrix.shard }}/3
       # Outside fuzz/corpus/: the committed seeds stay generator-only.
       FUZZ_WORK: ${{ github.workspace }}/fuzz-work
@@ -44,8 +71,25 @@ jobs:
       - name: Install nightly toolchain
         uses: dtolnay/rust-toolchain@nightly
 
+      # The fuzz build, shared by the shards and saved by shard 0. Its key
+      # includes the nightly's version, so it hits for the runs of a day.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz -> target
+          shared-key: fuzz
+          cache-bin: "false"
+          save-if: ${{ matrix.shard == 0 }}
+
+      - name: Restore cargo-fuzz
+        id: cargo-fuzz
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: cargo-fuzz-${{ env.CARGO_FUZZ_VERSION }}-${{ runner.os }}
+
       - name: Install cargo-fuzz
-        run: cargo install cargo-fuzz --locked
+        if: steps.cargo-fuzz.outputs.cache-hit != 'true'
+        run: cargo install cargo-fuzz --locked --version "$CARGO_FUZZ_VERSION"
 
       - name: Plan
         id: plan
@@ -53,41 +97,48 @@ jobs:
           FUZZ_PLAN=1 fuzz/campaign.sh "$FUZZ_SECONDS" | tee "$RUNNER_TEMP/fuzz-plan.txt"
           echo "total=$(awk '$1 == "total" { print $2 }' "$RUNNER_TEMP/fuzz-plan.txt")" >> "$GITHUB_OUTPUT"
 
-      # The working corpus is cached per shard: one new entry per shard and
-      # night (keys are unique per run), restored by prefix, newest first.
-      # Every shard restores all three, so a target that moves to another
-      # shard (when targets or tiers change) keeps its corpus.
-      - name: Restore corpus (shard 0)
+      # The working corpus and the findings not yet fixed, cached per
+      # shard: one new entry per shard and run (keys are unique per run),
+      # restored by prefix, newest first. Every shard restores all three,
+      # so a target that moves to another shard (when targets or tiers
+      # change) keeps its corpus and its findings.
+      - name: Restore corpus and findings (shard 0)
         uses: actions/cache/restore@v6
         with:
-          path: fuzz-work/corpus
-          key: fuzz-corpus-shard0-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: fuzz-corpus-shard0-
+          path: |
+            fuzz-work/corpus
+            fuzz-work/artifacts
+          key: fuzz-work-shard0-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fuzz-work-shard0-
 
-      - name: Restore corpus (shard 1)
+      - name: Restore corpus and findings (shard 1)
         uses: actions/cache/restore@v6
         with:
-          path: fuzz-work/corpus
-          key: fuzz-corpus-shard1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: fuzz-corpus-shard1-
+          path: |
+            fuzz-work/corpus
+            fuzz-work/artifacts
+          key: fuzz-work-shard1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fuzz-work-shard1-
 
-      - name: Restore corpus (shard 2)
+      - name: Restore corpus and findings (shard 2)
         uses: actions/cache/restore@v6
         with:
-          path: fuzz-work/corpus
-          key: fuzz-corpus-shard2-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: fuzz-corpus-shard2-
+          path: |
+            fuzz-work/corpus
+            fuzz-work/artifacts
+          key: fuzz-work-shard2-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fuzz-work-shard2-
 
       - name: Build fuzz targets
         timeout-minutes: 15
         run: cargo +nightly fuzz build
 
       # The fuzz step's limit: the shard's budget plus 8 minutes (each
-      # target's start-up and merge), but no later than 4 minutes before
-      # the job's limit, so a slow run fails this step (the corpus is still
-      # saved and the findings uploaded) instead of the job being cancelled
-      # (which does neither). With less time left than planned, the script
-      # shortens every target to fit (FUZZ_TOTAL_SECS).
+      # target's start-up, replay and merge), but no later than 4 minutes
+      # before the job's limit, so a slow run fails this step (the corpus
+      # is still saved and the report uploaded) instead of the job being
+      # cancelled (which does neither). With less time left than planned,
+      # the script shortens every target to fit (FUZZ_TOTAL_SECS).
       - name: Budget
         id: budget
         env:
@@ -108,7 +159,9 @@ jobs:
           echo "seconds=$secs" >> "$GITHUB_OUTPUT"
 
       # One worker per core; the per-worker RSS limit keeps all workers
-      # within 75% of the runner's memory (at most 4096 MB each).
+      # within 75% of the runner's memory (at most 4096 MB each). Each
+      # target first replays its earlier findings: one that still fails
+      # fails this step, as does a new one (error annotations name them).
       - name: Fuzz (shard ${{ matrix.shard }})
         timeout-minutes: ${{ fromJSON(steps.budget.outputs.minutes) }}
         env:
@@ -121,30 +174,56 @@ jobs:
           echo "$jobs workers of at most $rss MB ($mem_mb MB in total)"
           FUZZ_JOBS=$jobs FUZZ_RSS_MB=$rss fuzz/campaign.sh "$FUZZ_SECONDS"
 
-      - name: Keep only this shard's corpora
+      # Another shard's targets are its own to replay and prune: a copy
+      # kept here would bring back a finding that shard found fixed.
+      - name: Keep only this shard's corpora and findings
         if: ${{ !cancelled() }}
         run: |
           keep=$(FUZZ_PLAN=1 fuzz/campaign.sh "$FUZZ_SECONDS" | awk '$1 != "total" { print $1 }')
-          for d in "$FUZZ_WORK"/corpus/*/; do
+          for d in "$FUZZ_WORK"/corpus/*/ "$FUZZ_WORK"/artifacts/*/; do
             [ -d "$d" ] || continue
             t=$(basename "$d")
             grep -qxF "$t" <<< "$keep" || rm -rf "$d"
           done
-          du -sh "$FUZZ_WORK/corpus" || true
+          du -sh "$FUZZ_WORK/corpus" "$FUZZ_WORK/artifacts" || true
 
-      - name: Save corpus
+      # Also after a finding: the next runs replay it, and fail, until it
+      # is fixed.
+      - name: Save corpus and findings
         if: ${{ !cancelled() }}
         uses: actions/cache/save@v6
         with:
-          path: fuzz-work/corpus
-          key: fuzz-corpus-shard${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            fuzz-work/corpus
+            fuzz-work/artifacts
+          key: fuzz-work-shard${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
 
-      - name: Upload findings
-        if: failure()
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "### Fuzz shard $FUZZ_SHARD (BASE_SECONDS $FUZZ_SECONDS)"
+            echo
+            echo "| target | corpus | findings | fixed this run |"
+            echo "|---|---:|---:|---:|"
+            for d in "$FUZZ_WORK"/corpus/*/; do
+              [ -d "$d" ] || continue
+              t=$(basename "$d")
+              n() { find "$1" -type f 2>/dev/null | wc -l; }
+              echo "| $t | $(n "$d") | $(n "$FUZZ_WORK/artifacts/$t") | $(n "$FUZZ_WORK/fixed/$t") |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Every run: the logs, and the findings with the inputs that fail.
+      # Reproduce one with cargo +nightly fuzz run <target> <file>.
+      - name: Upload the fuzz report
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: fuzz-findings-shard${{ matrix.shard }}
+          name: fuzz-report-shard${{ matrix.shard }}
           path: |
-            fuzz-work/artifacts/
             fuzz-work/logs/
+            fuzz-work/artifacts/
+            fuzz-work/fixed/
           if-no-files-found: ignore
+          retention-days: 30

@@ -187,6 +187,9 @@ pub(crate) fn send_log(ui_tx: &Sender<UiEvent>, message: impl Into<String>) {
     let _ = ui_tx.send(log_entry_now(message));
 }
 
+/// Log a backup run's per-source results. Failed sources are not logged here:
+/// the callers log each one live (`run_selection_with_progress` and the
+/// cycle's `StepWarning` handler).
 pub(crate) fn log_backup_report(
     ui_tx: &Sender<UiEvent>,
     repo_name: &str,
@@ -209,15 +212,6 @@ pub(crate) fn log_backup_report(
             ),
         );
     }
-    for failed in &report.failed {
-        send_log(
-            ui_tx,
-            format!(
-                "[{repo_name}] source {} failed: {}",
-                failed.label, failed.error
-            ),
-        );
-    }
     if let Some(aborted) = &report.aborted {
         let what = if aborted.interrupted {
             "interrupted"
@@ -237,18 +231,33 @@ pub(crate) fn log_backup_report(
         send_log(ui_tx, line);
     }
     for created in &report.created {
-        send_log(
-            ui_tx,
-            format!(
-                "[{repo_name}] snapshot {} source={} files={} original={} compressed={} deduplicated={}",
-                created.snapshot_name,
-                created.source_label,
-                created.stats.nfiles,
-                format_bytes(created.stats.original_size),
-                format_bytes(created.stats.compressed_size),
-                format_bytes(created.stats.deduplicated_size),
-            ),
+        let stats = &created.stats;
+        let mut line = format!(
+            "[{repo_name}] snapshot {} source={} files={}",
+            created.snapshot_name, created.source_label, stats.nfiles
         );
+        if stats.errors > 0 {
+            line.push_str(&format!(" errors={}", stats.errors));
+        }
+        line.push_str(&format!(
+            " original={} compressed={} deduplicated={}",
+            format_bytes(stats.original_size),
+            format_bytes(stats.compressed_size),
+            format_bytes(stats.deduplicated_size),
+        ));
+        if created.dataless_files_skipped > 0 {
+            line.push_str(&format!(
+                " cloud_only_files_skipped={}",
+                created.dataless_files_skipped
+            ));
+        }
+        if created.dataless_dirs_skipped > 0 {
+            line.push_str(&format!(
+                " cloud_only_dirs_skipped={}",
+                created.dataless_dirs_skipped
+            ));
+        }
+        send_log(ui_tx, line);
     }
 }
 

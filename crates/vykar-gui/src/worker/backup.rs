@@ -768,6 +768,59 @@ mod tests {
         assert_eq!(logs, vec!["[nas] source src skipped: not home"]);
     }
 
+    /// The snapshot line carries the error and cloud-only counts when they are
+    /// non-zero, and is unchanged otherwise; a failed source is not logged here
+    /// (the callers log it live).
+    #[test]
+    fn log_backup_report_logs_counts_but_not_failed_sources() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let created = |errors, files_skipped, dirs_skipped| operations::BackupSourceResult {
+            source_label: "src".into(),
+            snapshot_name: "snap".into(),
+            source_paths: vec!["/x".into()],
+            stats: vykar_core::snapshot::SnapshotStats {
+                nfiles: 3,
+                errors,
+                ..Default::default()
+            },
+            dataless_files_skipped: files_skipped,
+            dataless_dirs_skipped: dirs_skipped,
+        };
+        let failed = operations::FailedSource {
+            label: "bad".into(),
+            error: vykar_core::app::StepError::new(vykar_core::app::StepErrorKind::Other, "boom"),
+        };
+        let z = vykar_common::display::format_bytes(0);
+
+        let report = operations::BackupRunReport {
+            created: vec![created(2, 4, 1)],
+            failed: vec![failed],
+            ..Default::default()
+        };
+        log_backup_report(&tx, "nas", &report);
+        let (logs, _) = drain(&rx);
+        assert_eq!(
+            logs,
+            vec![format!(
+                "[nas] snapshot snap source=src files=3 errors=2 original={z} compressed={z} \
+                 deduplicated={z} cloud_only_files_skipped=4 cloud_only_dirs_skipped=1"
+            )]
+        );
+
+        let report = operations::BackupRunReport {
+            created: vec![created(0, 0, 0)],
+            ..Default::default()
+        };
+        log_backup_report(&tx, "nas", &report);
+        let (logs, _) = drain(&rx);
+        assert_eq!(
+            logs,
+            vec![format!(
+                "[nas] snapshot snap source=src files=3 original={z} compressed={z} deduplicated={z}"
+            )]
+        );
+    }
+
     /// A config reload can rename or remove a repo between the scheduler firing
     /// and the worker handling the command; the cycle must then cover nothing
     /// (the caller logs it) rather than falling back to every repo.

@@ -8,7 +8,7 @@ use vykar_core::repo::control::{CancelToken, FnMutSink};
 use vykar_types::error::VykarError;
 
 use crate::error::{CliError, CliResult};
-use crate::format::{print_backup_stats, print_dataless_summary};
+use crate::format::print_backup_report;
 use crate::json::{JsonResult, Output};
 use crate::passphrase::TtyPrompt;
 use crate::progress::BackupProgressRenderer;
@@ -148,39 +148,8 @@ pub(crate) fn run_backup(
 
     let report = result?;
 
-    let mut had_partial = false;
-    for created in &report.created {
-        let stats = &created.stats;
-        if stats.errors > 0 {
-            had_partial = true;
-            eprintln!(
-                "Warning: {} file(s) could not be read and were excluded from the snapshot",
-                stats.errors
-            );
-        }
-        if out.is_json() {
-            continue;
-        }
-        let paths_display = created.source_paths.join(", ");
-        println!("Snapshot created: {}", created.snapshot_name);
-        println!(
-            "  Source: {paths_display} (label: {})",
-            created.source_label
-        );
-        print_backup_stats(stats);
-        // Reported, but deliberately not folded into `had_partial` — see
-        // `print_dataless_summary`.
-        print_dataless_summary(
-            created.dataless_files_skipped,
-            created.dataless_dirs_skipped,
-        );
-    }
-    for skipped in &report.skipped {
-        eprintln!("Skipped source '{}': {}", skipped.label, skipped.reason);
-    }
-    if let Some(aborted) = &report.aborted {
-        crate::format::print_aborted_run(aborted);
-    }
+    let had_partial = report.created.iter().any(|c| c.stats.errors > 0);
+    print_backup_report(&report, out.is_json());
     let interrupted = report.aborted.as_ref().is_some_and(|a| a.interrupted);
     let failed = report
         .failure_summary()

@@ -3487,6 +3487,96 @@ fn cli_bare_invalid_source_fails_backup_check_still_runs() {
     );
 }
 
+/// Two sources, src-b's path missing: src-a's snapshot is kept and the cycle
+/// reports src-b's failure by the backup step's `Error:` line and the summary
+/// row only. The core's tracing line also names src-b, so the total number of
+/// mentions is not asserted.
+#[test]
+fn cli_bare_failed_source_is_reported_once() {
+    let fx = CliFixture::new();
+    write_sources_config(&fx.config_path, &fx.repo_dir, &fx.source_a, &fx.source_b, 5);
+    std::fs::write(fx.source_a.join("a.txt"), b"aaa").unwrap();
+    std::fs::remove_dir_all(&fx.source_b).unwrap();
+    let cfg = fx.config_path.to_string_lossy().to_string();
+    fx.init_repos(&cfg);
+
+    let (out, err) = fx.run_err(&["--config", &cfg]);
+
+    assert_eq!(out.matches("Snapshot created: ").count(), 1, "{out}\n{err}");
+    assert_eq!(
+        err.lines()
+            .filter(|l| l.starts_with("Error: source 'src-b'"))
+            .count(),
+        1,
+        "{out}\n{err}"
+    );
+    assert!(!err.contains("Failed source"), "{out}\n{err}");
+    assert!(!err.contains("warning: [backup]"), "{out}\n{err}");
+    assert_eq!(
+        err.lines()
+            .filter(|l| l.contains("FAILED: source 'src-b'"))
+            .count(),
+        1,
+        "{out}\n{err}"
+    );
+}
+
+/// `vykar backup` with src-b's path missing reports src-b once, live, and
+/// keeps src-a's snapshot.
+#[test]
+fn cli_backup_failed_source_is_reported_once() {
+    let fx = CliFixture::new();
+    write_sources_config(&fx.config_path, &fx.repo_dir, &fx.source_a, &fx.source_b, 5);
+    std::fs::write(fx.source_a.join("a.txt"), b"aaa").unwrap();
+    std::fs::remove_dir_all(&fx.source_b).unwrap();
+    let cfg = fx.config_path.to_string_lossy().to_string();
+    fx.init_repos(&cfg);
+
+    let (out, err) = fx.run_err(&["--config", &cfg, "backup"]);
+
+    assert_eq!(out.matches("Snapshot created: ").count(), 1, "{out}\n{err}");
+    assert_eq!(
+        err.lines()
+            .filter(|l| l.starts_with("Error: source 'src-b'"))
+            .count(),
+        1,
+        "{out}\n{err}"
+    );
+    assert!(err.contains("1 of 2 source(s) failed"), "{out}\n{err}");
+}
+
+/// A single failing source with nothing created: the step's error carries the
+/// raw error without the label, so the buffered `warning: [backup]` line names
+/// the source, exactly once.
+#[test]
+fn cli_bare_single_failed_source_is_named_once() {
+    let fx = CliFixture::new();
+    write_sources_config(&fx.config_path, &fx.repo_dir, &fx.source_a, &fx.source_b, 5);
+    std::fs::remove_dir_all(&fx.source_b).unwrap();
+    let cfg = fx.config_path.to_string_lossy().to_string();
+    fx.init_repos(&cfg);
+
+    let (out, err) = fx.run_err(&[
+        "--config",
+        &cfg,
+        "-R",
+        &fx.repo_dir.to_string_lossy(),
+        "-S",
+        "src-b",
+    ]);
+
+    let error_names = err
+        .lines()
+        .filter(|l| l.starts_with("Error: ") && l.contains("src-b"))
+        .count();
+    let warnings = err
+        .lines()
+        .filter(|l| l.starts_with("warning: [backup] source 'src-b':"))
+        .count();
+    assert_eq!((error_names, warnings), (0, 1), "{out}\n{err}");
+    assert!(!out.contains("Snapshot created"), "{out}\n{err}");
+}
+
 #[test]
 fn cli_bare_multi_repo_skips_missing_local() {
     let fx = CliFixture::new();

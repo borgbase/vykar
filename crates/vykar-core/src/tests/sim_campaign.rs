@@ -376,18 +376,73 @@ fn worker(cfg: &CampaignConfig, report: &Mutex<CampaignReport>, next: &AtomicUsi
         });
         match result {
             Ok(()) => {}
-            Err(TestError::Fail(_, case)) => {
-                let o = templates.run(&case);
-                let path = o
-                    .trace
-                    .write_in(&cfg.trace_dir, &format!("random-{seed}"))
-                    .expect("write a failing trace");
+            Err(TestError::Fail(reason, case)) => {
+                let path = write_random_failure(
+                    cfg,
+                    &templates,
+                    &case,
+                    &reason.to_string(),
+                    &format!("random-{seed}"),
+                );
+                eprintln!(
+                    "campaign worker {j} round {round}: a random case failed ({reason}); trace in {}",
+                    path.display()
+                );
                 lock(report).failures.push(path);
             }
             Err(e) => panic!("campaign worker {j}: {e}"),
         }
         round += 1;
     }
+}
+
+/// Panics on the product's own threads during the campaign.
+static PRODUCT_THREAD_PANICS: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether a panic on a thread called `name` escapes its case's verdict. A
+/// case runs on its campaign worker (unnamed) and on the simulator's run
+/// threads (`sim-*`, re-raised by `Sim::join`): proptest fails the case on
+/// either's panic. Every other thread is the product's (`session-cleanup`,
+/// `session-refresh`, `vykar-upload-*`, ...), and the product ignores most
+/// of their panics: a backup does not fail when its cleanup thread does.
+fn escapes_the_verdict(name: Option<&str>) -> bool {
+    name.is_some_and(|n| !n.starts_with("sim-"))
+}
+
+/// Count, from now on, every panic [`escapes_the_verdict`] in
+/// [`PRODUCT_THREAD_PANICS`]; the campaign fails on one. The process's
+/// panic hook is kept and still runs.
+fn count_product_thread_panics() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if escapes_the_verdict(std::thread::current().name()) {
+            PRODUCT_THREAD_PANICS.fetch_add(1, Ordering::SeqCst);
+        }
+        previous(info);
+    }));
+}
+
+/// Run a random case that failed once more and write its trace as `name`.
+/// `reason` is why it failed: proptest's message, the panic's for a case
+/// that panicked. A failure the rerun does not repeat (a panic or a race of
+/// real threads) is said in the trace, which would otherwise end clean.
+fn write_random_failure(
+    cfg: &CampaignConfig,
+    templates: &Templates,
+    case: &Case,
+    reason: &str,
+    name: &str,
+) -> PathBuf {
+    let mut o = templates.run(case);
+    if !(cfg.failure)(&o) {
+        o.trace.report = format!(
+            "{}\nnot repeated: the campaign's run of this case failed ({reason}), this one did not\n",
+            o.trace.report.trim_end()
+        );
+    }
+    o.trace
+        .write_in(&cfg.trace_dir, name)
+        .expect("write a failing trace")
 }
 
 /// Run the campaign: `cfg.jobs` workers, each with its own template,
@@ -473,6 +528,7 @@ fn campaign() {
         .to_str()
         .and_then(|s| s.parse().ok())
         .expect("VYKAR_SIM_CAMPAIGN_SECS is a number of seconds");
+    count_product_thread_panics();
     let jobs = std::env::var("VYKAR_SIM_JOBS")
         .ok()
         .map(|s| s.parse::<usize>().expect("VYKAR_SIM_JOBS is a number"))
@@ -570,6 +626,12 @@ fn campaign() {
             "a single-writer search: {tally:?}"
         );
     }
+    let product_panics = PRODUCT_THREAD_PANICS.load(Ordering::SeqCst);
+    assert_eq!(
+        product_panics, 0,
+        "{product_panics} panics on the product's own threads (their messages are in the log); \
+         the cases they hit were judged without them"
+    );
     assert!(
         report.failures.is_empty(),
         "{} failing cases; traces in {}",
@@ -920,4 +982,68 @@ fn the_ci_job_runs_a_full_budget() {
             "sim.yml runs {secs} s, below FULL_BUDGET {FULL_BUDGET:?}"
         );
     }
+}
+
+/// A random case whose failure the rerun does not repeat (here: a clean
+/// case said to have panicked) says so in its trace, with the failure, and
+/// the trace still replays.
+#[test]
+fn a_random_failure_the_rerun_does_not_repeat_is_said_in_its_trace() {
+    let dir = tempfile::tempdir().unwrap();
+    let case = Case {
+        hosts: HostPlan::Distinct,
+        clients: vec![vec![backup()]],
+        faults: vec![],
+        crash: false,
+        advances: false,
+        choices: vec![],
+        policy: Policy::First,
+        skews: vec![],
+        maintenance: Maintenance::Whole,
+        storage: StoreKind::Plain,
+        template: TemplateKind::Encrypted,
+    };
+    let deadline = Instant::now() + Duration::from_secs(600);
+    let cfg = CampaignConfig {
+        deadline,
+        scenario_deadline: deadline,
+        search_deadline: deadline,
+        jobs: 1,
+        trace_dir: dir.path().to_path_buf(),
+        scenarios: vec![],
+        random_rounds: Some(0),
+        cases_per_round: 1,
+        max_failures: 1,
+        failure: unknown,
+    };
+    let reason = "failed to join thread: Invalid argument (os error 22)";
+    let templates = Templates::new();
+    let path = write_random_failure(&cfg, &templates, &case, reason, "random-1");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        text.contains(&format!(
+            "not repeated: the campaign's run of this case failed ({reason})"
+        )),
+        "{text}"
+    );
+    assert_eq!(case_from_trace(&text).unwrap(), case);
+    // A failure the rerun repeats is written as it is.
+    let cfg = CampaignConfig {
+        failure: |_| true,
+        ..cfg
+    };
+    let path = write_random_failure(&cfg, &templates, &case, reason, "random-2");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("not repeated"), "{text}");
+}
+
+/// The campaign counts a panic on the product's threads, not on the
+/// threads whose panic already fails a case.
+#[test]
+fn product_thread_panics_escape_the_verdict() {
+    assert!(escapes_the_verdict(Some("session-cleanup")));
+    assert!(escapes_the_verdict(Some("session-refresh")));
+    assert!(escapes_the_verdict(Some("vykar-upload-0")));
+    assert!(!escapes_the_verdict(None));
+    assert!(!escapes_the_verdict(Some("sim-a-3")));
 }

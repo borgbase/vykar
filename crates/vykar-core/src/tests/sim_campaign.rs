@@ -10,7 +10,9 @@
 //! every family completed a scenario and a K >= 2 search completed. A case with damage of an unknown shape is a
 //! failure: its trace is written and the run fails at the end, after every
 //! failure of the run was collected. Each worker's case in progress is on
-//! disk, so a panic (or a CI timeout) leaves it replayable.
+//! disk, so a panic (or a CI timeout) leaves it replayable. The report
+//! tallies the random cases by shape feature (client count, host plan,
+//! faults, ...) with the signatures each showed, to steer the random mix.
 //!
 //! `make sim-campaign` runs it: `VYKAR_SIM_CAMPAIGN_SECS` (required; unset,
 //! the test is a no-op), `VYKAR_SIM_JOBS` (default: the available
@@ -32,7 +34,7 @@ use proptest::test_runner::{TestCaseError, TestError};
 use super::sim_exhaustive::{
     SINGLE_WRITER_CAMPAIGN_K, SingleWriterRival, backup, campaign_scenarios, single_writer_search,
 };
-use super::sim_explore::{campaign_cases, runner_with};
+use super::sim_explore::{Shape, campaign_cases, runner_with};
 use crate::sim::driver::*;
 use crate::sim::explore::{Bound, Control, explore_with};
 
@@ -86,6 +88,70 @@ struct CampaignReport {
     /// Per search started: its index in the scenario list, name, runs,
     /// complete, elapsed.
     searches: Vec<(usize, String, usize, bool, Duration)>,
+    /// The random cases by shape feature ([`shape`]), to tell which
+    /// shapes find damage.
+    shapes: BTreeMap<String, ShapeTally>,
+}
+
+/// Random cases of one shape feature: how many ran and their time, how
+/// many showed a signature (accepted ones included) and how many failed
+/// the campaign's rule, and the signatures.
+#[derive(Debug, Default)]
+struct ShapeTally {
+    cases: usize,
+    hits: usize,
+    failures: usize,
+    took: Duration,
+    signatures: BTreeMap<Signature, usize>,
+}
+
+/// The shape features of a random case, one tally each: its deployment
+/// shape ([`Shape`]) by store family (the joint key), then each on its
+/// own: family, shape, client count, host plan, maintenance, crash, fault
+/// count and each fault's class and kind, compact and command counts.
+fn shape(case: &Case) -> Vec<String> {
+    let commands: Vec<&Command> = case.clients.iter().flatten().collect();
+    let compacts = commands.iter().filter(|c| ***c == Command::Compact).count();
+    let shape = Shape::of(case).name();
+    let mut out = vec![
+        format!("joint={shape}/{}", family(case)),
+        format!("family={}", family(case)),
+        format!("shape={shape}"),
+        format!("clients={}", case.clients.len()),
+        format!("hosts={:?}", case.hosts),
+        format!("maintenance={:?}", case.maintenance),
+        format!("crash={}", case.crash),
+        format!("faults={}", case.faults.len()),
+        format!("compacts={compacts}"),
+        format!("commands={}", commands.len()),
+    ];
+    let mut faults: Vec<String> = case
+        .faults
+        .iter()
+        .map(|f| format!("fault={:?}-{:?}", f.class, f.kind))
+        .collect();
+    faults.sort();
+    faults.dedup();
+    out.extend(faults);
+    out
+}
+
+fn tally_shape(report: &Mutex<CampaignReport>, o: &Outcome, failed: bool, took: Duration) {
+    let mut r = lock(report);
+    for key in shape(&o.trace.case) {
+        let t = r.shapes.entry(key).or_default();
+        t.cases += 1;
+        t.took += took;
+        if !o.signatures.is_empty() {
+            t.hits += 1;
+        }
+        if failed {
+            t.failures += 1;
+        }
+        for s in &o.signatures {
+            *t.signatures.entry(*s).or_insert(0) += 1;
+        }
+    }
 }
 
 /// A scenario's family, for the report: the repository's mode, by the
@@ -250,13 +316,17 @@ fn worker(cfg: &CampaignConfig, report: &Mutex<CampaignReport>, next: &AtomicUsi
         let shrinking = Cell::new(false);
         let result = runner_with(cfg.cases_per_round, seed).run(&campaign_cases(), |case| {
             write_current(&cfg.trace_dir, j, &case);
+            let start = Instant::now();
             let o = templates.run(&case);
+            let took = start.elapsed();
             let failed = if shrinking.get() {
                 (cfg.failure)(&o)
             } else {
                 lock(report).random_cases += 1;
                 // A failure is written once, for the shrunk case, below.
-                record(cfg, report, &o, None)
+                let failed = record(cfg, report, &o, None);
+                tally_shape(report, &o, failed, took);
+                failed
             };
             if failed {
                 shrinking.set(true);
@@ -329,6 +399,22 @@ fn print_report(cfg: &CampaignConfig, r: &CampaignReport, elapsed: Duration) -> 
         );
     }
     eprintln!("  signatures: {:?}", r.signatures);
+    // Per shape feature: hits per 100k cases and per CPU-hour of case
+    // time, so a cheap shape and an expensive one compare by yield.
+    for (key, t) in &r.shapes {
+        let micros = t.took.as_micros().max(1);
+        eprintln!(
+            "  random shape {key}: {} cases, {} us/case, {} with a signature \
+             ({} per 100k, {} per CPU-hour), {} failing, {:?}",
+            t.cases,
+            micros / t.cases.max(1) as u128,
+            t.hits,
+            t.hits * 100_000 / t.cases.max(1),
+            t.hits as u128 * 3_600_000_000 / micros,
+            t.failures,
+            t.signatures
+        );
+    }
     for (s, p) in &r.examples {
         eprintln!("  example {s:?}: {}", p.display());
     }
@@ -456,7 +542,7 @@ fn campaign() {
 /// PUT overwrites), any hosts.
 fn stale_session_cases() -> impl proptest::strategy::Strategy<Value = Case> {
     use proptest::prelude::*;
-    (super::sim_explore::general(), 0u8..2).prop_map(|(mut c, kind)| {
+    (super::sim_explore::concurrent(), 0u8..2).prop_map(|(mut c, kind)| {
         if !c.clients.iter().flatten().any(|x| *x == Command::Compact)
             && let Some(last) = c.clients.last_mut().and_then(|x| x.last_mut())
         {
@@ -569,20 +655,20 @@ fn coverage_gaps(cfg: &CampaignConfig, r: &CampaignReport, counts: &FamilyCounts
         .filter(|f| counts.get(f).is_none_or(|c| c.0 == 0))
         .map(|f| format!("no {f} scenario completed"))
         .collect();
-    let wide_done = r
-        .searches
-        .iter()
-        .any(|(i, _, _, complete, _)| *complete && cfg.scenarios[*i].2 >= 2);
+    let wide_done = r.searches.iter().any(|(i, _, _, complete, _)| {
+        let (_, case, k) = &cfg.scenarios[*i];
+        *complete && *k >= 2 && Shape::of(case).concurrent()
+    });
     if !wide_done {
-        gaps.push("no K >= 2 search completed".into());
+        gaps.push("no K >= 2 search of concurrent clients completed".into());
     }
     gaps
 }
 
 /// The campaign's order reaches every family and a wider search early: the
 /// first twenty scenarios hold a K = 1 scenario of each family and a
-/// K >= 2 search, and the first half of the list holds at least a third
-/// of the K >= 2 searches.
+/// K >= 2 search of concurrent clients, and the first half of the list
+/// holds at least a third of the K >= 2 searches.
 #[test]
 fn campaign_order_reaches_every_family_early() {
     let all = campaign_scenarios();
@@ -594,7 +680,10 @@ fn campaign_order_reaches_every_family_early() {
             head.iter().map(|s| &s.0).collect::<Vec<_>>()
         );
     }
-    assert!(head.iter().any(|(_, _, k)| *k >= 2));
+    assert!(
+        head.iter()
+            .any(|(_, c, k)| *k >= 2 && Shape::of(c).concurrent())
+    );
     let wide = all.iter().filter(|(_, _, k)| *k >= 2).count();
     let early = all[..all.len() / 2]
         .iter()

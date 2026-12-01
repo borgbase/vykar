@@ -112,6 +112,14 @@ pub enum HostPlan {
     /// is shorter than the age of the first client's entries and it takes
     /// them for its own earlier boot's: the known hazard H1-late-clone.
     LateClone,
+    /// Every client on one machine (hostname `sim-host`, one boot ID and
+    /// installation) sharing one cache directory: each later client is the
+    /// next run of the same machine's backup job, a new process, offered
+    /// only once every earlier client has finished or crashed. After a
+    /// crash, the next run finds the crashed run's session on its own
+    /// machine, its PID dead, and late writes of the crashed run may still
+    /// land during it.
+    SameMachine,
 }
 
 /// How long after placement a later client of [`HostPlan::LateClone`]
@@ -1033,12 +1041,20 @@ impl<'c> Driver<'c> {
             "at most one DeleteControl per case"
         );
         let mut sim = template.fork_as(case.storage);
+        let mut first_client: Option<ClientId> = None;
         let actors: Vec<Actor> = case
             .clients
             .iter()
             .zip(NAMES)
             .map(|(script, name)| {
                 let client = match case.hosts {
+                    HostPlan::SameMachine => {
+                        let machine = SimMachine::new("sim-host", Some("boot-host"));
+                        match first_client {
+                            None => sim.client_at(name, machine),
+                            Some(first) => sim.client_sharing(name, machine, first),
+                        }
+                    }
                     HostPlan::Distinct => sim.client(name),
                     HostPlan::SameHostname => {
                         sim.client_on(name, "ubuntu", Some(&format!("boot-{name}")))
@@ -1054,6 +1070,7 @@ impl<'c> Driver<'c> {
                         sim.client_at(name, machine)
                     }
                 };
+                first_client.get_or_insert(client);
                 Actor {
                     name,
                     client,
@@ -1095,6 +1112,14 @@ impl<'c> Driver<'c> {
         }
     }
 
+    /// Whether actor `i` is offered a step (or a crash): it has work and,
+    /// on [`HostPlan::SameMachine`], every earlier actor is done.
+    fn may_step(&self, i: usize) -> bool {
+        self.actors[i].has_work()
+            && (self.case.hosts != HostPlan::SameMachine
+                || self.actors[..i].iter().all(|a| !a.has_work()))
+    }
+
     /// The actions of the next decision, in the fixed order.
     fn actions(&self) -> Vec<Action> {
         let parked: Vec<Action> = self
@@ -1111,7 +1136,7 @@ impl<'c> Driver<'c> {
         }
         let mut out = Vec::new();
         for (i, a) in self.actors.iter().enumerate() {
-            if !a.has_work() {
+            if !self.may_step(i) {
                 continue;
             }
             let client = i as u8;
@@ -1131,8 +1156,8 @@ impl<'c> Driver<'c> {
             out.extend(ADVANCES.iter().map(|&secs| Action::Advance { secs }));
         }
         if self.case.crash && !self.crashed {
-            for (i, a) in self.actors.iter().enumerate() {
-                if a.has_work() {
+            for i in 0..self.actors.len() {
+                if self.may_step(i) {
                     out.push(Action::Crash { client: i as u8 });
                 }
             }

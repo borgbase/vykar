@@ -445,6 +445,17 @@ impl Sim {
         self.client_at(name, SimMachine::new(hostname, boot_id))
     }
 
+    /// A client on `machine` with the client root (cache and restore
+    /// directories) of `with`: a later run of the same backup job on the
+    /// same machine. Restore directories stay apart, by run index.
+    pub fn client_sharing(&mut self, name: &str, machine: SimMachine, with: ClientId) -> ClientId {
+        let id = self.store.register_client(name);
+        self.hosts.register(id, &machine);
+        let dir = self.client_dir(with).to_path_buf();
+        self.clients.insert(id, dir);
+        id
+    }
+
     /// A client on `machine`.
     pub fn client_at(&mut self, name: &str, machine: SimMachine) -> ClientId {
         let id = self.store.register_client(name);

@@ -124,6 +124,33 @@ pub(super) fn two_compacts() -> Case {
     )
 }
 
+/// One client (the common deployment: one machine, one repository): a
+/// backup, delete c0, compact, another backup, in a row.
+pub(super) fn solo() -> Case {
+    base(
+        HostPlan::Distinct,
+        vec![vec![
+            backup(),
+            Command::DeleteControl,
+            Command::Compact,
+            backup(),
+        ]],
+    )
+}
+
+/// Two runs of one machine's job in a row ([`HostPlan::SameMachine`]): a
+/// backup, then a backup, delete c0 and compact. With a crash of the
+/// first run, the second finds its session and uploads left behind.
+pub(super) fn restart() -> Case {
+    base(
+        HostPlan::SameMachine,
+        vec![
+            vec![backup()],
+            vec![backup(), Command::DeleteControl, Command::Compact],
+        ],
+    )
+}
+
 /// a and b: one backup each; c: delete c0, then compact. Distinct hosts.
 pub(super) fn three_clients() -> Case {
     base(
@@ -187,20 +214,30 @@ pub(super) fn campaign_scenarios() -> Vec<(String, Case, u32)> {
             commit_vs_compact(HostPlan::SameHostname),
         ),
         ("three-clients", three_clients()),
+        ("solo", solo()),
+        ("restart", restart()),
     ];
-    // Every base at K = 2 (08's default, wider than `PRECOMMIT_K`),
-    // and the distinct pair, the cheapest, at K = 3.
+    // The bases of one machine (solo, restart): a run at a time, so a
+    // second preemption only picks among commit picks unless a fault, a
+    // crash or a jump adds decisions; they get K = 2 only with those, below.
+    let one_machine = |n: &str| matches!(n, "solo" | "restart");
+    // Every concurrent base at K = 2 (08's default, wider than
+    // `PRECOMMIT_K`), and the distinct pair, the cheapest, at K = 3.
     let mut out: Vec<(String, Case, u32)> = bases
         .iter()
+        .filter(|(n, _)| !one_machine(n))
         .map(|(name, c)| (format!("{name}-k2"), c.clone(), 2))
         .collect();
     out.push(("pair-distinct-k3".into(), bases[0].1.clone(), 3));
-    // The compact bases with compact gate-stepped, at K = 2, and at K = 1
-    // with time jumps (none inside the stepped compact, see `Maintenance`)
-    // and with crashes: the cases that exercise compact beside live
-    // backups, I8 and the journal rule (04 step 7).
+    // The bases with a compact (all but the pairs) with compact
+    // gate-stepped, at K = 2 (the concurrent ones), and at K = 1 with time
+    // jumps (none inside the stepped compact, see `Maintenance`) and with
+    // crashes: the cases that exercise compact beside live backups, I8 and
+    // the journal rule (04 step 7).
     for (name, c) in bases.iter().filter(|(n, _)| !n.starts_with("pair")) {
-        out.push((format!("{name}-stepped-k2"), stepped(c.clone()), 2));
+        if !one_machine(name) {
+            out.push((format!("{name}-stepped-k2"), stepped(c.clone()), 2));
+        }
         let mut jumps = stepped(c.clone());
         jumps.advances = true;
         out.push((format!("{name}-stepped-advances-k1"), jumps, 1));
@@ -214,7 +251,11 @@ pub(super) fn campaign_scenarios() -> Vec<(String, Case, u32)> {
         out.push((format!("{name}-advances-k1"), c, 1));
     }
     for (name, c) in &bases {
-        for f in fault_plans() {
+        // A fault on a client the base does not have never fires.
+        for f in fault_plans()
+            .into_iter()
+            .filter(|f| usize::from(f.client) < c.clients.len())
+        {
             let mut c = c.clone();
             let label = format!(
                 "{name}-fault-{}-{:?}-{:?}-k1",
@@ -224,6 +265,32 @@ pub(super) fn campaign_scenarios() -> Vec<(String, Case, u32)> {
             );
             c.faults = vec![f];
             out.push((label, c, 1));
+        }
+    }
+    // One machine's runs with a crash, unstepped, and at K = 2 with time
+    // jumps too (a crash and a jump each take a preemption, so K = 1 never
+    // has both). For the restart, with each fault of the first run: a
+    // failed write at K = 1, a delayed or duplicated one at K = 2, since
+    // the late landing (a release) is a preemption of its own beside the
+    // crash.
+    for (name, c) in [("solo", solo()), ("restart", restart())] {
+        let mut crash = c.clone();
+        crash.crash = true;
+        out.push((format!("{name}-crash-k1"), crash.clone(), 1));
+        let mut jumps = crash.clone();
+        jumps.advances = true;
+        out.push((format!("{name}-crash-advances-k2"), jumps, 2));
+        if name == "restart" {
+            for f in fault_plans().into_iter().filter(|f| f.client == 0) {
+                let k = match f.kind {
+                    FaultKind::Fail | FaultKind::FailApplied => 1,
+                    FaultKind::Delay | FaultKind::Duplicate => 2,
+                };
+                let mut c = crash.clone();
+                let label = format!("{name}-crash-fault-a-{:?}-{:?}-k{k}", f.class, f.kind);
+                c.faults = vec![f];
+                out.push((label, c, k));
+            }
         }
     }
     for f in fault_plans() {
@@ -315,13 +382,17 @@ fn take_turns<T>(families: Vec<Vec<T>>) -> Vec<T> {
 /// A scenario's rough cost from its name, for the campaign's order within
 /// one family and K: unstepped before gate-stepped (a stepped compact has
 /// far more decision points), then by base: the two pairs, the two
-/// backup-against-compact bases, three clients.
+/// backup-against-compact bases, one machine's runs (solo, restart: cheap,
+/// but after the races between clients so a budget cut short still
+/// reaches those), the two maintenance bases, three clients.
 fn scenario_cost(name: &str) -> (bool, usize) {
     let base = [
         "pair-distinct",
         "pair-hostname",
         "compact-distinct",
         "compact-hostname",
+        "solo",
+        "restart",
         "delete-during-compact",
         "two-compacts",
         "three-clients",
@@ -384,6 +455,68 @@ fn assert_clean(name: &str, c: &Case) {
     }
     assert!(e.search.complete, "{name}: the search did not complete");
     assert_eq!(e.clean, e.search.runs);
+}
+
+/// One client's runs in a row, with time jumps and a crash (at K = 1:
+/// a jump or a crash; the campaign's `solo-crash-advances-k2` combines
+/// them).
+#[test]
+#[ignore = "slow: runs in CI"]
+fn solo_with_jumps_and_crash_is_clean() {
+    let mut c = solo();
+    c.advances = true;
+    c.crash = true;
+    assert_clean("solo-advances-crash", &c);
+}
+
+/// The run after a crashed run on the same machine, on both stores.
+#[test]
+fn restart_after_crash_is_clean() {
+    let mut c = restart();
+    c.crash = true;
+    assert_clean("restart-crash", &c);
+    assert_clean("restart-crash-multi", &conditional(c));
+}
+
+/// On one machine ([`HostPlan::SameMachine`]) the next run starts only
+/// once the earlier one is done: in every schedule of the restart with a
+/// crash, b's first step (or crash) comes after a's last, and b runs.
+#[test]
+fn same_machine_runs_in_order() {
+    let mut c = restart();
+    c.crash = true;
+    let e = explore(
+        &Template::new(),
+        &c,
+        Bound {
+            preemptions: PRECOMMIT_K,
+            max_runs: PRECOMMIT_MAX_RUNS,
+        },
+        |o| {
+            let of = |client: u8| {
+                o.trace
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .filter_map(move |(i, e)| {
+                        matches!(
+                        e.action,
+                        Action::Step { client: x, .. } | Action::Crash { client: x } if x == client
+                    )
+                    .then_some(i)
+                    })
+            };
+            let (a_last, b_first) = (of(0).max(), of(1).min());
+            assert!(
+                b_first.is_some() && a_last < b_first,
+                "a's last step {a_last:?}, b's first {b_first:?}:\n{}",
+                o.trace.render()
+            );
+            Control::Continue
+        },
+    );
+    assert!(e.search.complete, "the search did not complete");
+    assert!(e.search.runs > 1, "{:?}", e.search);
 }
 
 #[test]
@@ -700,7 +833,9 @@ fn exclusive_registrations(
         let ids = ["a", "b"].map(|name| match hosts {
             HostPlan::Distinct => sim.client(name),
             HostPlan::SameHostname => sim.client_on(name, "ubuntu", Some(&format!("boot-{name}"))),
-            HostPlan::LateClone => unreachable!("the exclusive-pair search places no late clone"),
+            HostPlan::LateClone | HostPlan::SameMachine => {
+                unreachable!("the exclusive-pair search places no late clone and no later run")
+            }
         });
         let inside: Arc<Mutex<Vec<(ClientId, u64)>>> = Arc::default();
         let mut cs: Vec<Contender> = ids

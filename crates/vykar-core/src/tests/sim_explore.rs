@@ -101,8 +101,51 @@ fn fault(
     })
 }
 
-fn hosts() -> impl Strategy<Value = HostPlan> {
+/// The host plans of concurrent clients: their own hosts, or clones of
+/// one machine (one hostname, own boot IDs).
+fn concurrent_hosts() -> impl Strategy<Value = HostPlan> {
     prop_oneof![Just(HostPlan::Distinct), Just(HostPlan::SameHostname)]
+}
+
+/// The deployment shape of a random case, [`general`]'s families.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Shape {
+    /// One client, one machine, up to four commands in a row: the common
+    /// deployment.
+    Solo,
+    /// Two or three runs of one machine's job in a row
+    /// ([`HostPlan::SameMachine`]): a restart after a crash, late writes of
+    /// the run before.
+    Restart,
+    /// Two clients at once, on their own hosts or cloned machines.
+    Pair,
+    /// Three clients at once.
+    Three,
+}
+
+impl Shape {
+    pub(super) fn of(c: &Case) -> Self {
+        match (c.clients.len(), c.hosts) {
+            (1, _) => Shape::Solo,
+            (_, HostPlan::SameMachine) => Shape::Restart,
+            (2, _) => Shape::Pair,
+            _ => Shape::Three,
+        }
+    }
+
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Shape::Solo => "solo",
+            Shape::Restart => "restart",
+            Shape::Pair => "pair",
+            Shape::Three => "three",
+        }
+    }
+
+    /// Whether the clients run at once (a race between clients).
+    pub(super) fn concurrent(self) -> bool {
+        matches!(self, Shape::Pair | Shape::Three)
+    }
 }
 
 /// Keep the first `DeleteControl` of a case; later ones become `Compact`.
@@ -125,25 +168,34 @@ fn storage() -> impl Strategy<Value = StoreKind> {
     prop_oneof![Just(StoreKind::Plain), Just(StoreKind::Conditional)]
 }
 
-/// 2-3 clients, 1-2 commands each, at most one `DeleteControl`, 0-2
-/// faults of any class and kind, a crash or not, any hosts, time jumps;
-/// compact whole or gate-stepped (offered jumps inside it, see
-/// `Maintenance`; shrinking prefers whole); the fallback or the
-/// conditional store.
-pub(super) fn general() -> impl Strategy<Value = Case> {
-    (2usize..=3)
-        .prop_flat_map(|n| {
+/// A random case of `shape`: its clients (one for [`Shape::Solo`], with
+/// 1-4 commands; 2-3 runs in a row for [`Shape::Restart`]; two or three at
+/// once), 1-2 commands each beside other clients, at most one
+/// `DeleteControl`, 0-2 faults of any class and kind, a crash or not, time
+/// jumps; compact whole or gate-stepped (offered jumps inside it, see
+/// `Maintenance`; shrinking prefers whole); the fallback or the conditional
+/// store.
+pub(super) fn shaped(shape: Shape) -> BoxedStrategy<Case> {
+    let (clients, max_commands, hosts): (BoxedStrategy<usize>, usize, BoxedStrategy<HostPlan>) =
+        match shape {
+            Shape::Solo => (Just(1).boxed(), 4, Just(HostPlan::Distinct).boxed()),
+            Shape::Restart => ((2usize..=3).boxed(), 2, Just(HostPlan::SameMachine).boxed()),
+            Shape::Pair => (Just(2).boxed(), 2, concurrent_hosts().boxed()),
+            Shape::Three => (Just(3).boxed(), 2, concurrent_hosts().boxed()),
+        };
+    (clients, hosts)
+        .prop_flat_map(move |(n, hosts)| {
             (
-                prop::collection::vec(prop::collection::vec(command(), 1..=2), n),
+                Just(hosts),
+                prop::collection::vec(prop::collection::vec(command(), 1..=max_commands), n),
                 prop::collection::vec(fault(n, key_class()), 0..=2),
                 any::<bool>(),
-                hosts(),
                 choices(),
                 (prop::bool::weighted(0.25), storage()),
             )
         })
         .prop_map(
-            |(clients, faults, crash, hosts, choices, (stepped, storage))| Case {
+            |(hosts, clients, faults, crash, choices, (stepped, storage))| Case {
                 hosts,
                 clients: one_delete(clients),
                 faults,
@@ -161,6 +213,25 @@ pub(super) fn general() -> impl Strategy<Value = Case> {
                 template: TemplateKind::Encrypted,
             },
         )
+        .boxed()
+}
+
+/// Every shape, weighted: solo 25%, restart 15%, pair 35%, three 25%. The
+/// concurrent shapes keep the most (the only unknown damage the campaign
+/// has found was three clients at once); the single machine's shapes are
+/// cheap per case. Shrinking prefers solo.
+pub(super) fn general() -> impl Strategy<Value = Case> {
+    prop_oneof![
+        5 => shaped(Shape::Solo),
+        3 => shaped(Shape::Restart),
+        7 => shaped(Shape::Pair),
+        5 => shaped(Shape::Three),
+    ]
+}
+
+/// The concurrent shapes alone, in [`general`]'s proportions.
+pub(super) fn concurrent() -> impl Strategy<Value = Case> {
+    prop_oneof![7 => shaped(Shape::Pair), 5 => shaped(Shape::Three)]
 }
 
 /// The campaign's random cases: [`general`], and as often [`general`] on

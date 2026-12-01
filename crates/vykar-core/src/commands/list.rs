@@ -111,28 +111,13 @@ fn listing_on_repo(repo: &mut Repo, snapshot_name: &str) -> Result<(SnapshotMeta
     Ok((meta, origin))
 }
 
-/// Call `visit` for every item whose display path (`Item::path`) equals
-/// `dir` or starts with `dir + "/"`, in stream order: the filter of
-/// `vykar snapshot list --path`. An empty `dir` is every item
-/// ([`for_each_listed_item`]). Reads only the tree chunks of that subtree
-/// when the snapshot's key index is usable and `dir` is a clean path
-/// without U+FFFD; otherwise the whole listing, a batch of tree chunks at
-/// a time.
-pub fn for_each_listed_item_under(
-    config: &VykarConfig,
-    passphrase: Option<&str>,
-    snapshot_name: &str,
-    dir: &str,
-    visit: impl FnMut(Item) -> Result<()>,
-) -> Result<()> {
-    let cancel = CancelToken::new();
-    let mut repo = open_repo(config, passphrase, OpenOptions::new(), &cancel)?;
-    for_each_listed_item_on_repo(&mut repo, snapshot_name, Some(dir), &cancel, visit).map(|_| ())
-}
-
-/// Call `visit` for each item of `snapshot_name` (under `dir` when given and
-/// non-empty), as [`for_each_listed_item`] / [`for_each_listed_item_under`],
-/// on a repository opened with `OpenOptions::new()`. Returns the snapshot's
+/// Call `visit` for each item of `snapshot_name`, as [`for_each_listed_item`],
+/// on a repository opened with `OpenOptions::new()`. With `dir` given and
+/// non-empty, only items whose display path (`Item::path`) equals `dir` or
+/// starts with `dir + "/"` are visited, in stream order: the filter of
+/// `vykar snapshot list --path`. That reads only the tree chunks of the
+/// subtree when the snapshot's key index is usable and `dir` is a clean
+/// path without U+FFFD (`list_under_on_repo`). Returns the snapshot's
 /// `source_paths`. Loads the index (`ensure_index`).
 pub fn for_each_listed_item_on_repo(
     repo: &mut Repo,
@@ -241,8 +226,8 @@ pub(crate) fn display_path_under(path: &str, dir: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
-/// [`for_each_listed_item_under`] on an open repository whose chunk index
-/// is loaded; `dir` non-empty.
+/// [`for_each_listed_item_on_repo`] with a non-empty `dir`, on an open
+/// repository whose chunk index is loaded.
 ///
 /// Every pointer of the listing is resolved first, so a pointer the chunk
 /// index lacks fails with [`VykarError::ChunkNotInIndex`] even where the
@@ -1111,27 +1096,6 @@ impl ItemSource for &mut LazyItemStream<'_> {
     }
 }
 
-/// Load item stream using a lookup closure instead of the chunk index.
-/// Returns ChunkNotInIndex if any tree-pack chunk is missing from the lookup.
-pub fn load_snapshot_item_stream_via_lookup<L>(
-    repo: &mut Repo,
-    snapshot_name: &str,
-    lookup: L,
-    cancel: &CancelToken,
-) -> Result<Vec<u8>>
-where
-    L: Fn(&ChunkId) -> Option<(PackId, u64, u32)>,
-{
-    let snapshot_meta = load_snapshot_meta(repo, snapshot_name)?;
-    resolve_and_read(
-        repo,
-        &snapshot_meta.item_ptrs,
-        |chunk_id, _repo| lookup(chunk_id).ok_or(VykarError::ChunkNotInIndex(*chunk_id)),
-        cancel,
-        TreeChunkSource::CacheFirst,
-    )
-}
-
 /// Load the raw concatenated item stream bytes from chunk pointers using the chunk index,
 /// reading tree chunks from the local tree-chunk cache first.
 /// Returns ChunkNotInIndex if a chunk is missing from the chunk index, cached or not.
@@ -1183,20 +1147,6 @@ where
     let mut items_stream = Vec::new();
     repo.read_tree_chunks_into(&chunks, &mut items_stream, cancel, source)?;
     Ok(items_stream)
-}
-
-/// Load and deserialize all items using a lookup closure.
-pub fn load_snapshot_items_via_lookup<L>(
-    repo: &mut Repo,
-    snapshot_name: &str,
-    lookup: L,
-    cancel: &CancelToken,
-) -> Result<Vec<Item>>
-where
-    L: Fn(&ChunkId) -> Option<(PackId, u64, u32)>,
-{
-    let items_stream = load_snapshot_item_stream_via_lookup(repo, snapshot_name, lookup, cancel)?;
-    decode_items_stream(&items_stream)
 }
 
 /// Decode item stream bytes and call `visit` for each item in stream order.

@@ -522,10 +522,11 @@ impl S3Backend {
     /// `list_sized` (`with_mtime` false) and `list_meta` (true).
     fn list_objects(&self, prefix: &str, with_mtime: bool) -> Result<Vec<ListedObject>> {
         let full_prefix = self.full_key(prefix);
-        let root_prefix_len = if self.root.is_empty() {
-            0
+        // Listed keys carry the root; relative keys are returned.
+        let root_prefix = if self.root.is_empty() {
+            String::new()
         } else {
-            self.root.len() + 1 // +1 for the '/'
+            format!("{}/", self.root)
         };
 
         let mut keys = Vec::new();
@@ -584,11 +585,21 @@ impl S3Backend {
                 if self.soft_delete && obj.size == Some(0) {
                     continue;
                 }
-                // Strip root prefix to return relative keys
-                let key = if root_prefix_len > 0 && key.len() > root_prefix_len {
-                    key[root_prefix_len..].to_string()
-                } else {
+                // Strip the root prefix to return relative keys. The request asked
+                // for keys under it, so a key outside it is a server fault: refuse
+                // the listing rather than return a wrong key.
+                let key = if root_prefix.is_empty() {
                     key
+                } else {
+                    match strip_root(&key, &root_prefix) {
+                        Some(rel) => rel.to_string(),
+                        None => {
+                            return Err(VykarError::Other(format!(
+                                "S3 LIST {prefix}: key {key:?} is outside the repository root {:?}",
+                                self.root
+                            )));
+                        }
+                    }
                 };
                 keys.push(ListedObject {
                     key,
@@ -872,6 +883,21 @@ mod test_support {
             }
         })
     }
+}
+
+/// `key` without the `root/` prefix, or `None` for a key outside the root.
+/// A backend that form-encodes listed keys without echoing `EncodingType`
+/// spells a space in the root as `+` (the same length), so that spelling of
+/// the root is accepted too.
+fn strip_root<'a>(key: &'a str, root_prefix: &str) -> Option<&'a str> {
+    if let Some(rel) = key.strip_prefix(root_prefix) {
+        return Some(rel);
+    }
+    let head = key.get(..root_prefix.len())?;
+    head.bytes()
+        .zip(root_prefix.bytes())
+        .all(|(k, r)| k == r || (k == b'+' && r == b' '))
+        .then(|| &key[root_prefix.len()..])
 }
 
 #[cfg(test)]
@@ -1498,8 +1524,20 @@ mod tests {
         handle.join().unwrap();
     }
 
-    /// A root containing `+` or a space keeps its length through decoding, so
-    /// stripping it by byte count still yields the relative key.
+    /// A space in the root may come back as `+`; nothing else stands in for
+    /// a root byte, and a key shorter than the root is outside it.
+    #[test]
+    fn strip_root_accepts_a_form_encoded_space_only() {
+        assert_eq!(strip_root("my root/packs/ab", "my root/"), Some("packs/ab"));
+        assert_eq!(strip_root("my+root/packs/ab", "my root/"), Some("packs/ab"));
+        assert_eq!(strip_root("my root/packs/ab", "my+root/"), None);
+        assert_eq!(strip_root("backups/other/x", "backups/vykar/"), None);
+        assert_eq!(strip_root("my", "my root/"), None);
+        assert_eq!(strip_root("m\u{e9}+root/x", "my root/"), None);
+    }
+
+    /// A root containing `+` is compared after decoding, so the decoded key
+    /// still starts with the raw root.
     #[test]
     fn list_with_root_containing_plus_strips_prefix() {
         let xml = list_xml(&[("back%2Bups/snapshots/abc", 100)], None);
@@ -1834,6 +1872,25 @@ mod tests {
             request_line.contains("/test-bucket/backups/vykar/testkey"),
             "expected prefixed path, got: {request_line}"
         );
+        handle.join().unwrap();
+    }
+
+    /// A listed key outside the root is a server fault: the listing fails
+    /// instead of returning a key cut at the root's length.
+    #[test]
+    fn list_with_root_refuses_key_outside_root() {
+        let xml = list_xml(
+            &[
+                ("backups/vykar/snapshots/abc", 100),
+                ("backups/other/snapshots/def", 200),
+            ],
+            None,
+        );
+        let (port, handle) = mock_server(&http_ok(&xml));
+        let backend = s3_backend_rooted(port, no_retry(), false);
+        let err = backend.list("snapshots/").unwrap_err().to_string();
+        assert!(err.contains("outside the repository root"), "{err}");
+        assert!(err.contains("backups/other/snapshots/def"), "{err}");
         handle.join().unwrap();
     }
 

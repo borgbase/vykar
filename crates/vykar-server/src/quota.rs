@@ -301,7 +301,7 @@ fn xfs_get_quota_fd(fd: std::os::unix::io::RawFd, id: u32, quota_type: libc::c_i
     }
 
     // d_blk_hardlimit is in 512-byte basic blocks
-    Some(dq.d_blk_hardlimit * 512)
+    Some(dq.d_blk_hardlimit.saturating_mul(512))
 }
 
 /// Read project ID via `FS_IOC_FSGETXATTR` ioctl.

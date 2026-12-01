@@ -2738,7 +2738,7 @@ fn plain_head_write_classifies_every_answer() {
     // head stands, so the generation is taken; a 409 with no head there is
     // not that rule and keeps the error.
     for refusal in [
-        "REST PUT index.h/2: REST PUT index.h/2: HTTP 409",
+        "REST PUT index.h/2: HTTP 409: index head index.h/2 exists with other bytes; heads are write-once",
         "409 Conflict: index head index.h/2 exists with other bytes; heads are write-once",
     ] {
         let s = ScriptedPlain::new(None).on_put(move |st, k, _| {

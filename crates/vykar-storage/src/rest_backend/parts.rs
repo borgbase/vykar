@@ -11,7 +11,7 @@
 
 use std::sync::atomic::Ordering;
 
-use super::RestBackend;
+use super::{RestBackend, check_status};
 use crate::retry::HttpRetryError;
 
 /// Hidden benchmarking knobs, not a supported configuration surface.
@@ -101,13 +101,7 @@ impl RestBackend {
             self.retry_call(
                 &format!("PUT {key} part {}", i + 1),
                 || self.authed(self.agent.put(&url)).send(chunk),
-                |resp| {
-                    let status = resp.status().as_u16();
-                    crate::retry::classify_status(
-                        status,
-                        format!("REST PUT {key} part {}: HTTP {status}", i + 1),
-                    )
-                },
+                |mut resp| check_status(&mut resp),
             )
             .map_err(|e| PartsFailure::from_http(&format!("part {}", i + 1), &e))
         })?;
@@ -134,10 +128,7 @@ impl RestBackend {
                     .header(digest_header, pack_hex)
                     .send(&[] as &[u8])
             },
-            |resp| {
-                let status = resp.status().as_u16();
-                crate::retry::classify_status(status, format!("REST COMPLETE {key}: HTTP {status}"))
-            },
+            |mut resp| check_status(&mut resp),
         )
         .map_err(|e| PartsFailure::from_http("complete", &e))?;
         self.parts_proven.store(true, Ordering::Relaxed);

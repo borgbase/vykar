@@ -29,7 +29,8 @@ use vykar_types::cancel::CancelToken;
 use vykar_types::hash::{HashAlgorithm, Hasher256};
 
 /// VykarError for a failed REST call: Interrupted stays typed; everything else
-/// becomes Other("REST <context>: <err>") as before.
+/// becomes Other("REST <context>: <err>"). This is the single place the
+/// "REST <context>: " prefix is added; inner messages carry none.
 fn rest_error(context: impl std::fmt::Display, err: HttpRetryError) -> VykarError {
     match err {
         HttpRetryError::Interrupted => VykarError::Interrupted,
@@ -55,13 +56,45 @@ fn read_body_snippet(resp: &mut http::Response<ureq::Body>) -> String {
     {
         return String::new();
     }
-    let text = String::from_utf8_lossy(&buf);
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
+    // One line of plain text: control characters (line breaks, ESC and the
+    // rest of C0) from a server or proxy page never reach a terminal or log.
+    let text: String = String::from_utf8_lossy(&buf)
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.is_empty() {
         String::new()
     } else {
-        format!(": {trimmed}")
+        format!(": {flat}")
     }
+}
+
+/// Classify a REST response status: `Ok(())` below 400, else the
+/// retry-classified error (see [`crate::retry::classify_status`]) with the
+/// message "HTTP {status}" followed by a bounded snippet of the server's
+/// explanation from the body (a 403 append-only refusal, a 413 quota, a 409
+/// mismatch). The message carries no "REST ..." prefix: [`rest_error`] adds
+/// the single one.
+///
+/// Never reads the body of a success, a 404 or a 412: those are outcomes
+/// callers handle, or bodies with nothing to explain.
+fn check_status(resp: &mut http::Response<ureq::Body>) -> std::result::Result<(), HttpRetryError> {
+    let status = resp.status().as_u16();
+    if status < 400 {
+        return Ok(());
+    }
+    let detail = if matches!(status, 404 | 412) {
+        String::new()
+    } else {
+        read_body_snippet(resp)
+    };
+    crate::retry::classify_status(status, format!("HTTP {status}{detail}"))
+}
+
+/// [`check_status`] for a response that has no body (HEAD).
+fn check_status_no_body(status: u16) -> std::result::Result<(), HttpRetryError> {
+    crate::retry::classify_status(status, format!("HTTP {status}"))
 }
 
 /// HTTP REST backend for remote repository access via vykar-server.
@@ -267,17 +300,10 @@ impl RestBackend {
                     Self::recv_response_within(req, recv_response).send_json(payload)
                 },
                 |mut resp| {
-                    let status = resp.status().as_u16();
-                    if status >= 400 {
-                        // Include the server's own message. Without it a 400
-                        // (e.g. "protocol version 2 not supported") reaches
-                        // the user as a bare "HTTP 400".
-                        let detail = read_body_snippet(&mut resp);
-                        crate::retry::classify_status(
-                            status,
-                            format!("REST {op_name} failed: HTTP {status}{detail}"),
-                        )?;
-                    }
+                    // Carries the server's own message: without it a 400
+                    // (e.g. "protocol version 2 not supported") reaches the
+                    // user as a bare "HTTP 400".
+                    check_status(&mut resp)?;
                     let mut buf = Vec::new();
                     resp.body_mut()
                         .as_reader()
@@ -298,10 +324,7 @@ impl RestBackend {
             "health",
             || self.authed(self.agent.get(&url)).call(),
             |mut resp| {
-                let status = resp.status().as_u16();
-                if status >= 400 {
-                    crate::retry::classify_status(status, format!("REST health: HTTP {status}"))?;
-                }
+                check_status(&mut resp)?;
                 let mut buf = Vec::new();
                 resp.body_mut()
                     .as_reader()
@@ -331,13 +354,7 @@ impl RestBackend {
                 let req = self.authed(self.agent.post(url));
                 Self::recv_response_within(req, recv_response).send_json(payload)
             },
-            |resp| {
-                let status = resp.status().as_u16();
-                crate::retry::classify_status(
-                    status,
-                    format!("REST {op_name} failed: HTTP {status}"),
-                )
-            },
+            |mut resp| check_status(&mut resp),
         )
         .map_err(|e| rest_error(format_args!("{op_name}"), e))
     }
@@ -372,13 +389,7 @@ impl RestBackend {
                     if matches!(status, 400 | 404 | 405 | 501) {
                         return Ok(None);
                     }
-                    if status >= 400 {
-                        let detail = read_body_snippet(&mut resp);
-                        crate::retry::classify_status(
-                            status,
-                            format!("REST {op_name} failed: HTTP {status}{detail}"),
-                        )?;
-                    }
+                    check_status(&mut resp)?;
                     let mut buf = Vec::new();
                     resp.body_mut()
                         .as_reader()
@@ -597,16 +608,7 @@ impl RestBackend {
                     .header(header, checksum)
                     .send(data)
             },
-            |resp| {
-                let status = resp.status().as_u16();
-                if status >= 400 {
-                    crate::retry::classify_status(
-                        status,
-                        format!("REST PUT {key}: HTTP {status}"),
-                    )?;
-                }
-                Ok(())
-            },
+            |mut resp| check_status(&mut resp),
         )
         .map_err(|e| rest_error(format_args!("PUT {key}"), e))?;
         Ok(())
@@ -641,15 +643,14 @@ impl RestBackend {
                         .header("If-None-Match", "*")
                         .send(data)
                 },
-                |resp| match resp.status().as_u16() {
+                |mut resp| match resp.status().as_u16() {
                     201 => Ok(ConditionalAnswer::Created),
                     412 => Ok(ConditionalAnswer::Exists),
                     501 => Ok(ConditionalAnswer::NotImplemented),
                     status @ 200..=299 => Ok(ConditionalAnswer::Replaced(status)),
                     status => {
-                        let message = format!("REST PUT_IF_ABSENT {key}: HTTP {status}");
-                        crate::retry::classify_status(status, message.clone())?;
-                        Err(HttpRetryError::Permanent(message))
+                        check_status(&mut resp)?;
+                        Err(HttpRetryError::Permanent(format!("HTTP {status}")))
                     }
                 },
             )
@@ -704,13 +705,7 @@ impl RestBackend {
                 Self::recv_response_within(req, self.timeouts.admin).call()
             },
             |mut resp| {
-                let status = resp.status().as_u16();
-                if status >= 400 {
-                    crate::retry::classify_status(
-                        status,
-                        format!("REST LIST {prefix}: HTTP {status}"),
-                    )?;
-                }
+                check_status(&mut resp)?;
                 let mut buf = Vec::new();
                 resp.body_mut()
                     .as_reader()
@@ -767,12 +762,7 @@ impl StorageBackend for RestBackend {
                 if status == 404 {
                     return Ok(None);
                 }
-                if status >= 400 {
-                    crate::retry::classify_status(
-                        status,
-                        format!("REST GET {key}: HTTP {status}"),
-                    )?;
-                }
+                check_status(&mut resp)?;
                 let mut buf = Vec::new();
                 resp.body_mut()
                     .as_reader()
@@ -839,18 +829,11 @@ impl StorageBackend for RestBackend {
         self.retry_call(
             &format!("DELETE {key}"),
             || self.authed(self.agent.delete(&url)).call(),
-            |resp| {
-                let status = resp.status().as_u16();
-                if status == 404 {
+            |mut resp| {
+                if resp.status().as_u16() == 404 {
                     return Ok(());
                 }
-                if status >= 400 {
-                    crate::retry::classify_status(
-                        status,
-                        format!("REST DELETE {key}: HTTP {status}"),
-                    )?;
-                }
-                Ok(())
+                check_status(&mut resp)
             },
         )
         .map_err(|e| rest_error(format_args!("DELETE {key}"), e))
@@ -866,12 +849,7 @@ impl StorageBackend for RestBackend {
                 if status == 404 {
                     return Ok(false);
                 }
-                if status >= 400 {
-                    crate::retry::classify_status(
-                        status,
-                        format!("REST HEAD {key}: HTTP {status}"),
-                    )?;
-                }
+                check_status_no_body(status)?;
                 Ok(true)
             },
         )
@@ -888,12 +866,7 @@ impl StorageBackend for RestBackend {
                 if status == 404 {
                     return Ok(None);
                 }
-                if status >= 400 {
-                    crate::retry::classify_status(
-                        status,
-                        format!("REST HEAD {key}: HTTP {status}"),
-                    )?;
-                }
+                check_status_no_body(status)?;
                 let len = crate::http_util::extract_content_length(
                     resp.headers(),
                     &format!("REST HEAD {key}"),
@@ -943,20 +916,15 @@ impl StorageBackend for RestBackend {
                 if status == 404 {
                     return Ok(None);
                 }
-                if status >= 400 {
-                    crate::retry::classify_status(
-                        status,
-                        format!("REST GET_RANGE {key}: HTTP {status}"),
-                    )?;
-                }
+                check_status(&mut resp)?;
                 if status == 200 {
-                    return Err(HttpRetryError::Permanent(format!(
-                        "REST GET_RANGE {key}: server returned 200 instead of 206 (Range header ignored)"
-                    )));
+                    return Err(HttpRetryError::Permanent(
+                        "server returned 200 instead of 206 (Range header ignored)".to_string(),
+                    ));
                 }
                 if status != 206 {
                     return Err(HttpRetryError::Permanent(format!(
-                        "REST GET_RANGE {key}: unexpected status {status}"
+                        "unexpected status {status}"
                     )));
                 }
 
@@ -965,26 +933,21 @@ impl StorageBackend for RestBackend {
                     .headers()
                     .get("Content-Range")
                     .ok_or_else(|| {
-                        HttpRetryError::Permanent(format!(
-                            "REST GET_RANGE {key}: server returned 206 without Content-Range header"
-                        ))
+                        HttpRetryError::Permanent(
+                            "server returned 206 without Content-Range header".to_string(),
+                        )
                     })?
                     .to_str()
                     .map_err(|_| {
-                        HttpRetryError::Permanent(format!(
-                            "REST GET_RANGE {key}: non-ASCII Content-Range header"
-                        ))
+                        HttpRetryError::Permanent("non-ASCII Content-Range header".to_string())
                     })?
                     .to_string();
 
-                if let Err(e) =
-                    Self::validate_content_range(&content_range, offset, length, key)
-                {
+                if let Err(e) = Self::validate_content_range(&content_range, offset, length, key) {
                     return Err(HttpRetryError::Permanent(e.to_string()));
                 }
 
-                crate::http_util::read_range_body(&mut resp, "REST", key, offset, length)
-                    .map(Some)
+                crate::http_util::read_range_body(&mut resp, "REST", key, offset, length).map(Some)
             },
         )
         .map_err(|e| rest_error(format_args!("GET_RANGE {key}"), e))
@@ -996,16 +959,7 @@ impl StorageBackend for RestBackend {
         self.retry_call(
             &format!("MKDIR {key}"),
             || self.authed(self.agent.post(&url)).send(&[] as &[u8]),
-            |resp| {
-                let status = resp.status().as_u16();
-                if status >= 400 {
-                    crate::retry::classify_status(
-                        status,
-                        format!("REST MKDIR {key}: HTTP {status}"),
-                    )?;
-                }
-                Ok(())
-            },
+            |mut resp| check_status(&mut resp),
         )
         .map_err(|e| rest_error(format_args!("MKDIR {key}"), e))?;
         Ok(())
@@ -1114,13 +1068,7 @@ impl ServerOps for RestBackend {
                 let req = self.authed(self.agent.post(&url));
                 Self::recv_response_within(req, self.timeouts.admin).send(&[] as &[u8])
             },
-            |resp| {
-                let status = resp.status().as_u16();
-                if status >= 400 {
-                    crate::retry::classify_status(status, format!("REST INIT: HTTP {status}"))?;
-                }
-                Ok(())
-            },
+            |mut resp| check_status(&mut resp),
         )
         .map_err(|e| rest_error(format_args!("INIT"), e))?;
         Ok(())
@@ -1467,10 +1415,7 @@ mod tests {
             .repack(&RepackPlanRequest::new(Vec::new(), HashAlgorithm::Blake3))
             .unwrap_err()
             .to_string();
-        assert!(
-            err.contains("protocol version 2 not supported"),
-            "the server's message must reach the user, got: {err}"
-        );
+        assert_eq!(err, format!("REST repack: HTTP 400: {body}"));
         handle.join().unwrap();
     }
 
@@ -1904,6 +1849,159 @@ mod tests {
 
     fn empty(status: &str) -> String {
         format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n")
+    }
+
+    fn with_body(status: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    /// A backend whose server answers `/health` like an old server and
+    /// everything else with `response`.
+    fn refusing_backend(
+        response: String,
+        retry: RetryConfig,
+    ) -> (RestBackend, std::sync::Arc<std::sync::Mutex<Vec<Seen>>>) {
+        let (url, seen) = routing_server(move |line: &str| {
+            if line.starts_with("GET /health") {
+                json_response(HEALTH_OLD)
+            } else {
+                response.clone()
+            }
+        });
+        (RestBackend::new(&url, None, retry, None).unwrap(), seen)
+    }
+
+    /// Every status site reports "HTTP {status}: <server text>" behind a
+    /// single "REST <op>: " prefix.
+    #[test]
+    fn error_status_body_reaches_the_message_once_prefixed() {
+        const B: &str = "HTTP 403: append-only: cannot overwrite immutable object";
+        type Call = fn(&RestBackend) -> VykarError;
+        let rows: [(Call, &str); 9] = [
+            (|b| b.put("config", b"x").unwrap_err(), "PUT config"),
+            (|b| b.get("config").unwrap_err(), "GET config"),
+            (|b| b.delete("config").unwrap_err(), "DELETE config"),
+            (|b| b.list("snapshots").unwrap_err(), "LIST snapshots"),
+            (
+                |b| b.get_range("config", 0, 10).unwrap_err(),
+                "GET_RANGE config",
+            ),
+            (|b| b.create_dir("packs/ab").unwrap_err(), "MKDIR packs/ab"),
+            (|b| ServerOps::init(b).unwrap_err(), "INIT"),
+            (
+                |b| {
+                    BatchDelete::delete_keys(b, &["a/b".into()], BatchDeleteScope::KeysOnly)
+                        .unwrap_err()
+                },
+                "batch-delete",
+            ),
+            (
+                |b| b.put_if_absent_raw("k", b"x").unwrap_err(),
+                "PUT_IF_ABSENT k",
+            ),
+        ];
+        for (call, context) in rows {
+            let (backend, _seen) = refusing_backend(
+                with_body(
+                    "403 Forbidden",
+                    "append-only: cannot overwrite immutable object",
+                ),
+                no_retry(),
+            );
+            let err = call(&backend);
+            assert!(matches!(err, VykarError::Other(_)), "{context}: {err:?}");
+            assert_eq!(err.to_string(), format!("REST {context}: {B}"));
+        }
+    }
+
+    /// The body changes only the message: a 409 stays permanent, a 503 is
+    /// still retried.
+    #[test]
+    fn error_status_keeps_retry_classification() {
+        let body = "index head index.h/2 exists with other bytes; heads are write-once";
+        let (backend, seen) = refusing_backend(with_body("409 Conflict", body), fast_retry());
+        let err = backend.put("index.h/2", b"x").unwrap_err().to_string();
+        assert_eq!(err, format!("REST PUT index.h/2: HTTP 409: {body}"));
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(count(&seen, |s| s.line.starts_with("PUT ")), 1, "{seen:#?}");
+
+        let (backend, seen) = refusing_backend(
+            with_body("503 Service Unavailable", "service busy"),
+            fast_retry(),
+        );
+        let err = backend.put("config", b"x").unwrap_err().to_string();
+        assert!(err.contains("HTTP 503: service busy"), "got: {err}");
+        assert_eq!(err.matches("REST PUT").count(), 1, "got: {err}");
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(count(&seen, |s| s.line.starts_with("PUT ")), 3, "{seen:#?}");
+    }
+
+    /// A 404 body is never read, nor is a HEAD's (it has none).
+    #[test]
+    fn not_found_and_head_errors_read_no_body() {
+        let (backend, _seen) =
+            refusing_backend(with_body("404 Not Found", "SECRET-BODY"), no_retry());
+        let err = backend.list("snapshots").unwrap_err().to_string();
+        assert_eq!(err, "REST LIST snapshots: HTTP 404");
+
+        let (backend, _seen) = refusing_backend(empty("403 Forbidden"), no_retry());
+        let err = backend.exists("config").unwrap_err().to_string();
+        assert_eq!(err, "REST HEAD config: HTTP 403");
+        let err = backend.size("config").unwrap_err().to_string();
+        assert_eq!(err, "REST HEAD config: HTTP 403");
+    }
+
+    /// Line breaks, ESC and other control characters in a body become
+    /// single spaces: the snippet is one line of plain text.
+    #[test]
+    fn body_snippet_is_one_line_without_control_characters() {
+        let (backend, _seen) = refusing_backend(
+            with_body(
+                "400 Bad Request",
+                "line one\n  line two\r\n\x1b[31mred\x1b[0m\t end\n",
+            ),
+            no_retry(),
+        );
+        let err = backend.put("config", b"x").unwrap_err().to_string();
+        assert_eq!(
+            err,
+            "REST PUT config: HTTP 400: line one line two [31mred [0m end"
+        );
+    }
+
+    /// A refused completion carries the server's text once, behind the
+    /// pack's single "REST PUT" prefix.
+    #[test]
+    fn failed_completion_reports_the_server_text() {
+        let body = "checksum mismatch: expected aa, got bb";
+        let (url, _seen) = routing_server(move |line: &str| {
+            if line.starts_with("GET /health") {
+                json_response(HEALTH_PARTS)
+            } else if line.starts_with("PUT ") && line.contains("upload=") {
+                empty("204 No Content")
+            } else if line.starts_with("POST ") && line.contains("?complete") {
+                with_body("409 Conflict", body)
+            } else {
+                empty("201 Created")
+            }
+        });
+        let backend = parts_backend(&url, no_retry());
+        backend.parts_proven.store(true, Ordering::Relaxed);
+        let (key, data) = test_pack(3000);
+        let err = backend
+            .put_pack(&key, crate::PackData::new(data))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err,
+            format!(
+                "REST PUT {key}: complete: HTTP 409: {body} (the pack buffer was already \
+                 released, so it cannot be resent whole)"
+            )
+        );
     }
 
     const HEALTH_PARTS: &str = r#"{"status":"ok","version":"0.21.0","protocol_version":2,"hashes":["blake2b","blake3"],"pack_parts":true}"#;

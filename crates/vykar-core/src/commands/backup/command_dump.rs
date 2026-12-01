@@ -269,7 +269,7 @@ pub(super) fn process_command_dumps(
         );
 
         let path = format!("vykar-dumps/{}", dump.name);
-        let dedup_before = start_file(progress, stats, &path);
+        let dedup_before = start_file(progress, stats, &path, false);
 
         let (chunk_refs, total_size) = stream_dump_command(
             repo,

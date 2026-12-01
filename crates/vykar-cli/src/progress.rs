@@ -91,10 +91,16 @@ pub(crate) struct BackupProgressRenderer {
 }
 
 impl BackupProgressRenderer {
+    /// Sets `PROGRESS_ACTIVE` on a terminal, so tracing lines clear the
+    /// progress line.
     pub(crate) fn new(verbose: u8, is_tty: bool) -> Self {
         if is_tty {
             PROGRESS_ACTIVE.store(true, Relaxed);
         }
+        Self::blank(verbose, is_tty)
+    }
+
+    fn blank(verbose: u8, is_tty: bool) -> Self {
         Self {
             current_file: None,
             nfiles: 0,
@@ -140,31 +146,15 @@ impl BackupProgressRenderer {
                 }
                 return;
             }
-            commands::backup::BackupProgressEvent::FileStarted { path } => {
+            event @ (commands::backup::BackupProgressEvent::FileStarted { .. }
+            | commands::backup::BackupProgressEvent::StatsUpdated { .. }) => {
                 if self.is_tty {
-                    self.current_file = Some(path);
-                }
-            }
-            commands::backup::BackupProgressEvent::StatsUpdated {
-                nfiles,
-                original_size,
-                compressed_size,
-                deduplicated_size,
-                errors,
-                current_file,
-            } => {
-                if self.is_tty {
-                    self.nfiles = nfiles;
-                    self.original_size = original_size;
-                    self.compressed_size = compressed_size;
-                    self.deduplicated_size = deduplicated_size;
-                    self.errors = errors;
-                    if let Some(path) = current_file {
-                        self.current_file = Some(path);
-                    }
+                    self.track(event);
                 }
             }
             commands::backup::BackupProgressEvent::CommitStage { stage } => {
+                // No file is read any more: no later redraw may name one.
+                self.current_file = None;
                 if self.is_tty {
                     let _guard = acquire_stderr_lock();
                     eprint!("\r\x1b[2K");
@@ -181,12 +171,46 @@ impl BackupProgressRenderer {
                 self.print_line(&format!("warning: {message}"));
                 return;
             }
-            commands::backup::BackupProgressEvent::SourceStarted { .. }
-            | commands::backup::BackupProgressEvent::SourceFinished { .. } => return,
+            commands::backup::BackupProgressEvent::SourceStarted { .. } => return,
+            commands::backup::BackupProgressEvent::SourceFinished { .. } => {
+                self.current_file = None;
+                return;
+            }
         }
 
         if self.is_tty {
             self.render(false);
+        }
+    }
+
+    /// Take a `FileStarted` or `StatsUpdated` into the line's fields. Only a
+    /// file whose content is read is named: a file-cache hit leaves the last
+    /// read file on the line.
+    fn track(&mut self, event: commands::backup::BackupProgressEvent) {
+        match event {
+            commands::backup::BackupProgressEvent::FileStarted { path, reused } => {
+                if !reused {
+                    self.current_file = Some(path);
+                }
+            }
+            commands::backup::BackupProgressEvent::StatsUpdated {
+                nfiles,
+                original_size,
+                compressed_size,
+                deduplicated_size,
+                errors,
+                current_file,
+            } => {
+                self.nfiles = nfiles;
+                self.original_size = original_size;
+                self.compressed_size = compressed_size;
+                self.deduplicated_size = deduplicated_size;
+                self.errors = errors;
+                if let Some(path) = current_file {
+                    self.current_file = Some(path);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -200,18 +224,17 @@ impl BackupProgressRenderer {
         eprintln!("{line}");
     }
 
+    /// Clears the progress line and resets `PROGRESS_ACTIVE`. No final line:
+    /// the summary that follows has the final counts, and a leftover
+    /// `Reading: <path>` reads as if that file were the only one changed.
     pub(crate) fn finish(&mut self) {
-        if !self.is_tty || !self.rendered_any {
-            PROGRESS_ACTIVE.store(false, Relaxed);
-            return;
-        }
-        self.render(true);
-        // Final newline under the lock so it doesn't race with tracing.
-        {
+        if self.is_tty && self.rendered_any {
             let _guard = acquire_stderr_lock();
-            eprintln!();
+            eprint!("\r\x1b[2K");
+            let _ = io::stderr().flush();
         }
         PROGRESS_ACTIVE.store(false, Relaxed);
+        self.current_file = None;
         self.rendered_any = false;
         self.last_line_len = 0;
     }
@@ -222,24 +245,8 @@ impl BackupProgressRenderer {
         }
         self.last_draw = Instant::now();
 
-        let file = self.current_file.as_deref().unwrap_or("-");
-        let errors_suffix = if self.errors > 0 {
-            format!(", Errors: {}", self.errors)
-        } else {
-            String::new()
-        };
-        let prefix = format!(
-            "Files: {}, Original: {}, Compressed: {}, Deduplicated: {}{errors_suffix}, Current: ",
-            self.nfiles,
-            format_bytes(self.original_size),
-            format_bytes(self.compressed_size),
-            format_bytes(self.deduplicated_size),
-        );
-
         let columns = terminal_columns().saturating_sub(5);
-        let available = columns.saturating_sub(str_display_width(&prefix));
-        let current = truncate_middle(file, available);
-        let line = format!("{prefix}{current}");
+        let line = backup_progress_line(self, columns);
         let line_len = str_display_width(&line);
         let pad_len = self.last_line_len.saturating_sub(line_len);
 
@@ -251,6 +258,31 @@ impl BackupProgressRenderer {
 
         self.last_line_len = line_len;
         self.rendered_any = true;
+    }
+}
+
+/// The backup progress line, without terminal control codes; the path is
+/// middle-truncated to fit `columns`.
+fn backup_progress_line(r: &BackupProgressRenderer, columns: usize) -> String {
+    let errors_suffix = if r.errors > 0 {
+        format!(", Errors: {}", r.errors)
+    } else {
+        String::new()
+    };
+    let stats = format!(
+        "Files: {}, Original: {}, Compressed: {}, Deduplicated: {}{errors_suffix}",
+        r.nfiles,
+        format_bytes(r.original_size),
+        format_bytes(r.compressed_size),
+        format_bytes(r.deduplicated_size),
+    );
+    match r.current_file.as_deref() {
+        Some(file) => {
+            let prefix = format!("{stats}, Reading: ");
+            let available = columns.saturating_sub(str_display_width(&prefix));
+            format!("{prefix}{}", truncate_middle(file, available))
+        }
+        None => stats,
     }
 }
 
@@ -433,7 +465,70 @@ use vykar_common::display::{str_display_width, truncate_middle};
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vykar_core::commands::backup::BackupProgressEvent;
     use vykar_core::commands::restore::RestoreEvent;
+
+    fn stats(nfiles: u64, current_file: Option<&str>) -> BackupProgressEvent {
+        BackupProgressEvent::StatsUpdated {
+            nfiles,
+            original_size: 0,
+            compressed_size: 0,
+            deduplicated_size: 0,
+            errors: 0,
+            current_file: current_file.map(str::to_owned),
+        }
+    }
+
+    fn started(path: &str, reused: bool) -> BackupProgressEvent {
+        BackupProgressEvent::FileStarted {
+            path: path.to_owned(),
+            reused,
+        }
+    }
+
+    #[test]
+    fn backup_progress_line_names_only_read_files() {
+        let mut r = BackupProgressRenderer::blank(0, false);
+        let zero = format_bytes(0);
+        let bare = format!("Files: 0, Original: {zero}, Compressed: {zero}, Deduplicated: {zero}");
+        assert_eq!(backup_progress_line(&r, 200), bare);
+
+        // A cache hit names nothing.
+        r.track(started("same.txt", true));
+        r.track(stats(1, None));
+        assert!(!backup_progress_line(&r, 200).contains("Reading:"));
+
+        r.track(started("big.iso", false));
+        assert!(backup_progress_line(&r, 200).ends_with(", Reading: big.iso"));
+        r.track(stats(2, Some("big.iso")));
+        // A later cache hit leaves the last read file.
+        r.track(started("other.txt", true));
+        r.track(stats(3, None));
+        let line = backup_progress_line(&r, 200);
+        assert!(line.starts_with("Files: 3, "), "{line}");
+        assert!(line.ends_with(", Reading: big.iso"), "{line}");
+    }
+
+    #[test]
+    fn backup_commit_stage_and_finish_drop_the_file() {
+        let mut r = BackupProgressRenderer::blank(0, false);
+        r.track(started("big.iso", false));
+        r.on_event(BackupProgressEvent::CommitStage {
+            stage: "upload packs",
+        });
+        assert!(!backup_progress_line(&r, 200).contains("Reading:"));
+
+        r.track(started("next-source.bin", false));
+        r.on_event(BackupProgressEvent::SourceFinished {
+            source_path: "/src".into(),
+        });
+        assert!(!backup_progress_line(&r, 200).contains("Reading:"));
+
+        r.track(started("big.iso", false));
+        r.finish();
+        assert!(r.current_file.is_none());
+        assert!(!r.rendered_any);
+    }
 
     #[test]
     fn restore_progress_line_shows_planned_totals_and_finishing() {

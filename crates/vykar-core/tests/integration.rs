@@ -647,6 +647,95 @@ fn backup_run_with_progress_emits_events_and_final_stats() {
     assert_eq!(final_stats_event.3, stats.deduplicated_size);
 }
 
+/// Progress names only files whose content is read: on a second backup the
+/// unchanged file is a cache hit (`reused: true`, its final `StatsUpdated`
+/// names no file) and the changed one is read (`reused: false`).
+#[test]
+fn backup_progress_marks_cache_hits_as_reused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_dir = tmp.path().join("repo");
+    let source_dir = tmp.path().join("source");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    std::fs::create_dir_all(&source_dir).unwrap();
+    std::fs::write(source_dir.join("same.txt"), b"unchanged content").unwrap();
+    std::fs::write(source_dir.join("changed.txt"), b"first").unwrap();
+
+    let config = make_test_config(&repo_dir);
+    common::init_repo(&config);
+
+    let source_paths = vec![source_dir.to_string_lossy().to_string()];
+    let exclude_if_present: Vec<String> = Vec::new();
+    let exclude_patterns: Vec<String> = Vec::new();
+    let run = |snapshot_name: &str| {
+        let mut events = Vec::new();
+        let mut on_progress = |event| events.push(event);
+        commands::backup::run_with_progress(
+            &config,
+            commands::backup::BackupRequest {
+                snapshot_name,
+                passphrase: Some(common::TEST_PASSPHRASE),
+                source_paths: &source_paths,
+                source_label: "source",
+                exclude_patterns: &exclude_patterns,
+                exclude_if_present: &exclude_if_present,
+                one_file_system: true,
+                git_ignore: false,
+                xattrs_enabled: config.xattrs.enabled,
+                compression: Compression::None,
+                command_dumps: &[],
+                verbose: false,
+            },
+            Some(&FnMutSink::new(&mut on_progress)),
+            &CancelToken::new(),
+        )
+        .unwrap();
+        events
+    };
+
+    let started = |events: &[commands::backup::BackupProgressEvent]| -> Vec<(String, bool)> {
+        let mut v: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                commands::backup::BackupProgressEvent::FileStarted { path, reused } => {
+                    Some((path.rsplit('/').next().unwrap().to_owned(), *reused))
+                }
+                _ => None,
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let named = |events: &[commands::backup::BackupProgressEvent]| -> Vec<String> {
+        let mut v: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                commands::backup::BackupProgressEvent::StatsUpdated {
+                    current_file: Some(f),
+                    ..
+                } => Some(f.rsplit('/').next().unwrap().to_owned()),
+                _ => None,
+            })
+            .collect();
+        v.sort();
+        v
+    };
+
+    let first = run("snap-1");
+    assert_eq!(
+        started(&first),
+        vec![("changed.txt".into(), false), ("same.txt".into(), false)]
+    );
+    assert_eq!(named(&first), vec!["changed.txt", "same.txt"]);
+
+    std::fs::write(source_dir.join("changed.txt"), b"second, longer").unwrap();
+    let second = run("snap-2");
+    assert_eq!(
+        started(&second),
+        vec![("changed.txt".into(), false), ("same.txt".into(), true)]
+    );
+    assert_eq!(named(&second), vec!["changed.txt"]);
+}
+
 /// Backing up a source containing a Unix socket (a file type vykar's data
 /// model can't represent) must warn-only: emit a `Warning` event naming the
 /// socket, but leave `stats.errors == 0` and `is_partial == false` so the
@@ -2634,7 +2723,7 @@ fn backup_emits_intermediate_progress_during_large_file() {
     // (directories, small files, cache hits) outside the large-file window.
     let big_start = events
         .iter()
-        .position(|e| matches!(e, commands::backup::BackupProgressEvent::FileStarted { path } if path.ends_with("big.bin")))
+        .position(|e| matches!(e, commands::backup::BackupProgressEvent::FileStarted { path, .. } if path.ends_with("big.bin")))
         .expect("expected FileStarted for big.bin");
 
     let big_end = events
@@ -2747,7 +2836,7 @@ fn command_dump_emits_progress_events() {
     let dump_start = events
         .iter()
         .position(|e| {
-            matches!(e, commands::backup::BackupProgressEvent::FileStarted { path } if path == "vykar-dumps/big_dump.bin")
+            matches!(e, commands::backup::BackupProgressEvent::FileStarted { path, .. } if path == "vykar-dumps/big_dump.bin")
         })
         .expect("expected FileStarted for vykar-dumps/big_dump.bin");
 
@@ -2859,7 +2948,7 @@ fn command_dump_mixed_progress_events() {
     let file_started_paths: Vec<_> = events
         .iter()
         .filter_map(|e| match e {
-            commands::backup::BackupProgressEvent::FileStarted { path } => Some(path.clone()),
+            commands::backup::BackupProgressEvent::FileStarted { path, .. } => Some(path.clone()),
             _ => None,
         })
         .collect();

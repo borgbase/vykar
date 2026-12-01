@@ -33,8 +33,11 @@ impl BackupStatusTracker {
                     self.repo_name, source_path
                 ))
             }
-            BackupProgressEvent::FileStarted { path } => {
-                self.current_file = Some(path.clone());
+            // Only a file whose content is read is named, not a cache hit.
+            BackupProgressEvent::FileStarted { path, reused } => {
+                if !reused {
+                    self.current_file = Some(path.clone());
+                }
                 None
             }
             BackupProgressEvent::StatsUpdated {
@@ -52,7 +55,7 @@ impl BackupStatusTracker {
                 }
                 self.last_update = now;
                 let file_suffix = match &self.current_file {
-                    Some(f) => format!(" - {}", truncate_middle(f, 60)),
+                    Some(f) => format!(" - reading {}", truncate_middle(f, 60)),
                     None => String::new(),
                 };
                 Some(format!(
@@ -63,7 +66,13 @@ impl BackupStatusTracker {
                     file_suffix,
                 ))
             }
+            // No file is read any more; the next source starts unnamed.
+            BackupProgressEvent::SourceFinished { .. } => {
+                self.current_file = None;
+                None
+            }
             BackupProgressEvent::CommitStage { stage } => {
+                self.current_file = None;
                 self.last_update = Instant::now();
                 Some(format!("[{}] committing: {}...", self.repo_name, stage))
             }

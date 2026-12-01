@@ -52,7 +52,7 @@ pub(super) fn consume_processed_entry(
             chunks,
             acquired_bytes,
         } => {
-            let dedup_before = start_file(progress, stats, &item.path);
+            let dedup_before = start_file(progress, stats, &item.path, false);
 
             process_worker_chunks(repo, ws, &mut item, chunks, stats, prefilter)?;
 
@@ -92,7 +92,7 @@ pub(super) fn consume_processed_entry(
         } => {
             // Segment 0 announces the file before validation consumes `item`.
             let dedup_before = match (segment_index, item.as_ref()) {
-                (0, Some(it)) => start_file(progress, stats, &it.path),
+                (0, Some(it)) => start_file(progress, stats, &it.path, false),
                 _ => 0,
             };
 
@@ -168,7 +168,7 @@ pub(super) fn consume_processed_entry(
             cached_refs,
             retained,
         } => {
-            let dedup_before = start_file(progress, stats, &item.path);
+            let dedup_before = start_file(progress, stats, &item.path, true);
 
             commit_cache_hit(repo, ws, &mut item, &cached_refs, stats)?;
 

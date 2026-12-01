@@ -190,9 +190,16 @@ pub enum BackupProgressEvent {
     SourceFinished {
         source_path: String,
     },
+    /// A file (or command dump) starts. `reused` is true for a file-cache
+    /// hit, whose content is not read: its chunks are reused as they are.
     FileStarted {
         path: String,
+        reused: bool,
     },
+    /// The running totals. `current_file` names the file just finished
+    /// when its content was read (a new or modified file, or a command dump);
+    /// it is `None` after a file-cache hit and between the pieces of a
+    /// large file.
     StatsUpdated {
         nfiles: u64,
         original_size: u64,

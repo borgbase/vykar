@@ -154,16 +154,19 @@ pub(super) struct FileOutcome<'c> {
     pub(super) kind: FileKind<'c>,
 }
 
-/// Announce a file to progress. Returns the `dedup_before` baseline for
-/// its [`FileOutcome`]. Call before any of the file's chunks are committed.
+/// Announce a file to progress; `reused` marks a file-cache hit, whose
+/// content is not read. Returns the `dedup_before` baseline for its
+/// [`FileOutcome`]. Call before any of the file's chunks are committed.
 pub(super) fn start_file(
     progress: Option<&dyn EventSink<BackupProgressEvent>>,
     stats: &SnapshotStats,
     path: &str,
+    reused: bool,
 ) -> u64 {
     if let Some(sink) = progress {
         sink.emit(BackupProgressEvent::FileStarted {
             path: path.to_owned(),
+            reused,
         });
     }
     stats.deduplicated_size
@@ -209,8 +212,9 @@ impl FileTxn {
 /// The per-file epilogue, run once a file's content is fully committed:
 /// counts the file, stamps its metadata, reports it, appends it to the
 /// listing (or the dump list), updates the file cache, and emits the final
-/// stats event. Knows nothing about skips: call it only once the file's
-/// content is complete (after [`FileTxn::commit`] for a segmented file).
+/// stats event (naming the file unless it is a cache hit). Knows nothing
+/// about skips: call it only once the file's content is complete (after
+/// [`FileTxn::commit`] for a segmented file).
 pub(super) fn finish_file(
     repo: &Repo,
     ws: &mut WriteSession,
@@ -294,6 +298,9 @@ pub(super) fn finish_file(
                 cached_refs,
             );
             debug!(path = %item.path, "file cache hit");
+            // Not read: progress names only files whose content was read.
+            emit_stats_progress(progress, stats, None);
+            return Ok(());
         }
         FileKind::Dump { items } => {
             let path = item.path.clone();
@@ -915,7 +922,18 @@ mod tests {
                 "{:?}",
                 events[0]
             );
-            assert_final_stats(&events[1], "a");
+            assert!(
+                matches!(
+                    &events[1],
+                    BackupProgressEvent::StatsUpdated {
+                        nfiles: 1,
+                        current_file: None,
+                        ..
+                    }
+                ),
+                "a cache hit is not named: {:?}",
+                events[1]
+            );
             assert!(
                 new.lookup(
                     "/src/a",
@@ -987,15 +1005,27 @@ mod tests {
             {
                 let sink = FnMutSink::new(|e: BackupProgressEvent| events.push(e));
                 let progress: Option<&dyn EventSink<BackupProgressEvent>> = Some(&sink);
-                assert_eq!(start_file(progress, &stats, "a/b"), 77);
+                assert_eq!(start_file(progress, &stats, "a/b", false), 77);
+                assert_eq!(start_file(progress, &stats, "c", true), 77);
             }
-            assert_eq!(events.len(), 1);
+            assert_eq!(events.len(), 2);
             assert!(
-                matches!(&events[0], BackupProgressEvent::FileStarted { path } if path == "a/b"),
+                matches!(
+                    &events[0],
+                    BackupProgressEvent::FileStarted { path, reused: false } if path == "a/b"
+                ),
                 "{:?}",
                 events[0]
             );
-            assert_eq!(start_file(None, &stats, "a/b"), 77);
+            assert!(
+                matches!(
+                    &events[1],
+                    BackupProgressEvent::FileStarted { path, reused: true } if path == "c"
+                ),
+                "{:?}",
+                events[1]
+            );
+            assert_eq!(start_file(None, &stats, "a/b", false), 77);
         }
     }
 

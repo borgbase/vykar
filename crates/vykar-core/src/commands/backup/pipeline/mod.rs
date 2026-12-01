@@ -523,11 +523,14 @@ pub(crate) fn run_parallel_pipeline(
                     reorder.insert_batch(first_idx, entries);
                 }
                 PipelineResult::WalkErr(e) => {
-                    if e.is_soft_file_error() {
-                        // Soft walk error — count it and continue.
-                        stats.errors += 1;
-                        continue;
-                    }
+                    // Soft I/O errors reach the consumer as skip entries
+                    // (`WalkEntry::Skipped`). The walk thread has stopped by the
+                    // time it sends a `WalkErr`, so continuing would commit a
+                    // snapshot missing everything after this point.
+                    debug_assert!(
+                        !e.is_soft_file_error(),
+                        "soft walk error sent as WalkErr: {e}"
+                    );
                     // Walk errors bypass the reorder buffer — some earlier
                     // entries already dispatched to workers may not be
                     // consumed. This is fine: the backup will fail, no
@@ -664,29 +667,13 @@ pub(crate) fn run_parallel_pipeline(
                         }
                     }
                     Err(e) => {
-                        if e.is_soft_file_error() {
-                            if large_file_accum.is_some() {
-                                // Mid-accumulation soft worker error: drop
-                                // the file. `next_expected_index`
-                                // is the segment we were about to process,
-                                // so current_segment_index is one less.
-                                let current = large_file_accum
-                                    .as_ref()
-                                    .map(|a| a.next_expected_index)
-                                    .unwrap_or(0);
-                                segments_to_skip = skip_large_file(
-                                    ws,
-                                    stats,
-                                    &mut large_file_accum,
-                                    progress,
-                                    current,
-                                    &e.to_string(),
-                                );
-                            } else {
-                                stats.errors += 1;
-                            }
-                            continue;
-                        }
+                        // Workers turn soft read errors into `Skipped` /
+                        // `SegmentSkipped`, so every error that reaches this
+                        // arm is fatal.
+                        debug_assert!(
+                            !e.is_soft_file_error(),
+                            "soft worker error sent as WorkerErr: {e}"
+                        );
                         memory.poison();
                         consume_err = Some(e);
                         break;

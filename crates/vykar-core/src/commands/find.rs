@@ -353,8 +353,7 @@ pub(crate) fn matches_filter(item: &Item, filter: &FindFilter) -> bool {
 
     // Path prefix
     if let Some(ref prefix) = filter.path_prefix
-        && item.path != *prefix
-        && !item.path.starts_with(&format!("{prefix}/"))
+        && !list::display_path_under(&item.path, prefix)
     {
         return false;
     }

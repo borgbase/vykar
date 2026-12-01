@@ -32,7 +32,7 @@ fn format_unit(bytes: u64, unit: u64, suffix: &str) -> String {
 /// backwards mid-backup; showing `"-1m 30s"` beats silently clamping to zero.
 #[must_use]
 pub fn format_duration_seconds(secs: i64) -> String {
-    if secs.abs() < 60 {
+    if secs.unsigned_abs() < 60 {
         return format!("{secs}s");
     }
     let sign = if secs < 0 { "-" } else { "" };
@@ -262,6 +262,10 @@ mod tests {
         // report it rather than clamping it to zero.
         assert_eq!(format_duration_seconds(-30), "-30s");
         assert_eq!(format_duration_seconds(-90), "-1m 30s");
+        assert_eq!(
+            format_duration_seconds(i64::MIN),
+            "-153722867280912930m 08s"
+        );
     }
 
     #[test]

@@ -77,12 +77,12 @@ fn parse_object_envelope(data: &[u8]) -> Result<(u8, ObjectType, &[u8])> {
     Ok((*tag, obj_type, payload))
 }
 
-/// Serialize a typed payload into an encrypted repo object.
+/// Serialize a typed payload into an encrypted repo object, authenticating
+/// only the type tag (the legacy AAD, which the `*_with_context` readers
+/// reject).
 ///
-/// Wire format (encrypted): `[1-byte type_tag][encrypted_blob]`
+/// Wire format: `[1-byte type_tag][encrypted_blob]`
 ///   where encrypted_blob = `[12-byte nonce][ciphertext + 16-byte GCM tag]`
-///
-/// Wire format (plaintext): `[1-byte type_tag][plaintext]`
 pub fn pack_object(
     obj_type: ObjectType,
     plaintext: &[u8],
@@ -100,6 +100,9 @@ pub fn pack_object(
 
 /// Serialize a typed payload into an encrypted repo object and bind it to an
 /// object identity context.
+///
+/// Wire format: `[1-byte type_tag][encrypted_blob]`
+///   where encrypted_blob = `[12-byte nonce][ciphertext + 16-byte GCM tag]`
 ///
 /// Decryption should use `unpack_object_with_context` /
 /// `unpack_object_expect_with_context`.
@@ -125,8 +128,8 @@ pub fn pack_object_with_context(
 /// buffers.  The `write_plaintext` callback writes serialized data directly
 /// into the output buffer, which is then encrypted in place.
 ///
-/// Wire format is identical to `pack_object` — `unpack_object` / `unpack_object_expect`
-/// can read the result.
+/// Same output and legacy AAD as `pack_object`; `unpack_object` /
+/// `unpack_object_expect` can read the result.
 pub fn pack_object_streaming<F>(
     obj_type: ObjectType,
     estimated_plaintext_size: usize,

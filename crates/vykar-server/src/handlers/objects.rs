@@ -243,7 +243,15 @@ pub async fn put_object(
 
         // A second handle (same open file description) for the writeback
         // kicks below, which run on the blocking pool while the body streams.
-        let writeback_file = std::sync::Arc::new(temp_file.try_clone().map_err(ServerError::from)?);
+        // Only where the kicks do something: elsewhere no extra handle to the
+        // temp file is held (see `writeback::SUPPORTED`).
+        let writeback_file = if crate::writeback::SUPPORTED {
+            Some(std::sync::Arc::new(
+                temp_file.try_clone().map_err(ServerError::from)?,
+            ))
+        } else {
+            None
+        };
         let mut since_writeback: u64 = 0;
         let mut writeback_task: Option<tokio::task::JoinHandle<()>> = None;
 
@@ -293,14 +301,14 @@ pub async fn put_object(
                 // while the client waits. At most one kick is in flight; a
                 // skipped one is covered by the next, which spans the file.
                 since_writeback += n as u64;
-                if crate::writeback::SUPPORTED
+                if let Some(writeback_file) = &writeback_file
                     && since_writeback >= crate::writeback::WRITEBACK_INTERVAL
                     && writeback_task
                         .as_ref()
                         .is_none_or(tokio::task::JoinHandle::is_finished)
                 {
                     since_writeback = 0;
-                    let file = std::sync::Arc::clone(&writeback_file);
+                    let file = std::sync::Arc::clone(writeback_file);
                     writeback_task = Some(tokio::task::spawn_blocking(move || {
                         crate::writeback::start_writeback(&file);
                     }));

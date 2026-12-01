@@ -42,8 +42,6 @@
 // Pack slots index their layer's own PackList, which hands out every slot it
 // stores.
 #![allow(clippy::indexing_slicing)]
-// memmap2::Mmap::map of the verified, write-once table files.
-#![allow(unsafe_code)]
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufWriter, Seek, SeekFrom, Write};
@@ -283,6 +281,8 @@ fn map_verified(path: &Path) -> Option<(Mmap, u32, u32)> {
 /// [`map_verified`], telling the two failures apart: an error when the file
 /// cannot be opened or mapped (a local I/O error), `Ok(None)` when its
 /// bytes fail verification.
+// memmap2::Mmap::map of the verified, write-once table files.
+#[allow(unsafe_code)]
 fn map_checked(path: &Path) -> std::io::Result<Option<(Mmap, u32, u32)>> {
     let file = std::fs::File::open(path)?;
     // SAFETY: table files are written once under a fresh inode and never

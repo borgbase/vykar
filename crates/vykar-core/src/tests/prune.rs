@@ -387,6 +387,43 @@ fn combined_rules_union() {
     }
 }
 
+/// A bucket rule of 0 keeps nothing and labels nothing, also on a snapshot
+/// another rule keeps.
+#[test]
+fn zero_bucket_rule_adds_no_reason() {
+    let snapshots = vec![
+        snap_at("day3", Utc.with_ymd_and_hms(2025, 1, 3, 12, 0, 0).unwrap()),
+        snap_at("day2", Utc.with_ymd_and_hms(2025, 1, 2, 12, 0, 0).unwrap()),
+    ];
+    let now = Utc.with_ymd_and_hms(2025, 1, 5, 0, 0, 0).unwrap();
+    let zero_rules: [fn(&mut RetentionConfig); 5] = [
+        |p| p.keep_hourly = Some(0),
+        |p| p.keep_daily = Some(0),
+        |p| p.keep_weekly = Some(0),
+        |p| p.keep_monthly = Some(0),
+        |p| p.keep_yearly = Some(0),
+    ];
+    for set_zero in zero_rules {
+        let mut policy = RetentionConfig {
+            keep_last: Some(1),
+            ..Default::default()
+        };
+        set_zero(&mut policy);
+        let results = apply_policy(&snapshots, &policy, now).unwrap();
+        let [newest, older] = results.as_slice() else {
+            panic!("expected two entries: {results:?}");
+        };
+        assert_eq!(newest.snapshot_name, "day3");
+        match &newest.decision {
+            PruneDecision::Keep { reasons } => {
+                assert_eq!(reasons, &["last #1".to_string()], "{policy:?}");
+            }
+            PruneDecision::Prune => panic!("day3 must be kept: {policy:?}"),
+        }
+        assert!(matches!(older.decision, PruneDecision::Prune), "{policy:?}");
+    }
+}
+
 #[test]
 fn refuses_to_prune_all() {
     let snapshots = vec![

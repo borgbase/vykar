@@ -298,8 +298,13 @@ pub(super) fn handle_backup_source(ctx: &mut WorkerContext, source_label: String
     // failed repos rather than a misleading all-red state.
     let mut attempted = 0usize;
     let mut failures: Vec<(String, String)> = Vec::new();
-    let total = ctx.runtime.repos.len();
-    for (i, repo) in ctx.runtime.repos.iter().enumerate() {
+    let total = ctx
+        .runtime
+        .repos
+        .iter()
+        .filter(|repo| repo.sources.iter().any(|s| s.label == source_label))
+        .count();
+    for repo in &ctx.runtime.repos {
         if ctx.cancel_requested.is_cancelled() {
             send_log(&ctx.ui_tx, "Backup cancelled by user.");
             break;
@@ -319,9 +324,7 @@ pub(super) fn handle_backup_source(ctx: &mut WorkerContext, source_label: String
 
         let repo_name = repo.label_or_url().to_string();
         let _ = ctx.ui_tx.send(UiEvent::Status(format!(
-            "Backing up [{}] ({}/{total})...",
-            repo_name,
-            i + 1
+            "Backing up [{repo_name}] ({attempted}/{total})..."
         )));
 
         let outcome = run_selection_with_progress(
@@ -829,5 +832,34 @@ mod tests {
         let repos = two_repos();
         assert!(select_repo_indices(&repos, Some(&["gone".to_string()])).is_empty());
         assert!(select_repo_indices(&repos, Some(&[])).is_empty());
+    }
+
+    /// The progress counter counts only repositories that carry the source.
+    #[test]
+    fn source_backup_counts_only_repos_with_the_source() {
+        let mut h = test_support::harness(|tmp| {
+            let source = tmp.join("source");
+            std::fs::create_dir_all(&source).unwrap();
+            format!(
+                "repositories:\n  - url: {}\n    label: a\n  - url: {}\n    label: b\n\
+                 encryption:\n  mode: aes256gcm\n  passphrase: gui-test\n\
+                 cache_dir: {}\n\
+                 sources:\n  - path: {}\n    label: src\n    repos:\n      - b\n",
+                quoted(&tmp.join("a").display().to_string()),
+                quoted(&tmp.join("b").display().to_string()),
+                quoted(&tmp.join("cache").display().to_string()),
+                quoted(&source.display().to_string()),
+            )
+        });
+        handle_backup_source(&mut h.ctx, "src".into());
+        let statuses: Vec<String> = h
+            .ui_rx
+            .try_iter()
+            .filter_map(|event| match event {
+                UiEvent::Status(s) if s.starts_with("Backing up [") => Some(s),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(statuses, ["Backing up [b] (1/1)..."]);
     }
 }

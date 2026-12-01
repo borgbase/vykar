@@ -95,9 +95,11 @@ fn yearly_key(t: &DateTime<Utc>) -> YearlyKey {
     (t.year(),)
 }
 
-/// Apply a bucket-based retention rule. For each new bucket encountered (up to `max_buckets`),
-/// keep the newest snapshot in that bucket. Already-kept snapshots still register their bucket
-/// but don't consume a keeper slot.
+/// Apply a bucket-based retention rule. Walks snapshots newest first and takes
+/// the newest snapshot of each new bucket, up to `max_buckets` buckets. A
+/// snapshot already kept by an earlier rule still takes its bucket and counts
+/// toward `max_buckets` (and gets this rule's reason); a rule with
+/// `max_buckets == 0` does nothing.
 fn apply_bucket_rule<K: Eq + std::hash::Hash>(
     indices: &[usize],
     times: &[DateTime<Utc>],
@@ -107,6 +109,9 @@ fn apply_bucket_rule<K: Eq + std::hash::Hash>(
     key_fn: impl Fn(&DateTime<Utc>) -> K,
     rule_name: &str,
 ) {
+    if max_buckets == 0 {
+        return;
+    }
     let mut seen_buckets: HashSet<K> = HashSet::new();
     let mut kept_count = 0usize;
 

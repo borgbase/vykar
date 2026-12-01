@@ -41,10 +41,8 @@ pub(super) struct LargeFileAccum {
 /// Nothing is removed from the index delta: the chunks earlier segments
 /// stored stay as entries no snapshot references, which a compact sweeps.
 ///
-/// Called by:
-/// - the main loop when the worker reports `SegmentSkipped` at
-///   `segment_index > 0` with an active accumulator,
-/// - the main loop when a `WorkerErr` arrives soft during accumulation.
+/// Called by the main loop when the worker reports `SegmentSkipped` at
+/// `segment_index > 0` with an active accumulator.
 ///
 /// The file's transaction is open for the entire lifetime of the
 /// accumulator, so aborting it here is unconditional.

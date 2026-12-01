@@ -43,6 +43,19 @@ fn parse_duration_years() {
 }
 
 #[test]
+fn parse_duration_out_of_range_is_an_error() {
+    for s in [
+        "9223372036854775807",
+        "9223372036854775807h",
+        "9223372036854775807w",
+        "9223372036854775807m",
+        "99999999999999999y",
+    ] {
+        assert!(parse_timespan(s).is_err(), "{s}");
+    }
+}
+
+#[test]
 fn parse_duration_invalid() {
     assert!(parse_timespan("").is_err());
     assert!(parse_timespan("abc").is_err());

@@ -48,8 +48,11 @@ pub(crate) fn validate_config(
     config_path: &std::path::Path,
 ) -> Result<Vec<config::ResolvedRepo>, String> {
     let repos = app::load_runtime_config_from_path(config_path).map_err(|e| format!("{e}"))?;
-    // Every repo can carry its own schedule, so check them all (a repo-less
-    // config has no schedule to check).
+    // Loading already refuses an `every` or `cron` that does not parse; this
+    // catches a schedule whose next run still cannot be computed (a cron
+    // expression with no upcoming match, such as `0 0 30 2 *`). Every repo can
+    // carry its own schedule, so check them all (a repo-less config has no
+    // schedule to check).
     for repo in &repos {
         vykar_core::app::scheduler::next_run_delay(&repo.config.schedule)
             .map_err(|e| format!("Invalid schedule for '{}': {e}", repo.label_or_url()))?;

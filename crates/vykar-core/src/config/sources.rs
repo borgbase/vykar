@@ -10,6 +10,7 @@ use super::util::{expand_tilde, label_from_path};
 
 /// A command whose stdout is captured and stored as a virtual file in the backup.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CommandDump {
     /// Virtual filename (e.g. "mydb.sql"). Must not contain `/` or `\`.
     #[serde(deserialize_with = "deserialize_strict_string")]
@@ -43,8 +44,10 @@ pub enum SourceInput {
 /// The mapping form of a source entry. Deserialized directly from the YAML
 /// mapping, not through serde's untagged buffering, so every setting inside
 /// it reaches the config deserializer with its own type (environment
-/// placeholders in number and boolean settings depend on that).
+/// placeholders in number and boolean settings depend on that). Unknown
+/// keys are refused, as everywhere else in the config.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RichSourceInput {
     #[serde(default, deserialize_with = "deserialize_optional_strict_string")]
     path: Option<String>,
@@ -146,8 +149,9 @@ pub struct SourceEntry {
     pub command_dumps: Vec<CommandDump>,
 }
 
-/// The error for a source path that is empty, written literally as `""` or
-/// set from an empty variable. `index` is the entry's position in `sources`.
+/// The error for a source path (`path`, a plain entry or an element of
+/// `paths`) that is empty, written literally as `""` or set from an empty
+/// variable. `index` is the entry's position in `sources`.
 fn empty_source_path(index: usize, label: Option<&str>) -> vykar_types::error::VykarError {
     let which = label.map_or_else(|| format!("#{}", index + 1), |l| format!("'{l}'"));
     vykar_types::error::VykarError::Config(format!("source {which}: path is empty"))
@@ -238,6 +242,9 @@ pub(super) fn normalize_sources(
                             return Err(vykar_types::error::VykarError::Config(
                                 "source 'paths' must not be empty".into(),
                             ));
+                        }
+                        if ps.iter().any(|p| p.trim().is_empty()) {
+                            return Err(empty_source_path(i, label.as_deref()));
                         }
                         ps.iter().map(|p| expand_tilde(p)).collect()
                     }

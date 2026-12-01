@@ -102,6 +102,32 @@ impl RetentionConfig {
             || self.keep_monthly.is_some()
             || self.keep_yearly.is_some()
     }
+
+    /// Check `keep_within` with the grammar prune applies it with
+    /// ([`crate::prune::parse_timespan`]: `m` = months, `w`/`y` allowed, a
+    /// plain number = days), and refuse a negative span. `scope` names the
+    /// owner for the message (`"repository 'nas'"`, `"source 'docs'"`);
+    /// `None` for the top-level section.
+    pub fn validate(&self, scope: Option<&str>) -> vykar_types::error::Result<()> {
+        use vykar_types::error::VykarError;
+
+        let Some(ref raw) = self.keep_within else {
+            return Ok(());
+        };
+        let prefix = scope.map_or_else(String::new, |s| format!("{s}: "));
+        let span = crate::prune::parse_timespan(raw).map_err(|_| {
+            VykarError::Config(format!(
+                "{prefix}retention.keep_within: invalid duration '{raw}' \
+                 (use h/d/w/m/y; a plain number means days)"
+            ))
+        })?;
+        if span < chrono::Duration::zero() {
+            return Err(VykarError::Config(format!(
+                "{prefix}retention.keep_within: '{raw}' is negative"
+            )));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -169,6 +195,14 @@ impl ScheduleConfig {
             return Err(VykarError::Config(
                 "schedule: 'every' and 'cron' are mutually exclusive".into(),
             ));
+        }
+
+        if let Some(ref raw) = self.every {
+            super::defaults::parse_interval(raw).map_err(|_| {
+                VykarError::Config(format!(
+                    "schedule.every: invalid duration '{raw}' (use s/m/h/d)"
+                ))
+            })?;
         }
 
         if let Some(ref expr) = self.cron {
@@ -667,6 +701,60 @@ mod tests {
             .unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("expected 5 fields"), "got: {msg}");
+    }
+
+    #[test]
+    fn validate_rejects_invalid_every() {
+        for bad in ["6x", "0h", "5w", ""] {
+            let err = schedule(Some(bad), None).validate().unwrap_err();
+            assert!(
+                err.to_string().contains("schedule.every"),
+                "{bad:?}: unexpected: {err}"
+            );
+        }
+        for good in ["12", "10s"] {
+            schedule(Some(good), None).validate().unwrap();
+        }
+    }
+
+    fn retention(keep_within: &str) -> RetentionConfig {
+        RetentionConfig {
+            keep_within: Some(keep_within.into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn retention_validate_accepts_prune_grammar() {
+        for good in ["1w", "2m", "1y", "48h", "7", "0"] {
+            retention(good).validate(None).unwrap();
+        }
+        RetentionConfig::default().validate(None).unwrap();
+    }
+
+    #[test]
+    fn retention_validate_rejects_bad_keep_within() {
+        for bad in ["abc", "5x", "9223372036854775807m"] {
+            let err = retention(bad).validate(None).unwrap_err().to_string();
+            assert!(
+                err.contains("retention.keep_within: invalid duration"),
+                "{bad:?}: unexpected: {err}"
+            );
+        }
+        let err = retention("-1").validate(None).unwrap_err().to_string();
+        assert!(err.contains("is negative"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn retention_validate_prefixes_the_scope() {
+        let err = retention("abc")
+            .validate(Some("source 'x'"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("source 'x': retention.keep_within"),
+            "unexpected: {err}"
+        );
     }
 
     #[test]

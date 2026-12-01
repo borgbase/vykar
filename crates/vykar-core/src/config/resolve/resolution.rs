@@ -173,21 +173,26 @@ pub(super) fn resolve_document(
         }
     }
 
-    // Validate global hooks, schedule, and chunker params
+    // Validate global hooks, schedule, retention and chunker params
     raw.hooks.validate()?;
     raw.schedule.validate()?;
     raw.limits.validate()?;
     raw.chunker.validate()?;
     raw.compact.validate();
     raw.check.validate()?;
+    raw.retention.validate(None)?;
 
-    // Validate per-repo hooks
+    // Validate per-repo hooks, limits, retention and schedule
     for entry in &raw.repositories {
         if let Some(ref h) = entry.hooks {
             h.validate()?;
         }
         if let Some(ref limits) = entry.limits {
             limits.validate()?;
+        }
+        if let Some(ref r) = entry.retention {
+            let name = entry.label.as_deref().unwrap_or(&entry.url);
+            r.validate(Some(&format!("repository '{name}'")))?;
         }
         if let Some(ref s) = entry.schedule {
             s.validate()?;
@@ -215,10 +220,13 @@ pub(super) fn resolve_document(
         raw.xattrs.enabled,
     )?;
 
-    // Check for duplicate source labels
+    // Validate source hooks and retention, and check for duplicate labels
     let mut source_labels = std::collections::HashSet::new();
     for src in &all_sources {
         src.hooks.validate(&src.label)?;
+        if let Some(ref r) = src.retention {
+            r.validate(Some(&format!("source '{}'", src.label)))?;
+        }
         if !source_labels.insert(&src.label) {
             return Err(vykar_types::error::VykarError::Config(format!(
                 "duplicate source label: '{}'",
@@ -2118,5 +2126,168 @@ sources:
         fs::write(&path, yaml).unwrap();
         let repos = load_and_resolve(&path).unwrap();
         assert!(repos[0].config.hostname_override.is_none());
+    }
+
+    fn load_err(yaml: &str) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        fs::write(&path, yaml).unwrap();
+        load_and_resolve(&path).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn test_rich_source_unknown_field_refused() {
+        for yaml in [
+            r#"
+repositories:
+  - url: /tmp/repo
+sources:
+  - path: /home/user
+    excludes: ["*.tmp"]
+"#,
+            r#"
+repositories:
+  - url: /tmp/repo
+    label: main
+sources:
+  - path: /home/user
+    label: s
+    repo: main
+"#,
+        ] {
+            let msg = load_err(yaml);
+            assert!(msg.contains("unknown field"), "unexpected: {msg}");
+        }
+        let msg = load_err(
+            r#"
+repositories:
+  - url: /tmp/repo
+sources:
+  - path: /home/user
+    excludes: ["*.tmp"]
+"#,
+        );
+        assert!(msg.contains("excludes"), "unexpected: {msg}");
+    }
+
+    #[test]
+    fn test_command_dump_unknown_field_refused() {
+        let msg = load_err(
+            r#"
+repositories:
+  - url: /tmp/repo
+sources:
+  - label: db
+    command_dumps:
+      - name: mydb.sql
+        command: pg_dump mydb
+        cmd: x
+"#,
+        );
+        assert!(
+            msg.contains("unknown field") && msg.contains("cmd"),
+            "unexpected: {msg}"
+        );
+    }
+
+    #[test]
+    fn test_sources_reject_empty_element_in_paths() {
+        for elem in [r#""""#, r#""  ""#] {
+            let msg = load_err(&format!(
+                "repositories:\n  - url: /tmp/repo\nsources:\n  - paths: [\"/a\", {elem}]\n    label: s\n"
+            ));
+            assert!(
+                msg.contains("source 's': path is empty"),
+                "{elem}: unexpected: {msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_schedule_every_invalid_refused_at_load() {
+        for yaml in [
+            r#"
+repositories:
+  - url: /tmp/repo
+schedule:
+  enabled: true
+  every: "6x"
+"#,
+            r#"
+repositories:
+  - url: /tmp/repo
+    schedule:
+      enabled: true
+      every: "6x"
+"#,
+            r#"
+repositories:
+  - url: /tmp/repo
+schedule:
+  every: "0h"
+"#,
+        ] {
+            let msg = load_err(yaml);
+            assert!(msg.contains("schedule.every"), "unexpected: {msg}");
+        }
+    }
+
+    #[test]
+    fn test_keep_within_validated_at_every_level() {
+        fn yaml(level: &str, value: &str) -> String {
+            match level {
+                "global" => format!(
+                    "repositories:\n  - url: /tmp/repo\nretention:\n  keep_within: {value}\n"
+                ),
+                "repo" => format!(
+                    "repositories:\n  - url: /tmp/repo\n    label: nas\n    retention:\n      keep_within: {value}\n"
+                ),
+                _ => format!(
+                    "repositories:\n  - url: /tmp/repo\nsources:\n  - path: /a\n    label: docs\n    retention:\n      keep_within: {value}\n"
+                ),
+            }
+        }
+        fn load_ok(yaml: &str) -> Vec<ResolvedRepo> {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.yaml");
+            fs::write(&path, yaml).unwrap();
+            load_and_resolve(&path).unwrap()
+        }
+
+        for (level, prefix) in [
+            ("global", ""),
+            ("repo", "repository 'nas': "),
+            ("source", "source 'docs': "),
+        ] {
+            let msg = load_err(&yaml(level, "abc"));
+            assert!(
+                msg.contains(&format!("{prefix}retention.keep_within: invalid duration")),
+                "{level}: unexpected: {msg}"
+            );
+            for neg in [r#""-1""#, "-1"] {
+                let msg = load_err(&yaml(level, neg));
+                assert!(
+                    msg.contains(&format!("{prefix}retention.keep_within: '-1' is negative")),
+                    "{level} {neg}: unexpected: {msg}"
+                );
+            }
+            let msg = load_err(&yaml(level, r#""99999999999999999""#));
+            assert!(
+                msg.contains("retention.keep_within: invalid duration"),
+                "{level}: unexpected: {msg}"
+            );
+
+            for good in ["1w", "2m"] {
+                let repos = load_ok(&yaml(level, good));
+                let kept = match level {
+                    "global" | "repo" => repos[0].config.retention.keep_within.clone(),
+                    _ => repos[0].sources[0]
+                        .retention
+                        .as_ref()
+                        .and_then(|r| r.keep_within.clone()),
+                };
+                assert_eq!(kept.as_deref(), Some(good), "{level}");
+            }
+        }
     }
 }

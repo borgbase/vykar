@@ -53,8 +53,9 @@ impl SchedulerState {
     ///
     /// Returns `(repo name, error)` for every repo whose cadence could not be
     /// computed, for the caller to report; core never prints. Those repos get
-    /// no slot and never fire; the rest keep their schedule. One malformed
-    /// `every:` must not silently stop every other repo's backups.
+    /// no slot and never fire; the rest keep their schedule. One repo whose
+    /// cadence cannot be computed must not silently stop every other repo's
+    /// backups.
     ///
     /// `honor_on_startup` is true only at worker startup: a reload must not
     /// re-trigger a repo's `on_startup` run.

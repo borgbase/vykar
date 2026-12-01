@@ -277,6 +277,8 @@ Inside a multi-path source, each path's contents land in the snapshot under a pr
 | `hooks` | `{}` | object | Source-level hooks (`before`/`after`/`failed`/`finally` only) |
 | `command_dumps` | `[]` | list | Command dump entries |
 
+A source entry and a `command_dumps` entry accept only the fields listed; any other key (a typo such as `excludes:`) fails to load. Every element of `paths` must be a non-empty path, like `path`.
+
 ### Per-source overrides
 
 Each source entry in rich form can override global settings. This lets you tailor backup behavior per directory:
@@ -535,7 +537,7 @@ retention:
 | `keep_weekly` | — | integer | Keep N weekly snapshots |
 | `keep_monthly` | — | integer | Keep N monthly snapshots |
 | `keep_yearly` | — | integer | Keep N yearly snapshots |
-| `keep_within` | — | duration string (`h`/`d`/`w`/`m`/`y`) | Keep all snapshots within this period. Suffixes: `h` = hours, `d` = days, `w` = weeks, `m` = months (30d), `y` = years (365d) |
+| `keep_within` | — | duration string (`h`/`d`/`w`/`m`/`y`) | Keep all snapshots within this period. Suffixes: `h` = hours, `d` = days, `w` = weeks, `m` = months (30d), `y` = years (365d). A value that does not parse, or a negative number, is refused when the config loads |
 
 ## Compact
 
@@ -762,7 +764,7 @@ schedule:
 
 ### Interval mode
 
-The `every` field accepts `m` (minutes), `h` (hours), or `d` (days) suffixes; a plain integer is treated as days. If neither `every` nor `cron` is set, the default interval is `24h`.
+The `every` field accepts `m` (minutes), `h` (hours), or `d` (days) suffixes; a plain integer is treated as days. If neither `every` nor `cron` is set, the default interval is `24h`. A value that does not parse (an unknown suffix, or zero) is refused when the config loads.
 
 ### Cron mode
 

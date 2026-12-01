@@ -568,19 +568,22 @@ sources:
     }
 
     #[test]
-    fn test_env_unknown_field_in_source_entry_is_ignored() {
+    fn test_env_unknown_field_in_source_entry_is_refused() {
         let _lock = CWD_LOCK.lock().unwrap();
         let _guard = EnvGuard::unset("VYKAR_TEST_SRC_TYPO");
 
-        let repos = load(
+        let msg = load_err(
             r#"
 repositories:
   - url: /tmp/r
-sources: [{path: /data, typo: 1, typo2: "${VYKAR_TEST_SRC_TYPO}"}]
+sources: [{path: /data, typo2: "${VYKAR_TEST_SRC_TYPO}"}]
 "#,
-        )
-        .unwrap();
-        assert_eq!(repos[0].sources[0].paths, vec!["/data".to_string()]);
+        );
+        assert!(
+            msg.contains("unknown field") && msg.contains("typo2"),
+            "unexpected: {msg}"
+        );
+        assert!(!msg.contains("is not set"), "unexpected: {msg}");
     }
 
     #[test]
@@ -741,6 +744,28 @@ sources:
   - /home/user
   - path: "${VYKAR_TEST_EMPTY_SRC}"
     label: s
+"#,
+        );
+        assert!(
+            msg.contains("source 's': path is empty"),
+            "unexpected: {msg}"
+        );
+    }
+
+    #[test]
+    fn test_env_empty_paths_element_is_refused() {
+        let _lock = CWD_LOCK.lock().unwrap();
+        let _guard = EnvGuard::set("VYKAR_TEST_EMPTY_PATHS_ELEM", "");
+
+        let msg = load_err(
+            r#"
+repositories:
+  - url: /tmp/r
+sources:
+  - label: s
+    paths:
+      - /a
+      - "${VYKAR_TEST_EMPTY_PATHS_ELEM}"
 "#,
         );
         assert!(

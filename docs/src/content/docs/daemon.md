@@ -54,8 +54,10 @@ How the daemon runs this:
   still covered by `SIGUSR1` cycles, the status page, and the startup check
   for a passphrase source.
 - `on_startup` is per repository — only the repos that set it back up at start.
-- A repository whose cadence cannot be computed is logged as a warning and
-  dropped from the timer; the others keep running.
+- An `every` or `cron` that does not parse is refused when the config loads.
+  A repository whose cadence still cannot be computed (a cron expression with
+  no upcoming match) is logged as a warning and dropped from the timer; the
+  others keep running.
 
 **Cycles are serial.** A repository that takes three hours to back up delays the
 others' slots for that long — a missed slot fires on the next pass rather than

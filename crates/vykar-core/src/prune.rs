@@ -27,15 +27,17 @@ pub struct PruneEntry {
 
 /// Parse a duration string like "2d", "48h", "1w", "6m", "1y".
 /// Pure numeric values are treated as days (borg convention).
+/// Values too large for a `chrono::Duration` are an error.
 pub fn parse_timespan(s: &str) -> Result<chrono::Duration> {
     let s = s.trim();
     if s.is_empty() {
         return Err(VykarError::Config("empty duration string".into()));
     }
+    let out_of_range = || VykarError::Config(format!("duration out of range: '{s}'"));
 
     // Try pure numeric → days
     if let Ok(n) = s.parse::<i64>() {
-        return Ok(chrono::Duration::days(n));
+        return chrono::Duration::try_days(n).ok_or_else(out_of_range);
     }
 
     // Split into numeric part and suffix
@@ -48,11 +50,17 @@ pub fn parse_timespan(s: &str) -> Result<chrono::Duration> {
         .map_err(|_| VykarError::Config(format!("invalid duration number: '{num_str}'")))?;
 
     match suffix {
-        "h" | "H" => Ok(chrono::Duration::hours(n)),
-        "d" | "D" => Ok(chrono::Duration::days(n)),
-        "w" | "W" => Ok(chrono::Duration::weeks(n)),
-        "m" | "M" => Ok(chrono::Duration::days(n * 30)),
-        "y" | "Y" => Ok(chrono::Duration::days(n * 365)),
+        "h" | "H" => chrono::Duration::try_hours(n).ok_or_else(out_of_range),
+        "d" | "D" => chrono::Duration::try_days(n).ok_or_else(out_of_range),
+        "w" | "W" => chrono::Duration::try_weeks(n).ok_or_else(out_of_range),
+        "m" | "M" => n
+            .checked_mul(30)
+            .and_then(chrono::Duration::try_days)
+            .ok_or_else(out_of_range),
+        "y" | "Y" => n
+            .checked_mul(365)
+            .and_then(chrono::Duration::try_days)
+            .ok_or_else(out_of_range),
         _ => Err(VykarError::Config(format!(
             "unknown duration suffix: '{suffix}'"
         ))),

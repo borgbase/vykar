@@ -127,12 +127,13 @@ fn undecided(e: VykarError, what: &str) -> VykarError {
 
 /// The error every open except `vykar upgrade` returns for v2/v3.
 pub(crate) fn legacy_format_error(format: RepoFormat) -> VykarError {
-    VykarError::Other(format!(
-        "this repository is in format v{}, which this vykar opens only to upgrade it: \
-         run `vykar upgrade` (one-way; stop every other client of the repository and \
-         upgrade vykar on all of them first)",
-        format.version()
-    ))
+    VykarError::RepoNeedsUpgrade {
+        from: format.version(),
+        to: format
+            .upgrade_target()
+            .unwrap_or(RepoFormat::CURRENT)
+            .version(),
+    }
 }
 
 /// Decode a v2/v3 `IndexBlob` fetched from `index` (`None` = absent: generation

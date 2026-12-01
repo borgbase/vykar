@@ -279,6 +279,17 @@ pub enum VykarError {
     #[error("unsupported repository version: {0}")]
     UnsupportedVersion(u32),
 
+    /// The repository is in an older format (`from`) that this vykar opens
+    /// only to upgrade it; `vykar upgrade` converts it to `to`. Every other
+    /// open returns this. Typed so a front end can offer the upgrade instead
+    /// of matching the message.
+    #[error(
+        "this repository is in format v{from}, which this vykar opens only to upgrade it: \
+         run `vykar upgrade` (one-way; stop every other client of the repository and \
+         upgrade vykar on all of them first)"
+    )]
+    RepoNeedsUpgrade { from: u32, to: u32 },
+
     #[error(
         "snapshot was written by a newer vykar (format version {version}); \
          upgrade vykar to read it"

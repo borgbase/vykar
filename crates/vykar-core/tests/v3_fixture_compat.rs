@@ -157,8 +157,16 @@ fn v3_fixtures_open_only_for_upgrade() {
             let storage = Box::new(LocalBackend::new(fx.repo_dir().to_str().unwrap()).unwrap());
             let err = Repo::open(storage, fx.passphrase(), Some(fx.cache_dir()), opts)
                 .err()
-                .unwrap()
-                .to_string();
+                .unwrap();
+            // Typed: the GUI offers the upgrade on this variant.
+            assert!(
+                matches!(
+                    err,
+                    vykar_types::error::VykarError::RepoNeedsUpgrade { from: 3, to: 6 }
+                ),
+                "{mode}: {err:?}"
+            );
+            let err = err.to_string();
             assert!(err.contains("vykar upgrade"), "{mode}: {err}");
         }
         assert_eq!(

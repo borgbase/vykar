@@ -192,6 +192,7 @@ pub(super) fn apply_config(
     ctx.runtime.repos = repos;
     ctx.service.reload(&ctx.runtime.repos);
     ctx.repo_info.clear();
+    ctx.upgrade_offer_closed.clear();
 
     // A repo-less config (starter template) has no schedule; the scheduler is
     // switched off and the Overview shows "Off".

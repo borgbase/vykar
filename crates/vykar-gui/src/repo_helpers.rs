@@ -1,5 +1,7 @@
 use crossbeam_channel::Sender;
-use vykar_core::app::passphrase::{PassphrasePrompt, PromptContext, PromptReply};
+use vykar_core::app::passphrase::{
+    INCORRECT_PASSPHRASE, PassphrasePrompt, PromptContext, PromptReply,
+};
 use vykar_core::app::{AppService, OpsError, SkipKind, operations};
 use vykar_core::commands;
 use vykar_core::config::{self, ResolvedRepo};
@@ -87,7 +89,36 @@ pub(crate) fn run_with_passphrase_value<T>(
     run_with_prompt(service, repo, &mut DialogPrompt, f)
 }
 
-/// Testable core of both: any prompt.
+/// [`run_with_passphrase`] for a repository that just refused a value typed
+/// at an earlier dialog: the first dialog here shows the incorrect-passphrase
+/// reason, as a retry inside one run does.
+pub(crate) fn run_with_passphrase_after_refusal<T>(
+    service: &mut AppService,
+    repo: &ResolvedRepo,
+    f: impl FnMut(Option<&str>) -> Result<T, VykarError>,
+) -> Result<PassphraseRun<T>, VykarError> {
+    struct AfterRefusal {
+        first: bool,
+    }
+    impl PassphrasePrompt for AfterRefusal {
+        fn ask(
+            &mut self,
+            ctx: &PromptContext,
+            retry_reason: Option<&str>,
+        ) -> vykar_types::error::Result<PromptReply> {
+            let first = std::mem::take(&mut self.first);
+            DialogPrompt.ask(ctx, retry_reason.or(first.then_some(INCORRECT_PASSPHRASE)))
+        }
+    }
+    Ok(
+        match run_with_prompt(service, repo, &mut AfterRefusal { first: true }, f)? {
+            PassphraseRun::Ran((v, _)) => PassphraseRun::Ran(v),
+            PassphraseRun::Canceled => PassphraseRun::Canceled,
+        },
+    )
+}
+
+/// Testable core of these: any prompt.
 fn run_with_prompt<T>(
     service: &mut AppService,
     repo: &ResolvedRepo,

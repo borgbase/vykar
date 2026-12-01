@@ -34,6 +34,7 @@ pub(super) fn harness(build_yaml: impl FnOnce(&Path) -> String) -> Harness {
     let ctx = WorkerContext {
         service: vykar_core::app::AppService::new(),
         repo_info: HashMap::new(),
+        upgrade_offer_closed: Default::default(),
         config_display_path: path.clone(),
         runtime: vykar_core::app::RuntimeConfig {
             repos: config::load_and_resolve(&path).unwrap(),

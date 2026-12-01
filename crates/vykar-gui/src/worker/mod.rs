@@ -28,6 +28,12 @@ pub(super) struct WorkerContext {
     /// Last-known per-repo card data, keyed by repository URL. Lets a
     /// single-repo `FetchRepoInfo` re-emit a full, in-order `RepoModelData`.
     pub(super) repo_info: HashMap<String, RepoInfoData>,
+    /// Old-format repositories whose upgrade offer was answered (declined,
+    /// or the upgrade failed): URL to the format version they are in. The
+    /// info fetch runs after every backup, delete and prune and must not ask
+    /// again each time: only the repo's Retry button or a config reload
+    /// re-offers.
+    pub(super) upgrade_offer_closed: HashMap<String, u32>,
     pub(super) config_display_path: PathBuf,
     pub(super) runtime: app::RuntimeConfig,
 
@@ -151,6 +157,7 @@ pub(crate) fn run_worker(
     let mut ctx = WorkerContext {
         service: app::AppService::new(),
         repo_info: HashMap::new(),
+        upgrade_offer_closed: HashMap::new(),
         config_display_path,
         runtime,
         app_tx,

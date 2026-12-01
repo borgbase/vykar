@@ -13,6 +13,7 @@ pub(crate) fn run_prune(
     config: &VykarConfig,
     dry_run: bool,
     list: bool,
+    compact: bool,
     sources: &[SourceEntry],
     source_filter: &[String],
     cancel: &CancelToken,
@@ -72,7 +73,8 @@ pub(crate) fn run_prune(
         );
     } else {
         print_prune_summary(&stats);
-        if stats.pruned > 0 {
+        // With --compact, compact runs right after (see `run_repo_command`).
+        if stats.pruned > 0 && !compact {
             println!("Run `vykar compact` to reclaim their space.");
         }
     }

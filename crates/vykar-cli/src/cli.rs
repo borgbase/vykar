@@ -421,9 +421,13 @@ pub(crate) enum SnapshotCommand {
     },
     /// Compare changed regular files between two snapshots
     ///
-    /// Both snapshots must live in the same repository; the repo is probed
-    /// automatically across the configured set.
+    /// Both snapshots must live in the same repository. Without -R the
+    /// repositories are probed for one holding both; "latest" needs -R when
+    /// several repositories are configured.
     Diff {
+        /// Select repository by label or path
+        #[arg(short = 'R', long = "repo")]
+        repo: Option<String>,
         /// First snapshot to compare (name or "latest")
         snapshot_a: String,
         /// Second snapshot to compare (name or "latest")
@@ -484,9 +488,9 @@ impl SnapshotCommand {
         match self {
             Self::List { repo, .. }
             | Self::Info { repo, .. }
+            | Self::Diff { repo, .. }
             | Self::Delete { repo, .. }
             | Self::Find { repo, .. } => repo.as_deref(),
-            Self::Diff { .. } => None,
         }
     }
 }

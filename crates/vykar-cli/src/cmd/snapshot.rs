@@ -112,6 +112,7 @@ pub(crate) fn run_snapshot_command(
         SnapshotCommand::Diff {
             snapshot_a,
             snapshot_b,
+            ..
         } => run_snapshot_diff(snapshot_a, snapshot_b, cancel, passphrase),
         SnapshotCommand::Find {
             path,

@@ -413,6 +413,7 @@ fn dispatch_targeted(
             cli::SnapshotCommand::Diff {
                 snapshot_a,
                 snapshot_b,
+                ..
             },
     }) = cli.command.as_ref()
     {
@@ -439,8 +440,8 @@ fn dispatch_diff(
     match classify_diff_target(service, snapshot_a, snapshot_b, repos) {
         DiffDispatch::LatestRequiresRepo => {
             eprintln!(
-                "Error: \'latest\' is ambiguous in snapshot diff when multiple repositories \
-                 are configured; rename the snapshot or scope the config"
+                "Error: \'latest\' requires -R / --repo in snapshot diff when multiple \
+                 repositories are configured"
             );
             ExitCode::from(EXIT_ERROR)
         }
@@ -461,7 +462,7 @@ fn dispatch_diff(
         } => {
             eprintln!(
                 "Error: snapshot \'{snapshot}\' is present in multiple repositories: {}. \
-                 Rename the snapshot or scope the config.",
+                 Use -R / --repo to select one.",
                 repo_names_at(repos, &rs).join(", ")
             );
             ExitCode::from(EXIT_ERROR)
@@ -471,6 +472,7 @@ fn dispatch_diff(
             for (i, err) in &errors {
                 eprintln!("  {}:  {err}", repo_name_at(repos, *i));
             }
+            eprintln!("Use -R / --repo to target a specific repository.");
             ExitCode::from(EXIT_ERROR)
         }
         DiffDispatch::Unique(idx) => {
@@ -588,6 +590,7 @@ fn run_each_repo(
         if multi {
             eprintln!("--- Repository: {} ---", repo.label_or_url());
         }
+        warn_if_untrusted_rest(&repo.config, repo.label.as_deref());
 
         let mut slot = None;
         let out = Output::from_slot(entries.is_some().then_some(&mut slot));
@@ -654,14 +657,14 @@ fn swallow_skip(result: CliResult<bool>) -> CliResult<bool> {
 /// `true` means backup had soft errors. A skip (a hook's, or a dismissed
 /// passphrase prompt) is returned as `OpsError::Skipped`: callers pass the
 /// result through [`swallow_skip`]. In JSON mode `out` receives the result.
+/// The caller prints the untrusted-REST warning for `repo` first, once per
+/// repository and before any backend is probed.
 fn run_repo_command(
     cli: &Cli,
     repo: &ResolvedRepo,
     service: &mut AppService,
     out: Output<'_>,
 ) -> CliResult<bool> {
-    warn_if_untrusted_rest(&repo.config, repo.label.as_deref());
-
     let shutdown = signal::shutdown_token();
     let Some(cmd) = &cli.command else {
         return Err(CliError::from("the bare command runs through the cycle"));

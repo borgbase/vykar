@@ -116,9 +116,10 @@ pub(crate) fn dispatch_command(
             dry_run,
             list,
             source,
+            compact,
             ..
         } => cmd::prune::run_prune(
-            cfg, *dry_run, *list, sources, source, cancel, passphrase, out,
+            cfg, *dry_run, *list, *compact, sources, source, cancel, passphrase, out,
         )
         .map(|()| false),
         Commands::Check {

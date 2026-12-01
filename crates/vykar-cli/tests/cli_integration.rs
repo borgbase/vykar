@@ -699,18 +699,27 @@ fn cli_upgrade_moves_a_v2_fixture_to_v6_as_multi_writer_with_put_if_absent() {
     }
 }
 
-/// vykar-server serving `data_dir` (one repository) on 127.0.0.1 with
-/// `conditional_put` set to false in its `/health` answer: to a client, a
-/// store without put-if-absent. Dropping it stops the server.
-struct NoPutIfAbsentServer {
+/// vykar-server serving `data_dir` (one repository) on 127.0.0.1 over plain
+/// HTTP. Dropping it stops the server.
+struct TestRestServer {
     _rt: tokio::runtime::Runtime,
     url: String,
 }
 
 const SERVER_TOKEN: &str = "cli-test-token";
 
-impl NoPutIfAbsentServer {
+impl TestRestServer {
     fn start(data_dir: &Path) -> Self {
+        Self::spawn(data_dir, false)
+    }
+
+    /// With `conditional_put` set to false in the `/health` answer: to a
+    /// client, a store without put-if-absent.
+    fn start_without_put_if_absent(data_dir: &Path) -> Self {
+        Self::spawn(data_dir, true)
+    }
+
+    fn spawn(data_dir: &Path, hide_put_if_absent: bool) -> Self {
         let state = vykar_server::state::AppState::new(
             vykar_server::config::ServerSection {
                 data_dir: data_dir.to_string_lossy().into_owned(),
@@ -728,23 +737,28 @@ impl NoPutIfAbsentServer {
             .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
             .unwrap();
         let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-        let app = vykar_server::handlers::router(state).layer(axum::middleware::from_fn(
-            |req: axum::extract::Request, next: axum::middleware::Next| async move {
-                use axum::response::IntoResponse;
-                let health = req.uri().path() == "/health";
-                let resp = next.run(req).await;
-                if !health {
-                    return resp;
-                }
-                let status = resp.status();
-                let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
-                    .await
-                    .unwrap();
-                let mut caps: serde_json::Value = serde_json::from_slice(&body).unwrap();
-                caps["conditional_put"] = serde_json::Value::Bool(false);
-                (status, axum::Json(caps)).into_response()
-            },
-        ));
+        let app = vykar_server::handlers::router(state);
+        let app = if !hide_put_if_absent {
+            app
+        } else {
+            app.layer(axum::middleware::from_fn(
+                |req: axum::extract::Request, next: axum::middleware::Next| async move {
+                    use axum::response::IntoResponse;
+                    let health = req.uri().path() == "/health";
+                    let resp = next.run(req).await;
+                    if !health {
+                        return resp;
+                    }
+                    let status = resp.status();
+                    let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
+                        .await
+                        .unwrap();
+                    let mut caps: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    caps["conditional_put"] = serde_json::Value::Bool(false);
+                    (status, axum::Json(caps)).into_response()
+                },
+            ))
+        };
         rt.spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
@@ -761,7 +775,7 @@ fn cli_upgrade_moves_a_v2_fixture_to_v6_as_single_writer_without_put_if_absent()
     let fx = CliFixture::new();
     let (root, meta) = extract_v2_fixture(&fx, "v2-aes256gcm");
     let repo = root.join("repo");
-    let server = NoPutIfAbsentServer::start(&repo);
+    let server = TestRestServer::start_without_put_if_absent(&repo);
     let health: serde_json::Value = serde_json::from_str(
         &ureq::get(&format!("{}/health", server.url))
             .call()
@@ -1001,6 +1015,31 @@ fn cli_prune_compact_failed_prune_does_not_compact() {
     let output = fx.run(&["--config", &cfg, "prune", "--compact"]);
     assert!(!output.status.success(), "{}", stderr(&output));
     assert!(!marker.exists());
+}
+
+#[test]
+fn cli_prune_compact_omits_the_compact_hint() {
+    let fx = CliFixture::new();
+    write_sources_config(&fx.config_path, &fx.repo_dir, &fx.source_a, &fx.source_b, 1);
+    let cfg = fx.config_path.to_string_lossy().to_string();
+    fx.init_repos(&cfg);
+    let hint = "Run `vykar compact` to reclaim their space.";
+
+    std::fs::write(fx.source_a.join("a.txt"), b"a-v1").unwrap();
+    fx.run_ok(&["--config", &cfg, "backup", "--source", "src-a"]);
+    std::fs::write(fx.source_a.join("a.txt"), b"a-v2").unwrap();
+    fx.run_ok(&["--config", &cfg, "backup", "--source", "src-a"]);
+    let out = fx.run_ok(&["--config", &cfg, "prune"]);
+    assert!(
+        out.contains("Pruned 1 snapshots") && out.contains(hint),
+        "{out}"
+    );
+
+    std::fs::write(fx.source_a.join("a.txt"), b"a-v3").unwrap();
+    fx.run_ok(&["--config", &cfg, "backup", "--source", "src-a"]);
+    let out = fx.run_ok(&["--config", &cfg, "prune", "--compact"]);
+    assert!(out.contains("Pruned 1 snapshots"), "{out}");
+    assert!(!out.contains("to reclaim their space"), "{out}");
 }
 
 #[test]
@@ -1798,6 +1837,99 @@ fn cli_snapshot_diff_resolves_in_multi_repo_config() {
         diff.contains("Added") && diff.contains("added.txt"),
         "expected added row, got:\n{diff}"
     );
+}
+
+#[test]
+fn cli_snapshot_diff_with_repo_flag_resolves_latest_in_multi_repo_config() {
+    let fx = CliFixture::new();
+    let repo_b = fx._tmp.path().join("repo_b");
+    std::fs::create_dir_all(&repo_b).unwrap();
+
+    let config = format!(
+        "repositories:\n  - url: {}\n    label: repo-a\n  - url: {}\n    label: repo-b\n{}sources: []\n",
+        yaml_quote_path(&fx.repo_dir),
+        yaml_quote_path(&repo_b),
+        enc_yaml(),
+    );
+    std::fs::write(&fx.config_path, config).unwrap();
+    let cfg = fx.config_path.to_string_lossy().to_string();
+    let source = fx.source_a.to_string_lossy().to_string();
+
+    fx.init_repos(&cfg);
+
+    std::fs::write(fx.source_a.join("modified.txt"), b"before").unwrap();
+    let out1 = fx.run_ok(&["--config", &cfg, "backup", "-R", "repo-b", &source]);
+    let snap1 = parse_snapshot_name(&out1);
+    std::thread::sleep(Duration::from_millis(10));
+    std::fs::write(fx.source_a.join("modified.txt"), b"after").unwrap();
+    std::fs::write(fx.source_a.join("added.txt"), b"added").unwrap();
+    fx.run_ok(&["--config", &cfg, "backup", "-R", "repo-b", &source]);
+    // "latest" now exists in both repositories.
+    fx.run_ok(&["--config", &cfg, "backup", "-R", "repo-a", &source]);
+
+    let (_, err) = fx.run_err(&["--config", &cfg, "snapshot", "diff", &snap1, "latest"]);
+    assert!(err.contains("requires -R"), "{err}");
+
+    let check = |diff: &str| {
+        assert!(
+            diff.contains("Modified") && diff.contains("modified.txt"),
+            "expected modified row, got:\n{diff}"
+        );
+        assert!(
+            diff.contains("Added") && diff.contains("added.txt"),
+            "expected added row, got:\n{diff}"
+        );
+    };
+    check(&fx.run_ok(&[
+        "--config", &cfg, "snapshot", "diff", "-R", "repo-b", &snap1, "latest",
+    ]));
+    check(&fx.run_ok(&[
+        "--config", &cfg, "snapshot", "diff", &snap1, "latest", "--repo", "repo-b",
+    ]));
+}
+
+/// A plain-HTTP REST repository is warned about once per command, also when
+/// the multi-repository dispatch probes it and then runs the command in it.
+#[test]
+fn cli_untrusted_rest_warning_printed_once_for_targeted_snapshot_commands() {
+    let fx = CliFixture::new();
+    let rest_dir = fx._tmp.path().join("rest-repo");
+    std::fs::create_dir_all(&rest_dir).unwrap();
+    let server = TestRestServer::start(&rest_dir);
+
+    let config = format!(
+        "repositories:\n  - url: {}\n    label: repo-a\n  - url: \"{}\"\n    label: rest\n    access_token: \"{SERVER_TOKEN}\"\n    allow_insecure_http: true\n{}sources: []\n",
+        yaml_quote_path(&fx.repo_dir),
+        server.url,
+        enc_yaml(),
+    );
+    std::fs::write(&fx.config_path, config).unwrap();
+    let cfg = fx.config_path.to_string_lossy().to_string();
+    let source = fx.source_a.to_string_lossy().to_string();
+    fx.init_repos(&cfg);
+
+    let out = fx.run_ok(&["--config", &cfg, "backup", "-R", "rest", &source]);
+    let snap = parse_snapshot_name(&out);
+    // A second snapshot to diff against: diffing one with itself is refused.
+    let out = fx.run_ok(&["--config", &cfg, "backup", "-R", "rest", &source]);
+    let snap2 = parse_snapshot_name(&out);
+
+    for args in [
+        vec!["snapshot", "info", snap.as_str()],
+        vec!["snapshot", "diff", snap.as_str(), snap2.as_str()],
+        vec!["snapshot", "info", "-R", "rest", snap.as_str()],
+    ] {
+        let mut full = vec!["--config", cfg.as_str()];
+        full.extend(&args);
+        let output = fx.run(&full);
+        let err = stderr(&output);
+        assert!(output.status.success(), "{args:?}: {err}");
+        assert_eq!(
+            err.matches("uses non-HTTPS REST URL").count(),
+            1,
+            "{args:?}: {err}"
+        );
+    }
 }
 
 #[test]

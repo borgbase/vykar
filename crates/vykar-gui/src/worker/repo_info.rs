@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use crossbeam_channel::Sender;
 use slint::SharedString;
 use vykar_core::app::views::{SnapshotRowView, format_last_snapshot};
 use vykar_core::app::{AppService, passphrase};
@@ -777,10 +778,12 @@ pub(super) fn handle_fetch_snapshot_contents(
                         snapshot_name: snapshot_name.clone(),
                         items,
                         source_paths,
+                        error: None,
                     });
                 }
                 Err(e) => {
                     guard.fail(format!("Failed to load snapshot items: {e}"));
+                    send_contents_error(&ctx.ui_tx, repo_name, snapshot_name, e.to_string());
                 }
             }
         }
@@ -789,11 +792,34 @@ pub(super) fn handle_fetch_snapshot_contents(
                 &ctx.ui_tx,
                 format!("[{repo_name}] passphrase prompt canceled; skipping."),
             );
+            send_contents_error(
+                &ctx.ui_tx,
+                repo_name,
+                snapshot_name,
+                "Passphrase required".to_string(),
+            );
         }
         Err(e) => {
             guard.fail(format!("Failed to resolve snapshot: {e}"));
+            send_contents_error(&ctx.ui_tx, repo_name, snapshot_name, e.to_string());
         }
     }
+}
+
+/// Tell the restore window that loading a snapshot's contents failed.
+fn send_contents_error(
+    ui_tx: &Sender<UiEvent>,
+    repo_name: String,
+    snapshot_name: String,
+    message: String,
+) {
+    let _ = ui_tx.send(UiEvent::SnapshotContentsData {
+        repo_name,
+        snapshot_name,
+        items: Vec::new(),
+        source_paths: Vec::new(),
+        error: Some(message),
+    });
 }
 
 #[cfg(test)]
@@ -827,6 +853,76 @@ mod tests {
         });
         let repo = h.tmp.path().join("v3/repo");
         (h, repo)
+    }
+
+    fn yaml_str(s: &str) -> String {
+        format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+    }
+
+    /// A worker over an initialized repo `nas` (AES-256-GCM, the test
+    /// passphrase in its config) with one source.
+    fn initialized_harness() -> Harness {
+        let h = harness(|tmp| {
+            let source = tmp.join("source");
+            std::fs::create_dir_all(&source).unwrap();
+            format!(
+                "repositories:\n  - url: {}\n    label: nas\n\
+                 encryption:\n  mode: aes256gcm\n  passphrase: {}\n\
+                 cache_dir: {}\n\
+                 sources:\n  - path: {}\n    label: src\n",
+                yaml_str(&tmp.join("repo").display().to_string()),
+                yaml_str(vykar_core::testing::TEST_PASSPHRASE),
+                yaml_str(&tmp.join("cache").display().to_string()),
+                yaml_str(&source.display().to_string()),
+            )
+        });
+        vykar_core::testing::with_cheap_kdf(|| {
+            init::run(
+                &h.ctx.runtime.repos.first().unwrap().config,
+                Some(vykar_core::testing::TEST_PASSPHRASE),
+            )
+        })
+        .unwrap();
+        h
+    }
+
+    /// A failed contents fetch reaches the restore window as an error event
+    /// (instead of leaving it on "Loading contents..."), and the footer still
+    /// gets its error.
+    #[test]
+    fn contents_fetch_failure_reaches_the_restore_window() {
+        let mut h = initialized_harness();
+
+        handle_fetch_snapshot_contents(&mut h.ctx, "nas".into(), "deadbeef".into());
+
+        let events: Vec<UiEvent> = h.ui_rx.try_iter().collect();
+        let contents: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                UiEvent::SnapshotContentsData {
+                    repo_name,
+                    snapshot_name,
+                    items,
+                    source_paths,
+                    error,
+                } => Some((repo_name, snapshot_name, items, source_paths, error)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(contents.len(), 1);
+        let (repo_name, snapshot_name, items, source_paths, error) = *contents.first().unwrap();
+        assert_eq!(repo_name.as_str(), "nas");
+        assert_eq!(snapshot_name.as_str(), "deadbeef");
+        assert!(items.is_empty() && source_paths.is_empty());
+        let error = error.as_deref().expect("a failure carries its error");
+        assert!(error.contains("deadbeef"), "{error}");
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                UiEvent::ErrorStatus(m) if m.starts_with("Failed to resolve snapshot")
+            )),
+            "the footer still reports the failure"
+        );
     }
 
     fn answer(yes: bool) {

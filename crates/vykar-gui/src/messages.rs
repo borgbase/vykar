@@ -228,6 +228,9 @@ pub(crate) enum UiEvent {
         snapshot_name: String,
         items: Vec<Item>,
         source_paths: Vec<String>,
+        /// Set when loading failed (lookup or listing error, or a cancelled
+        /// passphrase prompt); `items` and `source_paths` are then empty.
+        error: Option<String>,
     },
     RestoreFinished {
         success: bool,

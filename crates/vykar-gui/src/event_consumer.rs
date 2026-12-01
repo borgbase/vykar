@@ -359,15 +359,22 @@ pub(crate) fn spawn(
                         snapshot_name,
                         items,
                         source_paths,
+                        error,
                     } => {
-                        controllers::restore::with_window(|rw| {
-                            controllers::restore::handle_snapshot_contents(
+                        controllers::restore::with_window(|rw| match error {
+                            Some(error) => controllers::restore::handle_snapshot_contents_failed(
+                                rw,
+                                &repo_name,
+                                &snapshot_name,
+                                &error,
+                            ),
+                            None => controllers::restore::handle_snapshot_contents(
                                 rw,
                                 &repo_name,
                                 &snapshot_name,
                                 items,
                                 &source_paths,
-                            );
+                            ),
                         });
                     }
                     UiEvent::RestoreFinished { success, message } => {

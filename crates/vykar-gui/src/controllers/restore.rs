@@ -59,6 +59,12 @@ fn refresh_tree_view(rw: &RestoreWindow) {
     });
 }
 
+/// Whether a contents result for `repo_name`/`snapshot_name` is for the
+/// snapshot the window shows now (a late result for another one is dropped).
+fn shows_snapshot(rw: &RestoreWindow, repo_name: &str, snapshot_name: &str) -> bool {
+    rw.get_repo_name() == repo_name && rw.get_snapshot_name() == snapshot_name
+}
+
 pub(crate) fn handle_snapshot_contents(
     rw: &RestoreWindow,
     repo_name: &str,
@@ -66,8 +72,7 @@ pub(crate) fn handle_snapshot_contents(
     items: Vec<Item>,
     source_paths: &[String],
 ) {
-    // Discard stale results if the window has moved on to a different snapshot.
-    if rw.get_repo_name() != repo_name || rw.get_snapshot_name() != snapshot_name {
+    if !shows_snapshot(rw, repo_name, snapshot_name) {
         return;
     }
     let (tree, common_prefix) = FileTree::build_from_items(&items, source_paths);
@@ -91,6 +96,35 @@ fn clear_tree(rw: &RestoreWindow) {
     rw.set_source_root_text(SharedString::default());
 }
 
+pub(crate) fn handle_snapshot_contents_failed(
+    rw: &RestoreWindow,
+    repo_name: &str,
+    snapshot_name: &str,
+    error: &str,
+) {
+    if !shows_snapshot(rw, repo_name, snapshot_name) {
+        return;
+    }
+    clear_tree(rw);
+    rw.set_status_text(contents_failure_status(error).into());
+}
+
+/// Restore window status after loading a snapshot's contents failed.
+fn contents_failure_status(error: &str) -> String {
+    format!("Could not load snapshot contents: {error}")
+}
+
+/// Text of the dialog shown when a restore fails; `message` is the worker's
+/// reason, which may be empty.
+fn restore_failure_text(message: &str) -> String {
+    let message = message.trim();
+    if message.is_empty() {
+        "Restore failed.".to_string()
+    } else {
+        format!("Restore failed.\n\n{message}")
+    }
+}
+
 pub(crate) fn handle_restore_finished(rw: &RestoreWindow, success: bool, message: String) {
     rw.set_busy(false);
     if success {
@@ -105,7 +139,7 @@ pub(crate) fn handle_restore_finished(rw: &RestoreWindow, success: bool, message
         rw.set_status_text("Ready".into());
         tinyfiledialogs::message_box_ok(
             "Restore",
-            "Restore failed. The destination folder must be empty.",
+            &restore_failure_text(&message),
             tinyfiledialogs::MessageBoxIcon::Error,
         );
     }
@@ -293,5 +327,36 @@ pub(crate) fn wire_callbacks(restore_win: &RestoreWindow, app_tx: Sender<AppComm
             }
             slint::CloseRequestResponse::HideWindow
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restore_failure_shows_the_worker_message() {
+        assert_eq!(
+            restore_failure_text("Passphrase required"),
+            "Restore failed.\n\nPassphrase required"
+        );
+        let hint = "x. To restore the intact files, run `vykar restore --continue-on-error` \
+                    from the command line.";
+        let text = restore_failure_text(hint);
+        assert!(text.contains(hint), "{text}");
+        assert!(!text.contains("destination folder must be empty"), "{text}");
+    }
+
+    #[test]
+    fn restore_failure_without_message_has_a_fallback() {
+        assert_eq!(restore_failure_text(""), "Restore failed.");
+        assert_eq!(restore_failure_text("  \n"), "Restore failed.");
+    }
+
+    #[test]
+    fn contents_failure_status_names_the_error() {
+        let status = contents_failure_status("snapshot not found: abc");
+        assert!(status.contains("snapshot not found: abc"), "{status}");
+        assert!(!status.contains("Loading"), "{status}");
     }
 }

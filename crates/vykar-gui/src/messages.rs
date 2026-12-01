@@ -46,10 +46,24 @@ pub(crate) enum AppCommand {
     RunBackupSource {
         source_label: String,
     },
-    FetchAllRepoInfo,
-    /// Re-probe a single repository (e.g. the Overview "Retry" button after a
-    /// load failure). Re-emits a full `RepoModelData` from cached results.
+    /// Probe every repository. `after_backup`: sent after a multi-repo backup
+    /// (cycle or source), so the snapshot table is reloaded even when the
+    /// selected card has an error (`SnapshotRefresh::Always`); otherwise
+    /// `SnapshotRefresh::IfHealthy`.
+    FetchAllRepoInfo {
+        after_backup: bool,
+    },
+    /// Re-probe a single repository (the Overview "Retry" button after a load
+    /// failure). Re-offers a declined or failed upgrade. Re-emits a full
+    /// `RepoModelData` from cached results.
     FetchRepoInfo {
+        repo_name: String,
+    },
+    /// Re-probe the one repository a single-repo action (delete, prune,
+    /// backup, clear sessions) just changed. Unlike `FetchRepoInfo` it does not
+    /// re-offer a declined upgrade, and the UI reloads the snapshot table only
+    /// when this is the selected repository.
+    RefreshRepoAfterAction {
         repo_name: String,
     },
     RefreshSnapshots {
@@ -196,6 +210,23 @@ pub(crate) struct DiffResultRow {
 
 // ── Events (worker → UI) ──
 
+/// What the UI does with the snapshot table when a `RepoModelData` arrives.
+/// The table always shows the selected repository.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SnapshotRefresh {
+    /// Reload the selected repo's snapshots unless its card has an error
+    /// (startup, config apply, Retry): a failed card is not re-probed, which
+    /// would show a second passphrase dialog.
+    IfHealthy,
+    /// Reload the selected repo's snapshots even when its card has an error:
+    /// a multi-repo backup (cycle or source) may have added snapshots to it.
+    Always,
+    /// A single-repo action (delete, prune, backup, clear sessions) changed this
+    /// repository (its `label_or_url`): reload only if it is the selected one,
+    /// even when its card has an error.
+    AfterActionOn(String),
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum UiEvent {
     Status(String),
@@ -215,6 +246,8 @@ pub(crate) enum UiEvent {
     RepoModelData {
         items: Vec<RepoInfoData>,
         labels: Vec<SharedString>,
+        /// Whether and for which repository the UI reloads the snapshot table.
+        snapshots: SnapshotRefresh,
     },
     SourceModelData {
         items: Vec<SourceInfoData>,
@@ -254,7 +287,6 @@ pub(crate) enum UiEvent {
     OperationFinished,
     Quit,
     ShowWindow,
-    TriggerSnapshotRefresh,
     MountStarted {
         url: String,
     },

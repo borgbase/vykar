@@ -212,10 +212,9 @@ pub(super) fn handle_delete_snapshots(
     for w in &result.warnings {
         send_log(&ctx.ui_tx, format!("[{repo_name}] warning: {w}"));
     }
-    let _ = ctx.app_tx.send(AppCommand::RefreshSnapshots {
-        repo_selector: repo_name,
-    });
-    let _ = ctx.app_tx.send(AppCommand::FetchAllRepoInfo);
+    let _ = ctx
+        .app_tx
+        .send(AppCommand::RefreshRepoAfterAction { repo_name });
 }
 
 fn send_diff_error(
@@ -320,10 +319,9 @@ pub(super) fn handle_prune_repo(ctx: &mut WorkerContext, repo_name: String) {
     for w in &stats.warnings {
         send_log(&ctx.ui_tx, format!("[{repo_name}] warning: {w}"));
     }
-    let _ = ctx.app_tx.send(AppCommand::RefreshSnapshots {
-        repo_selector: repo_name,
-    });
-    let _ = ctx.app_tx.send(AppCommand::FetchAllRepoInfo);
+    let _ = ctx
+        .app_tx
+        .send(AppCommand::RefreshRepoAfterAction { repo_name });
 }
 
 fn format_mtime_nanos(mtime_nanos: i64) -> String {
@@ -479,6 +477,21 @@ mod tests {
         assert!(errors.is_empty(), "{errors:?}");
         assert!(logs.iter().any(|l| l.contains("Pruned")), "{logs:?}");
         assert!(h.tmp.path().join("cache").exists());
+    }
+
+    /// A prune queues a refresh of its repository only: no fetch of every
+    /// repo, and the snapshot table is reloaded by the model that refresh emits.
+    #[test]
+    fn prune_refreshes_only_its_repo() {
+        let mut h = prune_harness(&[]);
+
+        handle_prune_repo(&mut h.ctx, "nas".into());
+
+        let cmds: Vec<AppCommand> = h.app_rx.try_iter().collect();
+        assert!(
+            matches!(cmds.as_slice(), [AppCommand::RefreshRepoAfterAction { repo_name }] if repo_name == "nas"),
+            "{cmds:?}"
+        );
     }
 
     #[test]

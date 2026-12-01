@@ -7,7 +7,7 @@ use crossbeam_channel::Receiver;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, StandardListViewItem, VecModel};
 
 use crate::controllers;
-use crate::messages::{AppCommand, UiEvent};
+use crate::messages::{AppCommand, SnapshotRefresh, UiEvent};
 use crate::state;
 use crate::ui_state;
 use crate::view_models::to_find_groups_model;
@@ -177,10 +177,27 @@ fn apply_repo_names(ctx: &EventCtx, names: Vec<SharedString>) {
     }
 }
 
+/// The repository whose snapshot table to reload after a `RepoModelData`,
+/// if any: `current` is the selected repo once the model is applied,
+/// `current_has_error` whether its card is in an error state.
+pub(crate) fn snapshot_refresh_target(
+    refresh: &SnapshotRefresh,
+    current: Option<String>,
+    current_has_error: bool,
+) -> Option<String> {
+    let current = current?;
+    match refresh {
+        SnapshotRefresh::IfHealthy => (!current_has_error).then_some(current),
+        SnapshotRefresh::Always => Some(current),
+        SnapshotRefresh::AfterActionOn(repo) => (*repo == current).then_some(current),
+    }
+}
+
 fn apply_repo_model(
     ctx: &EventCtx,
     items: Vec<crate::messages::RepoInfoData>,
     labels: Vec<SharedString>,
+    snapshots: SnapshotRefresh,
 ) {
     ctx.ui.set_repo_loading(false);
     // Resolve the selected repo by name. On first load this consumes the
@@ -190,8 +207,7 @@ fn apply_repo_model(
     let prev_idx = ctx.ui.get_current_repo_index();
     let new_idx = resolve_repo_index(&labels, prev_idx, pending.as_deref());
     // Capture the resolved repo's error state before `replace_repo_model` moves
-    // `items`. A failed card must not be auto-re-probed (that would fire a second
-    // passphrase dialog); the user re-probes explicitly via the Retry button.
+    // `items`: `snapshot_refresh_target` decides with it below.
     let resolved_has_error = items
         .get(new_idx as usize)
         .map(|i| i.has_error)
@@ -206,12 +222,16 @@ fn apply_repo_model(
     let current_repo = ui_state::current_repo_name(ctx.ui);
     ui_state::refresh_repo_source_model(current_repo.as_deref());
 
-    // Trigger a snapshot refresh for the resolved repo, unless its card is in an
-    // error state. Retry (→ FetchRepoInfo → a fresh RepoModelData with
-    // has_error: false) then naturally re-triggers the refresh on success.
-    if let Some(name) = current_repo
-        && !resolved_has_error
-    {
+    // Reload the resolved repo's snapshot table once, as the model asks:
+    // - after startup, a config apply or Retry, unless its card is in an error
+    //   state. A failed card is not auto-re-probed (that would fire a second
+    //   passphrase dialog); Retry (→ FetchRepoInfo → a fresh RepoModelData with
+    //   has_error: false) then re-triggers the reload on success.
+    // - after a backup cycle or source backup, and after a single-repo action
+    //   on this repo, even for a failed card: the action changed its snapshots.
+    //   An action on another repo reloads nothing: the user switched repo while
+    //   it was queued or running, and that switch reloaded the table already.
+    if let Some(name) = snapshot_refresh_target(&snapshots, current_repo, resolved_has_error) {
         let _ = ctx.app_tx.send(AppCommand::RefreshSnapshots {
             repo_selector: name,
         });
@@ -291,14 +311,6 @@ fn handle_update_available(ctx: &EventCtx, version: String, url: String) {
     append_log_now(ctx.ui, &format!("Update available: v{version}"));
 }
 
-fn trigger_snapshot_refresh(ctx: &EventCtx) {
-    if let Some(name) = ui_state::current_repo_name(ctx.ui) {
-        let _ = ctx.app_tx.send(AppCommand::RefreshSnapshots {
-            repo_selector: name,
-        });
-    }
-}
-
 pub(crate) fn spawn(
     ui_rx: Receiver<UiEvent>,
     ui_weak: slint::Weak<MainWindow>,
@@ -341,9 +353,11 @@ pub(crate) fn spawn(
                         schedule_brief,
                     } => apply_config_info(&ctx, path, schedule_brief),
                     UiEvent::RepoNames(names) => apply_repo_names(&ctx, names),
-                    UiEvent::RepoModelData { items, labels } => {
-                        apply_repo_model(&ctx, items, labels)
-                    }
+                    UiEvent::RepoModelData {
+                        items,
+                        labels,
+                        snapshots,
+                    } => apply_repo_model(&ctx, items, labels, snapshots),
                     UiEvent::SourceModelData { items, labels } => {
                         apply_source_model(&ctx, items, labels)
                     }
@@ -435,7 +449,6 @@ pub(crate) fn spawn(
                     UiEvent::UpdateAvailable { version, url } => {
                         handle_update_available(&ctx, version, url)
                     }
-                    UiEvent::TriggerSnapshotRefresh => trigger_snapshot_refresh(&ctx),
                 }
             });
         }
@@ -542,6 +555,32 @@ mod tests {
         assert_eq!(resolve_repo_index(&ls, 5, None), 0);
         assert_eq!(resolve_repo_index(&ls, -1, None), 0);
         assert_eq!(resolve_repo_index(&ls, 1, None), 1);
+    }
+
+    #[test]
+    fn snapshot_refresh_target_follows_the_intent() {
+        let nas = || Some("nas".to_string());
+        let after_nas = SnapshotRefresh::AfterActionOn("nas".into());
+        let cases = [
+            (SnapshotRefresh::IfHealthy, nas(), false, nas()),
+            (SnapshotRefresh::IfHealthy, nas(), true, None),
+            (SnapshotRefresh::IfHealthy, None, false, None),
+            (SnapshotRefresh::Always, nas(), true, nas()),
+            (SnapshotRefresh::Always, None, false, None),
+            (SnapshotRefresh::Always, None, true, None),
+            // Catch 2: an action on the selected repo reloads a failed card too.
+            (after_nas.clone(), nas(), true, nas()),
+            (after_nas.clone(), nas(), false, nas()),
+            (after_nas.clone(), Some("other".into()), false, None),
+            (after_nas, None, false, None),
+        ];
+        for (refresh, current, has_error, want) in cases {
+            assert_eq!(
+                snapshot_refresh_target(&refresh, current.clone(), has_error),
+                want,
+                "{refresh:?} {current:?} has_error={has_error}"
+            );
+        }
     }
 
     #[test]

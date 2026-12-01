@@ -26,13 +26,16 @@ pub(super) struct WorkerContext {
     /// Passphrase policy and the backup cycle; caches accepted passphrases.
     pub(super) service: app::AppService,
     /// Last-known per-repo card data, keyed by repository URL. Lets a
-    /// single-repo `FetchRepoInfo` re-emit a full, in-order `RepoModelData`.
+    /// single-repo `FetchRepoInfo` or `RefreshRepoAfterAction` re-emit a
+    /// full, in-order `RepoModelData`; the latter skips a repo without a card
+    /// (a fetch of every repo is pending).
     pub(super) repo_info: HashMap<String, RepoInfoData>,
     /// Old-format repositories whose upgrade offer was answered (declined,
     /// or the upgrade failed): URL to the format version they are in. The
-    /// info fetch runs after every backup, delete and prune and must not ask
-    /// again each time: only the repo's Retry button or a config reload
-    /// re-offers.
+    /// info refresh after an action (the single repo after a delete, prune,
+    /// backup or session clear; every repo after a backup cycle or source
+    /// backup) must not ask again each time: only the repo's Retry button or
+    /// a config reload re-offers.
     pub(super) upgrade_offer_closed: HashMap<String, u32>,
     pub(super) config_display_path: PathBuf,
     pub(super) runtime: app::RuntimeConfig,
@@ -56,7 +59,9 @@ pub(super) struct WorkerContext {
 fn startup(ctx: &mut WorkerContext) {
     // Queued before the scheduler state is loaded: the scheduler thread may
     // enqueue the on-startup order as soon as it is, and the info fetch runs first.
-    let _ = ctx.app_tx.send(AppCommand::FetchAllRepoInfo);
+    let _ = ctx.app_tx.send(AppCommand::FetchAllRepoInfo {
+        after_backup: false,
+    });
 
     let schedule_brief = rebuild_scheduler_state(ctx, true);
     let _ = ctx.ui_tx.send(UiEvent::ConfigInfo {
@@ -187,9 +192,14 @@ pub(crate) fn run_worker(
             AppCommand::RunBackupSource { source_label } => {
                 backup::handle_backup_source(&mut ctx, source_label)
             }
-            AppCommand::FetchAllRepoInfo => repo_info::handle_fetch_all_repo_info(&mut ctx),
+            AppCommand::FetchAllRepoInfo { after_backup } => {
+                repo_info::handle_fetch_all_repo_info(&mut ctx, after_backup)
+            }
             AppCommand::FetchRepoInfo { repo_name } => {
                 repo_info::handle_fetch_repo_info(&mut ctx, repo_name)
+            }
+            AppCommand::RefreshRepoAfterAction { repo_name } => {
+                repo_info::handle_refresh_repo_after_action(&mut ctx, repo_name)
             }
             AppCommand::RefreshSnapshots { repo_selector } => {
                 repo_info::handle_refresh_snapshots(&mut ctx, repo_selector)
@@ -268,7 +278,12 @@ mod tests {
 
         let cmds: Vec<AppCommand> = h.app_rx.try_iter().collect();
         assert!(
-            matches!(cmds.as_slice(), [AppCommand::FetchAllRepoInfo]),
+            matches!(
+                cmds.as_slice(),
+                [AppCommand::FetchAllRepoInfo {
+                    after_backup: false
+                }]
+            ),
             "unexpected commands: {cmds:?}"
         );
         let (logs, _) = drain(&h.ui_rx);

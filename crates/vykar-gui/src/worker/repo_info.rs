@@ -12,7 +12,7 @@ use vykar_types::error::VykarError;
 
 use crate::APP_TITLE;
 use crate::controllers;
-use crate::messages::{RepoInfoData, SnapshotRowData, UiEvent};
+use crate::messages::{RepoInfoData, SnapshotRefresh, SnapshotRowData, UiEvent};
 use crate::repo_helpers::{
     InitTarget, PassphraseRun, classify_init_target, find_repo_for_snapshot, run_with_passphrase,
     run_with_passphrase_after_refusal, select_repos, send_log,
@@ -542,8 +542,9 @@ fn upgrade_repo_interactive(
 
 /// Re-emit a full `RepoModelData` from the cached per-repo cards, in configured
 /// order. Repos not yet probed are simply omitted (the sidebar keeps its
-/// "Loading..." row until their first result arrives).
-fn emit_repo_model(ctx: &WorkerContext) {
+/// "Loading..." row until their first result arrives). `snapshots` tells the
+/// UI whether to reload the snapshot table.
+fn emit_repo_model(ctx: &WorkerContext, snapshots: SnapshotRefresh) {
     let mut items = Vec::new();
     let mut labels = Vec::new();
     for repo in &ctx.runtime.repos {
@@ -552,10 +553,16 @@ fn emit_repo_model(ctx: &WorkerContext) {
             items.push(data.clone());
         }
     }
-    let _ = ctx.ui_tx.send(UiEvent::RepoModelData { items, labels });
+    let _ = ctx.ui_tx.send(UiEvent::RepoModelData {
+        items,
+        labels,
+        snapshots,
+    });
 }
 
-pub(super) fn handle_fetch_all_repo_info(ctx: &mut WorkerContext) {
+/// Probe every repository. `after_backup`: a multi-repo backup ran, so the
+/// UI reloads the selected repo's snapshots even when its card has an error.
+pub(super) fn handle_fetch_all_repo_info(ctx: &mut WorkerContext, after_backup: bool) {
     let mut guard = OpGuard::ui(
         &ctx.ui_tx,
         &ctx.cancel_requested,
@@ -614,10 +621,48 @@ pub(super) fn handle_fetch_all_repo_info(ctx: &mut WorkerContext) {
         ));
     }
 
-    emit_repo_model(ctx);
+    emit_repo_model(
+        ctx,
+        if after_backup {
+            SnapshotRefresh::Always
+        } else {
+            SnapshotRefresh::IfHealthy
+        },
+    );
 }
 
+/// The Overview "Retry" button: re-probe `repo_name`, offering a declined or
+/// failed upgrade again.
 pub(super) fn handle_fetch_repo_info(ctx: &mut WorkerContext, repo_name: String) {
+    fetch_single_repo_info(ctx, repo_name, true);
+}
+
+/// The refresh after a single-repo action (delete, prune, backup, clear
+/// sessions) changed `repo_name`: re-probe that repository only, so a repo
+/// whose passphrase prompt was dismissed is not asked again, and keep a
+/// declined or failed upgrade closed (only Retry and a config reload
+/// re-offer it). The UI reloads the snapshot table if it is the selected repo.
+pub(super) fn handle_refresh_repo_after_action(ctx: &mut WorkerContext, repo_name: String) {
+    fetch_single_repo_info(ctx, repo_name, false);
+}
+
+/// Probe one repository and re-emit the model. `retry`: the Retry button,
+/// which re-offers a closed upgrade and reloads snapshots only for a healthy
+/// card; otherwise the refresh after a single-repo action.
+fn fetch_single_repo_info(ctx: &mut WorkerContext, repo_name: String, retry: bool) {
+    if !retry {
+        // A config reload queued while the action ran has since emptied the
+        // card cache (or dropped the repo) and queued a fetch of every repo
+        // behind this command: that fetch covers it, and probing here would
+        // emit a partial model. Checked before the guard: no status flicker.
+        let Some(repo) = config::select_repo(&ctx.runtime.repos, &repo_name) else {
+            return;
+        };
+        if !ctx.repo_info.contains_key(&repo.config.repository.url) {
+            return;
+        }
+    }
+
     let mut guard = OpGuard::ui(
         &ctx.ui_tx,
         &ctx.cancel_requested,
@@ -630,8 +675,13 @@ pub(super) fn handle_fetch_repo_info(ctx: &mut WorkerContext, repo_name: String)
         None => return,
     };
     let url = repo.config.repository.url.clone();
-    // Retry is the explicit way to be offered a declined or failed upgrade again.
-    ctx.upgrade_offer_closed.remove(&url);
+    let snapshots = if retry {
+        // Retry is the explicit way to be offered a declined or failed upgrade again.
+        ctx.upgrade_offer_closed.remove(&url);
+        SnapshotRefresh::IfHealthy
+    } else {
+        SnapshotRefresh::AfterActionOn(repo.label_or_url().to_string())
+    };
     let (data, failure) = fetch_one_repo_info(
         &ctx.ui_tx,
         &mut ctx.service,
@@ -642,7 +692,7 @@ pub(super) fn handle_fetch_repo_info(ctx: &mut WorkerContext, repo_name: String)
         guard.fail(format!("[{repo_name}] {reason}"));
     }
     ctx.repo_info.insert(url, data);
-    emit_repo_model(ctx);
+    emit_repo_model(ctx, snapshots);
 }
 
 pub(super) fn handle_refresh_snapshots(ctx: &mut WorkerContext, repo_selector: String) {
@@ -945,7 +995,7 @@ mod tests {
         let config = std::fs::read(repo.join("config")).unwrap();
 
         answer(false);
-        handle_fetch_all_repo_info(&mut h.ctx);
+        handle_fetch_all_repo_info(&mut h.ctx, false);
         let asked = offers();
         assert_eq!(asked.len(), 1, "{asked:?}");
         let asked = asked.first().unwrap();
@@ -960,9 +1010,9 @@ mod tests {
         assert_eq!(std::fs::read(repo.join("config")).unwrap(), config);
         assert!(repo.join("index").is_file() && !repo.join("index.d").exists());
 
-        // The fetch that follows every backup, delete and prune: no offer
-        // (an unexpected one panics), the card stays.
-        handle_fetch_all_repo_info(&mut h.ctx);
+        // The fetch of every repo after a backup cycle: no offer (an
+        // unexpected one panics), the card stays.
+        handle_fetch_all_repo_info(&mut h.ctx, true);
         assert_eq!(offers().len(), 1);
         assert!(card(&h).has_error);
         assert!(drain(&h.ui_rx).1.is_empty());
@@ -984,7 +1034,7 @@ mod tests {
         assert!(repo.join("index.d").is_dir() && !repo.join("index").exists());
 
         // Upgraded: a later fetch has nothing to offer.
-        handle_fetch_all_repo_info(&mut h.ctx);
+        handle_fetch_all_repo_info(&mut h.ctx, false);
         assert_eq!(offers().len(), 2);
         assert!(!card(&h).has_error);
         assert!(UPGRADE_ANSWERS.with(|a| a.borrow().is_empty()));
@@ -1001,7 +1051,7 @@ mod tests {
         std::fs::write(repo.join("locks/planted.json"), b"{}").unwrap();
 
         answer(true);
-        handle_fetch_all_repo_info(&mut h.ctx);
+        handle_fetch_all_repo_info(&mut h.ctx, false);
         let c = card(&h);
         assert!(
             c.has_error && c.error.starts_with("Upgrade failed: "),
@@ -1015,7 +1065,7 @@ mod tests {
         );
         assert_eq!(std::fs::read(repo.join("config")).unwrap(), config);
 
-        handle_fetch_all_repo_info(&mut h.ctx);
+        handle_fetch_all_repo_info(&mut h.ctx, false);
         assert_eq!(offers().len(), 1);
         assert!(card(&h).error.contains("Retry to upgrade"));
 
@@ -1024,5 +1074,179 @@ mod tests {
         handle_fetch_repo_info(&mut h.ctx, "old".into());
         assert!(!card(&h).has_error, "{}", card(&h).error);
         assert!(UPGRADE_ANSWERS.with(|a| a.borrow().is_empty()));
+    }
+    /// `nas` initialized at `<tmp>/repo` and `other` at `<tmp>/volume/repo`,
+    /// whose parent is missing: probing it logs "not available", never a dialog.
+    fn two_repo_harness() -> Harness {
+        let h = harness(|tmp| {
+            format!(
+                "repositories:\n  - url: {}\n    label: nas\n\
+                 \x20 - url: {}\n    label: other\n\
+                 encryption:\n  mode: aes256gcm\n  passphrase: {}\n\
+                 cache_dir: {}\n\
+                 sources: []\n",
+                yaml_str(&tmp.join("repo").display().to_string()),
+                yaml_str(&tmp.join("volume/repo").display().to_string()),
+                yaml_str(vykar_core::testing::TEST_PASSPHRASE),
+                yaml_str(&tmp.join("cache").display().to_string()),
+            )
+        });
+        vykar_core::testing::with_cheap_kdf(|| {
+            init::run(
+                &h.ctx.runtime.repos.first().unwrap().config,
+                Some(vykar_core::testing::TEST_PASSPHRASE),
+            )
+        })
+        .unwrap();
+        h
+    }
+
+    /// Log lines, red-status messages and `RepoModelData` (labels, snapshot
+    /// intent) emitted so far.
+    #[allow(clippy::type_complexity)]
+    fn drain_models(
+        h: &Harness,
+    ) -> (
+        Vec<String>,
+        Vec<String>,
+        Vec<(Vec<String>, SnapshotRefresh)>,
+    ) {
+        let (mut logs, mut errors, mut models) = (Vec::new(), Vec::new(), Vec::new());
+        for event in h.ui_rx.try_iter() {
+            match event {
+                UiEvent::LogEntry { message, .. } => logs.push(message),
+                UiEvent::ErrorStatus(message) => errors.push(message),
+                UiEvent::RepoModelData {
+                    labels, snapshots, ..
+                } => models.push((labels.iter().map(|l| l.to_string()).collect(), snapshots)),
+                _ => {}
+            }
+        }
+        (logs, errors, models)
+    }
+
+    fn card_of(h: &Harness, label: &str) -> RepoInfoData {
+        h.ctx
+            .repo_info
+            .values()
+            .find(|c| c.name.as_str() == label)
+            .unwrap()
+            .clone()
+    }
+
+    /// Clear Sessions queues a refresh of its repository only, and that
+    /// refresh probes it alone: the other repository is not opened again and
+    /// keeps its card, and the UI is told to reload `nas`'s snapshots.
+    #[test]
+    fn clear_sessions_refreshes_only_that_repo() {
+        let mut h = two_repo_harness();
+        handle_fetch_all_repo_info(&mut h.ctx, false);
+        let (logs, errors, models) = drain_models(&h);
+        // Guard: the fetch of every repo does probe `other`.
+        assert!(
+            logs.iter()
+                .any(|l| l.starts_with("[other] repository path not available")),
+            "{logs:?}"
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(
+            models,
+            [(
+                vec!["nas".into(), "other".into()],
+                SnapshotRefresh::IfHealthy
+            )]
+        );
+        let other_before = card_of(&h, "other");
+        assert!(other_before.has_error);
+        assert!(
+            !card_of(&h, "nas").has_error,
+            "{}",
+            card_of(&h, "nas").error
+        );
+
+        super::super::config_cmds::handle_clear_repo_sessions(&mut h.ctx, "nas".into());
+        let cmds: Vec<_> = h.app_rx.try_iter().collect();
+        assert!(
+            matches!(cmds.as_slice(), [crate::messages::AppCommand::RefreshRepoAfterAction { repo_name }] if repo_name == "nas"),
+            "{cmds:?}"
+        );
+        drain_models(&h);
+
+        handle_refresh_repo_after_action(&mut h.ctx, "nas".into());
+        let (logs, errors, models) = drain_models(&h);
+        assert!(!logs.iter().any(|l| l.starts_with("[other]")), "{logs:?}");
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(
+            models,
+            [(
+                vec!["nas".into(), "other".into()],
+                SnapshotRefresh::AfterActionOn("nas".into())
+            )]
+        );
+        let other_after = card_of(&h, "other");
+        assert_eq!(
+            (other_after.has_error, other_after.error),
+            (other_before.has_error, other_before.error)
+        );
+        assert!(!card_of(&h, "nas").has_error);
+        assert_eq!(h.ctx.repo_info.len(), 2);
+        assert_eq!(h.app_rx.try_iter().count(), 0);
+    }
+
+    /// With no card cached (a config reload emptied the cache while the action
+    /// ran, and its fetch of every repo is queued behind), the refresh after an
+    /// action probes nothing and emits no model; neither does it for a repo no
+    /// longer in the config.
+    #[test]
+    fn refresh_after_action_waits_for_a_pending_fetch_of_every_repo() {
+        let mut h = two_repo_harness();
+        handle_refresh_repo_after_action(&mut h.ctx, "nas".into());
+        handle_refresh_repo_after_action(&mut h.ctx, "gone".into());
+        let events: Vec<UiEvent> = h.ui_rx.try_iter().collect();
+        assert!(events.is_empty(), "{events:?}");
+        assert!(h.ctx.repo_info.is_empty());
+        assert_eq!(h.app_rx.try_iter().count(), 0);
+    }
+
+    /// A declined upgrade stays closed across the refresh after an action:
+    /// no new offer, the card keeps its "Retry to upgrade" error.
+    #[test]
+    fn refresh_after_action_keeps_a_declined_upgrade_closed() {
+        let (mut h, _repo) = v3_harness();
+        answer(false);
+        handle_fetch_all_repo_info(&mut h.ctx, false);
+        assert_eq!(offers().len(), 1);
+        drain_models(&h);
+        let url = h
+            .ctx
+            .runtime
+            .repos
+            .first()
+            .unwrap()
+            .config
+            .repository
+            .url
+            .clone();
+        assert!(h.ctx.upgrade_offer_closed.contains_key(&url));
+
+        // An unexpected offer panics (no queued answer).
+        handle_refresh_repo_after_action(&mut h.ctx, "old".into());
+        assert_eq!(offers().len(), 1);
+        let c = card(&h);
+        assert!(
+            c.has_error && c.error.contains("Retry to upgrade"),
+            "{}",
+            c.error
+        );
+        assert!(h.ctx.upgrade_offer_closed.contains_key(&url));
+        let (_, errors, models) = drain_models(&h);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(
+            models,
+            [(
+                vec!["old".into()],
+                SnapshotRefresh::AfterActionOn("old".into())
+            )]
+        );
     }
 }

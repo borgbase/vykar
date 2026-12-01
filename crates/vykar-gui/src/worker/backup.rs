@@ -203,8 +203,9 @@ fn run_backup_cycle(
     }
 
     if any_snapshots_created {
-        let _ = ctx.ui_tx.send(UiEvent::TriggerSnapshotRefresh);
-        let _ = ctx.app_tx.send(AppCommand::FetchAllRepoInfo);
+        let _ = ctx
+            .app_tx
+            .send(AppCommand::FetchAllRepoInfo { after_backup: true });
     }
     Some(report)
 }
@@ -249,10 +250,9 @@ pub(super) fn handle_backup_repo(ctx: &mut WorkerContext, repo_name: String) {
     match outcome {
         Ok(report) => {
             if !report.created.is_empty() {
-                let _ = ctx.app_tx.send(AppCommand::RefreshSnapshots {
-                    repo_selector: rn.clone(),
+                let _ = ctx.app_tx.send(AppCommand::RefreshRepoAfterAction {
+                    repo_name: rn.clone(),
                 });
-                let _ = ctx.app_tx.send(AppCommand::FetchAllRepoInfo);
             }
             log_backup_report(&ctx.ui_tx, &rn, &report);
             if let Some(summary) = report.failure_summary() {
@@ -374,8 +374,9 @@ pub(super) fn handle_backup_source(ctx: &mut WorkerContext, source_label: String
     }
 
     if any_backed_up {
-        let _ = ctx.ui_tx.send(UiEvent::TriggerSnapshotRefresh);
-        let _ = ctx.app_tx.send(AppCommand::FetchAllRepoInfo);
+        let _ = ctx
+            .app_tx
+            .send(AppCommand::FetchAllRepoInfo { after_backup: true });
     } else if attempted == 0 {
         send_log(
             &ctx.ui_tx,
@@ -653,6 +654,42 @@ mod tests {
         })
         .unwrap();
         h
+    }
+
+    /// A single-repo backup refreshes that repository only; a backup cycle and
+    /// a source backup refresh every repository and ask the UI to reload the
+    /// snapshot table whatever the selected card shows.
+    #[test]
+    fn backups_queue_the_matching_refresh() {
+        let mut h = initialized_harness();
+        handle_backup_repo(&mut h.ctx, "nas".into());
+        let cmds: Vec<AppCommand> = h.app_rx.try_iter().collect();
+        assert!(
+            matches!(cmds.as_slice(), [AppCommand::RefreshRepoAfterAction { repo_name }] if repo_name == "nas"),
+            "{cmds:?}"
+        );
+
+        let mut h = initialized_harness();
+        handle_backup_all(&mut h.ctx, false);
+        let cmds: Vec<AppCommand> = h.app_rx.try_iter().collect();
+        assert!(
+            matches!(
+                cmds.as_slice(),
+                [AppCommand::FetchAllRepoInfo { after_backup: true }]
+            ),
+            "{cmds:?}"
+        );
+
+        let mut h = initialized_harness();
+        handle_backup_source(&mut h.ctx, "src".into());
+        let cmds: Vec<AppCommand> = h.app_rx.try_iter().collect();
+        assert!(
+            matches!(
+                cmds.as_slice(),
+                [AppCommand::FetchAllRepoInfo { after_backup: true }]
+            ),
+            "{cmds:?}"
+        );
     }
 
     /// The GUI cycle opens the repository no more often than the core cycle:

@@ -153,10 +153,9 @@ fn handle_repo_recovery_action<F>(
     match action(backend.as_ref()) {
         Ok(done) => {
             send_log(&ctx.ui_tx, format!("[{repo_name}] {done}."));
-            let _ = ctx.app_tx.send(AppCommand::FetchAllRepoInfo);
-            let _ = ctx.app_tx.send(AppCommand::RefreshSnapshots {
-                repo_selector: repo_name,
-            });
+            let _ = ctx
+                .app_tx
+                .send(AppCommand::RefreshRepoAfterAction { repo_name });
         }
         Err(e) => {
             send_log(
@@ -208,7 +207,9 @@ pub(super) fn apply_config(
     send_structured_data(&ctx.ui_tx, &ctx.runtime.repos);
     let _ = ctx
         .app_tx
-        .send(crate::messages::AppCommand::FetchAllRepoInfo);
+        .send(crate::messages::AppCommand::FetchAllRepoInfo {
+            after_backup: false,
+        });
     send_log(&ctx.ui_tx, "Configuration reloaded.");
 
     match std::fs::read_to_string(&canonical) {

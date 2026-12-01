@@ -75,6 +75,17 @@ vykar check --repair
 vykar check --repair --yes
 ```
 
+Without `--yes`, a plan that loses data waits for you to type `repair`; a plan
+without data loss is applied at once. Declining at a terminal prints "Aborted."
+and exits with status 0. Without a terminal, anything but `repair` on stdin
+makes the command fail (exit status 1) and change nothing: pass `--yes` to
+apply such a plan unattended. When a repair step fails (for example a key copy
+that append-only storage refuses to overwrite, or a snapshot object that cannot
+be deleted), the repair still applies the rest, lists the failures under
+"Repair errors" and exits with status 1; the repairs listed as applied stay
+applied. A failed or refused repair counts as a failed check, also for hooks:
+`failed` and `failed_check` run instead of `after` and `after_check`.
+
 When the index cannot be read (its head is missing or damaged, or an object of
 `index.d/` is missing or damaged), repair rebuilds it from the packs, which
 describe their own contents: each pack ends in a trailer listing its chunks,

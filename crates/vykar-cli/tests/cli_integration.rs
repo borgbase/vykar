@@ -2339,7 +2339,7 @@ fn cli_check_repair_yes_repairs_then_clean() {
 }
 
 #[test]
-fn cli_check_repair_noninteractive_aborts_tier2() {
+fn cli_check_repair_noninteractive_refuses_data_loss() {
     let fx = CliFixture::new();
     write_test_config(&fx.config_path, &fx.repo_dir);
     std::fs::write(fx.source_a.join("some.txt"), b"some data\n").unwrap();
@@ -2352,20 +2352,27 @@ fn cli_check_repair_noninteractive_aborts_tier2() {
 
     corrupt_first_snapshot(&fx.repo_dir);
 
-    // stdin is closed by Command::output() → read_line gets EOF → empty input
-    // → input.trim() != "repair" → prints "Aborted." → exits 0
+    // stdin is null for Command::output(), not a terminal: read_line gets
+    // EOF, which does not confirm, so the command refuses and exits 1.
     let output = fx.run(&["--config", &cfg, "check", "--repair"]);
-    assert!(
-        output.status.success(),
-        "abort should exit 0, got status: {}, stderr:\n{}",
-        output.status,
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "a non-interactive decline should exit 1, stderr:\n{}",
         stderr(&output)
     );
     let err = stderr(&output);
     assert!(
-        err.contains("Aborted"),
-        "expected 'Aborted' in stderr, got:\n{err}"
+        err.contains("non-interactive") && err.contains("--yes"),
+        "expected a refusal pointing to --yes, got:\n{err}"
     );
+    assert!(!err.contains("Aborted"), "{err}");
+    let out = stdout(&output);
+    assert!(!out.contains("Repairs applied:"), "{out}");
+
+    // Nothing was repaired: the corrupt snapshot is still reported.
+    let check = fx.run(&["--config", &cfg, "check"]);
+    assert!(!check.status.success(), "{}", stdout(&check));
 }
 
 #[test]
@@ -4031,6 +4038,43 @@ fn cli_check_repair_heals_a_key_copy_without_prompting() {
     assert_eq!(
         std::fs::read(fx.repo_dir.join("keys").join("repokey.2")).unwrap(),
         good
+    );
+}
+
+/// A key copy that cannot be rewritten (`keys/` read-only): the repair
+/// applies the rest, lists the failure under "Repair errors" and exits 1,
+/// on the safe auto-apply path and with `--yes`.
+#[cfg(unix)]
+#[test]
+fn cli_check_repair_fails_when_a_key_copy_cannot_be_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let (fx, cfg) = encrypted_fixture();
+    let keys = fx.repo_dir.join("keys");
+    std::fs::write(keys.join("repokey.2"), b"garbage").unwrap();
+    std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o555)).unwrap();
+    if std::fs::write(keys.join("writable"), b"").is_ok() {
+        // Running as root: the directory stays writable, nothing to test.
+        std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+
+    let auto = fx.run_encrypted(&["--config", &cfg, "check", "--repair"], KEY_PASS);
+    let yes = fx.run_encrypted(&["--config", &cfg, "check", "--repair", "--yes"], KEY_PASS);
+    std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    for output in [&auto, &yes] {
+        let err = stderr(output);
+        assert_eq!(output.status.code(), Some(1), "{err}");
+        assert!(err.contains("Repair errors:"), "{err}");
+        assert!(err.contains("keys/repokey.2"), "{err}");
+        assert!(err.contains("repair finished with 1 error(s)"), "{err}");
+        let out = stdout(output);
+        assert!(out.contains("Repairs applied:"), "{out}");
+    }
+    assert!(
+        stderr(&auto).contains("No data-loss actions; applying safe repairs"),
+        "{}",
+        stderr(&auto)
     );
 }
 

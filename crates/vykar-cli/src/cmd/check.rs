@@ -1,4 +1,4 @@
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, IsTerminal, Write};
 
 use vykar_core::commands;
 use vykar_core::commands::check::{
@@ -68,7 +68,7 @@ pub(crate) fn run_check(
         print_check_summary(&result.check_result);
         print_repair_plan(&result.plan);
         print_repair_result(&result);
-        return Ok(());
+        return repair_outcome(&result);
     }
 
     // Interactive: plan first, then confirm, then apply.
@@ -95,7 +95,7 @@ pub(crate) fn run_check(
         let mode = apply_mode_after(&plan_result.plan);
         let result = run_repair(config, verify_data, mode, cancel, passphrase)?;
         print_repair_result(&result);
-        return Ok(());
+        return repair_outcome(&result);
     }
 
     if plan_result.plan.has_data_loss {
@@ -104,6 +104,14 @@ pub(crate) fn run_check(
         let mut input = String::new();
         io::stdin().lock().read_line(&mut input)?;
         if input.trim() != "repair" {
+            // Piped input may still confirm, so the terminal check comes
+            // after the read: a script without "repair" on stdin fails.
+            if !io::stdin().is_terminal() {
+                return Err(CliError::from(
+                    "refusing to apply a repair that loses data without confirmation in \
+                     non-interactive mode; pass --yes to apply it",
+                ));
+            }
             eprintln!("Aborted.");
             return Ok(());
         }
@@ -113,8 +121,7 @@ pub(crate) fn run_check(
     let mode = apply_mode_after(&plan_result.plan);
     let result = run_repair(config, verify_data, mode, cancel, passphrase)?;
     print_repair_result(&result);
-
-    Ok(())
+    repair_outcome(&result)
 }
 
 /// The Apply mode after the user saw `plan`: the plan rebuilt in the
@@ -472,12 +479,11 @@ fn format_repair_action(action: &RepairAction) -> String {
 fn print_repair_result(result: &RepairResult) {
     if result.applied.is_empty() {
         println!("\nNo repairs applied.");
-        return;
-    }
-
-    println!("\nRepairs applied:");
-    for action in &result.applied {
-        println!("  - {}", format_repair_action(action));
+    } else {
+        println!("\nRepairs applied:");
+        for action in &result.applied {
+            println!("  - {}", format_repair_action(action));
+        }
     }
 
     if !result.repair_errors.is_empty() {
@@ -488,10 +494,22 @@ fn print_repair_result(result: &RepairResult) {
     }
 }
 
+/// The outcome of an applied repair: an error, for a non-zero exit status,
+/// when any repair step failed. Called after [`print_repair_result`] listed
+/// the failures.
+fn repair_outcome(result: &RepairResult) -> CliResult<()> {
+    match result.repair_errors.len() {
+        0 => Ok(()),
+        n => Err(CliError::from(format!(
+            "repair finished with {n} error(s), listed under \"Repair errors\" above"
+        ))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vykar_core::commands::check::{RebuildCounts, UncoveredPack};
+    use vykar_core::commands::check::{CheckResult, RebuildCounts, UncoveredPack};
     use vykar_types::pack_id::PackId;
 
     fn rebuilt_plan(uncovered: usize) -> RepairPlan {
@@ -638,5 +656,40 @@ mod tests {
                 }
             );
         }
+    }
+
+    fn repair_result(repair_errors: Vec<String>) -> RepairResult {
+        RepairResult {
+            check_result: CheckResult {
+                snapshots_checked: 0,
+                key_files_checked: 0,
+                items_checked: 0,
+                chunks_existence_checked: 0,
+                packs_existence_checked: 0,
+                chunks_data_verified: 0,
+                errors: Vec::new(),
+                item_impacts: Vec::new(),
+                skipped: false,
+            },
+            plan: RepairPlan {
+                actions: vec![RepairAction::RemoveUnreferencedEntries],
+                has_data_loss: false,
+                index_recovery: IndexRecovery::Complete,
+                uncovered_packs: Vec::new(),
+            },
+            applied: vec![RepairAction::RemoveUnreferencedEntries],
+            repair_errors,
+        }
+    }
+
+    /// A repair that recorded a failed step ends as an error.
+    #[test]
+    fn repair_errors_make_the_repair_fail() {
+        assert!(repair_outcome(&repair_result(Vec::new())).is_ok());
+        let err = repair_outcome(&repair_result(vec![
+            "failed to restore key copy keys/repokey.2: x".into(),
+        ]))
+        .unwrap_err();
+        assert!(err.to_string().contains("1 error(s)"), "{err}");
     }
 }

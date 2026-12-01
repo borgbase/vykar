@@ -414,7 +414,7 @@ pub fn list_snapshots_with_stats_on_repo(repo: &Repo) -> SnapshotListing {
     let entries = repo.manifest().snapshots.clone();
     let mut snapshots = Vec::with_capacity(entries.len());
     for entry in entries {
-        let stats = load_snapshot_meta(repo, &entry.name)
+        let stats = load_snapshot_meta_of(repo, &entry)
             .ok()
             .map(|meta| meta.stats);
         snapshots.push((entry, stats));
@@ -450,8 +450,9 @@ pub fn load_snapshot_meta(repo: &Repo, snapshot_name: &str) -> Result<SnapshotMe
 }
 
 /// [`load_snapshot_meta`] of the object `entry` names, not of the first
-/// entry with its name: for a caller that must tell two objects carrying one
-/// name apart (`check --repair`).
+/// entry with its name: for a caller holding a manifest entry (two objects
+/// can carry one name). [`VykarError::SnapshotNotFound`] when the object is
+/// gone.
 pub(crate) fn load_snapshot_meta_of(repo: &Repo, entry: &SnapshotEntry) -> Result<SnapshotMeta> {
     let meta_data = repo
         .storage()

@@ -1,10 +1,10 @@
 use chrono::{DateTime, Utc};
 
 use crate::config::VykarConfig;
-use crate::repo::{EncryptionMode, RepoFormat, WriterMode};
-use vykar_types::error::Result;
+use crate::repo::{EncryptionMode, Repo, RepoFormat, WriterMode};
+use vykar_types::error::{Result, VykarError};
 
-use super::list::load_snapshot_meta;
+use super::list::load_snapshot_meta_of;
 use super::util::open_repo;
 use crate::repo::OpenOptions;
 
@@ -92,6 +92,48 @@ pub struct IndexLayoutStats {
     pub segment_bytes: u64,
 }
 
+/// Totals over the snapshots whose objects were read.
+#[derive(Debug, Default)]
+pub(crate) struct SnapshotTotals {
+    pub(crate) count: usize,
+    pub(crate) last_at: Option<DateTime<Utc>>,
+    pub(crate) original_size: u64,
+    pub(crate) compressed_size: u64,
+    pub(crate) deduplicated_size: u64,
+}
+
+/// Sum the stats of the snapshots listed at open. A snapshot whose object is
+/// gone now was removed by another client's prune or delete since the open:
+/// skipped with a warning, as find skips one, and left out of the count and
+/// the last snapshot time.
+pub(crate) fn snapshot_totals(repo: &Repo) -> Result<SnapshotTotals> {
+    let mut totals = SnapshotTotals::default();
+    for entry in &repo.manifest().snapshots {
+        let meta = match load_snapshot_meta_of(repo, entry) {
+            Ok(meta) => meta,
+            Err(VykarError::SnapshotNotFound(_)) => {
+                tracing::warn!("snapshot {} was deleted during info, skipping", entry.name);
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        totals.count += 1;
+        if totals.last_at.is_none_or(|current| entry.time > current) {
+            totals.last_at = Some(entry.time);
+        }
+        totals.original_size = totals
+            .original_size
+            .saturating_add(meta.stats.original_size);
+        totals.compressed_size = totals
+            .compressed_size
+            .saturating_add(meta.stats.compressed_size);
+        totals.deduplicated_size = totals
+            .deduplicated_size
+            .saturating_add(meta.stats.deduplicated_size);
+    }
+    Ok(totals)
+}
+
 /// Run `vykar info`.
 pub fn run(config: &VykarConfig, passphrase: Option<&str>) -> Result<InfoStats> {
     let repo = open_repo(
@@ -101,21 +143,7 @@ pub fn run(config: &VykarConfig, passphrase: Option<&str>) -> Result<InfoStats> 
         &crate::repo::control::CancelToken::new(),
     )?;
 
-    let mut original_size = 0u64;
-    let mut compressed_size = 0u64;
-    let mut deduplicated_size = 0u64;
-    let mut last_snapshot_at = None;
-
-    for entry in &repo.manifest().snapshots {
-        if last_snapshot_at.is_none_or(|current| entry.time > current) {
-            last_snapshot_at = Some(entry.time);
-        }
-
-        let meta = load_snapshot_meta(&repo, &entry.name)?;
-        original_size = original_size.saturating_add(meta.stats.original_size);
-        compressed_size = compressed_size.saturating_add(meta.stats.compressed_size);
-        deduplicated_size = deduplicated_size.saturating_add(meta.stats.deduplicated_size);
-    }
+    let totals = snapshot_totals(&repo)?;
 
     let mut unique_stored_size = 0u64;
     for (_chunk_id, chunk) in repo.chunk_index().iter() {
@@ -135,11 +163,11 @@ pub fn run(config: &VykarConfig, passphrase: Option<&str>) -> Result<InfoStats> 
     };
 
     Ok(InfoStats {
-        snapshot_count: repo.manifest().snapshots.len(),
-        last_snapshot_at,
-        original_size,
-        compressed_size,
-        deduplicated_size,
+        snapshot_count: totals.count,
+        last_snapshot_at: totals.last_at,
+        original_size: totals.original_size,
+        compressed_size: totals.compressed_size,
+        deduplicated_size: totals.deduplicated_size,
         unique_stored_size,
         referenced_stored_size: record.as_ref().map(|r| r.referenced_bytes),
         last_sweep_at: record.as_ref().map(|r| r.time),

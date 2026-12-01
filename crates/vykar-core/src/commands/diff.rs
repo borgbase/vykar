@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use super::backup::command_dump::DUMPS_ROOT;
 use super::list::{
-    ItemStreamReader, for_each_decoded_item, load_snapshot_meta, resolve_from_index,
+    ItemStreamReader, for_each_decoded_item, load_snapshot_meta_of, resolve_from_index,
 };
 use super::listing::ListingView;
 use super::mark::{
@@ -170,8 +170,8 @@ pub(crate) fn diff_on_repo(
     target: &SnapshotEntry,
     cancel: &CancelToken,
 ) -> Result<(Vec<DiffEntry>, DiffStats)> {
-    let base_meta = load_snapshot_meta(repo, &base.name)?;
-    let target_meta = load_snapshot_meta(repo, &target.name)?;
+    let base_meta = load_snapshot_meta_of(repo, base)?;
+    let target_meta = load_snapshot_meta_of(repo, target)?;
     ItemStreamReader::new(repo).ensure_index(repo)?;
     // Every pointer resolves, also those of the shared chunks, which are not
     // read: a dangling pointer fails the diff as a whole-stream read does.

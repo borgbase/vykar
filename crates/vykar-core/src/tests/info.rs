@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use crate::commands;
 
-use super::helpers::{backup_single_source, init_repo, pass};
+use super::helpers::{backup_single_source, init_repo, open_local_repo, pass};
 
 #[test]
 fn info_empty_repo_reports_zero_sizes_and_no_last_snapshot() {
@@ -62,4 +62,38 @@ fn info_reports_referenced_size_larger_than_unique_when_chunks_are_reused() {
     assert!(stats.unique_stored_size > 0);
     let referenced = stats.referenced_stored_size.expect("a sweep ran");
     assert!(referenced > stats.unique_stored_size);
+}
+
+/// A snapshot listed at open whose object another client's prune removed
+/// before info reads it is skipped: left out of the count, the last snapshot
+/// time and the sums.
+#[test]
+fn info_skips_a_snapshot_deleted_after_open() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_dir = tmp.path().join("repo");
+    let source_dir = tmp.path().join("source");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    std::fs::create_dir_all(&source_dir).unwrap();
+    std::fs::write(source_dir.join("a.bin"), b"first file").unwrap();
+
+    let config = init_repo(&repo_dir);
+    backup_single_source(&config, &source_dir, "src-a", "snap-old");
+    std::thread::sleep(Duration::from_millis(2));
+    std::fs::write(source_dir.join("b.bin"), b"second file").unwrap();
+    backup_single_source(&config, &source_dir, "src-a", "snap-new");
+
+    let repo = open_local_repo(&repo_dir);
+    let old = repo.manifest().find_snapshot("snap-old").unwrap().clone();
+    let new = repo.manifest().find_snapshot("snap-new").unwrap().clone();
+    let old_stats = commands::list::load_snapshot_meta(&repo, "snap-old")
+        .unwrap()
+        .stats;
+    repo.storage().delete(&new.id.storage_key()).unwrap();
+
+    let totals = commands::info::snapshot_totals(&repo).unwrap();
+    assert_eq!(totals.count, 1);
+    assert_eq!(totals.last_at, Some(old.time));
+    assert_eq!(totals.original_size, old_stats.original_size);
+    assert_eq!(totals.compressed_size, old_stats.compressed_size);
+    assert_eq!(totals.deduplicated_size, old_stats.deduplicated_size);
 }

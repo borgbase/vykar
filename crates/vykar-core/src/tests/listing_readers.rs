@@ -668,6 +668,83 @@ fn find_skips_a_snapshot_deleted_during_the_run() {
     assert_eq!(found(timelines), oracle_find(&fx, &["s2"], &no_filter()));
 }
 
+/// Two objects carrying one name: list, info, diff and find each read the
+/// object of the entry they hold, not the first object of that name.
+#[test]
+fn readers_load_each_of_two_objects_of_one_name() {
+    use crate::repo::format::{ObjectType, pack_object_with_context};
+    use vykar_types::snapshot_id::SnapshotId;
+
+    let fx = changed();
+    let repo = fx.open();
+    let s1 = load_snapshot_meta(&repo, "s1").unwrap();
+    let s2 = load_snapshot_meta(&repo, "s2").unwrap();
+    assert_ne!(s1.stats.original_size, s2.stats.original_size);
+
+    // A second object named "s1" with s2's contents, sorting after the
+    // original (same time, higher id).
+    let mut twin = s1.clone();
+    twin.item_ptrs = s2.item_ptrs.clone();
+    twin.ext = s2.ext.clone();
+    twin.format_version = s2.format_version;
+    twin.stats = s2.stats.clone();
+    let mut b = [0xffu8; 32];
+    b[31] = 0xfe;
+    let twin_id = SnapshotId::from_bytes(b);
+    let packed = pack_object_with_context(
+        ObjectType::SnapshotMeta,
+        twin_id.as_bytes(),
+        &rmp_serde::to_vec(&twin).unwrap(),
+        repo.crypto().as_ref(),
+    )
+    .unwrap();
+    repo.storage().put(&twin_id.storage_key(), &packed).unwrap();
+    drop(repo);
+
+    let mut repo = fx.open();
+    let dups: Vec<SnapshotEntry> = repo
+        .manifest()
+        .snapshots
+        .iter()
+        .filter(|e| e.name == "s1")
+        .cloned()
+        .collect();
+    assert_eq!(dups.len(), 2);
+    assert_eq!(dups[1].id, twin_id);
+
+    let listing = commands::list::list_snapshots_with_stats_on_repo(&repo);
+    let stats_of = |id: SnapshotId| {
+        listing
+            .snapshots
+            .iter()
+            .find(|(e, _)| e.id == id)
+            .and_then(|(_, s)| s.clone())
+            .unwrap()
+    };
+    assert_eq!(stats_of(dups[0].id).original_size, s1.stats.original_size);
+    assert_eq!(stats_of(twin_id).original_size, s2.stats.original_size);
+
+    let totals = commands::info::snapshot_totals(&repo).unwrap();
+    assert_eq!(totals.count, 3);
+    assert_eq!(
+        totals.original_size,
+        s1.stats.original_size + 2 * s2.stats.original_size
+    );
+
+    let cancel = CancelToken::new();
+    let twin_diff = diff_on_repo(&mut repo, &dups[0], &dups[1], &cancel)
+        .unwrap()
+        .0;
+    let (b1, b2) = (entry(&repo, "s1"), entry(&repo, "s2"));
+    let named_diff = diff_on_repo(&mut repo, &b1, &b2, &cancel).unwrap().0;
+    assert!(!twin_diff.is_empty());
+    assert_eq!(twin_diff, named_diff);
+
+    let (timelines, _) =
+        find_on_repo(&mut repo, &[dups[1].clone()], &no_filter(), &cancel).unwrap();
+    assert!(timelines.iter().any(|t| t.path.ends_with("t-01/new.txt")));
+}
+
 #[test]
 fn find_counts_a_repeated_pointer_per_occurrence() {
     let fx = four_chunks();

@@ -217,7 +217,7 @@ pub(crate) fn find_on_repo(
     let mut found: Vec<&SnapshotEntry> = Vec::with_capacity(entries.len());
     let mut ptrs: Vec<Vec<ChunkId>> = Vec::with_capacity(entries.len());
     for e in entries {
-        match list::load_snapshot_meta(repo, &e.name) {
+        match list::load_snapshot_meta_of(repo, e) {
             Ok(meta) => {
                 found.push(e);
                 ptrs.push(meta.item_ptrs);

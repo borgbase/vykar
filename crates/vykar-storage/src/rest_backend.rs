@@ -1,12 +1,3 @@
-#![allow(
-    clippy::duration_suboptimal_units,
-    clippy::map_unwrap_or,
-    clippy::manual_let_else,
-    clippy::missing_errors_doc,
-    clippy::redundant_closure_for_method_calls,
-    clippy::used_underscore_binding
-)]
-
 mod parts;
 
 use std::io::Read;

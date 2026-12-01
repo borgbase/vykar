@@ -146,7 +146,6 @@ fn available_free_space(path: &Path) -> Option<u64> {
 
     // Casts needed for cross-platform: types vary between Linux and macOS.
     #[allow(
-        clippy::cast_lossless,
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         clippy::unnecessary_cast

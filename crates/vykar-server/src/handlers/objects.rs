@@ -134,7 +134,6 @@ pub async fn head_object(
 /// Cancellation-safe: hyper drops this future when the client disconnects
 /// mid-upload, so the temp file is owned by a `tempfile::TempPath` whose Drop
 /// unlinks it. That is the *only* cleanup path — no per-site `remove_file`.
-#[allow(clippy::too_many_lines)]
 pub async fn put_object(
     State(state): State<AppState>,
     Path(key): Path<String>,

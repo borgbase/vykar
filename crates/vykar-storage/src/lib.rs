@@ -69,7 +69,6 @@ use vykar_types::hash::HashAlgorithm;
 /// runtime context — doing so panics with "Cannot start a runtime from within a
 /// runtime." If you need to call a `StorageBackend` from async code, dispatch
 /// through `tokio::task::spawn_blocking`.
-#[allow(clippy::missing_errors_doc)]
 pub trait StorageBackend: Send + Sync {
     /// Read an object by key. Returns `None` if not found.
     fn get(&self, key: &str) -> Result<Option<Vec<u8>>>;

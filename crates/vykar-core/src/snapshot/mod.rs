@@ -164,7 +164,6 @@ pub(crate) mod stats_json {
     }
 
     // `serialize_with` passes a reference.
-    #[allow(clippy::ref_option)]
     pub(crate) fn serialize_option<S: Serializer>(
         stats: &Option<SnapshotStats>,
         s: S,

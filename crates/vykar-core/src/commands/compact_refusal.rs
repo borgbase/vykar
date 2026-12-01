@@ -38,7 +38,6 @@ struct RefusalJson<'a> {
 /// The JSON form of an optional record in `vykar info --json` (schema 1), for
 /// `#[serde(serialize_with)]`.
 // `serialize_with` passes a reference.
-#[allow(clippy::ref_option)]
 pub(crate) fn serialize_json<S: serde::Serializer>(
     refusal: &Option<CompactRefusal>,
     s: S,

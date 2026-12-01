@@ -161,7 +161,6 @@ fn verify_single_pack(
 ///
 /// Accepts a generic reader so tests can use `Cursor<Vec<u8>>` with small
 /// buffer sizes to exercise boundary splits.
-#[allow(clippy::too_many_lines)]
 // Bounds for indexing here are enforced by `min(avail.len(), total - filled)`
 // and the fixed `PACK_HEADER_SIZE` buffer length; clippy can't prove these.
 #[allow(clippy::indexing_slicing)]

@@ -66,7 +66,6 @@ pub(super) async fn repack(
 /// older clients.
 ///
 /// An operation's trailer is appended as the output pack's last framed blob.
-#[allow(clippy::too_many_lines)]
 fn execute_repack(
     state: &AppState,
     plan: &RepackPlanRequest,

@@ -1,9 +1,4 @@
-#![allow(
-    clippy::duration_suboptimal_units,
-    clippy::missing_errors_doc,
-    clippy::option_option,
-    clippy::redundant_closure_for_method_calls
-)]
+#![allow(clippy::option_option)]
 
 use std::collections::HashMap;
 use std::sync::Mutex;

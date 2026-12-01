@@ -1,14 +1,3 @@
-#![allow(
-    clippy::duration_suboptimal_units,
-    clippy::elidable_lifetime_names,
-    clippy::map_unwrap_or,
-    clippy::match_same_arms,
-    clippy::missing_errors_doc,
-    clippy::needless_pass_by_value,
-    clippy::redundant_closure_for_method_calls,
-    clippy::ref_option
-)]
-
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

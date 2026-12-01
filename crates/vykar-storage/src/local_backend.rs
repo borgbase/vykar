@@ -1,10 +1,10 @@
 use std::fs;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 use vykar_types::error::{Result, VykarError};
 
-use crate::conditional::{Verifier, after_verified, check_args};
+use crate::conditional::Verifier;
 use crate::{
     BackendProfile, ConditionalSupport, ConditionalWrite, Created, ListedObject, RangeCursor,
     RangeReader, StagedPut, StorageBackend,
@@ -89,6 +89,16 @@ impl LocalBackend {
     fn resolve(&self, key: &str) -> Result<PathBuf> {
         Self::validate_key(key)?;
         Ok(self.root.join(key))
+    }
+
+    /// Open the object behind `key` for a range read; `None` when it does not exist.
+    fn open_object(&self, key: &str) -> Result<Option<fs::File>> {
+        let path = self.resolve(key)?;
+        match fs::File::open(&path) {
+            Ok(f) => Ok(Some(f)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// Write data to a temp file in the same directory, then atomically rename
@@ -302,30 +312,11 @@ impl StorageBackend for LocalBackend {
     }
 
     fn get_range(&self, key: &str, offset: u64, length: u64) -> Result<Option<Vec<u8>>> {
-        let path = self.resolve(key)?;
-        let mut file = match fs::File::open(&path) {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e.into()),
+        let Some(mut file) = self.open_object(key)? else {
+            return Ok(None);
         };
-        file.seek(SeekFrom::Start(offset))?;
-        let length_usize = usize::try_from(length)
-            .map_err(|_| VykarError::Other(format!("range length too large: {length}")))?;
-        let mut buf = vec![0u8; length_usize];
-        let mut filled = 0;
-        while filled < buf.len() {
-            match file.read(buf.get_mut(filled..).expect("filled <= buf.len()")) {
-                Ok(0) => break,
-                Ok(n) => filled += n,
-                Err(e) => return Err(e.into()),
-            }
-        }
-        buf.truncate(filled);
-        if filled != length_usize {
-            return Err(VykarError::Other(format!(
-                "short read on {key} at offset {offset}: expected {length} bytes, got {filled}"
-            )));
-        }
+        let mut buf = vec![0u8; range_len(length)?];
+        read_range_exact(&mut file, key, offset, &mut buf)?;
         Ok(Some(buf))
     }
 
@@ -336,33 +327,13 @@ impl StorageBackend for LocalBackend {
         length: u64,
         buf: &mut Vec<u8>,
     ) -> Result<bool> {
-        let path = self.resolve(key)?;
-        let mut file = match fs::File::open(&path) {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                buf.clear();
-                return Ok(false);
-            }
-            Err(e) => return Err(e.into()),
+        let Some(mut file) = self.open_object(key)? else {
+            buf.clear();
+            return Ok(false);
         };
-        file.seek(SeekFrom::Start(offset))?;
         buf.clear();
-        let length_usize = usize::try_from(length)
-            .map_err(|_| VykarError::Other(format!("range length too large: {length}")))?;
-        buf.resize(length_usize, 0);
-        let mut filled = 0;
-        while filled < buf.len() {
-            match file.read(buf.get_mut(filled..).expect("filled <= buf.len()")) {
-                Ok(0) => break,
-                Ok(n) => filled += n,
-                Err(e) => return Err(e.into()),
-            }
-        }
-        if filled != length_usize {
-            return Err(VykarError::Other(format!(
-                "short read on {key} at offset {offset}: expected {length} bytes, got {filled}"
-            )));
-        }
+        buf.resize(range_len(length)?, 0);
+        read_range_exact(&mut file, key, offset, buf)?;
         Ok(true)
     }
 
@@ -423,10 +394,13 @@ impl StorageBackend for LocalBackend {
 
 impl ConditionalWrite for LocalBackend {
     fn put_if_absent(&self, key: &str, data: &[u8]) -> Result<Created> {
-        check_args(key, data)?;
-        self.cond
-            .require("local", self, &|k, d| self.put_if_absent_raw(k, d))?;
-        after_verified(self.put_if_absent_raw(key, data))
+        self.cond.put_if_absent(
+            "local",
+            self,
+            &|k, d| self.put_if_absent_raw(k, d),
+            key,
+            data,
+        )
     }
 
     fn verify(&self) -> Result<ConditionalSupport> {
@@ -464,6 +438,25 @@ impl RangeReader for LocalRange<'_> {
     }
 }
 
+/// `length` as a buffer size.
+fn range_len(length: u64) -> Result<usize> {
+    usize::try_from(length)
+        .map_err(|_| VykarError::Other(format!("range length too large: {length}")))
+}
+
+/// Fill all of `buf` from `file` at `offset` (retrying EINTR); fewer bytes
+/// than `buf.len()` is a "short read" error naming `key`.
+fn read_range_exact(file: &mut fs::File, key: &str, offset: u64, buf: &mut [u8]) -> Result<()> {
+    let filled = read_full_at(file, buf, offset)?;
+    if filled != buf.len() {
+        return Err(VykarError::Other(format!(
+            "short read on {key} at offset {offset}: expected {} bytes, got {filled}",
+            buf.len()
+        )));
+    }
+    Ok(())
+}
+
 /// Fill `buf` from `file` at `offset`, stopping early only at end of file.
 /// Returns the number of bytes read.
 fn read_full_at(file: &mut fs::File, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
@@ -483,6 +476,7 @@ fn read_full_at(file: &mut fs::File, buf: &mut [u8], offset: u64) -> std::io::Re
     }
     #[cfg(not(unix))]
     {
+        use std::io::{Read, Seek, SeekFrom};
         file.seek(SeekFrom::Start(offset))?;
         let mut filled = 0;
         while let Some(rest) = buf.get_mut(filled..).filter(|r| !r.is_empty()) {
@@ -1132,6 +1126,50 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn get_range_reads_exact_range_and_reports_short_reads() {
+        let (_dir, backend, data) = range_fixture();
+        let key = "packs/ab/obj";
+        assert_eq!(
+            backend.get_range(key, 100, 50).unwrap().unwrap(),
+            &data[100..150]
+        );
+        let mut buf = vec![0xAA; 300];
+        assert!(backend.get_range_into(key, 100, 50, &mut buf).unwrap());
+        assert_eq!(buf, &data[100..150]);
+
+        assert!(
+            backend
+                .get_range("packs/ab/missing", 0, 10)
+                .unwrap()
+                .is_none()
+        );
+        let mut buf = vec![0xAA; 3];
+        assert!(
+            !backend
+                .get_range_into("packs/ab/missing", 0, 10, &mut buf)
+                .unwrap()
+        );
+        assert!(buf.is_empty());
+
+        let want = "short read on packs/ab/obj at offset 900: expected 200 bytes, got 100";
+        let err = backend.get_range(key, 900, 200).unwrap_err().to_string();
+        assert!(err.contains(want), "{err}");
+        let err = backend
+            .get_range_into(key, 900, 200, &mut Vec::new())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(want), "{err}");
+
+        let err = backend.get_range(key, 2000, 10).unwrap_err().to_string();
+        assert!(err.contains("expected 10 bytes, got 0"), "{err}");
+        let err = backend
+            .get_range_into(key, 2000, 10, &mut Vec::new())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("expected 10 bytes, got 0"), "{err}");
     }
 
     #[test]

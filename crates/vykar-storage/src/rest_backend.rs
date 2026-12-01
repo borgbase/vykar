@@ -19,7 +19,7 @@ use crate::http_util::HttpTimeouts;
 use crate::retry::HttpRetryError;
 use vykar_types::error::{Result, VykarError};
 
-use crate::conditional::{Verifier, after_verified, check_args};
+use crate::conditional::Verifier;
 use crate::{
     BatchDelete, BatchDeleteScope, ConditionalSupport, ConditionalWrite, Created, ListedObject,
     RepackPlanRequest, RepackResultResponse, ServerCapabilities, ServerOp, ServerOps,
@@ -671,10 +671,13 @@ impl RestBackend {
 
 impl ConditionalWrite for RestBackend {
     fn put_if_absent(&self, key: &str, data: &[u8]) -> Result<Created> {
-        check_args(key, data)?;
-        self.cond
-            .require("vykar-server", self, &|k, d| self.put_if_absent_raw(k, d))?;
-        after_verified(self.put_if_absent_raw(key, data))
+        self.cond.put_if_absent(
+            "vykar-server",
+            self,
+            &|k, d| self.put_if_absent_raw(k, d),
+            key,
+            data,
+        )
     }
 
     fn verify(&self) -> Result<ConditionalSupport> {

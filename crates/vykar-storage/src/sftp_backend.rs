@@ -25,7 +25,7 @@ use russh_sftp::protocol::{OpenFlags, StatusCode};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 use crate::RetryConfig;
-use crate::conditional::{Verifier, after_verified, check_args};
+use crate::conditional::Verifier;
 use crate::{ConditionalSupport, ConditionalWrite, Created, ListedObject, StorageBackend};
 use vykar_common::paths;
 use vykar_types::cancel::CancelToken;
@@ -1496,7 +1496,7 @@ async fn put_if_absent_once(
 }
 
 impl SftpBackend {
-    /// The unverified put-if-absent primitive, with `put_arc`'s path, parent
+    /// The unverified put-if-absent primitive, with `put_slice`'s path, parent
     /// creation and previous-temp cleanup. Needs `hardlink@openssh.com`, not
     /// `posix-rename`. Not abortable in flight: it writes.
     fn put_if_absent_raw(&self, key: &str, data: &[u8]) -> Result<Created> {
@@ -1533,7 +1533,7 @@ impl SftpBackend {
         Ok(created)
     }
 
-    fn put_arc(&self, key: &str, data: Arc<Vec<u8>>) -> Result<()> {
+    fn put_slice(&self, key: &str, data: &[u8]) -> Result<()> {
         let path = self.full_path(key);
         let parent = path
             .rsplit_once('/')
@@ -1570,7 +1570,7 @@ impl SftpBackend {
                     &path,
                     &tmp,
                     ensure_parent,
-                    &data,
+                    data,
                     self.params.sftp_timeout_secs,
                 )
                 .await
@@ -1604,7 +1604,7 @@ impl StorageBackend for SftpBackend {
     }
 
     fn put(&self, key: &str, data: &[u8]) -> Result<()> {
-        self.put_arc(key, Arc::new(data.to_vec()))
+        self.put_slice(key, data)
     }
 
     fn delete(&self, key: &str) -> Result<()> {
@@ -1711,7 +1711,7 @@ impl StorageBackend for SftpBackend {
     }
 
     fn put_owned(&self, key: &str, data: Vec<u8>) -> Result<()> {
-        self.put_arc(key, Arc::new(data))
+        self.put_slice(key, &data)
     }
 
     fn list_sized(&self, prefix: &str) -> Result<Vec<ListedObject>> {
@@ -1810,10 +1810,13 @@ impl StorageBackend for SftpBackend {
 
 impl ConditionalWrite for SftpBackend {
     fn put_if_absent(&self, key: &str, data: &[u8]) -> Result<Created> {
-        check_args(key, data)?;
-        self.cond
-            .require("SFTP", self, &|k, d| self.put_if_absent_raw(k, d))?;
-        after_verified(self.put_if_absent_raw(key, data))
+        self.cond.put_if_absent(
+            "SFTP",
+            self,
+            &|k, d| self.put_if_absent_raw(k, d),
+            key,
+            data,
+        )
     }
 
     /// A server that advertises `hardlink@openssh.com` but refuses a link

@@ -10,7 +10,7 @@ use vykar_types::error::{Result, VykarError};
 use super::multipart::{classify_s3_error, parse_s3_error_code};
 use super::services::ServiceStatus;
 use super::{PRESIGN_DURATION, S3Backend, s3_error};
-use crate::conditional::{after_verified, check_args};
+use crate::conditional::check_args;
 use crate::retry::HttpRetryError;
 use crate::{
     ConditionalSupport, ConditionalWrite, Created, S3ConditionalWrites, put_if_absent_unavailable,
@@ -25,7 +25,8 @@ pub(super) struct PreparedPut {
     pub(super) if_none_match: bool,
 }
 
-/// Sign a PutObject of `body` to `full_key`. `if_none_match` adds
+/// Sign a PutObject of `body` to `full_key`: every single-request PUT
+/// (plain, directory marker, conditional) goes through here. `if_none_match` adds
 /// `if-none-match: *` to the signed headers; the sender must send it too.
 pub(super) fn prepare_put(
     b: &S3Backend,
@@ -161,13 +162,13 @@ const LABEL: &str = "S3 (s3_conditional_writes)";
 
 impl ConditionalWrite for S3Backend {
     fn put_if_absent(&self, key: &str, data: &[u8]) -> Result<Created> {
+        // Arguments first, so a bad call never caches a known-bad refusal.
         check_args(key, data)?;
         if let Some(ConditionalSupport::Unsupported { reason }) = self.refuse_known_bad() {
             return Err(put_if_absent_unavailable(format_args!("{LABEL}: {reason}")));
         }
         self.cond
-            .require(LABEL, self, &|k, d| self.put_if_absent_raw(k, d))?;
-        after_verified(self.put_if_absent_raw(key, data))
+            .put_if_absent(LABEL, self, &|k, d| self.put_if_absent_raw(k, d), key, data)
     }
 
     fn verify(&self) -> Result<ConditionalSupport> {

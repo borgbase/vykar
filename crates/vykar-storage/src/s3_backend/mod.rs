@@ -8,8 +8,6 @@
 use std::io::Read;
 use std::time::Duration;
 
-use base64::Engine;
-use md5::{Digest, Md5};
 use percent_encoding::percent_decode_str;
 use rusty_s3::actions::{ListObjectsV2, S3Action};
 use rusty_s3::{Bucket, Credentials, UrlStyle};
@@ -24,6 +22,7 @@ use crate::{
     BatchDelete, BatchDeleteScope, ConditionalWrite, ListedObject, S3ConditionalWrites,
     StorageBackend,
 };
+use conditional::{OCTET_STREAM, prepare_put};
 
 mod batch_delete;
 pub(crate) mod conditional;
@@ -461,21 +460,14 @@ impl StorageBackend for S3Backend {
         } else {
             self.full_key(&format!("{key}/"))
         };
-        let content_type = "application/octet-stream";
-        let content_md5 = base64::engine::general_purpose::STANDARD.encode(Md5::digest(b""));
-
-        let mut action = self.bucket.put_object(Some(&self.credentials), &dir_key);
-        action.headers_mut().insert("content-type", content_type);
-        action.headers_mut().insert("content-md5", &content_md5);
-        let url = action.sign(PRESIGN_DURATION);
-
+        let p = prepare_put(self, &dir_key, b"", false);
         self.retry_call(
             &format!("MKDIR {key}"),
             || {
                 self.agent
-                    .put(url.as_str())
-                    .header("content-type", content_type)
-                    .header("content-md5", &content_md5)
+                    .put(&p.url)
+                    .header("content-type", OCTET_STREAM)
+                    .header("content-md5", &p.content_md5)
                     .send(&[] as &[u8])
             },
             |mut resp| s3_check_status(&mut resp, "MKDIR", key),
@@ -631,24 +623,15 @@ impl S3Backend {
         if data.len() > multipart::MULTIPART_THRESHOLD {
             return self.put_multipart(&full_key, key, data);
         }
-        let content_type = "application/octet-stream";
         // Content-MD5 is required for S3 buckets with Object Lock enabled.
-        let content_md5 = base64::engine::general_purpose::STANDARD.encode(Md5::digest(data));
-
-        let mut action = self.bucket.put_object(Some(&self.credentials), &full_key);
-        // Sign content-type and content-md5 so the presigned URL covers the
-        // headers the HTTP client sends with the body.
-        action.headers_mut().insert("content-type", content_type);
-        action.headers_mut().insert("content-md5", &content_md5);
-        let url = action.sign(PRESIGN_DURATION);
-
+        let p = prepare_put(self, &full_key, data, false);
         self.retry_call(
             &format!("PUT {key}"),
             || {
                 self.agent
-                    .put(url.as_str())
-                    .header("content-type", content_type)
-                    .header("content-md5", &content_md5)
+                    .put(&p.url)
+                    .header("content-type", OCTET_STREAM)
+                    .header("content-md5", &p.content_md5)
                     .send(data)
             },
             |mut resp| s3_check_status(&mut resp, "PUT", key),
@@ -1951,6 +1934,43 @@ mod tests {
         handle.join().unwrap();
     }
 
+    #[test]
+    fn put_bytes_signs_content_type_and_md5() {
+        let resp = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let (port, captured, handle) = mock_server_capture(resp);
+        let backend = s3_backend(port, no_retry(), false);
+        backend.put("k", b"hello").unwrap();
+        handle.join().unwrap();
+        let lines = captured.lock().unwrap();
+        assert!(
+            lines[0].starts_with("PUT "),
+            "expected PUT, got: {}",
+            lines[0]
+        );
+        let header = |name: &str| {
+            lines
+                .iter()
+                .filter_map(|l| l.split_once(':'))
+                .find(|(k, _)| k.trim().eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.trim().to_string())
+        };
+        assert_eq!(
+            header("content-md5").as_deref(),
+            Some("XUFAKrxLKna5cZ2REBfFkg==")
+        );
+        assert_eq!(
+            header("content-type").as_deref(),
+            Some("application/octet-stream")
+        );
+        assert_eq!(header("if-none-match"), None);
+        // The presigned URL covers both headers.
+        assert!(
+            lines[0].contains("content-md5") && lines[0].contains("content-type"),
+            "signed headers missing: {}",
+            lines[0]
+        );
+    }
+
     // ── 11. Connection-close hint on exhausted PUT retries ──────────
 
     /// Build a transport error carrying the given I/O kind, as the retry layer
@@ -2293,6 +2313,36 @@ mod tests {
             0,
             "no request, so no soft-delete tombstone either"
         );
+    }
+
+    /// Bad arguments on a known-bad host fail on the arguments and do not
+    /// cache the host's refusal: the argument check runs first.
+    #[test]
+    fn known_bad_host_bad_args_do_not_cache_refusal() {
+        let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls = n.clone();
+        let port = serve(move |_| {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            ("200 OK", String::new())
+        });
+        let idrive = crate::S3_SERVICES
+            .iter()
+            .find(|s| s.status == crate::ServiceStatus::KnownBad)
+            .expect("a known-bad entry");
+        let mut backend =
+            s3_backend(port, no_retry(), true).with_conditional_writes(S3ConditionalWrites::On);
+        backend.service = Some(idrive);
+        assert!(matches!(
+            backend.put_if_absent("locks/.tmp.a.1", b"x"),
+            Err(VykarError::InvalidFormat(_))
+        ));
+        let big = vec![0u8; crate::MAX_PUT_IF_ABSENT_BYTES + 1];
+        assert!(matches!(
+            backend.put_if_absent("locks/k", &big),
+            Err(VykarError::InvalidFormat(_))
+        ));
+        assert!(backend.conditional().is_some(), "refusal not cached yet");
+        assert_eq!(n.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     #[test]

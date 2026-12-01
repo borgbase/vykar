@@ -290,7 +290,6 @@ pub fn put_if_absent_unavailable(detail: impl std::fmt::Display) -> VykarError {
     VykarError::UnsupportedBackend(format!("put-if-absent unavailable: {detail}"))
 }
 
-/// Argument checks shared by every backend's `put_if_absent`.
 /// The outcome of a raw create made after the check passed. The storage is
 /// known to honour the condition, so a refusal of the mechanism at this point
 /// (a transient link failure, say) is an ordinary failed write with an
@@ -309,6 +308,7 @@ fn after_verified_err(e: VykarError) -> VykarError {
     }
 }
 
+/// Argument checks shared by every backend's `put_if_absent`.
 pub(crate) fn check_args(key: &str, data: &[u8]) -> Result<()> {
     if vykar_protocol::is_temp_file(key) {
         return Err(VykarError::InvalidFormat(format!(

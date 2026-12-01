@@ -253,8 +253,14 @@ impl PublishMachine {
     /// requested; a fold of the foldable prefix when a fold was requested or
     /// the foldable prefix (with the write's own segment, when foldable)
     /// reaches the hard limit, and there is something to fold. Takes
-    /// `repo.fold_requested`. See `Repo::publish_index_state` for
-    /// `backup` and the errors.
+    /// `repo.fold_requested`.
+    ///
+    /// `backup`: `seg` is a backup commit's additions over an unedited
+    /// index at `prev`; after the head PUT it is applied to the index (a
+    /// fold first adds them as edits, the base being written from the
+    /// index, and drops them again when the fold fails). Otherwise `seg` is
+    /// the index's pending edits, which become its applied state. See
+    /// `Repo::publish_index_state` for the errors.
     pub(crate) fn publish(
         repo: &mut super::Repo,
         prev: Option<IndexHead>,

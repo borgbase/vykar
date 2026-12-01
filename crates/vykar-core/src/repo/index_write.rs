@@ -507,7 +507,7 @@ impl Repo {
         };
         let Some(head) = head else {
             // The fold's own listing chooses the generation.
-            return self.publish_index_state(None, None, false, None, fence);
+            return self.publish_index_state(None, None, None, fence);
         };
         if !self.chunk_index.is_loaded() {
             if !head.is_empty() {
@@ -530,7 +530,7 @@ impl Repo {
             relocations = seg.relocations.len(),
             "index edits collected"
         );
-        self.publish_index_state(Some(head), Some(seg), false, Some(listed_at), fence)
+        self.publish_index_state(Some(head), Some(seg), Some(listed_at), fence)
     }
 
     /// Publish `seg` as the successor of `prev`: as a segment, or with a
@@ -542,11 +542,7 @@ impl Repo {
     /// is not foldable (a backup's own segment never is at the production
     /// grace).
     ///
-    /// `backup`: `seg` is a backup commit's additions over an unedited
-    /// index at `prev`; after the head PUT it is applied to the index (a
-    /// fold first adds them as edits, the base being written from the
-    /// index, and drops them again when the fold fails). Otherwise `seg` is
-    /// the index's pending edits, which become its applied state.
+    /// `seg` is the index's pending edits, which become its applied state.
     ///
     /// An empty segment publishes nothing (edits that changed nothing, such
     /// as an add of a present chunk, are discarded), or only a head when a
@@ -560,11 +556,10 @@ impl Repo {
         &mut self,
         prev: Option<IndexHead>,
         seg: Option<SegmentBody>,
-        backup: bool,
         listed_at: Option<MarkerStamp>,
         fence: &Fence,
     ) -> Result<MaintenanceWrite> {
-        let mut m = PublishMachine::publish(self, prev, seg, backup).listed_at(listed_at);
+        let mut m = PublishMachine::publish(self, prev, seg, false).listed_at(listed_at);
         let events = |_: CommitEvent| {};
         match drive_blocking(
             &mut m,

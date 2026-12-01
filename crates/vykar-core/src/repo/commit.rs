@@ -349,9 +349,50 @@ impl Repo {
     /// bookkeeping (not loaded by a maintenance open, and only a backup
     /// writes it), and the test and policy knobs (`fold_policy`,
     /// `index_gc_grace`, `exclusive_check_reuse`, `pack_grace`,
-    /// `segment_grace`).
+    /// `segment_grace`). The destructure at the top lists every field as
+    /// reset or kept.
     pub(crate) fn reset_for_next_command(&mut self) -> Result<()> {
         debug_assert!(!self.format.is_upgrade_only());
+        // Every field, so a new one fails to compile until it is sorted
+        // into one of the two groups (and reset below when it is per-run).
+        let Repo {
+            // Reset below.
+            manifest: _,
+            skipped_snapshots: _,
+            chunk_index: _,
+            relocation: _,
+            index_dirty: _,
+            store_time: _,
+            live_sessions: _,
+            segment_ages: _,
+            fold_requested: _,
+            created_head: _,
+            pending_sweep: _,
+            host_env: _,
+            index_generation: _,
+            index_head: _,
+            // Kept as the open set them (see above).
+            storage: _,
+            crypto: _,
+            config: _,
+            format: _,
+            key_blob: _,
+            repo_url: _,
+            cache_dir_override: _,
+            tree_cache: _,
+            commit_mode: _,
+            single_writer_reason: _,
+            file_cache: _,
+            file_cache_dirty: _,
+            file_cache_stamp: _,
+            file_cache_written: _,
+            file_cache_dropped: _,
+            fold_policy: _,
+            index_gc_grace: _,
+            exclusive_check_reuse: _,
+            pack_grace: _,
+            segment_grace: _,
+        } = self;
         self.discard_index_edits();
         // Frees the previous command's index before the next one loads its own.
         self.clear_chunk_index();

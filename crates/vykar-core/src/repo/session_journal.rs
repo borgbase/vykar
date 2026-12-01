@@ -88,24 +88,35 @@ impl SessionJournal {
         }
     }
 
-    /// Start writing the current journal state on a background thread.
-    /// The caller must have joined any previous write.
+    /// Start writing the current journal state on a background thread,
+    /// after joining any write still running (so a newer payload is never
+    /// overwritten by an older one). Best-effort: when the thread cannot be
+    /// started, the revision stays unwritten, so the next `maybe_write` or
+    /// the final synchronous write retries.
     pub(super) fn start_write(
         &mut self,
         session_id: &str,
         storage: &Arc<dyn StorageBackend>,
         crypto: &Arc<dyn CryptoEngine>,
     ) {
-        debug_assert!(self.write.is_none());
+        self.join_write();
         let entries = self.entries.snapshot();
         let key = session_index_key(session_id);
         let storage = Arc::clone(storage);
         let crypto = Arc::clone(crypto);
-        self.write = Some(JournalWrite {
-            revision: self.entries.revision(),
-            len: self.entries.len(),
-            handle: std::thread::spawn(move || write_journal(&entries, &key, &*storage, &*crypto)),
-        });
+        let spawned = std::thread::Builder::new()
+            .name("journal-write".into())
+            .spawn(move || write_journal(&entries, &key, &*storage, &*crypto));
+        match spawned {
+            Ok(handle) => {
+                self.write = Some(JournalWrite {
+                    revision: self.entries.revision(),
+                    len: self.entries.len(),
+                    handle,
+                });
+            }
+            Err(e) => warn!("failed to spawn pending_index writer thread: {e}"),
+        }
     }
 
     /// Wait for the background journal write, if any, and record its
@@ -308,6 +319,31 @@ pub(super) mod tests {
         drop(journal);
         assert!(backend.put_done.load(Ordering::SeqCst));
         assert!(backend.inner.exists(&session_index_key("s1")).unwrap());
+    }
+
+    /// A write started while another runs joins it first, recording its
+    /// outcome, instead of overwriting the slot.
+    #[test]
+    fn start_write_joins_a_running_write() {
+        init_test_environment();
+        let storage: Arc<dyn StorageBackend> = Arc::new(MemoryBackend::new());
+        let crypto: Arc<dyn CryptoEngine> = Arc::new(test_crypto());
+        let mut journal = SessionJournal::new();
+        record(&mut journal, 1);
+        let first = journal.entries.revision();
+        journal.start_write("s", &storage, &crypto);
+        assert!(journal.write_in_flight());
+
+        record(&mut journal, 2);
+        let second = journal.entries.revision();
+        journal.start_write("s", &storage, &crypto);
+        assert!(journal.write_in_flight());
+        assert_eq!(journal.written_rev(), Some(first));
+
+        journal.join_write();
+        assert_eq!(journal.written_rev(), Some(second));
+        assert!(!journal.needs_write());
+        assert!(storage.exists(&session_index_key("s")).unwrap());
     }
 
     /// The stored object is the version-3 encoding of the snapshot's packs,

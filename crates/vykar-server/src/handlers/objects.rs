@@ -893,10 +893,9 @@ async fn list_keys(
         .ok_or_else(|| ServerError::BadRequest("invalid path".into()))?;
 
     let prefix_owned = prefix.to_string();
-    let keys =
-        tokio::task::spawn_blocking(move || list_files_recursive(&dir_path, &prefix_owned, mtime))
-            .await
-            .map_err(|e| ServerError::Internal(e.to_string()))?;
+    let keys = tokio::task::spawn_blocking(move || list_dir_keys(&dir_path, &prefix_owned, mtime))
+        .await
+        .map_err(|e| ServerError::Internal(e.to_string()))??;
 
     Ok(list_response(keys, sized))
 }
@@ -922,39 +921,94 @@ pub(crate) fn mtime_ms(meta: &std::fs::Metadata) -> Option<u64> {
     u64::try_from(since.as_millis()).ok()
 }
 
-/// Sizes follow symlinks, matching what HEAD reports for the same key.
-/// `mtime` fills [`SizedKey::mtime_ms`]; without it the field stays `None`
-/// and is not serialized.
-fn list_files_recursive(dir: &std::path::Path, prefix: &str, mtime: bool) -> Vec<SizedKey> {
+/// Every file under `dir` as keys below `prefix` (`""` for the repository
+/// root), for `?list` and `GET /?list`. Sizes follow symlinks, matching
+/// what HEAD reports for the same key. `mtime` fills
+/// [`SizedKey::mtime_ms`]; without it the field stays `None` and is not
+/// serialized.
+///
+/// Mirrors the local backend: a missing `dir`, or one that is not a
+/// directory, lists as empty; a directory or entry that disappears during
+/// the walk (NotFound, e.g. a shard removed by `cleanup-dirs`, or a dangling
+/// symlink) is skipped; any other error fails the listing with a 500,
+/// because a short listing is a lie a client acts on (compact reads
+/// `sessions/` to decide no backup is running). A REST client retries
+/// `list`/`list_meta` and then fails. The one-request pack listing
+/// (`list_tree_meta`) is not retried; the client falls back to per-shard
+/// `list_meta` calls, which retry and then propagate the error, so the
+/// operation still fails.
+pub(crate) fn list_dir_keys(
+    dir: &std::path::Path,
+    prefix: &str,
+    mtime: bool,
+) -> Result<Vec<SizedKey>, ServerError> {
+    match std::fs::metadata(dir) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(listing_error(dir, &e)),
+    }
     let mut keys = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = entry.file_name().to_string_lossy().to_string();
-            let full_key = if prefix.is_empty() {
-                name.clone()
-            } else {
-                format!("{}/{}", prefix.trim_end_matches('/'), name)
-            };
-            let Ok(meta) = std::fs::metadata(&path) else {
-                continue;
-            };
-            if meta.is_dir() {
-                keys.extend(list_files_recursive(&path, &full_key, mtime));
-            } else if !vykar_protocol::is_temp_file(&full_key)
-                // `GET //?list` reaches here with prefix "/" and would name
-                // root files left by older versions (see `repo_list_all`).
-                && !vykar_protocol::LEGACY_ROOT_FILES.contains(&full_key.trim_start_matches('/'))
-            {
-                keys.push(SizedKey {
-                    key: full_key,
-                    size: meta.len(),
-                    mtime_ms: if mtime { mtime_ms(&meta) } else { None },
-                });
-            }
+    walk_dir_keys(dir, prefix, mtime, &mut keys)?;
+    Ok(keys)
+}
+
+fn walk_dir_keys(
+    dir: &std::path::Path,
+    prefix: &str,
+    mtime: bool,
+    out: &mut Vec<SizedKey>,
+) -> Result<(), ServerError> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        // Removed since its parent was read.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(listing_error(dir, &e)),
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(listing_error(dir, &e)),
+        };
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        let full_key = if prefix.is_empty() {
+            name
+        } else {
+            format!("{}/{}", prefix.trim_end_matches('/'), name)
+        };
+        // Follows symlinks, matching HEAD.
+        let meta = match std::fs::metadata(&path) {
+            Ok(meta) => meta,
+            // Deleted since `read_dir`, or a dangling symlink.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(listing_error(&path, &e)),
+        };
+        if meta.is_dir() {
+            walk_dir_keys(&path, &full_key, mtime, out)?;
+        } else if !vykar_protocol::is_temp_file(&full_key)
+            // Root files older versions left behind (`LEGACY_ROOT_FILES`)
+            // are not keys, so a client could neither read nor delete one it
+            // was shown. `GET //?list` reaches here with prefix "/", hence
+            // the trim.
+            && !vykar_protocol::LEGACY_ROOT_FILES.contains(&full_key.trim_start_matches('/'))
+        {
+            out.push(SizedKey {
+                key: full_key,
+                size: meta.len(),
+                mtime_ms: if mtime { mtime_ms(&meta) } else { None },
+            });
         }
     }
-    keys
+    Ok(())
+}
+
+/// Never `ServerError::from(io::Error)`: that maps NotFound to a 404, and a
+/// listing never answers 404. The path goes to the server log only
+/// (`Internal` bodies are redacted).
+fn listing_error(path: &std::path::Path, e: &std::io::Error) -> ServerError {
+    ServerError::Internal(format!("listing {}: {e}", path.display()))
 }
 
 /// PUT without Content-Length header (for concurrent test).
@@ -1551,6 +1605,73 @@ mod tests {
                 listed.into_iter().map(|k| (k.key, k.size)).collect();
             listed.sort();
             assert_eq!(listed, expected, "{uri}");
+        }
+    }
+
+    /// A directory the server cannot read fails the listing instead of
+    /// listing short: compact reads `sessions/` to decide no backup runs.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unreadable_directory_fails_the_listing() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (router, _state, tmp) = setup_app(0);
+        let sessions = tmp.path().join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(sessions.join("abc123.json"), b"{}").unwrap();
+        std::fs::set_permissions(&sessions, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read_dir(&sessions).is_ok() {
+            std::fs::set_permissions(&sessions, std::fs::Permissions::from_mode(0o755)).unwrap();
+            eprintln!("skipping: directory permissions are not enforced for this user");
+            return;
+        }
+
+        let mut responses = Vec::new();
+        for uri in ["/sessions/?list", "/sessions/?list&sized&mtime", "/?list"] {
+            let resp = authed_get(router.clone(), uri).await;
+            let status = resp.status();
+            responses.push((uri, status, body_bytes(resp).await));
+        }
+        // Restore before asserting, so the TempDir can be removed.
+        std::fs::set_permissions(&sessions, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        for (uri, status, body) in responses {
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{uri}");
+            assert_eq!(body, b"internal server error", "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_or_non_directory_prefix_lists_empty() {
+        let (router, _state, tmp) = setup_app(0);
+        std::fs::write(tmp.path().join("config"), b"cfg").unwrap();
+
+        for uri in ["/sessions/?list", "/sessions/?list&sized", "/config?list"] {
+            let resp = authed_get(router.clone(), uri).await;
+            assert_status(&resp, StatusCode::OK);
+            let keys: Vec<serde_json::Value> =
+                serde_json::from_slice(&body_bytes(resp).await).unwrap();
+            assert!(keys.is_empty(), "{uri}: {keys:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn listing_skips_dangling_symlinks_but_fails_on_a_symlink_loop() {
+        let (router, _state, tmp) = setup_app(0);
+        let snapshots = tmp.path().join("snapshots");
+        std::fs::write(snapshots.join("a"), b"a").unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("nowhere"), snapshots.join("dangling")).unwrap();
+
+        let resp = authed_get(router.clone(), "/snapshots?list").await;
+        assert_status(&resp, StatusCode::OK);
+        let keys: Vec<String> = serde_json::from_slice(&body_bytes(resp).await).unwrap();
+        assert_eq!(keys, vec!["snapshots/a"]);
+
+        std::os::unix::fs::symlink(snapshots.join("loop"), snapshots.join("loop")).unwrap();
+        for uri in ["/snapshots?list", "/?list"] {
+            let resp = authed_get(router.clone(), uri).await;
+            assert_status(&resp, StatusCode::INTERNAL_SERVER_ERROR);
         }
     }
 

@@ -3,7 +3,7 @@ use axum::response::Response;
 use vykar_protocol::SizedKey;
 
 use crate::error::ServerError;
-use crate::handlers::objects::list_response;
+use crate::handlers::objects::{list_dir_keys, list_response};
 use crate::state::AppState;
 
 /// GET /?list - list all keys in the repository; `&sized` adds sizes, and
@@ -15,61 +15,15 @@ pub(super) async fn repo_list_all(
 ) -> Result<Response, ServerError> {
     let data_dir = state.inner.data_dir.clone();
 
-    let keys = tokio::task::spawn_blocking(move || -> std::io::Result<Vec<SizedKey>> {
-        let mut keys = Vec::new();
-        list_all_recursive(&data_dir, &data_dir, mtime, &mut keys)?;
+    let keys = tokio::task::spawn_blocking(move || -> Result<Vec<SizedKey>, ServerError> {
+        let mut keys = list_dir_keys(&data_dir, "", mtime)?;
         keys.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(keys)
     })
     .await
-    .map_err(|e| ServerError::Internal(e.to_string()))?
-    .map_err(ServerError::from)?;
+    .map_err(|e| ServerError::Internal(e.to_string()))??;
 
     Ok(list_response(keys, sized))
-}
-
-/// Recursively list all files under `dir`, producing keys relative to `root`.
-fn list_all_recursive(
-    dir: &std::path::Path,
-    root: &std::path::Path,
-    mtime: bool,
-    out: &mut Vec<SizedKey>,
-) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        // Follows symlinks, matching HEAD; an entry gone mid-walk is skipped.
-        let Ok(meta) = std::fs::metadata(&path) else {
-            continue;
-        };
-        if meta.is_dir() {
-            list_all_recursive(&path, root, mtime, out)?;
-        } else if let Ok(rel) = path.strip_prefix(root) {
-            // Use forward slashes for storage keys regardless of platform.
-            let key: String = rel
-                .iter()
-                .map(|c| c.to_string_lossy())
-                .collect::<Vec<_>>()
-                .join("/");
-            // Hide temp files, and root files older versions left behind
-            // (`LEGACY_ROOT_FILES`): they are not keys, so a client could
-            // neither read nor delete one it was shown.
-            if !vykar_protocol::is_temp_file(&key)
-                && !vykar_protocol::LEGACY_ROOT_FILES.contains(&key.as_str())
-            {
-                out.push(SizedKey {
-                    key,
-                    size: meta.len(),
-                    mtime_ms: if mtime {
-                        crate::handlers::objects::mtime_ms(&meta)
-                    } else {
-                        None
-                    },
-                });
-            }
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

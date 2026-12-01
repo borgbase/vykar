@@ -41,8 +41,10 @@ pub(super) async fn repo_stats(state: AppState) -> Result<Response, ServerError>
 /// Unreadable directories are skipped rather than propagated: this only feeds
 /// an informational stats endpoint, and one bad inode must not fail the whole
 /// report. A file whose metadata cannot be read still counts toward `files`,
-/// contributing zero bytes. (`list.rs` and `objects.rs` deliberately do
-/// propagate — their callers act on the listing.)
+/// contributing zero bytes. Listings (`objects::list_dir_keys`, used by
+/// `?list` and `GET /?list`) deliberately do not skip: their callers act on
+/// the listing, so anything but an entry vanishing mid-walk fails them with
+/// a 500.
 fn walk(dir: &std::path::Path, bytes: &mut u64, files: &mut u64) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;

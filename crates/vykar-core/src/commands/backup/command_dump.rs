@@ -2,7 +2,7 @@ use std::io;
 use std::process::Child;
 use std::sync::mpsc;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use tracing::{info, warn};
@@ -11,7 +11,7 @@ use crate::chunker;
 use crate::compress::Compression;
 use crate::config::CommandDump;
 use crate::platform::shell;
-use crate::repo::control::EventSink;
+use crate::repo::control::{CancelToken, EventSink};
 use crate::repo::{ChunkInput, Repo, WriteSession};
 use crate::snapshot::SnapshotStats;
 use crate::snapshot::item::{ChunkRef, Item, ItemType};
@@ -23,23 +23,37 @@ use super::{BackupProgressEvent, ListingWriter, emit_stats_progress};
 /// Default timeout for command_dump execution (1 hour).
 pub(super) const COMMAND_DUMP_TIMEOUT: Duration = Duration::from_secs(3600);
 
+/// How often the watchdog looks at the backup's cancel token while a dump runs.
+const CANCEL_POLL: Duration = Duration::from_millis(100);
+
+/// Why the watchdog stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WatchdogOutcome {
+    /// Woken by the guard: the child exited or the guard is dropping it.
+    Released,
+    /// The timeout passed; the process group was terminated.
+    TimedOut,
+    /// The backup was cancelled; the process group was terminated.
+    Cancelled,
+}
+
 /// Maximum stderr we keep in memory (1 MiB).
 const MAX_STDERR: usize = 1 << 20;
 
 /// RAII guard for a dump child process, its watchdog thread, and stderr reader.
 /// On drop, kills the child and joins all threads. Never panics.
 struct DumpProcessGuard {
-    cancel_tx: Option<mpsc::Sender<()>>,
-    watchdog: Option<JoinHandle<bool>>,
+    release_tx: Option<mpsc::Sender<()>>,
+    watchdog: Option<JoinHandle<WatchdogOutcome>>,
     child: Option<Child>,
     stderr_thread: Option<JoinHandle<io::Result<Vec<u8>>>>,
 }
 
 impl DumpProcessGuard {
-    /// Happy-path completion: wait for child, cancel watchdog, collect stderr.
-    fn finish(&mut self) -> Result<(std::process::ExitStatus, Vec<u8>, bool)> {
-        // Wait for child to exit (if watchdog fires while we wait, it kills the
-        // child, which unblocks wait()).
+    /// Happy-path completion: wait for child, release watchdog, collect stderr.
+    fn finish(&mut self) -> Result<(std::process::ExitStatus, Vec<u8>, WatchdogOutcome)> {
+        // Wait for child to exit (if the watchdog fires while we wait, it kills
+        // the child, which unblocks wait()).
         let child = self.child.as_mut().ok_or_else(|| {
             VykarError::Other("internal: command_dump child already taken (logic bug)".into())
         })?;
@@ -47,13 +61,12 @@ impl DumpProcessGuard {
             .wait()
             .map_err(|e| VykarError::Other(format!("failed to wait on child: {e}")))?;
 
-        // Drop cancel_tx → watchdog wakes via Disconnected and returns false.
-        self.cancel_tx.take();
+        // Drop release_tx → watchdog wakes via Disconnected and returns Released.
+        self.release_tx.take();
 
-        let timed_out = self
-            .watchdog
-            .take()
-            .is_some_and(|h| h.join().unwrap_or(false));
+        let outcome = self.watchdog.take().map_or(WatchdogOutcome::Released, |h| {
+            h.join().unwrap_or(WatchdogOutcome::Released)
+        });
 
         let stderr = self
             .stderr_thread
@@ -63,14 +76,14 @@ impl DumpProcessGuard {
 
         self.child.take();
 
-        Ok((status, stderr, timed_out))
+        Ok((status, stderr, outcome))
     }
 }
 
 impl Drop for DumpProcessGuard {
     fn drop(&mut self) {
-        // Cancel watchdog (instant wake via Disconnected).
-        self.cancel_tx.take();
+        // Drop release_tx → watchdog wakes via Disconnected and returns Released.
+        self.release_tx.take();
 
         // Kill child if still alive.
         if let Some(ref mut child) = self.child {
@@ -91,7 +104,9 @@ impl Drop for DumpProcessGuard {
 
 /// Stream a single command dump through the chunker. A failed dump fails the
 /// backup; its chunks stay in the session's packs and journal, where the next
-/// run can recover them or compact reclaims them.
+/// run can recover them or compact reclaims them. A cancel terminates the
+/// dump's process group and returns `Interrupted`.
+#[allow(clippy::too_many_arguments)]
 fn stream_dump_command(
     repo: &Repo,
     ws: &mut WriteSession,
@@ -99,6 +114,7 @@ fn stream_dump_command(
     compression: Compression,
     stats: &mut SnapshotStats,
     timeout: Duration,
+    cancel: &CancelToken,
     progress: Option<&dyn EventSink<BackupProgressEvent>>,
 ) -> Result<(Vec<ChunkRef>, u64)> {
     // Spawn child with piped stdout and stderr.
@@ -118,17 +134,12 @@ fn stream_dump_command(
     let stdout = child.stdout.take();
     let stderr_handle = child.stderr.take();
 
-    // Watchdog thread: recv_timeout-based, no polling.
-    let (cancel_tx, cancel_rx) = mpsc::channel::<()>();
-    let watchdog = std::thread::spawn(move || {
-        match cancel_rx.recv_timeout(timeout) {
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                shell::terminate_process_group(child_id);
-                true // timed out
-            }
-            _ => false, // cancelled (Disconnected) or spurious Ok
-        }
-    });
+    // Watchdog thread: wakes on release, timeout or cancel; the chunk loop
+    // does not poll.
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let watchdog_cancel = cancel.clone();
+    let watchdog =
+        std::thread::spawn(move || watchdog(child_id, timeout, release_rx, watchdog_cancel));
 
     // Stderr reader with hard cap.
     let stderr_thread = std::thread::spawn(move || -> io::Result<Vec<u8>> {
@@ -141,7 +152,7 @@ fn stream_dump_command(
     });
 
     let mut guard = DumpProcessGuard {
-        cancel_tx: Some(cancel_tx),
+        release_tx: Some(release_tx),
         watchdog: Some(watchdog),
         child: Some(child),
         stderr_thread: Some(stderr_thread),
@@ -190,14 +201,19 @@ fn stream_dump_command(
         }
     }
 
-    let (status, stderr, timed_out) = guard.finish()?;
+    let (status, stderr, outcome) = guard.finish()?;
 
-    if timed_out {
-        return Err(VykarError::Other(format!(
-            "command_dump '{}' timed out after {} seconds",
-            dump.name,
-            timeout.as_secs()
-        )));
+    // Before the exit status: a child the watchdog killed exits non-zero.
+    match outcome {
+        WatchdogOutcome::Cancelled => return Err(VykarError::Interrupted),
+        WatchdogOutcome::TimedOut => {
+            return Err(VykarError::Other(format!(
+                "command_dump '{}' timed out after {} seconds",
+                dump.name,
+                timeout.as_secs()
+            )));
+        }
+        WatchdogOutcome::Released => {}
     }
 
     if !status.success() {
@@ -219,6 +235,39 @@ fn stream_dump_command(
     Ok((chunk_refs, total_size))
 }
 
+/// Waits until released, the timeout passes or `cancel` is raised; in the
+/// last two cases terminates the dump's process group.
+fn watchdog(
+    child_id: u32,
+    timeout: Duration,
+    release_rx: mpsc::Receiver<()>,
+    cancel: CancelToken,
+) -> WatchdogOutcome {
+    let deadline = Instant::now().checked_add(timeout);
+    loop {
+        let slice = match deadline {
+            Some(deadline) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    shell::terminate_process_group(child_id);
+                    return WatchdogOutcome::TimedOut;
+                }
+                (deadline - now).min(CANCEL_POLL)
+            }
+            None => CANCEL_POLL,
+        };
+        match release_rx.recv_timeout(slice) {
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            // Disconnected (the guard released us) or a spurious send.
+            _ => return WatchdogOutcome::Released,
+        }
+        if cancel.is_cancelled() {
+            shell::terminate_process_group(child_id);
+            return WatchdogOutcome::Cancelled;
+        }
+    }
+}
+
 /// Listing segment root of the command dumps (06 step 4): the path of the
 /// `vykar-dumps` directory item.
 pub(crate) const DUMPS_ROOT: &[u8] = b"vykar-dumps";
@@ -232,6 +281,7 @@ pub(super) fn process_command_dumps(
     listing: &mut ListingWriter,
     stats: &mut SnapshotStats,
     progress: Option<&dyn EventSink<BackupProgressEvent>>,
+    cancel: &CancelToken,
     time_start: chrono::DateTime<Utc>,
 ) -> Result<()> {
     if command_dumps.is_empty() {
@@ -262,6 +312,7 @@ pub(super) fn process_command_dumps(
 
     let mut dump_items: Vec<Item> = Vec::with_capacity(command_dumps.len());
     for dump in command_dumps {
+        cancel.check()?;
         info!(
             name = %dump.name,
             command = %dump.command,
@@ -278,6 +329,7 @@ pub(super) fn process_command_dumps(
             compression,
             stats,
             COMMAND_DUMP_TIMEOUT,
+            cancel,
             progress,
         )?;
 
@@ -382,6 +434,7 @@ mod tests {
             Compression::None,
             &mut stats,
             Duration::from_secs(10),
+            &CancelToken::new(),
             None,
         )
         .unwrap();
@@ -404,6 +457,7 @@ mod tests {
             Compression::None,
             &mut stats,
             Duration::from_secs(10),
+            &CancelToken::new(),
             None,
         );
         assert!(result.is_err());
@@ -429,6 +483,7 @@ mod tests {
             Compression::None,
             &mut stats,
             Duration::from_secs(10),
+            &CancelToken::new(),
             None,
         )
         .unwrap();
@@ -452,6 +507,7 @@ mod tests {
             Compression::None,
             &mut stats,
             Duration::from_millis(500),
+            &CancelToken::new(),
             None,
         );
         assert!(result.is_err());
@@ -478,6 +534,7 @@ mod tests {
             Compression::None,
             &mut stats,
             Duration::from_secs(30),
+            &CancelToken::new(),
             None,
         );
         assert!(result.is_err());
@@ -505,6 +562,7 @@ mod tests {
             Compression::None,
             &mut stats,
             Duration::from_secs(30),
+            &CancelToken::new(),
             None,
         );
         assert!(result.is_err());

@@ -285,6 +285,7 @@ pub(super) fn phase1_upload(
         &mut listing,
         &mut stats,
         progress,
+        cancel,
         time_start,
     )?;
 

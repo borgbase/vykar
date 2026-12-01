@@ -1,7 +1,8 @@
 //! A segmented large file committed in pieces (`FileTxn`): a skip after
 //! its first segment drops the file's item, reuse and stats but keeps its
 //! chunks, which later files dedup against and compact sweeps; a failed
-//! command dump leaves its packs in the session journal for the next run.
+//! command dump leaves its packs in the session journal for the next run; a
+//! cancel stops a running command dump.
 //!
 //! A file is segmented only above the 64 MiB segment size, so these tests
 //! back up one of 64 MiB + 64 KiB (two segments).
@@ -245,8 +246,18 @@ fn backup_with_dump(
     snapshot: &str,
     dump: &CommandDump,
 ) -> vykar_types::error::Result<backup::BackupOutcome> {
+    backup_with_dump_cancel(config, src, snapshot, dump, &CancelToken::new())
+}
+
+fn backup_with_dump_cancel(
+    config: &VykarConfig,
+    src: &Path,
+    snapshot: &str,
+    dump: &CommandDump,
+    cancel: &CancelToken,
+) -> vykar_types::error::Result<backup::BackupOutcome> {
     let source_paths = vec![src.to_string_lossy().to_string()];
-    backup::run(
+    backup::run_with_progress(
         config,
         backup::BackupRequest {
             snapshot_name: snapshot,
@@ -262,7 +273,84 @@ fn backup_with_dump(
             command_dumps: std::slice::from_ref(dump),
             verbose: false,
         },
+        None,
+        cancel,
     )
+}
+
+/// A cancel during a command dump kills the dump's process group at once and
+/// fails the backup with `Interrupted`, instead of waiting for the dump.
+#[cfg(unix)]
+#[test]
+fn cancel_stops_a_running_dump() {
+    use nix::errno::Errno;
+    use nix::sys::signal::killpg;
+    use nix::unistd::Pid;
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    fs::create_dir_all(&src).unwrap();
+    let config = config_in(dir.path());
+    let pid_tmp = dir.path().join("dump.pid.tmp");
+    let pid_file = dir.path().join("dump.pid");
+    // $$ is the shell, i.e. the process group leader; sleep is a second
+    // member of the group. The rename makes the pid visible atomically.
+    let dump = CommandDump {
+        name: "slow.dump".into(),
+        command: format!(
+            "echo $$ > '{}' && mv '{}' '{}'; sleep 60; echo late",
+            pid_tmp.display(),
+            pid_tmp.display(),
+            pid_file.display()
+        ),
+    };
+    let cancel = CancelToken::new();
+    let canceller = {
+        let cancel = cancel.clone();
+        let pid_file = pid_file.clone();
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !pid_file.exists() {
+                assert!(Instant::now() < deadline, "the dump never started");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let at = Instant::now();
+            cancel.cancel();
+            at
+        })
+    };
+    let err = backup_with_dump_cancel(&config, &src, "s1", &dump, &cancel).unwrap_err();
+    let cancelled_at = canceller.join().unwrap();
+    assert!(
+        matches!(err, vykar_types::error::VykarError::Interrupted),
+        "{err}"
+    );
+    // Without the fix the dump runs its full 60 s before the backup notices.
+    assert!(
+        cancelled_at.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        cancelled_at.elapsed()
+    );
+
+    let pgid: i32 = fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match killpg(Pid::from_raw(pgid), None) {
+            Err(Errno::ESRCH) => break,
+            _ => {
+                assert!(
+                    Instant::now() < deadline,
+                    "process group {pgid} survived the cancel"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
 }
 
 /// A dump that fails after its output fails the backup and leaves its packs

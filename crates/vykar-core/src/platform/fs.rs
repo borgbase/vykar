@@ -131,6 +131,18 @@ pub fn metadata_matches(a: &MetadataSummary, b: &MetadataSummary) -> bool {
         && a.inode == b.inode
 }
 
+/// Combine a Unix `(seconds, nanoseconds)` timestamp into i64 nanoseconds
+/// since the epoch, saturating at `i64::MIN` / `i64::MAX`.
+///
+/// i64 nanoseconds cover roughly 1677-09-21..2262-04-11. Filesystems such as
+/// ext4, btrfs and XFS (bigtime) accept dates outside that range, and plain
+/// i64 arithmetic would panic in builds with overflow checks and wrap in release.
+#[cfg(unix)]
+fn unix_timestamp_to_ns(secs: i64, nsec: i64) -> i64 {
+    let nanos = i128::from(secs) * 1_000_000_000 + i128::from(nsec);
+    nanos.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+}
+
 pub fn summarize_metadata(metadata: &Metadata, file_type: &FileType) -> MetadataSummary {
     #[cfg(unix)]
     {
@@ -157,8 +169,8 @@ pub fn summarize_metadata(metadata: &Metadata, file_type: &FileType) -> Metadata
             mode: metadata.mode(),
             uid: metadata.uid(),
             gid: metadata.gid(),
-            mtime_ns: metadata.mtime() * 1_000_000_000 + metadata.mtime_nsec(),
-            ctime_ns: metadata.ctime() * 1_000_000_000 + metadata.ctime_nsec(),
+            mtime_ns: unix_timestamp_to_ns(metadata.mtime(), metadata.mtime_nsec()),
+            ctime_ns: unix_timestamp_to_ns(metadata.ctime(), metadata.ctime_nsec()),
             device: metadata.dev(),
             inode: metadata.ino(),
             nlink: metadata.nlink(),
@@ -1056,6 +1068,43 @@ mod tests {
         let ft = meta.file_type();
         let summary = summarize_metadata(&meta, &ft);
         assert!(!summary.is_dataless);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_timestamp_to_ns_saturates_out_of_range() {
+        // Just past 2262-04-11: overflowed the old i64 expression.
+        assert_eq!(
+            unix_timestamp_to_ns(i64::MAX / 1_000_000_000 + 1, 0),
+            i64::MAX
+        );
+        // 2300-01-01T00:00:00Z.
+        assert_eq!(unix_timestamp_to_ns(10_413_792_000, 0), i64::MAX);
+        // Exact upper boundary.
+        assert_eq!(unix_timestamp_to_ns(9_223_372_036, 854_775_807), i64::MAX);
+        assert_eq!(
+            unix_timestamp_to_ns(9_223_372_036, 854_775_806),
+            i64::MAX - 1
+        );
+        // Low side and extremes.
+        assert_eq!(
+            unix_timestamp_to_ns(i64::MIN / 1_000_000_000 - 1, 0),
+            i64::MIN
+        );
+        assert_eq!(unix_timestamp_to_ns(i64::MAX, 999_999_999), i64::MAX);
+        assert_eq!(unix_timestamp_to_ns(i64::MIN, 0), i64::MIN);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_timestamp_to_ns_in_range_is_exact() {
+        assert_eq!(unix_timestamp_to_ns(-1, 500_000_000), -500_000_000);
+        assert_eq!(unix_timestamp_to_ns(0, 0), 0);
+        assert_eq!(
+            unix_timestamp_to_ns(1_700_000_000, 123),
+            1_700_000_000_000_000_123
+        );
+        assert_eq!(unix_timestamp_to_ns(-1, 0), -1_000_000_000);
     }
 
     #[test]

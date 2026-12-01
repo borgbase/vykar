@@ -1,5 +1,3 @@
-// LZ4 in-place compression uses raw pointer writes; SAFETY documented per block.
-#![allow(unsafe_code)]
 // Wire-format reads after explicit length checks (`data.is_empty()`,
 // `payload.len() < 4`); the indexing and slicing into `data`/`payload` is
 // unreachable for inputs that pass those guards.
@@ -61,7 +59,7 @@ pub fn compressed_size_bound(compression: Compression, data_len: usize) -> usize
     match compression {
         Compression::None => 1 + data_len,
         // TAG + 4-byte LE uncompressed-size + worst-case LZ4 output
-        Compression::Lz4 => 1 + 4 + lz4_flex::block::get_maximum_output_size(data_len),
+        Compression::Lz4 => 1 + 4 + lz4rip::block::get_maximum_output_size(data_len),
         Compression::Zstd { .. } => 1 + zstd::zstd_safe::compress_bound(data_len),
     }
 }
@@ -79,21 +77,7 @@ pub fn compress_append(compression: Compression, data: &[u8], buf: &mut Vec<u8>)
         Compression::Lz4 => {
             buf.push(TAG_LZ4);
             buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
-            let start = buf.len();
-            let max_out = lz4_flex::block::get_maximum_output_size(data.len());
-            buf.reserve(max_out);
-            // SAFETY: `reserve` guarantees `buf.capacity() >= start + max_out`.
-            // `compress_into` writes exactly `actual` bytes to the output slice
-            // and never reads from uninitialized memory. `actual <= max_out` is
-            // guaranteed by the LZ4 specification.
-            let actual = unsafe {
-                let dst = std::slice::from_raw_parts_mut(buf.as_mut_ptr().add(start), max_out);
-                lz4_flex::block::compress_into(data, dst)
-                    .map_err(|e| VykarError::Other(format!("lz4: {e}")))?
-            };
-            // SAFETY: `compress_into` initialized exactly `actual` bytes at
-            // `start`, all prior bytes were already initialized.
-            unsafe { buf.set_len(start + actual) };
+            lz4rip::block::compress_append(data, buf);
             Ok(())
         }
         Compression::Zstd { level } => {
@@ -217,7 +201,7 @@ fn decompress_into_impl(
             }
             output.clear();
             output.resize(uncompressed_size, 0);
-            let written = lz4_flex::block::decompress_into(&payload[4..], output)
+            let written = lz4rip::block::decompress_into(&payload[4..], output)
                 .map_err(|e| VykarError::Decompression(format!("lz4: {e}")))?;
             if written != uncompressed_size {
                 return Err(VykarError::Decompression(format!(

@@ -20,11 +20,7 @@ use crate::error::{CliError, CliResult};
 /// first only when `config` is of the current format (v6), where nothing
 /// there is live (`sessions::legacy_locks`); on a v2/v3 repository, or with
 /// an unreadable `config`, it leaves `locks/` alone and says so on stderr.
-pub(crate) fn run_clear_sessions(
-    config: &VykarConfig,
-    _label: Option<&str>,
-    stale: bool,
-) -> CliResult<()> {
+pub(crate) fn run_clear_sessions(config: &VykarConfig, stale: bool) -> CliResult<()> {
     let storage = vykar_core::storage::backend_from_config(
         &config
             .repository

@@ -31,7 +31,6 @@ fn make_entry_at(name: &str, offset_secs: i64) -> SnapshotEntry {
 fn new_manifest_has_no_snapshots() {
     let m = Manifest::new();
     assert!(m.snapshots.is_empty());
-    assert_eq!(m.version, 1);
 }
 
 #[test]
@@ -76,7 +75,6 @@ fn from_snapshot_entries() {
     let entries = vec![make_entry("backup-1"), make_entry("backup-2")];
     let m = Manifest::from_snapshot_entries(entries);
 
-    assert_eq!(m.version, 1);
     assert_eq!(m.snapshots.len(), 2);
     assert_eq!(m.snapshots[0].name, "backup-1");
     assert_eq!(m.snapshots[1].name, "backup-2");

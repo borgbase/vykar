@@ -218,7 +218,7 @@ CI (every push to main and pull request against main) and `make pre-commit-full`
 | Snapshots & restore | `fuzz_listing_ext` | `decode_ext`, `check_ext`, the listing writer's index builder | Repository-controlled `ext`: lying counts and lengths, unknown versions and orders, invalid segment tables; `check` agreeing with decode; the writer's index always passing `check` |
 | Snapshots & restore | `fuzz_item_stream` | `for_each_decoded_item` | Streaming framing via `Deserializer::position()`, EOF handling |
 | Snapshots & restore | `fuzz_restore_paths` | `sanitize_item_into`, symlink target audit over an item stream | Path traversal on restore, raw non-UTF-8 names, against an independent model |
-| Crypto, config & wire | `fuzz_unpack_object` | `unpack_object`, `unpack_object_expect_with_context` (+ in-place) | AEAD envelope parse, nonce extraction, context/AAD wiring, tag authentication |
+| Crypto, config & wire | `fuzz_unpack_object` | `unpack_object_expect_with_context` (+ in-place) | AEAD envelope parse, nonce extraction, context/AAD wiring, tag authentication |
 | Crypto, config & wire | `fuzz_repo_config` | `RepoConfig::decode` (map & positional), `DecodedConfig::validate`, chunker gate & both chunkers | Unauthenticated `config`: unknown versions, pack-size limits, FastCDC params, resumable vs fastcdc disagreement |
 | Crypto, config & wire | `fuzz_key_blob` | `inspect_key_blob` | Unauthenticated KDF parameters out of bounds (KDF never runs) |
 | Crypto, config & wire | `fuzz_pending_journal` | `decode_pending_journal`, recovery seeding | `sessions/<id>.index` from other clients: version 3, version 2 and legacy shapes |

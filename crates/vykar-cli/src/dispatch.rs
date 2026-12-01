@@ -166,7 +166,7 @@ pub(crate) fn dispatch_command(
         )
         .map(|()| false),
         Commands::ClearSessions { stale, .. } => {
-            cmd::clear_sessions::run_clear_sessions(cfg, label, *stale).map(|()| false)
+            cmd::clear_sessions::run_clear_sessions(cfg, *stale).map(|()| false)
         }
         Commands::Compact {
             report_unreferenced: true,

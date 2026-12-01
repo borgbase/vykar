@@ -273,7 +273,6 @@ fn staged_write_error(e: VykarError) -> VykarError {
 /// caused `D`-state hangs and `balance_dirty_pages` stalls on some systems
 /// (e.g. TrueNAS/musl) and was removed.
 pub struct PackWriter {
-    pack_type: PackType,
     target_size: usize,
     /// The repository's content-digest algorithm, used to name sealed packs.
     /// Bound at construction so a writer cannot produce a pack ID under an
@@ -299,29 +298,22 @@ impl PackWriter {
             PackType::Data => TrailerPackType::Data,
             PackType::Tree => TrailerPackType::Tree,
         };
-        Self::with_trailer_type(pack_type, trailer_type, target_size, hash_algo)
+        Self::with_trailer_type(trailer_type, target_size, hash_algo)
     }
 
     /// Compact's output writer: a data-sized pack whose trailer says
     /// `Repacked`, because compact does not know whether its sources held
     /// file or tree chunks.
     pub fn new_repack(target_size: usize, hash_algo: HashAlgorithm) -> Self {
-        Self::with_trailer_type(
-            PackType::Data,
-            TrailerPackType::Repacked,
-            target_size,
-            hash_algo,
-        )
+        Self::with_trailer_type(TrailerPackType::Repacked, target_size, hash_algo)
     }
 
     fn with_trailer_type(
-        pack_type: PackType,
         trailer_type: TrailerPackType,
         target_size: usize,
         hash_algo: HashAlgorithm,
     ) -> Self {
         Self {
-            pack_type,
             trailer_type,
             target_size,
             hash_algo,
@@ -433,11 +425,6 @@ impl PackWriter {
         Ok(offset)
     }
 
-    /// Check if a chunk is pending in this writer (not yet flushed).
-    pub fn contains_pending(&self, chunk_id: &ChunkId) -> bool {
-        self.pending.contains_key(chunk_id)
-    }
-
     /// Get stored size for a pending chunk.
     pub fn get_pending_stored_size(&self, chunk_id: &ChunkId) -> Option<u32> {
         self.pending.get(chunk_id).copied()
@@ -470,10 +457,6 @@ impl PackWriter {
     /// Whether there are any pending blobs.
     pub fn has_pending(&self) -> bool {
         !self.blob_meta.is_empty()
-    }
-
-    pub fn pack_type(&self) -> PackType {
-        self.pack_type
     }
 
     /// Heap bytes the in-progress pack occupies, counting the trailer frame

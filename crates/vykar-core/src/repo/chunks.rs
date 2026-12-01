@@ -82,7 +82,7 @@ pub(crate) struct StoredChunk {
 ///
 /// Uses `pack_object_streaming_with_context` so the compressed data is written
 /// directly into the output buffer and then encrypted in-place, avoiding the
-/// intermediate Vec allocations of the separate compress → pack_object chain.
+/// intermediate Vec allocations of the separate compress → `pack_object_with_context` chain.
 pub(crate) fn pack_chunk_data(
     chunk_id: &ChunkId,
     data: &[u8],

@@ -73,7 +73,7 @@ fn wire_tray(
     tray.on_run_all_clicked({
         let app_tx = app_tx.clone();
         move || {
-            let _ = app_tx.send(AppCommand::RunBackupAll { scheduled: false });
+            let _ = app_tx.send(AppCommand::RunBackupAll);
         }
     });
     tray.on_run_source_clicked({

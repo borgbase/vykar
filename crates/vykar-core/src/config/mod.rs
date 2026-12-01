@@ -15,8 +15,6 @@ pub use self::limits::{ResourceLimitsConfig, THREADS_MAX, THREADS_MIN};
 
 // Re-export from submodules
 pub use self::defaults::parse_interval;
-#[allow(deprecated)]
-pub use self::resolve::load_config;
 pub use self::resolve::{
     ConfigSource, RepositoryEntry, ResolvedRepo, default_config_search_paths, load_and_resolve,
     minimal_config_template, resolve_config_path, select_repo, select_sources,

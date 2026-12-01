@@ -954,12 +954,6 @@ impl FileCache {
         all_found
     }
 
-    /// Clear the active lookup keys so no section is searched.
-    /// Called when the cached section is invalid (pruned anchor, changed paths).
-    pub fn clear_active_for_lookup(&mut self) {
-        self.active_keys.clear();
-    }
-
     /// Look up a file in the active section. Returns the cached chunk refs only if all
     /// metadata fields match exactly (device, inode, mtime_ns, ctime_ns, size).
     pub fn lookup(

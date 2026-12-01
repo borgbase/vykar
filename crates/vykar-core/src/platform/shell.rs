@@ -188,12 +188,14 @@ pub fn command_for_script(script: &str) -> Command {
     cmd
 }
 
+#[cfg(test)]
 pub fn run_script(script: &str) -> std::io::Result<Output> {
     command_for_script(script).output()
 }
 
 /// Run a shell script with a timeout, capturing stdout/stderr.
 /// Returns an error if the command does not complete within the given duration.
+#[cfg(test)]
 pub fn run_script_with_timeout(script: &str, timeout: Duration) -> std::io::Result<Output> {
     let mut cmd = command_for_script(script);
     run_command_with_timeout(&mut cmd, timeout)
@@ -296,6 +298,7 @@ pub fn run_command_status_with_timeout(
 }
 
 /// Run a shell script with a timeout, inheriting stdout/stderr (no capture).
+#[cfg(test)]
 pub fn run_script_status_with_timeout(
     script: &str,
     timeout: Duration,

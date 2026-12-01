@@ -19,7 +19,7 @@ Coverage-guided fuzz tests for vykar's parser, deserializer, and decrypt paths. 
 | `fuzz_msgpack_index_blob` | `IndexBlob` deserialization (the v2/v3 index, read only by the upgrade) |
 | `fuzz_item_stream` | Streaming item decode (`for_each_decoded_item`) |
 | `fuzz_file_cache_decode` | `FileCache::decode_from_plaintext` (custom msgpack parser) |
-| `fuzz_unpack_object` | AEAD envelope parse + decrypt (legacy and context-bound paths, chunk/index/head/base/segment types, in-place variant) |
+| `fuzz_unpack_object` | AEAD envelope parse + decrypt (context-bound path, chunk/index/head/base/segment types, in-place variant) |
 | `fuzz_index_head` | Index head decode (`IndexHead::decode`), checked to round-trip |
 | `fuzz_index_base_v2` | Index base body version 2 (`validate_base_body`), checked to re-encode identically through `BaseWriter` |
 | `fuzz_index_segment_v2` | Keyed index segment body version 2 (`SegmentBody::decode`), checked to re-encode identically |

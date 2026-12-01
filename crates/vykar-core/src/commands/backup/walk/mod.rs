@@ -324,7 +324,6 @@ pub(super) enum WalkEntry {
     /// Counted into per-source running totals used to emit a single
     /// end-of-source summary warning; never counted as an error.
     SkippedDataless {
-        path: String,
         kind: DatalessKind,
     },
     /// An entry whose file type vykar can't represent (socket, FIFO,
@@ -526,11 +525,8 @@ fn walk_source_inode_sorted<'a>(
                 path: path.to_string_lossy().into_owned(),
                 reason,
             }))),
-            WalkEvent::SkippedDataless { path, kind } => {
-                WalkItems::One(Some(Ok(WalkEntry::SkippedDataless {
-                    path: path.to_string_lossy().into_owned(),
-                    kind,
-                })))
+            WalkEvent::SkippedDataless { kind, .. } => {
+                WalkItems::One(Some(Ok(WalkEntry::SkippedDataless { kind })))
             }
             WalkEvent::Entry(walked) => walked_entry_to_walk_items(
                 walked,
@@ -595,13 +591,11 @@ fn walked_entry_to_walk_items(
                 })));
             }
             super::CacheResolution::SkipDataless => {
-                let abs_path = into_lossy_string(abs_path);
                 tracing::debug!(
-                    path = %abs_path,
+                    path = %abs_path.display(),
                     "skipping dataless cloud-only file (no cache or parent reuse)"
                 );
                 return WalkItems::One(Some(Ok(WalkEntry::SkippedDataless {
-                    path: abs_path,
                     kind: DatalessKind::File,
                 })));
             }

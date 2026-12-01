@@ -10,8 +10,6 @@ use vykar_types::snapshot_id::SnapshotId;
 /// (by listing `snapshots/` and reading each blob).
 #[derive(Debug, Clone)]
 pub struct Manifest {
-    pub version: u32,
-    pub timestamp: DateTime<Utc>,
     pub snapshots: Vec<SnapshotEntry>,
 }
 
@@ -40,19 +38,13 @@ impl Manifest {
     /// Create an empty manifest.
     pub fn new() -> Self {
         Self {
-            version: 1,
-            timestamp: Utc::now(),
             snapshots: Vec::new(),
         }
     }
 
     /// Build a manifest from a pre-loaded list of snapshot entries.
     pub fn from_snapshot_entries(entries: Vec<SnapshotEntry>) -> Self {
-        Self {
-            version: 1,
-            timestamp: Utc::now(),
-            snapshots: entries,
-        }
+        Self { snapshots: entries }
     }
 
     /// Find a snapshot by name.

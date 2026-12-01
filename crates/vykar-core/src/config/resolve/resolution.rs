@@ -365,19 +365,6 @@ pub fn select_sources<'a>(
     Ok(result)
 }
 
-/// Load and parse a config file. Returns the first repository's config.
-#[deprecated(
-    note = "prefer load_and_resolve() and explicit repository selection for multi-repo configs"
-)]
-pub fn load_config(path: &Path) -> vykar_types::error::Result<VykarConfig> {
-    let repos = load_and_resolve(path)?;
-    repos
-        .into_iter()
-        .next()
-        .map(|r| r.config)
-        .ok_or_else(|| vykar_types::error::VykarError::Config("no repositories configured".into()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::super::defaults::*;
@@ -387,25 +374,9 @@ mod tests {
     use vykar_common::paths;
 
     #[test]
-    #[allow(deprecated)]
-    fn test_load_config_missing_file() {
-        let result = load_config(Path::new("/nonexistent/path/config.yaml"));
-        assert!(result.is_err());
-    }
-
-    #[test]
-    #[allow(deprecated)]
-    fn test_load_config_empty_repos() {
-        let yaml = "repositories: []\nencryption:\n  mode: aes256gcm\n";
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.yaml");
-        fs::write(&path, yaml).unwrap();
-
-        let err = load_config(&path).unwrap_err();
-        assert!(
-            err.to_string().contains("no repositories configured"),
-            "expected 'no repositories configured' error, got: {err}"
-        );
+    fn test_load_and_resolve_missing_file() {
+        let err = load_and_resolve(Path::new("/nonexistent/path/config.yaml")).unwrap_err();
+        assert!(err.to_string().contains("cannot read"), "{err}");
     }
 
     #[test]
@@ -1043,8 +1014,7 @@ repositories:
     }
 
     #[test]
-    #[allow(deprecated)]
-    fn test_load_config_returns_first_repo() {
+    fn test_load_and_resolve_keeps_repository_order() {
         let yaml = r#"
 repositories:
   - url: /tmp/first
@@ -1054,8 +1024,12 @@ repositories:
         let path = dir.path().join("config.yaml");
         fs::write(&path, yaml).unwrap();
 
-        let config = load_config(&path).unwrap();
-        assert_eq!(config.repository.url, "/tmp/first");
+        let repos = load_and_resolve(&path).unwrap();
+        let urls: Vec<&str> = repos
+            .iter()
+            .map(|r| r.config.repository.url.as_str())
+            .collect();
+        assert_eq!(urls, ["/tmp/first", "/tmp/second"]);
     }
 
     #[test]

@@ -180,9 +180,7 @@ pub(crate) fn run_worker(
 
     while let Ok(cmd) = cmd_rx.recv() {
         match cmd {
-            AppCommand::RunBackupAll { scheduled } => {
-                backup::handle_backup_all(&mut ctx, scheduled)
-            }
+            AppCommand::RunBackupAll => backup::handle_backup_all(&mut ctx),
             AppCommand::RunBackupRepos { repo_names, order } => {
                 backup::handle_backup_repos(&mut ctx, repo_names, order)
             }

@@ -15,8 +15,8 @@ use super::shared::{BackupWork, OpGuard, run_selection_with_progress};
 
 /// Full cycle over every repository (tray "Back up all"). The scheduler treats
 /// it like an ad-hoc trigger: only the slots it overran move.
-pub(super) fn handle_backup_all(ctx: &mut WorkerContext, scheduled: bool) {
-    run_backup_cycle(ctx, scheduled, BackupWork::Cycle, None);
+pub(super) fn handle_backup_all(ctx: &mut WorkerContext) {
+    run_backup_cycle(ctx, false, BackupWork::Cycle, None);
 }
 
 /// Scheduled cycle for the repositories whose per-repo slot came due; ends the
@@ -449,7 +449,7 @@ mod tests {
     type Handler = fn(&mut WorkerContext);
 
     const HANDLERS: [(&str, Handler); 3] = [
-        ("cycle", |ctx| handle_backup_all(ctx, true)),
+        ("cycle", handle_backup_all),
         ("repo", |ctx| handle_backup_repo(ctx, "nas".to_string())),
         ("source", |ctx| handle_backup_source(ctx, "src".to_string())),
     ];
@@ -547,7 +547,7 @@ mod tests {
     #[test]
     fn unavailable_repo_is_skipped_after_hooks() {
         let mut h = unavailable_harness(None);
-        handle_backup_all(&mut h.ctx, true);
+        handle_backup_all(&mut h.ctx);
         let (logs, errors) = drain(&h.ui_rx);
 
         assert!(errors.is_empty(), "{errors:?}");
@@ -601,7 +601,7 @@ mod tests {
         .unwrap();
         std::fs::rename(&volume, h.tmp.path().join("store")).unwrap();
 
-        handle_backup_all(&mut h.ctx, true);
+        handle_backup_all(&mut h.ctx);
         let (logs, errors) = drain(&h.ui_rx);
 
         assert!(errors.is_empty(), "{errors:?} {logs:?}");
@@ -673,7 +673,7 @@ mod tests {
         );
 
         let mut h = initialized_harness();
-        handle_backup_all(&mut h.ctx, false);
+        handle_backup_all(&mut h.ctx);
         let cmds: Vec<AppCommand> = h.app_rx.try_iter().collect();
         assert!(
             matches!(
@@ -707,7 +707,7 @@ mod tests {
         let mut a = initialized_harness();
         let b = initialized_harness();
 
-        let ((), gui) = count_repo_opens(|| handle_backup_all(&mut a.ctx, true));
+        let ((), gui) = count_repo_opens(|| handle_backup_all(&mut a.ctx));
         let (report, core) = count_repo_opens(|| {
             AppService::new().run_cycle(
                 &b.ctx.runtime.repos,

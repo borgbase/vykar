@@ -13,7 +13,9 @@ use rand::Rng;
 
 use crate::app::error::{SkipKind, SkipReason};
 pub use crate::app::error::{StepError, StepErrorKind};
-use crate::app::passphrase::{NoPrompt, PassphraseCache, RepoPassphrase};
+use crate::app::passphrase::RepoPassphrase;
+#[cfg(test)]
+use crate::app::passphrase::{NoPrompt, PassphraseCache};
 use crate::app::preflight::{self, UnavailableRepo};
 use crate::app::{HookError, OpsError, OpsResult};
 use crate::commands;
@@ -503,7 +505,7 @@ pub(crate) fn run_backup_selection_with(
 }
 
 /// [`run_backup_selection_with`] over a fixed passphrase (tests).
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn run_backup_selection(
     repo: &ResolvedRepo,
     sources: &[SourceEntry],
@@ -520,12 +522,8 @@ pub(crate) fn run_backup_selection(
 
 // ── Hook wrapper for standalone commands ──────────────────────────────────
 
-/// Wrap an action with repo-level hooks, for the standalone commands (prune,
-/// compact, check) that aren't part of the full cycle; frontends reach it
-/// through [`crate::app::AppService::run_hooked`]. The action's error type is
-/// the caller's (any [`HookError`]); hook failures and skips arrive
-/// converted from [`OpsError`].
-#[cfg_attr(not(test), allow(dead_code))]
+/// [`run_command_with_hook_warnings`] without a warning sink (tests).
+#[cfg(test)]
 pub(crate) fn run_command_with_hooks<F, T, E>(
     repo: &ResolvedRepo,
     command: &str,
@@ -538,10 +536,13 @@ where
     run_command_with_hook_warnings(repo, command, &mut |_| {}, action)
 }
 
-/// [`run_command_with_hooks`] that also hands each non-fatal hook warning
-/// (an `after`/`failed`/`finally` failure, already traced) to `on_warning`,
-/// for frontends that do not show tracing output. Errors as in
-/// [`run_command_with_hooks`].
+/// Wrap an action with repo-level hooks, for the standalone commands (prune,
+/// compact, check) that aren't part of the full cycle; frontends reach it
+/// through [`crate::app::AppService::run_hooked`]. Each non-fatal hook warning
+/// (an `after`/`failed`/`finally` failure, already traced) goes to
+/// `on_warning`, for frontends that do not show tracing output. The action's
+/// error type is the caller's (any [`HookError`]); hook failures and skips
+/// arrive converted from [`OpsError`].
 pub(crate) fn run_command_with_hook_warnings<F, T, E>(
     repo: &ResolvedRepo,
     command: &str,
@@ -586,7 +587,7 @@ where
 /// once the backup step's `before` hooks have run is skipped like a hook skip:
 /// only `finally` hooks run and nothing is resolved or opened. Over a fixed
 /// passphrase (tests); frontends use [`crate::app::AppService::run_cycle`].
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn run_full_cycle_for_repo(
     repo: &ResolvedRepo,
     passphrase: Option<&str>,

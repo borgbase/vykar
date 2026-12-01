@@ -1,7 +1,7 @@
 use crate::compress::{self, Compression};
 use crate::repo::format::{
-    BlobLocation, ChunkDecodeError, ChunkDecodeStage, ObjectType, decode_chunk_into, pack_object,
-    pack_object_streaming, pack_object_with_context, unpack_object, unpack_object_expect,
+    BlobLocation, ChunkDecodeError, ChunkDecodeStage, ObjectType, decode_chunk_into,
+    pack_object_streaming_with_context, pack_object_with_context,
     unpack_object_expect_with_context, unpack_object_with_context,
 };
 use vykar_crypto::CryptoEngine;
@@ -11,12 +11,14 @@ use vykar_types::chunk_id::ChunkId;
 use vykar_types::error::VykarError;
 use vykar_types::pack_id::PackId;
 
+const CTX: &[u8] = b"ctx";
+
 #[test]
 fn roundtrip_encrypted() {
     let engine = Aes256GcmEngine::new(&[0x11; 32], crate::testutil::chunk_hasher_for([0x22; 32]));
     let data = b"secret chunk data";
-    let packed = pack_object(ObjectType::ChunkData, data, &engine).unwrap();
-    let (obj_type, unpacked) = unpack_object(&packed, &engine).unwrap();
+    let packed = pack_object_with_context(ObjectType::ChunkData, CTX, data, &engine).unwrap();
+    let (obj_type, unpacked) = unpack_object_with_context(&packed, CTX, &engine).unwrap();
     assert_eq!(obj_type, ObjectType::ChunkData);
     assert_eq!(unpacked, data);
 }
@@ -24,10 +26,10 @@ fn roundtrip_encrypted() {
 #[test]
 fn type_tag_is_first_byte() {
     let engine = DeterministicEngine::new(crate::testutil::chunk_hasher_for([0xAA; 32]));
-    let packed = pack_object(ObjectType::Manifest, b"data", &engine).unwrap();
+    let packed = pack_object_with_context(ObjectType::Manifest, CTX, b"data", &engine).unwrap();
     assert_eq!(packed[0], ObjectType::Manifest as u8);
 
-    let packed2 = pack_object(ObjectType::ChunkData, b"data", &engine).unwrap();
+    let packed2 = pack_object_with_context(ObjectType::ChunkData, CTX, b"data", &engine).unwrap();
     assert_eq!(packed2[0], ObjectType::ChunkData as u8);
 }
 
@@ -35,17 +37,17 @@ fn type_tag_is_first_byte() {
 fn wrong_type_tag_encrypted_fails_aad() {
     let engine = Aes256GcmEngine::new(&[0x11; 32], crate::testutil::chunk_hasher_for([0x22; 32]));
     let data = b"secret";
-    let mut packed = pack_object(ObjectType::Manifest, data, &engine).unwrap();
+    let mut packed = pack_object_with_context(ObjectType::Manifest, CTX, data, &engine).unwrap();
     // Change the type tag byte — AAD mismatch should cause decryption failure
     packed[0] = ObjectType::ChunkData as u8;
-    let result = unpack_object(&packed, &engine);
-    assert!(result.is_err());
+    let result = unpack_object_with_context(&packed, CTX, &engine);
+    assert!(matches!(result, Err(VykarError::DecryptionFailed)));
 }
 
 #[test]
 fn empty_data_fails() {
     let engine = DeterministicEngine::new(crate::testutil::chunk_hasher_for([0xAA; 32]));
-    let result = unpack_object(b"", &engine);
+    let result = unpack_object_with_context(b"", CTX, &engine);
     assert!(result.is_err());
     match result.unwrap_err() {
         VykarError::InvalidFormat(msg) => assert_eq!(msg, "empty object"),
@@ -56,7 +58,7 @@ fn empty_data_fails() {
 #[test]
 fn unknown_type_tag_fails() {
     let engine = DeterministicEngine::new(crate::testutil::chunk_hasher_for([0xAA; 32]));
-    let result = unpack_object(&[0xFF, 0x01, 0x02], &engine);
+    let result = unpack_object_with_context(&[0xFF, 0x01, 0x02], CTX, &engine);
     assert!(result.is_err());
     assert!(matches!(
         result.unwrap_err(),
@@ -92,9 +94,10 @@ fn object_type_from_u8_invalid() {
 #[test]
 fn unpack_expect_rejects_wrong_object_type() {
     let engine = DeterministicEngine::new(crate::testutil::chunk_hasher_for([0xAA; 32]));
-    let packed = pack_object(ObjectType::Manifest, b"data", &engine).unwrap();
+    let packed = pack_object_with_context(ObjectType::Manifest, CTX, b"data", &engine).unwrap();
 
-    let err = unpack_object_expect(&packed, ObjectType::ChunkData, &engine).unwrap_err();
+    let err = unpack_object_expect_with_context(&packed, ObjectType::ChunkData, CTX, &engine)
+        .unwrap_err();
     assert!(matches!(err, VykarError::InvalidFormat(_)));
     assert!(err.to_string().contains("unexpected object type"));
 }
@@ -103,28 +106,41 @@ fn unpack_expect_rejects_wrong_object_type() {
 fn pack_object_streaming_roundtrip_encrypted() {
     let engine = Aes256GcmEngine::new(&[0x11; 32], crate::testutil::chunk_hasher_for([0x22; 32]));
     let data = b"streaming encrypted data";
-    let packed = pack_object_streaming(ObjectType::ChunkIndex, data.len(), &engine, |buf| {
-        buf.extend_from_slice(data);
-        Ok(())
-    })
+    let packed = pack_object_streaming_with_context(
+        ObjectType::ChunkIndex,
+        CTX,
+        data.len(),
+        &engine,
+        |buf| {
+            buf.extend_from_slice(data);
+            Ok(())
+        },
+    )
     .unwrap();
-    let unpacked = unpack_object_expect(&packed, ObjectType::ChunkIndex, &engine).unwrap();
+    let unpacked =
+        unpack_object_expect_with_context(&packed, ObjectType::ChunkIndex, CTX, &engine).unwrap();
     assert_eq!(unpacked, data);
 }
 
 #[test]
-fn pack_object_streaming_matches_pack_object() {
+fn pack_object_streaming_matches_pack_object_with_context() {
     // Under the same nonce (a fresh deterministic engine each), streaming
-    // output is byte-identical to pack_object.
+    // output is byte-identical to pack_object_with_context.
     let engine = || DeterministicEngine::new(crate::testutil::chunk_hasher_for([0xBB; 32]));
     let data = b"verify identical output";
-    let packed_normal = pack_object(ObjectType::ChunkData, data, &engine()).unwrap();
-    let packed_streaming =
-        pack_object_streaming(ObjectType::ChunkData, data.len(), &engine(), |buf| {
+    let packed_normal =
+        pack_object_with_context(ObjectType::ChunkData, CTX, data, &engine()).unwrap();
+    let packed_streaming = pack_object_streaming_with_context(
+        ObjectType::ChunkData,
+        CTX,
+        data.len(),
+        &engine(),
+        |buf| {
             buf.extend_from_slice(data);
             Ok(())
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
     assert_eq!(packed_normal, packed_streaming);
 }
 
@@ -153,7 +169,14 @@ fn context_bound_wrong_context_fails() {
 #[test]
 fn context_bound_unpack_rejects_legacy_object() {
     let engine = Aes256GcmEngine::new(&[0x11; 32], crate::testutil::chunk_hasher_for([0x22; 32]));
-    let packed = pack_object(ObjectType::Manifest, b"legacy-manifest", &engine).unwrap();
+    // A pre-context object: AEAD over the payload with only the type tag as AAD.
+    let tag = ObjectType::Manifest as u8;
+    let mut packed = vec![tag];
+    packed.extend_from_slice(&engine.encrypt(b"legacy-manifest", &[tag]).unwrap());
+    // It is a valid tag-only-AAD object...
+    let legacy_plaintext = engine.decrypt(&packed[1..], &[tag]).unwrap();
+    assert_eq!(legacy_plaintext, b"legacy-manifest");
+    // ...which the context-bound reader rejects.
     let err =
         unpack_object_expect_with_context(&packed, ObjectType::Manifest, b"manifest", &engine)
             .unwrap_err();

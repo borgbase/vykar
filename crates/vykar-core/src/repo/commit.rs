@@ -1,4 +1,3 @@
-use chrono::Utc;
 use tracing::{debug, warn};
 
 use super::Repo;
@@ -182,7 +181,6 @@ impl Repo {
 
         // Manifest update is a post-commit in-memory op. Keeping it inline keeps
         // the ordering visible next to the PUT; commit_finalize handles the rest.
-        self.manifest.timestamp = Utc::now();
         self.manifest.snapshots.push(committed.entry);
         // Keep the local snapshot list cache in step with the commit, so the
         // next open does not re-download this snapshot's blob. Best-effort:

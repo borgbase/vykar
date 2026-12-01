@@ -24,10 +24,7 @@ const CONTEXT_INDEX_SEGMENT: &[u8] = b"index.d/segment";
 fuzz_target!(|data: &[u8]| {
     let engine = Aes256GcmEngine::new(&ENC_KEY, ChunkHasher::new(HashAlgorithm::Blake2b, CID_KEY));
 
-    // Legacy path (AAD = [tag])
-    let _ = vykar_core::repo::format::unpack_object(data, &engine);
-
-    // Context-bound path (AAD = [tag] + prefix + context) — the production path
+    // Context-bound path (AAD = [tag] + prefix + context)
     let _ = vykar_core::repo::format::unpack_object_expect_with_context(
         data,
         vykar_core::repo::format::ObjectType::ChunkData,

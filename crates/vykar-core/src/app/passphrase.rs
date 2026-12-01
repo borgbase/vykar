@@ -419,6 +419,7 @@ enum Origin {
     Cache,
     Configured,
     Prompt,
+    #[cfg(test)]
     Preset,
 }
 
@@ -446,6 +447,7 @@ impl<'a> RepoPassphrase<'a> {
 
     /// A scope that starts with `value` and never asks or caches (the
     /// fixed-passphrase wrappers used by tests). A refusal is final.
+    #[cfg(test)]
     pub(crate) fn preset(
         cache: &'a mut PassphraseCache,
         prompt: &'a mut dyn PassphrasePrompt,
@@ -584,7 +586,9 @@ impl<'a> RepoPassphrase<'a> {
                 }
                 // Not retried; the value stays resolved, so later steps of a
                 // cycle (check in particular) try it again.
-                Origin::Configured | Origin::Preset => return Err(failure),
+                Origin::Configured => return Err(failure),
+                #[cfg(test)]
+                Origin::Preset => return Err(failure),
             }
         }
     }

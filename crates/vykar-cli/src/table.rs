@@ -4,7 +4,6 @@ use comfy_table::{Attribute, Cell, Table, presets::NOTHING};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CliTableTheme {
-    pub use_unicode: bool,
     pub use_color: bool,
 }
 
@@ -40,7 +39,6 @@ impl CliTableTheme {
 
 fn resolve_table_theme(is_tty: bool, no_color: bool) -> CliTableTheme {
     CliTableTheme {
-        use_unicode: is_tty,
         use_color: is_tty && !no_color,
     }
 }
@@ -61,23 +59,20 @@ mod tests {
     use super::resolve_table_theme;
 
     #[test]
-    fn resolve_table_theme_enables_unicode_and_color_for_tty() {
+    fn resolve_table_theme_enables_color_for_tty() {
         let theme = resolve_table_theme(true, false);
-        assert!(theme.use_unicode);
         assert!(theme.use_color);
     }
 
     #[test]
     fn resolve_table_theme_disables_color_when_no_color_is_set() {
         let theme = resolve_table_theme(true, true);
-        assert!(theme.use_unicode);
         assert!(!theme.use_color);
     }
 
     #[test]
     fn resolve_table_theme_uses_plain_style_when_not_tty() {
         let theme = resolve_table_theme(false, false);
-        assert!(!theme.use_unicode);
         assert!(!theme.use_color);
     }
 

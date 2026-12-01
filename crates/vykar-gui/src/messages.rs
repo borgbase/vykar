@@ -28,9 +28,8 @@ pub(crate) fn log_entry_now(message: impl Into<String>) -> UiEvent {
 
 #[derive(Debug)]
 pub(crate) enum AppCommand {
-    RunBackupAll {
-        scheduled: bool,
-    },
+    /// Full cycle over every repository (tray "Back up all").
+    RunBackupAll,
     /// Scheduled full cycle limited to the repositories whose slot came due.
     /// Distinct from `RunBackupRepo`, which is the manual per-repo button and
     /// runs only a backup, not the full cycle. `order` is the scheduler's id for

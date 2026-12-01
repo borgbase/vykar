@@ -247,6 +247,7 @@ impl PendingIndexJournal {
     /// Remove a pack from the journal. Renumbers the positions of later
     /// packs; never called on a session's journal while `SessionChunks`
     /// indexes it (tests only).
+    #[cfg(test)]
     pub fn remove_pack(&mut self, pack_id: &PackId) {
         if let Some(slot) = self.slots.remove(pack_id) {
             self.packs.remove(slot);
@@ -391,6 +392,7 @@ impl PendingIndexJournal {
 
     /// Deserialize from the wire format. A later entry for a pack replaces
     /// the earlier one in its slot.
+    #[cfg(test)]
     pub fn from_wire(entries: Vec<PendingPackEntry>) -> Self {
         let mut journal = Self::default();
         for e in entries {

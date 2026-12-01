@@ -103,7 +103,6 @@ pub(super) enum ProcessedEntry {
     /// absent. Counted into per-source running totals and surfaced as a single
     /// end-of-source summary warning; never counted as an error.
     DatalessSkipped {
-        path: String,
         kind: DatalessKind,
     },
     /// An entry whose file type vykar can't represent (socket, FIFO,
@@ -569,12 +568,11 @@ pub(crate) fn run_parallel_pipeline(
                             format!("skipping entry '{path}': {reason}"),
                         );
                     }
-                    Ok(ProcessedEntry::DatalessSkipped { path, kind }) => {
+                    Ok(ProcessedEntry::DatalessSkipped { kind }) => {
                         // Walker already emitted a tracing::debug! with the
                         // path; the consumer just bumps the per-source count
                         // so the SourceFinished arm can flush the summary, plus
                         // the run-level tally for the final report.
-                        let _ = path;
                         match kind {
                             DatalessKind::File => {
                                 dataless_files += 1;

@@ -270,7 +270,7 @@ pub(super) fn into_processed_without_read(
 
         WalkEntry::Skipped { path, reason } => ProcessedEntry::WalkSkip { path, reason },
 
-        WalkEntry::SkippedDataless { path, kind } => ProcessedEntry::DatalessSkipped { path, kind },
+        WalkEntry::SkippedDataless { kind } => ProcessedEntry::DatalessSkipped { kind },
 
         WalkEntry::SkippedUnsupported { path, file_type } => {
             ProcessedEntry::UnsupportedSkipped { path, file_type }

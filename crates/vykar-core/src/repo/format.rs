@@ -57,10 +57,6 @@ impl ObjectType {
     }
 }
 
-fn legacy_aad(tag: u8) -> [u8; 1] {
-    [tag]
-}
-
 fn contextual_aad(tag: u8, context: &[u8]) -> Vec<u8> {
     let mut aad = Vec::with_capacity(1 + OBJECT_CONTEXT_AAD_PREFIX.len() + context.len());
     aad.push(tag);
@@ -75,27 +71,6 @@ fn parse_object_envelope(data: &[u8]) -> Result<(u8, ObjectType, &[u8])> {
         .ok_or_else(|| VykarError::InvalidFormat("empty object".into()))?;
     let obj_type = ObjectType::from_u8(*tag)?;
     Ok((*tag, obj_type, payload))
-}
-
-/// Serialize a typed payload into an encrypted repo object, authenticating
-/// only the type tag (the legacy AAD, which the `*_with_context` readers
-/// reject).
-///
-/// Wire format: `[1-byte type_tag][encrypted_blob]`
-///   where encrypted_blob = `[12-byte nonce][ciphertext + 16-byte GCM tag]`
-pub fn pack_object(
-    obj_type: ObjectType,
-    plaintext: &[u8],
-    crypto: &dyn CryptoEngine,
-) -> Result<Vec<u8>> {
-    let tag = obj_type as u8;
-    let aad = legacy_aad(tag); // authenticate the type tag
-    let encrypted = crypto.encrypt(plaintext, &aad)?;
-
-    let mut out = Vec::with_capacity(1 + encrypted.len());
-    out.push(tag);
-    out.extend_from_slice(&encrypted);
-    Ok(out)
 }
 
 /// Serialize a typed payload into an encrypted repo object and bind it to an
@@ -122,29 +97,10 @@ pub fn pack_object_with_context(
     Ok(out)
 }
 
-/// Serialize a typed payload via streaming into an encrypted repo object.
-///
-/// Like `pack_object`, but avoids allocating separate plaintext + ciphertext
-/// buffers.  The `write_plaintext` callback writes serialized data directly
-/// into the output buffer, which is then encrypted in place.
-///
-/// Same output and legacy AAD as `pack_object`; `unpack_object` /
-/// `unpack_object_expect` can read the result.
-pub fn pack_object_streaming<F>(
-    obj_type: ObjectType,
-    estimated_plaintext_size: usize,
-    crypto: &dyn CryptoEngine,
-    write_plaintext: F,
-) -> Result<Vec<u8>>
-where
-    F: FnOnce(&mut Vec<u8>) -> Result<()>,
-{
-    let tag = obj_type as u8;
-    let aad = legacy_aad(tag);
-    pack_object_streaming_inner(tag, &aad, estimated_plaintext_size, crypto, write_plaintext)
-}
-
-/// Streaming variant of `pack_object_with_context`.
+/// Streaming variant of `pack_object_with_context`: avoids allocating separate
+/// plaintext + ciphertext buffers. The `write_plaintext` callback writes
+/// serialized data directly into the output buffer, which is then encrypted
+/// in place.
 pub fn pack_object_streaming_with_context<F>(
     obj_type: ObjectType,
     context: &[u8],
@@ -192,15 +148,6 @@ where
     Ok(buf)
 }
 
-/// Deserialize and decrypt a repo object.
-/// Returns `(object_type, plaintext)`.
-pub fn unpack_object(data: &[u8], crypto: &dyn CryptoEngine) -> Result<(ObjectType, Vec<u8>)> {
-    let (tag, obj_type, encrypted) = parse_object_envelope(data)?;
-    let aad = legacy_aad(tag);
-    let plaintext = crypto.decrypt(encrypted, &aad)?;
-    Ok((obj_type, plaintext))
-}
-
 /// Deserialize and decrypt a repo object bound to `context`.
 pub fn unpack_object_with_context(
     data: &[u8],
@@ -213,23 +160,7 @@ pub fn unpack_object_with_context(
     Ok((obj_type, plaintext))
 }
 
-/// Deserialize and decrypt a repo object, ensuring its type tag matches.
-pub fn unpack_object_expect(
-    data: &[u8],
-    expected_type: ObjectType,
-    crypto: &dyn CryptoEngine,
-) -> Result<Vec<u8>> {
-    let (obj_type, plaintext) = unpack_object(data, crypto)?;
-    if obj_type != expected_type {
-        return Err(VykarError::InvalidFormat(format!(
-            "unexpected object type: expected {:?}, got {:?}",
-            expected_type, obj_type
-        )));
-    }
-    Ok(plaintext)
-}
-
-/// Context-bound variant of `unpack_object_expect`.
+/// Deserialize and decrypt a repo object bound to `context`, ensuring its type tag matches.
 pub fn unpack_object_expect_with_context(
     data: &[u8],
     expected_type: ObjectType,

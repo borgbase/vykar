@@ -1307,7 +1307,8 @@ pub enum MountProgressEvent {
     LoadingSnapshots,
     /// Sent only for a single snapshot built whole before serving (one
     /// without a usable listing key index); other snapshots and directories
-    /// are read on first access.
+    /// are read on first access. `name` is the resolved snapshot name, never
+    /// `latest`.
     SnapshotLoaded {
         name: String,
         item_count: usize,
@@ -1321,7 +1322,8 @@ pub enum MountProgressEvent {
 /// One mount.
 #[derive(Debug, Clone, Copy)]
 pub struct MountRequest<'a> {
-    /// Serve this snapshot at the root; `None`: every snapshot as a directory.
+    /// Serve this snapshot (an exact name, or `latest`) at the root; `None`:
+    /// every snapshot as a directory.
     pub snapshot: Option<&'a str>,
     pub address: &'a str,
     pub cache_size: usize,
@@ -1349,7 +1351,8 @@ pub fn run(
 
 /// Serve `repo` (opened with [`open_options`]) until `cancel` is cancelled.
 ///
-/// With `req.snapshot`, that snapshot is served at the root; otherwise every
+/// With `req.snapshot` (an exact name, or `latest` for the newest snapshot),
+/// that snapshot is served at the root; otherwise every
 /// snapshot (filtered by `req.source_filter`) is a top-level directory. A
 /// token cancelled before the call still binds and emits `Serving`, then
 /// `ShuttingDown`, and returns `Ok(())`.
@@ -1363,16 +1366,15 @@ pub fn run_on_repo(
         sink.emit(MountProgressEvent::LoadingSnapshots);
     }
     let repo = Arc::new(repo);
-    let root = if let Some(name) = req.snapshot {
-        // One snapshot: its root directory (or its whole tree, without a
-        // usable key index) is read before serving, so a bad snapshot fails
-        // the mount.
-        let (root, item_count) = open_snapshot(&repo, name)?;
+    let root = if let Some(query) = req.snapshot {
+        // One snapshot: `latest` or an exact name, resolved as every
+        // snapshot-oriented command does. Its root directory (or its whole
+        // tree, without a usable key index) is read before serving, so a bad
+        // snapshot fails the mount.
+        let name = repo.manifest().resolve_snapshot(query)?.name.clone();
+        let (root, item_count) = open_snapshot(&repo, &name)?;
         if let (Some(item_count), Some(sink)) = (item_count, events) {
-            sink.emit(MountProgressEvent::SnapshotLoaded {
-                name: name.to_string(),
-                item_count,
-            });
+            sink.emit(MountProgressEvent::SnapshotLoaded { name, item_count });
         }
         root
     } else {
@@ -1877,6 +1879,51 @@ mod tests {
                 ]
             ),
             "{events:?}"
+        );
+    }
+
+    /// `latest` mounts the newest snapshot, and the progress event names
+    /// it; an unknown name still fails the mount.
+    #[test]
+    fn single_snapshot_mount_resolves_latest() {
+        let (_tmp, repo_dir) = two_snapshots();
+        // Built whole (no key index), the served snapshot reports its name.
+        reseal(&repo_dir, "s2", |m| m.ext = None);
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sink = move |e: MountProgressEvent| {
+            let _ = tx.send(e);
+        };
+        for query in ["latest", "LATEST"] {
+            let req = MountRequest {
+                snapshot: Some(query),
+                address: "127.0.0.1:0",
+                cache_size: 16,
+                source_filter: &[],
+            };
+            run_on_repo(open_local_repo(&repo_dir), &req, Some(&sink), &cancel).unwrap();
+            let loaded: Vec<_> = rx
+                .try_iter()
+                .filter_map(|e| match e {
+                    MountProgressEvent::SnapshotLoaded { name, item_count } => {
+                        Some((name, item_count))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(loaded, vec![("s2".to_string(), 7)], "{query}");
+        }
+        let req = MountRequest {
+            snapshot: Some("nosuch"),
+            address: "127.0.0.1:0",
+            cache_size: 16,
+            source_filter: &[],
+        };
+        let err = run_on_repo(open_local_repo(&repo_dir), &req, Some(&sink), &cancel).unwrap_err();
+        assert!(
+            matches!(err, VykarError::SnapshotNotFound(ref n) if n == "nosuch"),
+            "{err}"
         );
     }
 

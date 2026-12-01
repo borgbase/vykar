@@ -244,7 +244,7 @@ pub(crate) enum Commands {
         #[arg(short = 'R', long = "repo")]
         repo: Option<String>,
 
-        /// Serve a single snapshot (omit for all snapshots)
+        /// Serve a single snapshot (name or "latest"; omit for all snapshots)
         #[arg(long)]
         snapshot: Option<String>,
 

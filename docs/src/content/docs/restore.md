@@ -116,6 +116,9 @@ vykar mount
 # Serve a single snapshot
 vykar mount --snapshot a1b2c3d4
 
+# Serve the newest snapshot
+vykar mount --snapshot latest
+
 # Only snapshots from a specific source
 vykar mount --source docs
 

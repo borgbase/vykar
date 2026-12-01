@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use super::types::{IntegrityIssue, RepairAction, RepairPlan};
 use crate::commands::list::{
@@ -9,7 +9,6 @@ use crate::commands::mark::{
     MarkOptions, MissingRefs, TreeChunkSet, default_decode_threads, mark_live,
 };
 use crate::compress::Compression;
-use crate::index::ChunkIndexEntry;
 use crate::repo::control::CancelToken;
 use crate::repo::format::{ObjectType, pack_object_with_context};
 use crate::repo::manifest::SnapshotEntry;
@@ -399,7 +398,6 @@ pub(super) fn execute_repair(
     repo: &mut RepoWriter<'_>,
     plan: &RepairPlan,
     issues: &[IntegrityIssue],
-    _pack_chunks: &HashMap<PackId, Vec<(ChunkId, ChunkIndexEntry)>>,
     session_id: &str,
 ) -> Result<(Vec<RepairAction>, Vec<String>)> {
     // Refuse to proceed if any snapshots had transient I/O failures during
@@ -711,10 +709,12 @@ mod tests {
     use super::*;
     use crate::commands::check::repair_plan::build_repair_plan;
     use crate::commands::check::scan::{ScanOptions, integrity_scan};
+    use crate::index::ChunkIndexEntry;
     use crate::repo::ChunkerParams;
     use crate::repo::{EncryptionMode, KEY_PRIMARY, KEY_SECONDARY};
     use crate::tests::helpers::pass;
     use crate::testutil::MemoryBackend;
+    use std::collections::HashMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::Duration;
@@ -772,14 +772,8 @@ mod tests {
         .unwrap();
         repo.storage().put(KEY_PRIMARY, &swapped).unwrap();
 
-        let (applied, errors) = execute_repair(
-            &mut repo.unchecked_writer(),
-            &plan,
-            &scan.issues,
-            &HashMap::new(),
-            "default",
-        )
-        .unwrap();
+        let (applied, errors) =
+            execute_repair(&mut repo.unchecked_writer(), &plan, &scan.issues, "default").unwrap();
         assert!(errors.is_empty(), "{errors:?}");
         assert!(
             applied
@@ -838,14 +832,8 @@ mod tests {
         let id = repo.manifest().find_snapshot("s1").unwrap().id;
         repo.storage().delete(&id.storage_key()).unwrap();
 
-        let err = execute_repair(
-            &mut repo.unchecked_writer(),
-            &plan,
-            &scan.issues,
-            &HashMap::new(),
-            "default",
-        )
-        .expect_err("the repair aborts");
+        let err = execute_repair(&mut repo.unchecked_writer(), &plan, &scan.issues, "default")
+            .expect_err("the repair aborts");
         let msg = err.to_string();
         assert!(
             msg.contains("cannot load snapshot 's1' while sweeping the index"),
@@ -1130,13 +1118,7 @@ mod tests {
         assert_eq!(snapshot_keys(repo.storage().as_ref()), original_keys);
 
         repo.set_storage_for_test(Arc::new(FailFirstPackLate::new(Arc::clone(repo.storage()))));
-        let result = execute_repair(
-            &mut repo.unchecked_writer(),
-            &plan,
-            &scan.issues,
-            &HashMap::new(),
-            "default",
-        );
+        let result = execute_repair(&mut repo.unchecked_writer(), &plan, &scan.issues, "default");
         drop(repo);
 
         // Nothing was published: the state first, then the error.

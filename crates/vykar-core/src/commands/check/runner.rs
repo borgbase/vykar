@@ -47,11 +47,12 @@ fn group_by_pack(index: &LiveIndex) -> PackChunks {
 /// asking the server fails, the error is returned (nothing has changed yet).
 /// `reindexed`: what was re-indexed before `scan`, shown as the first
 /// action after the key copies; `reconciled`: the removals
-/// [`reconcile_duplicate_names`] planned, after it.
+/// [`reconcile_duplicate_names`] planned, after it. The plan is built from
+/// `repo`'s in-memory chunk index grouped by pack, a copy held only while
+/// the plan is built.
 fn plan_repair(
     repo: &Repo,
     scan: &ScanResult,
-    pack_chunks: &PackChunks,
     load: &RepairIndexLoad,
     reindexed: Option<&Reindexed>,
     reconciled: Vec<RepairAction>,
@@ -62,7 +63,12 @@ fn plan_repair(
         .iter()
         .map(|e| (e.name.clone(), e.id))
         .collect();
-    let mut plan = build_repair_plan(scan, pack_chunks, &name_to_id);
+    // The per-pack copy of the index lives only while the plan is built:
+    // at 10M chunks it is about 1 GB.
+    let mut plan = {
+        let pack_chunks = group_by_pack(repo.chunk_index());
+        build_repair_plan(scan, &pack_chunks, &name_to_id)
+    };
     let at = plan
         .actions
         .iter()
@@ -190,6 +196,41 @@ fn scan_for_repair(
         found: Some(found),
         reconciled,
     })
+}
+
+/// A repair's scan and the plan built from it.
+struct PlannedRepair {
+    /// The scan the plan was built from, with the issues the
+    /// reconciliation of duplicate names found.
+    scan: ScanResult,
+    /// The check result of the first scan, when `scan` is a second one.
+    found: Option<CheckResult>,
+    plan: RepairPlan,
+}
+
+/// Load the index for repair, list the snapshots afresh, scan
+/// ([`scan_for_repair`]) and plan ([`plan_repair`]). Shared by PlanOnly
+/// and, inside the exclusive session, Apply.
+fn scan_and_plan_repair(
+    repo: &mut Repo,
+    config: &VykarConfig,
+    scan_opts: &ScanOptions,
+    events: Option<&dyn EventSink<CheckProgressEvent>>,
+    cancel: &CancelToken,
+) -> Result<PlannedRepair> {
+    let load = repo.load_chunk_index_for_repair(cancel)?;
+    repo.refresh_snapshot_list()?;
+
+    let RepairScan {
+        mut scan,
+        reindexed,
+        found,
+        reconciled,
+    } = scan_for_repair(repo, config, scan_opts, events, &load, cancel)?;
+    scan.issues.extend(reconciled.issues);
+
+    let plan = plan_repair(repo, &scan, &load, reindexed.as_ref(), reconciled.actions)?;
+    Ok(PlannedRepair { scan, found, plan })
 }
 
 /// The check result of a repair that scanned twice: the problems the first
@@ -733,25 +774,8 @@ pub fn run_with_repair_on_repo(
     };
 
     if mode == RepairMode::PlanOnly {
-        let load = repo.load_chunk_index_for_repair(cancel)?;
-        repo.refresh_snapshot_list()?;
-
-        let RepairScan {
-            mut scan,
-            reindexed,
-            found,
-            reconciled,
-        } = scan_for_repair(repo, config, &scan_opts, events, &load, cancel)?;
-        scan.issues.extend(reconciled.issues);
-
-        let plan = plan_repair(
-            repo,
-            &scan,
-            &group_by_pack(repo.chunk_index()),
-            &load,
-            reindexed.as_ref(),
-            reconciled.actions,
-        )?;
+        let PlannedRepair { scan, found, plan } =
+            scan_and_plan_repair(repo, config, &scan_opts, events, cancel)?;
 
         // PlanOnly is cancellable end to end, and `plan_repair` is unguarded
         // CPU work over the scan; without this the CLI would print a plan built
@@ -775,26 +799,8 @@ pub fn run_with_repair_on_repo(
             // The registration read `config` again: decide the mode again
             // if it changed.
             repo.commit_mode()?;
-            let load = repo.load_chunk_index_for_repair(cancel)?;
-            repo.refresh_snapshot_list()?;
-
-            let RepairScan {
-                mut scan,
-                reindexed,
-                found,
-                reconciled,
-            } = scan_for_repair(repo, config, &scan_opts, events, &load, cancel)?;
-            scan.issues.extend(reconciled.issues);
-
-            let pack_chunks = group_by_pack(repo.chunk_index());
-            let plan = plan_repair(
-                repo,
-                &scan,
-                &pack_chunks,
-                &load,
-                reindexed.as_ref(),
-                reconciled.actions,
-            )?;
+            let PlannedRepair { scan, found, plan } =
+                scan_and_plan_repair(repo, config, &scan_opts, events, cancel)?;
 
             // Before the delete probe.
             refuse_repair_if_plan_changed(mode, &plan)?;
@@ -827,8 +833,7 @@ pub fn run_with_repair_on_repo(
             cancel.check()?;
 
             // Execute the repair
-            let (applied, repair_errors) =
-                execute_repair(repo, &plan, &scan.issues, &pack_chunks, session.id())?;
+            let (applied, repair_errors) = execute_repair(repo, &plan, &scan.issues, session.id())?;
             // The repair wrote the index: a compact marks again.
             crate::commands::compact_refusal::clear(repo.cache_dir().as_deref());
 
@@ -918,7 +923,7 @@ mod tests {
             uncovered_packs: Vec::new(),
             packs_from_local_tables: vec![PackId::from_bytes([7; 32])],
         };
-        plan_repair(&repo, &scan, &PackChunks::new(), &load, None, Vec::new())
+        plan_repair(&repo, &scan, &load, None, Vec::new())
     }
 
     fn writes_pack_maps(plan: &RepairPlan) -> bool {

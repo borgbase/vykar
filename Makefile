@@ -89,8 +89,10 @@ fuzz-list:
 # Long protocol-simulation campaign (08 step 5): SIM_SECONDS of bounded
 # searches and random cases. Failing traces, and each worker's case in
 # progress, go to SIM_TRACE_DIR. Fails if any case shows damage of an
-# unknown shape, and from FULL_BUDGET (2100 s, the daily CI job's length,
-# .github/workflows/sim.yml) also on a coverage gap.
+# unknown shape, and from FULL_BUDGET (2100 s, the CI job's length,
+# .github/workflows/sim.yml) also on a coverage gap. With
+# VYKAR_SIM_RESUME_FILE set, starts the scenario list where the file says
+# and writes the next start to it (the CI job caches it between runs).
 SIM_SECONDS ?= 3600
 SIM_TRACE_DIR ?= $(CURDIR)/target/sim-campaign
 

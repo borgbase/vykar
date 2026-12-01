@@ -1,8 +1,21 @@
 name: sim
 
+# After a push to main that can change what the simulator runs (the
+# backup, compact and session code and the crates under it, the
+# simulator, this workflow), separate from ci.yml and gating nothing; or
+# by hand. No schedule: on unchanged code the scenario searches repeat
+# themselves, and local long runs cover the random cases.
 on:
-  schedule:
-    - cron: "47 3 * * *" # Daily, 03:47 UTC (fuzz runs at 01:17)
+  push:
+    branches: [main]
+    paths:
+      - "crates/vykar-core/**"
+      - "crates/vykar-storage/**"
+      - "crates/vykar-types/**"
+      - "crates/vykar-protocol/**"
+      - "crates/vykar-crypto/**"
+      - "Cargo.lock"
+      - ".github/workflows/sim.yml"
   workflow_dispatch:
     inputs:
       seconds:
@@ -13,6 +26,13 @@ on:
 permissions:
   contents: read
 
+# A newer push cancels a campaign still testing an older commit: a burst of
+# pushes costs one full run. A cancelled run writes no resume point; the
+# restored one is saved again.
+concurrency:
+  group: sim-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   campaign:
     runs-on: ubuntu-latest
@@ -20,8 +40,8 @@ jobs:
     # few minutes, then the upload. The deadline is checked only between
     # random rounds, and the single-writer searches are not bound by it at
     # all: they set the campaign's floor (~23 min on a 4-core machine
-    # locally). Check the first nights' durations and tune SIM_SECONDS
-    # (with FULL_BUDGET) from them. A scheduled run gets 60 minutes; a
+    # locally). Check the first runs' durations and tune SIM_SECONDS
+    # (with FULL_BUDGET) from them. A push-triggered run gets 60 minutes; a
     # dispatched one 6 hours. The same expression is in JOB_MINUTES
     # (timeout-minutes cannot read env).
     timeout-minutes: ${{ inputs.seconds && 360 || 60 }}
@@ -38,6 +58,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+
+      # Where the last campaign stopped in the scenario list (one entry per
+      # run, keys unique per run, restored by prefix, newest first): each
+      # run resumes there instead of repeating the list's head, so the
+      # whole list is covered over several runs. Missing: from the start.
+      - name: Restore the campaign's resume point
+        uses: actions/cache/restore@v6
+        with:
+          path: sim-resume
+          key: sim-resume-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: sim-resume-
 
       # The test binary make sim-campaign runs, built outside its timeout.
       - name: Build
@@ -69,11 +100,43 @@ jobs:
           echo "minutes=$minutes" >> "$GITHUB_OUTPUT"
           echo "seconds=$secs" >> "$GITHUB_OUTPUT"
 
+      # TMPDIR on tmpfs: every case forks a repository into a temporary
+      # directory and the simulated clients fsync, so on the runner's disk
+      # the campaign is I/O-bound (locally ~0.3 core of 4); the debris is
+      # about 1 MB. The report is kept in sim-campaign.log (bash: pipefail).
       - name: Simulation campaign
         timeout-minutes: ${{ fromJSON(steps.budget.outputs.minutes) }}
+        shell: bash
         env:
           CAMPAIGN_SECONDS: ${{ steps.budget.outputs.seconds }}
-        run: make sim-campaign SIM_SECONDS="$CAMPAIGN_SECONDS" SIM_TRACE_DIR="$GITHUB_WORKSPACE/sim-traces"
+          TMPDIR: /dev/shm/vykar-sim
+          VYKAR_SIM_RESUME_FILE: ${{ github.workspace }}/sim-resume/resume.json
+        run: |
+          mkdir -p "$TMPDIR" sim-resume
+          make sim-campaign SIM_SECONDS="$CAMPAIGN_SECONDS" SIM_TRACE_DIR="$GITHUB_WORKSPACE/sim-traces" 2>&1 | tee sim-campaign.log
+
+      # Also after a failure: the campaign writes the next start before it
+      # asserts. After a timeout it wrote nothing, and the restored point
+      # is saved again.
+      - name: Save the campaign's resume point
+        if: always() && hashFiles('sim-resume/resume.json') != ''
+        uses: actions/cache/save@v6
+        with:
+          path: sim-resume
+          key: sim-resume-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # Every run: how far the scenario list got, the per-shape yield of
+      # the random cases, and where the next run starts.
+      - name: Upload the campaign report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: sim-report
+          path: |
+            sim-campaign.log
+            sim-resume/
+          if-no-files-found: ignore
+          retention-days: 30
 
       - name: Upload failing traces
         if: failure()

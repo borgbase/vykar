@@ -14,9 +14,12 @@ flowchart TB
         Int["Integration & Memory Regression"]
     end
 
+    subgraph PostPush["After a protocol change on main (separate CI workflow, not gating)"]
+        SimLong["Simulation Campaign (DFS K=2-4 + random, 35 min, resumes)"]
+    end
+
     subgraph Nightly["Nightly Scheduled CI"]
         Fuzz["Fuzz Campaign (21 libFuzzer targets, 3 shards of ~30 min)"]
-        SimLong["Simulation Campaign (DFS K=2-4 + random, 35 min)"]
     end
 
     subgraph Manual["On-Demand / Release"]
@@ -24,14 +27,14 @@ flowchart TB
         Probe["Put-if-Absent Backend Probe"]
     end
 
-    PR --> Nightly --> Manual
+    PR --> PostPush --> Nightly --> Manual
 ```
 
 | Tier | Primary defect class | How to run | Cadence |
 |---|---|---|---|
 | [Unit Tests](#unit-tests) | Logic errors in isolated subsystems | `make pre-commit` / `cargo test` | Every PR |
 | [Property Tests](#property-tests) | Boundary, serde, crypto, and index edge cases | `make pre-commit` / `cargo test` | Every PR |
-| [Protocol Simulation](#protocol-simulation) | Multi-client concurrency, crash, and fault bugs | `make pre-commit` (smoke), `make pre-commit-full` (bounded searches, random exploration), `make sim-campaign` (long) | Every PR & nightly CI |
+| [Protocol Simulation](#protocol-simulation) | Multi-client concurrency, crash, and fault bugs | `make pre-commit` (smoke), `make pre-commit-full` (bounded searches, random exploration), `make sim-campaign` (long) | Every PR & after protocol changes on main |
 | [Corruption Matrix](#corruption-matrix-tests) | On-disk corruption detection and repair | `make pre-commit` / `cargo test` | Every PR |
 | [Fuzz Tests](#fuzz-tests) | Crashes, hangs, and OOM on untrusted bytes | `make fuzz-check` / `make fuzz` | Nightly CI (nightly toolchain) |
 | [Integration Tests](#integration-tests) | End-to-end command, CLI, and RSS regressions | `make pre-commit` / `cargo test` | Every PR |
@@ -94,7 +97,7 @@ flowchart LR
         Proptest["Random Exploration (proptest + shrinking)"]
         DFS["Bounded DFS (at most K preemptions)"]
         Seeds["Regression Seeds (sim-regressions)"]
-        Campaign["Nightly Campaign (make sim-campaign)"]
+        Campaign["Long Campaign (make sim-campaign)"]
     end
 
     subgraph Verify["Verification"]
@@ -155,7 +158,7 @@ After every run, the checker evaluates the store and operation log against the p
 
 ### Test Modes & Schedule
 
-CI (every push to main and pull request against main) and `make pre-commit-full` run the first four modes in full; `make pre-commit` runs the scripted scenarios, the regression seeds (`regression_seeds_hold`), one gate-stepped and one driver search (`exclusive_registrations_race`, `backup_against_compact_is_clean`) and the replay check of random exploration (`random_cases_replay_identically`); the long campaign runs nightly for 35 minutes (`.github/workflows/sim.yml`) or on demand via `make sim-campaign`. Its deadline is checked only between random rounds, and the single-writer searches are not bound by it at all, so they set the campaign's floor; the nightly length (and `FULL_BUDGET` with it) is to be tuned from the first nights' job durations.
+CI (every push to main and pull request against main) and `make pre-commit-full` run the first four modes in full; `make pre-commit` runs the scripted scenarios, the regression seeds (`regression_seeds_hold`), one gate-stepped and one driver search (`exclusive_registrations_race`, `backup_against_compact_is_clean`) and the replay check of random exploration (`random_cases_replay_identically`); the long campaign runs for 35 minutes after each push to main that touches the code it simulates (`.github/workflows/sim.yml`, a separate workflow that gates nothing; a newer push cancels a run in progress; no schedule), or on demand via `make sim-campaign`; long local runs (hours, all scenarios and millions of random cases) belong after protocol changes and before releases. The CI job cannot reach the end of the scenario list, so each run resumes where the last one stopped (a cached `VYKAR_SIM_RESUME_FILE`; the cheap `pair-distinct-k2` search always runs first), runs with `TMPDIR` on tmpfs, and uploads its report (`sim-report`: the log, with the random cases' yield per shape, and the next start). Its deadline is checked only between random rounds, and the single-writer searches are not bound by it at all, so they set the campaign's floor; the CI length (and `FULL_BUDGET` with it) is to be tuned from the first runs' job durations.
 
 | Mode | Module | What it explores |
 |---|---|---|
@@ -173,6 +176,7 @@ CI (every push to main and pull request against main) and `make pre-commit-full`
 | Command / Variable | Purpose |
 |---|---|
 | `make sim-campaign` | Run the long campaign (`SIM_SECONDS=3600`, `SIM_TRACE_DIR=target/sim-campaign`, `VYKAR_SIM_JOBS`); CI runs 2100 s, `FULL_BUDGET`, from which a coverage gap fails the campaign |
+| `VYKAR_SIM_RESUME_FILE=<file>` | Start the campaign's scenario lists where the JSON file says (missing or unreadable: from the start) and write the next start to it at the end |
 | `VYKAR_SIM_REPLAY=<trace>` | Replay a failing trace via `tests::sim_driver::replay_from_env` |
 | `VYKAR_SIM_PROMOTE=<trace>` | Format a trace as a regression seed JSON via `tests::sim_regressions::promote_from_env` |
 | `VYKAR_SIM_SEED` / `VYKAR_SIM_CASES` | Override the default seed or case count in `tests::sim_explore` |

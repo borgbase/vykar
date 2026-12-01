@@ -23,7 +23,7 @@
 // re-measuring the bound; every other path asserts.
 #![allow(clippy::print_stderr)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -205,6 +205,24 @@ pub(super) fn fault_plans() -> Vec<FaultSpec> {
 /// every family and some wider searches, instead of one family's K = 1
 /// scenarios alone.
 pub(super) fn campaign_scenarios() -> Vec<(String, Case, u32)> {
+    campaign_scenarios_from(None, None)
+}
+
+/// The cheap concurrent K = 2 search that leads every campaign's list,
+/// whatever it resumes from, so a budget cut short still completes a
+/// K >= 2 search of concurrent clients (the campaign's coverage rule).
+pub(super) const CAMPAIGN_CANARY: &str = "pair-distinct-k2";
+
+/// [`campaign_scenarios`], resumed: the K = 1 list rotated to start at
+/// `narrow` and the K >= 2 list (after [`CAMPAIGN_CANARY`]) at `wide`,
+/// each a scenario name; a name not in its list (renamed, removed)
+/// resumes that list from its start. A campaign that cannot reach the end
+/// of the list (the CI job after a push) so covers all of it over several
+/// runs.
+pub(super) fn campaign_scenarios_from(
+    narrow_start: Option<&str>,
+    wide_start: Option<&str>,
+) -> Vec<(String, Case, u32)> {
     let bases = [
         ("pair-distinct", backup_pair(HostPlan::Distinct)),
         ("pair-hostname", backup_pair(HostPlan::SameHostname)),
@@ -347,8 +365,14 @@ pub(super) fn campaign_scenarios() -> Vec<(String, Case, u32)> {
             wide[at][family].push(s);
         }
     }
-    let narrow = take_turns(narrow);
-    let wide: Vec<_> = wide.into_iter().flat_map(take_turns).collect();
+    let narrow = rotated(take_turns(narrow), narrow_start);
+    let mut wide: Vec<_> = wide.into_iter().flat_map(take_turns).collect();
+    let canary = wide
+        .iter()
+        .position(|s| s.0 == CAMPAIGN_CANARY)
+        .map(|i| wide.remove(i));
+    let mut wide = rotated(wide, wide_start);
+    wide.splice(0..0, canary);
     let stride = ((narrow.len() + wide.len()) / wide.len().max(1)).max(1);
     let (mut narrow, mut wide) = (narrow.into_iter(), wide.into_iter());
     let mut out = Vec::new();
@@ -363,6 +387,35 @@ pub(super) fn campaign_scenarios() -> Vec<(String, Case, u32)> {
             None => return out,
         }
     }
+}
+
+/// `list` rotated to start at the scenario named `first`; unchanged when
+/// `first` is none or not in it.
+fn rotated(mut list: Vec<(String, Case, u32)>, first: Option<&str>) -> Vec<(String, Case, u32)> {
+    if let Some(i) = first.and_then(|f| list.iter().position(|s| s.0 == f)) {
+        list.rotate_left(i);
+    }
+    list
+}
+
+/// Where the next campaign resumes after one that handed out `scenarios`
+/// and started those named in `started`: in each list (K = 1, K >= 2),
+/// in this campaign's order, the first scenario not started
+/// ([`CAMPAIGN_CANARY`] aside); none when every one was, so the next
+/// campaign starts that list over. A search cut short counts as started:
+/// resuming at it would repeat one that cannot complete in the budget.
+pub(super) fn next_campaign_start(
+    scenarios: &[(String, Case, u32)],
+    started: &BTreeSet<&str>,
+) -> (Option<String>, Option<String>) {
+    let first = |wide: bool| {
+        scenarios
+            .iter()
+            .filter(|(name, _, k)| (*k >= 2) == wide && name != CAMPAIGN_CANARY)
+            .find(|(name, _, _)| !started.contains(name.as_str()))
+            .map(|s| s.0.clone())
+    };
+    (first(false), first(true))
 }
 
 /// Interleave `families`: the first of each in turn, then the second of

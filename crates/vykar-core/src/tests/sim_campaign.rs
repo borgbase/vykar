@@ -16,13 +16,17 @@
 //!
 //! `make sim-campaign` runs it: `VYKAR_SIM_CAMPAIGN_SECS` (required; unset,
 //! the test is a no-op), `VYKAR_SIM_JOBS` (default: the available
-//! parallelism) and `VYKAR_SIM_TRACE_DIR`.
+//! parallelism), `VYKAR_SIM_TRACE_DIR` and `VYKAR_SIM_RESUME_FILE`: a
+//! JSON [`Resume`] the campaign starts its scenario lists from (missing or
+//! unreadable: from the start) and writes the next start to at its end, so
+//! campaigns too short for the whole list (the CI job after a push, which
+//! caches the file between runs) cover it over several runs.
 
 // The campaign reports on stderr; every other path asserts.
 #![allow(clippy::print_stderr)]
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -32,11 +36,47 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use proptest::test_runner::{TestCaseError, TestError};
 
 use super::sim_exhaustive::{
-    SINGLE_WRITER_CAMPAIGN_K, SingleWriterRival, backup, campaign_scenarios, single_writer_search,
+    CAMPAIGN_CANARY, SINGLE_WRITER_CAMPAIGN_K, SingleWriterRival, backup, campaign_scenarios,
+    campaign_scenarios_from, next_campaign_start, single_writer_search,
 };
 use super::sim_explore::{Shape, campaign_cases, runner_with};
 use crate::sim::driver::*;
 use crate::sim::explore::{Bound, Control, explore_with};
+
+/// Where a campaign starts its scenario lists
+/// ([`campaign_scenarios_from`]): the name of the first K = 1 scenario
+/// and of the first K >= 2 one; none: that list's start.
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct Resume {
+    #[serde(default)]
+    narrow: Option<String>,
+    #[serde(default)]
+    wide: Option<String>,
+}
+
+impl Resume {
+    /// The resume file's start; the list's start when there is none or it
+    /// does not parse (with a warning).
+    fn read(path: &Path) -> Self {
+        let Ok(bytes) = std::fs::read(path) else {
+            return Self::default();
+        };
+        serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+            eprintln!(
+                "campaign: WARNING: {} does not parse ({e}); starting over",
+                path.display()
+            );
+            Self::default()
+        })
+    }
+
+    /// After a campaign of `cfg` that produced `report`: the next start.
+    fn next(cfg: &CampaignConfig, report: &CampaignReport) -> Self {
+        let started: BTreeSet<&str> = report.searches.iter().map(|s| s.1.as_str()).collect();
+        let (narrow, wide) = next_campaign_start(&cfg.scenarios, &started);
+        Self { narrow, wide }
+    }
+}
 
 /// Runs per search at most (a K = 3 search of three clients would
 /// otherwise outlast any deadline check between searches).
@@ -51,7 +91,7 @@ const SCENARIO_SHARE: f64 = 0.6;
 /// share.
 const SEARCH_GRACE_SHARE: f64 = 0.02;
 
-/// From this budget on (the daily CI job's, `.github/workflows/sim.yml`,
+/// From this budget on (the CI job's after a push, `.github/workflows/sim.yml`,
 /// which must finish within an hour build included), a campaign fails
 /// unless every family completed at least one scenario and at least one
 /// K >= 2 search completed; below it that only warns.
@@ -441,8 +481,10 @@ fn campaign() {
     let trace_dir = std::env::var_os("VYKAR_SIM_TRACE_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join("vykar-sim"));
+    let resume_file = std::env::var_os("VYKAR_SIM_RESUME_FILE").map(PathBuf::from);
+    let resume = resume_file.as_deref().map(Resume::read).unwrap_or_default();
     eprintln!(
-        "campaign: {secs} s, {jobs} workers, traces in {}",
+        "campaign: {secs} s, {jobs} workers, traces in {}, scenarios from {resume:?}",
         trace_dir.display()
     );
     let start = Instant::now();
@@ -453,7 +495,7 @@ fn campaign() {
         search_deadline: start + budget.mul_f64(SCENARIO_SHARE + SEARCH_GRACE_SHARE),
         jobs,
         trace_dir: trace_dir.clone(),
-        scenarios: campaign_scenarios(),
+        scenarios: campaign_scenarios_from(resume.narrow.as_deref(), resume.wide.as_deref()),
         random_rounds: None,
         cases_per_round: 256,
         max_failures: 50,
@@ -492,6 +534,15 @@ fn campaign() {
         )
     });
     let counts = print_report(&cfg, &report, start.elapsed());
+    // Written before the asserts: a failing run still moves the next one on.
+    if let Some(path) = &resume_file {
+        let next = Resume::next(&cfg, &report);
+        let json = serde_json::to_vec_pretty(&next).expect("resume serializes");
+        match std::fs::write(path, json) {
+            Ok(()) => eprintln!("campaign: next start {next:?} in {}", path.display()),
+            Err(e) => eprintln!("campaign: WARNING: could not write {}: {e}", path.display()),
+        }
+    }
     let unstarted: usize = counts.values().map(|c| c.2).sum();
     if unstarted > 0 {
         eprintln!(
@@ -671,7 +722,13 @@ fn coverage_gaps(cfg: &CampaignConfig, r: &CampaignReport, counts: &FamilyCounts
 /// holds at least a third of the K >= 2 searches.
 #[test]
 fn campaign_order_reaches_every_family_early() {
-    let all = campaign_scenarios();
+    assert_early_order(&campaign_scenarios());
+}
+
+/// [`campaign_order_reaches_every_family_early`]'s rules on `all`, a
+/// campaign's list from any start.
+fn assert_early_order(all: &[(String, Case, u32)]) {
+    assert_eq!(all[0].0, CAMPAIGN_CANARY, "the canary leads");
     let head = &all[..20];
     for f in ["single", "multi"] {
         assert!(
@@ -695,7 +752,74 @@ fn campaign_order_reaches_every_family_early() {
     );
 }
 
-/// What the daily job uploads, checked locally: a campaign whose rule
+/// Campaigns that each start only the first `per_run` scenarios of their
+/// list (a budget cut short), resuming from the one before, start every
+/// scenario within a few runs; every resumed list is the whole list
+/// reordered and keeps the early-order rules.
+#[test]
+fn resumed_campaigns_cover_the_whole_list() {
+    let all = campaign_scenarios();
+    let names: BTreeSet<String> = all.iter().map(|s| s.0.clone()).collect();
+    assert_eq!(names.len(), all.len(), "scenario names are unique");
+    let per_run = 60;
+    let mut resume = Resume::default();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut runs = 0;
+    while seen.len() < names.len() {
+        runs += 1;
+        assert!(
+            runs <= all.len().div_ceil(per_run - 2) + 3,
+            "{} of {} scenarios started after {runs} runs",
+            seen.len(),
+            names.len()
+        );
+        let list = campaign_scenarios_from(resume.narrow.as_deref(), resume.wide.as_deref());
+        let listed: BTreeSet<String> = list.iter().map(|s| s.0.clone()).collect();
+        assert_eq!(listed, names, "a resumed list holds every scenario once");
+        assert_eq!(list.len(), all.len());
+        assert_early_order(&list);
+        let started: BTreeSet<&str> = list[..per_run].iter().map(|s| s.0.as_str()).collect();
+        seen.extend(started.iter().map(|s| s.to_string()));
+        let (narrow, wide) = next_campaign_start(&list, &started);
+        resume = Resume { narrow, wide };
+    }
+    // Every scenario started: both lists start over.
+    let list = campaign_scenarios_from(resume.narrow.as_deref(), resume.wide.as_deref());
+    let every: BTreeSet<&str> = list.iter().map(|s| s.0.as_str()).collect();
+    assert_eq!(next_campaign_start(&list, &every), (None, None));
+}
+
+/// A resume file round-trips; a missing one, or one that does not parse,
+/// starts over; an unknown name restarts that list only.
+#[test]
+fn resume_file_round_trips_and_starts_over_on_garbage() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("resume.json");
+    assert_eq!(Resume::read(&path), Resume::default());
+    std::fs::write(&path, b"not json").unwrap();
+    assert_eq!(Resume::read(&path), Resume::default());
+    let all = campaign_scenarios();
+    let narrow = all.iter().filter(|s| s.2 == 1).nth(7).unwrap().0.clone();
+    let r = Resume {
+        narrow: Some(narrow.clone()),
+        wide: Some("no-such-scenario".into()),
+    };
+    std::fs::write(&path, serde_json::to_vec(&r).unwrap()).unwrap();
+    assert_eq!(Resume::read(&path), r);
+    let list = campaign_scenarios_from(r.narrow.as_deref(), r.wide.as_deref());
+    let first_narrow = list.iter().find(|s| s.2 == 1).unwrap();
+    assert_eq!(first_narrow.0, narrow);
+    let wide = |l: &[(String, Case, u32)]| -> Vec<String> {
+        l.iter().filter(|s| s.2 >= 2).map(|s| s.0.clone()).collect()
+    };
+    assert_eq!(
+        wide(&list),
+        wide(&all),
+        "an unknown name keeps the wide list"
+    );
+}
+
+/// What the CI job uploads, checked locally: a campaign whose rule
 /// fails on H3 writes the failing trace, and the trace replays to H3.
 #[test]
 fn campaign_writes_failing_traces() {
@@ -745,11 +869,11 @@ fn campaign_writes_failing_traces() {
     assert!(!current_path(dir.path(), 0).exists());
 }
 
-/// The daily job runs a full campaign: sim.yml's default length, both the
-/// dispatch input's and the scheduled fallback's, is at least
+/// The CI job runs a full campaign: sim.yml's default length, both the
+/// dispatch input's and the fallback of a push-triggered run, is at least
 /// [`FULL_BUDGET`], so a coverage gap fails it rather than warning.
 #[test]
-fn the_daily_job_runs_a_full_budget() {
+fn the_ci_job_runs_a_full_budget() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../.github/workflows/sim.yml"

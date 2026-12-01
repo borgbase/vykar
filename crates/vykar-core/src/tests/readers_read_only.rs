@@ -2,10 +2,11 @@
 //! criterion "restore succeeds against storage that refuses every write",
 //! extended): readers register no session marker and take no lock, so a
 //! restore, an item listing, find, diff and check open and run with
-//! read-only storage access and attempt no write at all.
+//! read-only storage access and attempt no write at all; dry runs of prune
+//! and delete likewise.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use vykar_storage::local_backend::LocalBackend;
 use vykar_storage::{InnerBackend, StorageBackend, delegate_storage_backend};
@@ -13,8 +14,10 @@ use vykar_types::error::{Result, VykarError};
 
 use super::mark::Fx;
 use crate::commands;
+use crate::commands::delete::DeleteResult;
 use crate::commands::find::FindFilter;
 use crate::commands::list::{ItemStreamReader, LISTING_BATCH_CHUNKS, LISTING_BATCH_STORED_BYTES};
+use crate::commands::prune::{PruneListEntry, PruneRequest};
 use crate::commands::restore::{RestoreOptions, RestoreRequest, RestoreSelection};
 use crate::repo::control::CancelToken;
 use crate::repo::{OpenOptions, Repo, TreeChunkSource};
@@ -212,4 +215,223 @@ fn readers_work_against_storage_that_refuses_writes() {
         0,
         "a reader attempted a write"
     );
+}
+
+/// The keep/prune decisions of a prune run as `(action, name)` pairs, sorted.
+fn decisions(list: &[PruneListEntry]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = list
+        .iter()
+        .map(|e| (e.action.clone(), e.snapshot_name.clone()))
+        .collect();
+    out.sort();
+    out
+}
+
+fn deleted_names(result: &DeleteResult) -> Vec<&str> {
+    result
+        .stats
+        .iter()
+        .map(|s| s.snapshot_name.as_str())
+        .collect()
+}
+
+#[test]
+fn dry_runs_of_prune_and_delete_write_nothing() {
+    let fx = fixture();
+    let writes = Arc::new(AtomicUsize::new(0));
+    let cancel = CancelToken::new();
+
+    let mut repo = open_read_only(&fx, &writes);
+    let result = commands::delete::run_on_repo(&mut repo, &["s1", "s1"], true, &cancel).unwrap();
+    assert_eq!(deleted_names(&result), ["s1"], "names deduplicated");
+    assert!(result.warnings.is_empty());
+
+    let mut repo = open_read_only(&fx, &writes);
+    let err = commands::delete::run_on_repo(&mut repo, &["nope"], true, &cancel)
+        .err()
+        .unwrap();
+    assert!(
+        matches!(&err, VykarError::SnapshotNotFound(n) if n == "nope"),
+        "{err}"
+    );
+
+    let mut cfg = fx.config.clone();
+    cfg.retention.keep_last = Some(1);
+    let dry = PruneRequest {
+        dry_run: true,
+        ..Default::default()
+    };
+    let mut repo = open_read_only(&fx, &writes);
+    let (stats, list) = commands::prune::run_on_repo(&mut repo, &cfg, &dry, &cancel).unwrap();
+    assert_eq!((stats.kept, stats.pruned), (1, 1));
+    assert!(stats.warnings.is_empty());
+    assert_eq!(
+        decisions(&list),
+        [
+            ("keep".to_string(), "s2".to_string()),
+            ("prune".to_string(), "s1".to_string())
+        ],
+        "a dry run lists every decision"
+    );
+
+    let mut repo = open_read_only(&fx, &writes);
+    let err = commands::prune::run_on_repo(&mut repo, &fx.config, &dry, &cancel)
+        .err()
+        .unwrap();
+    assert!(
+        matches!(&err, VykarError::Config(m) if m.contains("no retention rules configured")),
+        "{err}"
+    );
+
+    assert_eq!(
+        writes.load(Ordering::SeqCst),
+        0,
+        "a dry run attempted a write"
+    );
+}
+
+type SessionLog = Arc<Mutex<Vec<(&'static str, String)>>>;
+
+/// Passes everything through and records PUTs and deletes under
+/// `sessions/`. Without staged puts or batch deletes, so every such write
+/// goes through a recorded method.
+struct RecordSessionWrites {
+    inner: LocalBackend,
+    log: SessionLog,
+}
+
+impl RecordSessionWrites {
+    fn record(&self, what: &'static str, key: &str) {
+        if key.starts_with("sessions/") {
+            self.log.lock().unwrap().push((what, key.to_string()));
+        }
+    }
+}
+
+impl InnerBackend for RecordSessionWrites {
+    fn inner_backend(&self) -> &dyn StorageBackend {
+        &self.inner
+    }
+}
+
+delegate_storage_backend! {
+    for RecordSessionWrites;
+    except [
+        put, delete, put_owned, put_pack, begin_staged_put, conditional,
+        batch_delete, profile
+    ];
+
+    fn conditional(&self) -> Option<&dyn vykar_storage::ConditionalWrite> {
+        self.inner.conditional()
+    }
+
+    fn batch_delete(&self) -> Option<&dyn vykar_storage::BatchDelete> {
+        None
+    }
+
+    fn profile(&self) -> vykar_storage::BackendProfile {
+        vykar_storage::BackendProfile {
+            staged_put: false,
+            ..self.inner.profile()
+        }
+    }
+
+    fn put(&self, key: &str, data: &[u8]) -> Result<()> {
+        self.record("put", key);
+        self.inner.put(key, data)
+    }
+
+    fn put_owned(&self, key: &str, data: Vec<u8>) -> Result<()> {
+        self.record("put", key);
+        self.inner.put_owned(key, data)
+    }
+
+    fn put_pack(&self, key: &str, data: vykar_storage::PackData) -> Result<()> {
+        self.record("put", key);
+        self.inner.put_pack(key, data)
+    }
+
+    fn begin_staged_put(&self, _prefix: &str) -> Result<Option<Box<dyn vykar_storage::StagedPut>>> {
+        Ok(None)
+    }
+
+    fn delete(&self, key: &str) -> Result<()> {
+        self.record("delete", key);
+        self.inner.delete(key)
+    }
+}
+
+fn open_recording(fx: &Fx, log: &SessionLog) -> Repo {
+    let backend = RecordSessionWrites {
+        inner: LocalBackend::new(fx.repo_dir.to_str().unwrap()).unwrap(),
+        log: Arc::clone(log),
+    };
+    commands::util::open_repo_on(
+        Box::new(backend),
+        &commands::util::open_request(&fx.config),
+        fx.pass,
+        OpenOptions::new(),
+    )
+    .unwrap()
+}
+
+/// The log holds exactly one marker PUT and the delete of the same key.
+fn assert_one_session(log: &SessionLog, what: &str) {
+    let entries = std::mem::take(&mut *log.lock().unwrap());
+    let is_marker = |k: &str| {
+        k.strip_prefix("sessions/")
+            .and_then(|r| r.strip_suffix(".json"))
+            .is_some_and(|id| {
+                id.len() == 32
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+    };
+    let puts: Vec<&String> = entries
+        .iter()
+        .filter(|(op, k)| *op == "put" && is_marker(k))
+        .map(|(_, k)| k)
+        .collect();
+    assert_eq!(puts.len(), 1, "{what}: {entries:?}");
+    assert!(
+        entries
+            .iter()
+            .any(|(op, k)| *op == "delete" && k == puts[0]),
+        "{what} deregisters: {entries:?}"
+    );
+}
+
+#[test]
+fn removals_register_a_session_and_dry_runs_do_not() {
+    let fx = fixture();
+    let log: SessionLog = Arc::new(Mutex::new(Vec::new()));
+    let cancel = CancelToken::new();
+    let mut cfg = fx.config.clone();
+    cfg.retention.keep_last = Some(1);
+
+    let mut repo = open_recording(&fx, &log);
+    commands::delete::run_on_repo(&mut repo, &["s1"], true, &cancel).unwrap();
+    let mut repo = open_recording(&fx, &log);
+    let dry = PruneRequest {
+        dry_run: true,
+        ..Default::default()
+    };
+    commands::prune::run_on_repo(&mut repo, &cfg, &dry, &cancel).unwrap();
+    assert!(
+        log.lock().unwrap().is_empty(),
+        "dry runs wrote under sessions/: {:?}",
+        log.lock().unwrap()
+    );
+
+    let mut repo = open_recording(&fx, &log);
+    let (stats, _) =
+        commands::prune::run_on_repo(&mut repo, &cfg, &PruneRequest::default(), &cancel).unwrap();
+    assert_eq!(stats.pruned, 1);
+    assert_one_session(&log, "prune");
+
+    let mut repo = open_recording(&fx, &log);
+    let result = commands::delete::run_on_repo(&mut repo, &["s2"], false, &cancel).unwrap();
+    assert_eq!(deleted_names(&result), ["s2"]);
+    assert_one_session(&log, "delete");
 }

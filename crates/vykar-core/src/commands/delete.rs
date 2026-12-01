@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use vykar_types::error::Result;
 
-use super::snapshot_ops::{prepare_removal_targets, remove_snapshots};
+use super::snapshot_ops::{RemovalTarget, prepare_removal_targets, remove_snapshots};
 use super::util::{open_repo, refuse_on_append_only_server, with_snapshot_removal_session};
 use crate::repo::control::CancelToken;
 use crate::repo::{OpenOptions, Repo, RepoWriter};
@@ -36,50 +36,59 @@ pub fn run(
     run_on_repo(&mut repo, snapshot_names, dry_run, cancel)
 }
 
-/// [`run`] on a repository opened with `OpenOptions::new()`, in a
-/// registered session in both modes (`with_snapshot_removal_session`). A
-/// dry run only resolves the names.
+/// [`run`] on a repository opened with `OpenOptions::new()`. A removal runs
+/// in a registered session (`with_snapshot_removal_session`); a dry run
+/// registers none: it only resolves the names against the snapshot list
+/// loaded at open and writes nothing, so it needs no write access and never
+/// fails `Locked`.
 pub fn run_on_repo(
     repo: &mut Repo,
     snapshot_names: &[&str],
     dry_run: bool,
     cancel: &CancelToken,
 ) -> Result<DeleteResult> {
-    with_snapshot_removal_session(repo, |repo| {
-        delete_on_writer(repo, snapshot_names, dry_run, cancel)
-    })
+    if dry_run {
+        let targets = resolve_targets(repo, snapshot_names)?;
+        return Ok(delete_result(
+            targets.into_iter().map(|t| t.snapshot_name).collect(),
+        ));
+    }
+    with_snapshot_removal_session(repo, |repo| delete_on_writer(repo, snapshot_names, cancel))
 }
 
-/// The delete itself on a writer in a session (a shared one, or in the
-/// simulator's `Call::ExclusiveDelete` an exclusive one): names
-/// deduplicated in order, resolved, and unless `dry_run` removed.
-pub(crate) fn delete_on_writer(
-    repo: &mut RepoWriter<'_>,
-    snapshot_names: &[&str],
-    dry_run: bool,
-    cancel: &CancelToken,
-) -> Result<DeleteResult> {
-    // Phase 0: Deduplicate while preserving order.
+/// The names deduplicated in order and resolved against the manifest
+/// (`SnapshotNotFound` for the first unknown one).
+fn resolve_targets(repo: &Repo, snapshot_names: &[&str]) -> Result<Vec<RemovalTarget>> {
     let mut seen = HashSet::new();
     let unique_names: Vec<&str> = snapshot_names
         .iter()
         .copied()
         .filter(|name| seen.insert(*name))
         .collect();
-    let targets = prepare_removal_targets(repo, &unique_names)?;
-    let names: Vec<String> = if dry_run {
-        targets.into_iter().map(|t| t.snapshot_name).collect()
-    } else {
-        if !targets.is_empty() {
-            refuse_on_append_only_server(repo.storage().as_ref(), "vykar snapshot delete")?;
-        }
-        remove_snapshots(repo, targets, cancel)?
-    };
-    Ok(DeleteResult {
+    prepare_removal_targets(repo, &unique_names)
+}
+
+fn delete_result(names: Vec<String>) -> DeleteResult {
+    DeleteResult {
         stats: names
             .into_iter()
             .map(|snapshot_name| DeleteStats { snapshot_name })
             .collect(),
         warnings: Vec::new(),
-    })
+    }
+}
+
+/// The delete itself on a writer in a session (a shared one, or in the
+/// simulator's `Call::ExclusiveDelete` an exclusive one): names
+/// deduplicated in order, resolved and removed.
+pub(crate) fn delete_on_writer(
+    repo: &mut RepoWriter<'_>,
+    snapshot_names: &[&str],
+    cancel: &CancelToken,
+) -> Result<DeleteResult> {
+    let targets = resolve_targets(repo, snapshot_names)?;
+    if !targets.is_empty() {
+        refuse_on_append_only_server(repo.storage().as_ref(), "vykar snapshot delete")?;
+    }
+    Ok(delete_result(remove_snapshots(repo, targets, cancel)?))
 }

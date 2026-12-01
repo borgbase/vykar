@@ -1173,7 +1173,7 @@ impl Sim {
                         let mut repo = open_for(store, c, &cfg, env)?;
                         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
                         let result = util::with_exclusive_session(&mut repo, |w| {
-                            delete::delete_on_writer(w, &refs, false, &CancelToken::new())
+                            delete::delete_on_writer(w, &refs, &CancelToken::new())
                         })?;
                         let removed = result
                             .stats

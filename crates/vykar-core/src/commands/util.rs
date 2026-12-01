@@ -433,7 +433,8 @@ pub(crate) fn with_maintenance_session<T>(
 /// (`mark::load_snapshots_strict`), and a backup that reused chunks of a
 /// deleted snapshot is protected by its commit (the young-segment rule and
 /// compact's handling of committing sessions) or fails
-/// `StaleChunksDuringCommit`.
+/// `StaleChunksDuringCommit`. Dry runs of prune and delete do not come
+/// here: they write nothing and register no session.
 pub(crate) fn with_snapshot_removal_session<T>(
     repo: &mut Repo,
     action: impl FnOnce(&mut RepoWriter<'_>) -> Result<T>,

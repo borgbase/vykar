@@ -11,14 +11,15 @@ pub struct DeleteStats {
     pub snapshot_name: String,
 }
 
-/// Aggregate result of a delete operation.
+/// Aggregate result of a delete operation: the removed (or, in a dry run,
+/// the resolved) snapshot names, deduplicated, in request order. Every
+/// failure is returned as an error.
 ///
 /// Delete only deletes `snapshots/<id>` objects (the commit point of each
 /// removal); it does not read or write the index. The space the deleted
 /// snapshots alone used is reclaimed by the next `vykar compact`.
 pub struct DeleteResult {
     pub stats: Vec<DeleteStats>,
-    pub warnings: Vec<String>,
 }
 
 pub fn run(
@@ -74,7 +75,6 @@ fn delete_result(names: Vec<String>) -> DeleteResult {
             .into_iter()
             .map(|snapshot_name| DeleteStats { snapshot_name })
             .collect(),
-        warnings: Vec::new(),
     }
 }
 

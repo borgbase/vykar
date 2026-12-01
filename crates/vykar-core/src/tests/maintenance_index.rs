@@ -825,7 +825,6 @@ fn delete_uses_index_current_at_session_time() {
             commands::delete::run_on_repo(&mut repo, &["s1"], false, &CancelToken::new()).unwrap();
         drop(repo);
         assert_eq!(result.stats.len(), 1);
-        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
 
         assert_present(&env, &s2_chunks);
         env.assert_check_clean();

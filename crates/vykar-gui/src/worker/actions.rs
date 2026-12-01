@@ -190,28 +190,6 @@ pub(super) fn handle_delete_snapshots(
             ),
         );
     }
-    // Surface any snapshot whose Phase 3 cleanup failed: it is missing
-    // from `stats` but did delete from storage, so users still see it
-    // disappear from the table.
-    let reported: std::collections::HashSet<&str> = result
-        .stats
-        .iter()
-        .map(|s| s.snapshot_name.as_str())
-        .collect();
-    for name in &snapshot_names {
-        if !reported.contains(name.as_str()) {
-            send_log(
-                &ctx.ui_tx,
-                format!(
-                    "[{repo_name}] Deleted snapshot '{name}' \
-                     (post-commit cleanup stats unavailable; see warnings)"
-                ),
-            );
-        }
-    }
-    for w in &result.warnings {
-        send_log(&ctx.ui_tx, format!("[{repo_name}] warning: {w}"));
-    }
     let _ = ctx
         .app_tx
         .send(AppCommand::RefreshRepoAfterAction { repo_name });

@@ -969,7 +969,7 @@ impl Sim {
                             .iter()
                             .map(|s| s.snapshot_name.clone())
                             .collect();
-                        Ok((removed, result.warnings.join("; ")))
+                        Ok((removed, String::new()))
                     },
                 );
                 (op, body)
@@ -1180,7 +1180,7 @@ impl Sim {
                             .iter()
                             .map(|s| s.snapshot_name.clone())
                             .collect();
-                        Ok((removed, result.warnings.join("; ")))
+                        Ok((removed, String::new()))
                     },
                 );
                 (op, body)

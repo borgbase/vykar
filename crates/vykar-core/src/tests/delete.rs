@@ -65,7 +65,6 @@ fn delete_dry_run_resolves_names_without_mutation() {
     )
     .unwrap();
     assert_eq!(result.stats.len(), 1);
-    assert!(result.warnings.is_empty());
     let stats = &result.stats[0];
     assert_eq!(stats.snapshot_name, "snap-delete-dry");
 
@@ -112,7 +111,6 @@ fn delete_removes_the_snapshot_and_compact_its_chunks() {
     )
     .unwrap();
     assert_eq!(result.stats.len(), 1);
-    assert!(result.warnings.is_empty());
     let stats = &result.stats[0];
     assert_eq!(stats.snapshot_name, "snap-delete-live");
 
@@ -202,7 +200,6 @@ fn delete_multiple_snapshots_in_single_call() {
     )
     .unwrap();
     assert_eq!(result.stats.len(), 2);
-    assert!(result.warnings.is_empty());
     assert_eq!(result.stats[0].snapshot_name, "snap-1");
     assert_eq!(result.stats[1].snapshot_name, "snap-2");
 
@@ -297,7 +294,6 @@ fn delete_deduplicates_snapshot_names() {
     )
     .unwrap();
     assert_eq!(result.stats.len(), 1);
-    assert!(result.warnings.is_empty());
     assert_eq!(result.stats[0].snapshot_name, "snap-dup");
 
     let after = open_local_repo(&repo_dir);
@@ -340,7 +336,6 @@ fn delete_reads_no_pack() {
     )
     .unwrap();
     assert_eq!(result.stats.len(), 1);
-    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
     let after = open_local_repo(&repo_dir);
     assert!(after.manifest().find_snapshot("snap-gone").is_none());
 }

@@ -291,7 +291,7 @@ pub fn exercise_pack_naming(
 
     let deleted =
         commands::delete::run(config, passphrase, &["pn-a"], false, &CancelToken::new()).unwrap();
-    assert!(deleted.warnings.is_empty(), "{:?}", deleted.warnings);
+    assert_eq!(deleted.stats.len(), 1);
 
     // pn-a's backup segment and packs are old, so the sweep takes its
     // entries (compact keeps those of segments younger than T_pack).

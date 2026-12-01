@@ -71,7 +71,6 @@ fn lifecycle_delete_compact_check_and_restore() {
         &CancelToken::new(),
     )
     .unwrap();
-    assert!(delete_result.warnings.is_empty());
     let stats = delete_result
         .stats
         .first()

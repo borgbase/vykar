@@ -719,7 +719,7 @@ fn delete_keeps_the_cache_and_compact_drops_unreferenced_tree_chunks() {
     reads.lock().unwrap().clear();
     let result =
         commands::delete::run_on_repo(&mut repo, &["s1"], false, &CancelToken::new()).unwrap();
-    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(result.stats.len(), 1);
     assert_eq!(pack_reads(&reads), 0, "delete reads no pack");
     drop(repo);
     assert_eq!(host.cached(), before, "delete keeps the cache");

@@ -30,10 +30,6 @@ pub(crate) fn run_delete(
         println!("Run `vykar compact` to reclaim their space.");
     }
 
-    for w in &result.warnings {
-        eprintln!("warning: {w}");
-    }
-
     Ok(())
 }
 

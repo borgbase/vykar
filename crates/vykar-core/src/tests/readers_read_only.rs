@@ -244,7 +244,6 @@ fn dry_runs_of_prune_and_delete_write_nothing() {
     let mut repo = open_read_only(&fx, &writes);
     let result = commands::delete::run_on_repo(&mut repo, &["s1", "s1"], true, &cancel).unwrap();
     assert_eq!(deleted_names(&result), ["s1"], "names deduplicated");
-    assert!(result.warnings.is_empty());
 
     let mut repo = open_read_only(&fx, &writes);
     let err = commands::delete::run_on_repo(&mut repo, &["nope"], true, &cancel)

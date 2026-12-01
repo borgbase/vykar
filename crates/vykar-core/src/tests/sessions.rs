@@ -750,6 +750,20 @@ fn refresh_rotates_to_the_next_key() {
     assert!(report.continuous(), "{report:?}");
 }
 
+/// A registration PUT that lands and then fails deletes the marker again.
+#[test]
+fn registration_put_that_lands_then_fails_leaves_no_marker() {
+    let storage = FaultyBackend::default();
+    let key = session_marker_key("reg");
+    storage.faults().put_lands_then_fails.insert(key.clone());
+    let (_time, env) = sim_env();
+    assert!(register_session(&storage, "reg", &env).is_err());
+    assert!(
+        !storage.exists(&key).unwrap(),
+        "the landed marker was deleted"
+    );
+}
+
 #[test]
 fn refresh_put_failure_keeps_the_key_owned() {
     let storage = Arc::new(FaultyBackend::default());

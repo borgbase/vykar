@@ -577,6 +577,30 @@ impl MarkerStamp {
     }
 }
 
+/// The JSON body of a session marker (pinned in `tests::protocol_v6`).
+fn encode_marker(entry: &SessionEntry) -> Result<Vec<u8>> {
+    serde_json::to_vec(entry).map_err(|e| VykarError::Other(format!("session serialize: {e}")))
+}
+
+/// PUT the registration marker `entry` at `key`. A failed PUT deletes `key`
+/// again (best effort) and returns the error: the PUT may have committed
+/// although it failed (a lost reply, or a retry wait cut by a cancel), and
+/// must not leave the marker behind. Returns when the write completed, on
+/// `env.clock`.
+fn put_marker(
+    storage: &dyn StorageBackend,
+    key: &str,
+    entry: &SessionEntry,
+    env: &HostEnv,
+) -> Result<MarkerStamp> {
+    let data = encode_marker(entry)?;
+    if let Err(e) = storage.put(key, &data) {
+        let _ = storage.delete(key);
+        return Err(e);
+    }
+    Ok(MarkerStamp::now(env.clock.as_ref()))
+}
+
 /// A registered session: what [`SessionGuard::adopt`] needs.
 #[derive(Debug)]
 pub struct Registration {
@@ -643,15 +667,7 @@ pub(crate) fn register_session_inner(
         writes_heads: flags.writes_heads,
         ..SessionEntry::new(env, now, now)
     };
-    let data = serde_json::to_vec(&entry)
-        .map_err(|e| VykarError::Other(format!("session serialize: {e}")))?;
-    if let Err(e) = storage.put(&key, &data) {
-        // The PUT may have committed although it failed (a lost reply, or a
-        // retry wait cut by a cancel): do not leave the marker behind.
-        let _ = storage.delete(&key);
-        return Err(e);
-    }
-    let written = MarkerStamp::now(env.clock.as_ref());
+    let written = put_marker(storage, &key, &entry, env)?;
 
     match retry_while_contended(max_attempts, base_delay_ms, env.clock.as_ref(), || {
         exclusive_listing(storage, env, &key).map(|_| ())
@@ -761,15 +777,7 @@ pub(crate) fn register_exclusive(
     let key = session_marker_key(&session_id);
     let now = env.now_utc();
     let entry = SessionEntry::new(env, now, now);
-    let data = serde_json::to_vec(&entry)
-        .map_err(|e| VykarError::Other(format!("session serialize: {e}")))?;
-    if let Err(e) = storage.put(&key, &data) {
-        // The PUT may have committed although it failed: do not leave the
-        // marker behind.
-        let _ = storage.delete(&key);
-        return Err(e);
-    }
-    let written = MarkerStamp::now(env.clock.as_ref());
+    let written = put_marker(storage, &key, &entry, env)?;
     let (cleaned, live, now) = match reap_sessions(
         storage,
         default_stale_session_duration(),
@@ -1148,9 +1156,7 @@ impl SessionMarker {
         // On the suspend-aware clock, as `elapsed_secs`: a suspend during
         // the PUT delays the key's mtime past the instant its body was built.
         let put_start = MarkerStamp::now(clock);
-        let put = serde_json::to_vec(&entry)
-            .map_err(|e| VykarError::Other(format!("session serialize: {e}")))
-            .and_then(|data| storage.put(&self.key(generation), &data));
+        let put = encode_marker(&entry).and_then(|data| storage.put(&self.key(generation), &data));
         if let Err(e) = put {
             self.lock().failed_refreshes += 1;
             return RefreshOutcome::Failed(e);
@@ -1893,14 +1899,14 @@ fn reap_sessions(
     let mtimes: std::collections::HashMap<&str, Option<std::time::SystemTime>> =
         listing.iter().map(|o| (o.key.as_str(), o.mtime)).collect();
     let keys: Vec<String> = listing.iter().map(|o| o.key.clone()).collect();
+    let groups = group_session_markers(&keys);
     let (now, own) = match now {
         ReapNow::Known(now) => (now, None),
         ReapNow::OwnSession(own) => {
-            let newest = group_session_markers(&keys)
+            let now = groups
                 .get(own)
                 .and_then(|m| m.last())
-                .map(|&(_, key)| key.to_string());
-            let now = newest.and_then(|key| StoreNow::of_written(&listing, &key));
+                .and_then(|&(_, key)| StoreNow::of_written(&listing, key));
             (now, Some(own))
         }
     };
@@ -1913,7 +1919,7 @@ fn reap_sessions(
     let mut cleaned_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     // First pass: the .json session markers, per session.
-    for (session_id, markers) in group_session_markers(&keys) {
+    for (session_id, markers) in groups {
         if Some(session_id) == own {
             surviving_markers.insert(session_id.to_string());
             continue;

@@ -392,7 +392,7 @@ fn selection_scope(selected: &HashSet<String>) -> ReadScope {
     by_len.sort_by_key(|p| p.len());
     let mut kept: HashSet<&str> = HashSet::new();
     for p in by_len {
-        if !path_matches_selection_set(p, &kept) {
+        if !path_matches_selection(p, &kept) {
             kept.insert(p);
         }
     }
@@ -580,6 +580,7 @@ where
     restore_planned(
         repo,
         snapshot_name,
+        &resolved,
         dest,
         opts,
         scope,
@@ -590,11 +591,13 @@ where
     .map_err(|e| origin.explain(repo, e))
 }
 
-/// The body of [`restore_on_repo_with_filter`].
+/// The body of [`restore_on_repo_with_filter`]: `resolved_name` is the
+/// snapshot `snapshot_name` resolved to (by `Manifest::resolve_snapshot`).
 #[allow(clippy::too_many_arguments)]
 fn restore_planned<F>(
     repo: &mut Repo,
     snapshot_name: &str,
+    resolved_name: &str,
     dest: &str,
     opts: RestoreOptions,
     scope: ReadScope,
@@ -623,12 +626,6 @@ where
         xattrs_enabled
     };
 
-    // Resolve "latest" or exact snapshot name
-    let resolved_name = repo
-        .manifest()
-        .resolve_snapshot(snapshot_name)?
-        .name
-        .clone();
     if resolved_name != snapshot_name {
         info!("Resolved '{}' to snapshot {}", snapshot_name, resolved_name);
     }
@@ -659,8 +656,10 @@ where
     // cannot be safely re-invoked), so a non-Unix restore is refused if *any*
     // entry is non-UTF8, even one a filter would exclude — acceptable for this
     // extreme edge.
+    cancel.check()?;
+    let meta = super::list::load_snapshot_meta(repo, resolved_name)?;
     if !fs::raw_names_supported() {
-        let mut preflight = items.open_lazy(repo, &resolved_name, cancel)?;
+        let mut preflight = items.open_lazy_ptrs(repo, &meta.item_ptrs, cancel)?;
         if let Some((raw_count, example)) = detect_raw_entries(&mut preflight)? {
             return Err(VykarError::Other(format!(
                 "snapshot contains {raw_count} entr{} with non-UTF8 name(s) \
@@ -670,9 +669,8 @@ where
                 example
             )));
         }
+        cancel.check()?;
     }
-    cancel.check()?;
-    let meta = super::list::load_snapshot_meta(repo, &resolved_name)?;
     items.ensure_index(repo)?;
     // Shared until the source is dropped.
     let ro: &Repo = repo;
@@ -1136,23 +1134,10 @@ pub(super) fn is_reserved_temp_dir_name(name: &OsStr) -> bool {
 
 /// Check if a path matches the selection set.
 /// A path matches if it's exactly in the set, or any prefix (ancestor) is in the set.
-fn path_matches_selection(path: &str, selected: &HashSet<String>) -> bool {
-    if selected.contains(path) {
-        return true;
-    }
-    // Check if any ancestor is selected
-    let mut current = path;
-    while let Some(slash_idx) = current.rfind('/') {
-        current = &current[..slash_idx];
-        if selected.contains(current) {
-            return true;
-        }
-    }
-    false
-}
-
-/// [`path_matches_selection`] over borrowed paths.
-fn path_matches_selection_set(path: &str, selected: &HashSet<&str>) -> bool {
+fn path_matches_selection<S>(path: &str, selected: &HashSet<S>) -> bool
+where
+    S: std::borrow::Borrow<str> + std::hash::Hash + Eq,
+{
     if selected.contains(path) {
         return true;
     }
@@ -1400,6 +1385,9 @@ mod tests {
         assert!(path_matches_selection("docs/notes", &selected));
         assert!(!path_matches_selection("docs/other", &selected));
         assert!(!path_matches_selection("documents", &selected));
+        let borrowed: HashSet<&str> = ["docs/notes"].into();
+        assert!(path_matches_selection("docs/notes/x", &borrowed));
+        assert!(!path_matches_selection("docs", &borrowed));
     }
 
     fn subtrees(dirs: &[&str]) -> ReadScope {

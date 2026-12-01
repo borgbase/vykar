@@ -252,6 +252,19 @@ struct DirLevel {
     pending_subdirs: VecDeque<PathBuf>,
 }
 
+/// The matcher of `dir/.gitignore`, rooted at `dir`, or `None` when `dir`
+/// has no `.gitignore` file or it does not build. A line that does not
+/// parse is skipped (the builder's per-line error is ignored).
+fn load_dir_gitignore(dir: &Path) -> Option<Gitignore> {
+    let gi_path = dir.join(".gitignore");
+    if !gi_path.is_file() {
+        return None;
+    }
+    let mut builder = GitignoreBuilder::new(dir);
+    builder.add(&gi_path);
+    builder.build().ok()
+}
+
 /// Inode-sorted depth-first filesystem walker.
 ///
 /// For each directory, entries are sorted by inode number before calling
@@ -352,41 +365,25 @@ impl InodeSortedWalk {
 
         let mut gitignore_stack = Vec::new();
         if git_ignore {
-            let mut ancestors: Vec<PathBuf> = Vec::new();
-            let mut cur = abs_source.parent();
-            while let Some(dir) = cur {
-                let gi_path = dir.join(".gitignore");
-                if gi_path.is_file() {
-                    ancestors.push(dir.to_path_buf());
-                }
-                cur = dir.parent();
-            }
             // Load from root to deepest ancestor (shallowest first).
             // Each matcher is rooted at its own directory. is_gitignored()
             // receives absolute paths so that strip() can correctly remove
             // each matcher's root prefix — matching how the ignore crate's
-            // WalkBuilder handles parent gitignores.
+            // WalkBuilder handles parent gitignores. Depth 0: these are never
+            // popped by the DFS stack.
+            let mut ancestors: Vec<&Path> = abs_source.ancestors().skip(1).collect();
             ancestors.reverse();
             for dir in ancestors {
-                let gi_path = dir.join(".gitignore");
-                let mut builder = GitignoreBuilder::new(&dir);
-                builder.add(&gi_path);
-                if let Ok(gi) = builder.build() {
-                    // Use depth 0 so these are never popped by the DFS stack.
+                if let Some(gi) = load_dir_gitignore(dir) {
                     gitignore_stack.push((0, gi));
                 }
             }
 
             // Load the source directory's own .gitignore (if present).
-            if source.kind == SourceKind::Directory {
-                let source_gi_path = abs_source.join(".gitignore");
-                if source_gi_path.is_file() {
-                    let mut builder = GitignoreBuilder::new(&abs_source);
-                    builder.add(&source_gi_path);
-                    if let Ok(gi) = builder.build() {
-                        gitignore_stack.push((0, gi));
-                    }
-                }
+            if source.kind == SourceKind::Directory
+                && let Some(gi) = load_dir_gitignore(&abs_source)
+            {
+                gitignore_stack.push((0, gi));
             }
         }
 
@@ -458,6 +455,37 @@ impl InodeSortedWalk {
             if m.is_whitelist() {
                 return false;
             }
+        }
+        false
+    }
+
+    /// Whether `path` (absolute, from `read_dir` of `abs_source`), taken as a
+    /// directory when `is_dir`, is left out of the walk: not under
+    /// `abs_source`, matched by an explicit exclude (on its path relative to
+    /// `abs_source`), gitignored (on its absolute path), or a directory
+    /// holding one of the marker files. Logs the reason at debug level.
+    fn is_filtered_out(&self, path: &Path, is_dir: bool) -> bool {
+        let Some(rel) = fs::strip_path_prefix(path, &self.abs_source) else {
+            return true;
+        };
+        if self
+            .excludes
+            .matched_path_or_any_parents(rel, is_dir)
+            .is_ignore()
+        {
+            debug!(path = %path.display(), reason = "exclude pattern", "excluded");
+            return true;
+        }
+        // Gitignore filtering (absolute path for correct root stripping).
+        if self.gitignore_enabled && self.is_gitignored(path, is_dir) {
+            debug!(path = %path.display(), reason = "gitignore", "excluded");
+            return true;
+        }
+        // Marker file exclusion (directories only).
+        if is_dir && !self.markers.is_empty() && self.markers.iter().any(|m| path.join(m).exists())
+        {
+            debug!(path = %path.display(), reason = "marker file", "excluded");
+            return true;
         }
         false
     }
@@ -537,44 +565,10 @@ impl InodeSortedWalk {
             });
         }
 
-        // Phase 2: Pre-stat filtering (in place to avoid a second Vec allocation).
-        raw_entries.retain(|raw| {
-            // raw.path is absolute (we walk abs_source), strip abs_source
-            // to get a relative path for exclude-pattern matching.
-            let rel = match fs::strip_path_prefix(&raw.path, &self.abs_source) {
-                Some(r) => r,
-                None => return false,
-            };
-
-            let is_dir = raw.is_dir_hint.unwrap_or(false);
-
-            // Explicit excludes.
-            if self
-                .excludes
-                .matched_path_or_any_parents(rel, is_dir)
-                .is_ignore()
-            {
-                debug!(path = %raw.path.display(), reason = "exclude pattern", "excluded");
-                return false;
-            }
-
-            // Gitignore filtering (pass absolute path for correct root stripping).
-            if self.gitignore_enabled && self.is_gitignored(&raw.path, is_dir) {
-                debug!(path = %raw.path.display(), reason = "gitignore", "excluded");
-                return false;
-            }
-
-            // Marker file exclusion (directories only).
-            if is_dir
-                && !self.markers.is_empty()
-                && self.markers.iter().any(|m| raw.path.join(m).exists())
-            {
-                debug!(path = %raw.path.display(), reason = "marker file", "excluded");
-                return false;
-            }
-
-            true
-        });
+        // Phase 2: Pre-stat filtering (in place to avoid a second Vec allocation),
+        // on the readdir type hint (unknown counts as not a directory).
+        raw_entries
+            .retain(|raw| !self.is_filtered_out(&raw.path, raw.is_dir_hint.unwrap_or(false)));
 
         // Phase 3: Sort entries for sequential disk access.
         if self.inode_sort_for_source {
@@ -612,33 +606,10 @@ impl InodeSortedWalk {
             let actual_is_dir = file_type.is_dir();
 
             // Post-stat: re-check filters if d_type was unknown or actual type differs.
-            if raw.is_dir_hint.is_none() || raw.is_dir_hint != Some(actual_is_dir) {
-                let rel = match fs::strip_path_prefix(&raw.path, &self.abs_source) {
-                    Some(r) => r,
-                    None => continue,
-                };
-
-                if self
-                    .excludes
-                    .matched_path_or_any_parents(rel, actual_is_dir)
-                    .is_ignore()
-                {
-                    debug!(path = %raw.path.display(), reason = "exclude pattern", "excluded");
-                    continue;
-                }
-
-                if self.gitignore_enabled && self.is_gitignored(&raw.path, actual_is_dir) {
-                    debug!(path = %raw.path.display(), reason = "gitignore", "excluded");
-                    continue;
-                }
-
-                if actual_is_dir
-                    && !self.markers.is_empty()
-                    && self.markers.iter().any(|m| raw.path.join(m).exists())
-                {
-                    debug!(path = %raw.path.display(), reason = "marker file", "excluded");
-                    continue;
-                }
+            if (raw.is_dir_hint.is_none() || raw.is_dir_hint != Some(actual_is_dir))
+                && self.is_filtered_out(&raw.path, actual_is_dir)
+            {
+                continue;
             }
 
             // one_file_system: skip directories on different devices.
@@ -700,13 +671,7 @@ impl InodeSortedWalk {
         if !self.gitignore_enabled {
             return;
         }
-        let gi_path = dir.join(".gitignore");
-        if !gi_path.is_file() {
-            return;
-        }
-        let mut builder = GitignoreBuilder::new(dir);
-        builder.add(&gi_path);
-        if let Ok(gi) = builder.build() {
+        if let Some(gi) = load_dir_gitignore(dir) {
             let depth = self.stack.len();
             self.gitignore_stack.push((depth, gi));
         }
@@ -1002,6 +967,32 @@ mod tests {
         // root.log is ignored, sub/child.log is un-ignored by negation
         assert!(paths.contains(&"sub/child.log".to_string()));
         assert!(!paths.contains(&"root.log".to_string()));
+    }
+
+    /// A `.gitignore` in a parent of the source directory applies to the
+    /// source's entries.
+    #[test]
+    fn gitignore_in_parent_of_source_applies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+
+        fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+        fs::create_dir(root.join("src")).unwrap();
+        fs::write(root.join("src/a.txt"), "a").unwrap();
+        fs::write(root.join("src/b.log"), "b").unwrap();
+
+        let walk =
+            InodeSortedWalk::new(&resolve_dir(&root.join("src")), &[], &[], false, true).unwrap();
+        let abs_source = walk.abs_source().to_owned();
+        let mut paths: Vec<String> = Vec::new();
+        for event in walk {
+            if let Ok(WalkEvent::Entry(e)) = event {
+                paths.push(rel_path_from_abs(&abs_source, &e.abs_path));
+            }
+        }
+
+        paths.sort();
+        assert_eq!(paths, vec!["a.txt"]);
     }
 
     /// Verify that InodeSortedWalk discovers the expected set of paths for a

@@ -431,13 +431,15 @@ pub(super) fn create_hardlinks(
 }
 
 /// Copy `src`'s contents into a freshly created `dst`, returning bytes written.
-/// `create_new` (`O_CREAT | O_EXCL`) refuses to open an existing path and never
-/// follows a symlink at the final component, so a planted symlink at the link's
-/// own filename cannot redirect the write outside `temp_root`. Mode/owner/mtime
+/// `dst` is created through [`super::plan::create_exclusive`] (`O_CREAT |
+/// O_EXCL`, plus `O_NOFOLLOW` on Unix), as staged files and tombstone
+/// placeholders are: it refuses to open an existing path and never follows a
+/// symlink at the final component, so a planted symlink at the link's own
+/// filename cannot redirect the write outside `temp_root`. Mode/owner/mtime
 /// are applied separately by the caller's `apply_file_metadata` pass.
 fn copy_into_new(src: &Path, dst: &Path) -> io::Result<u64> {
     let mut input = std::fs::File::open(src)?;
-    let mut out = OpenOptions::new().write(true).create_new(true).open(dst)?;
+    let mut out = super::plan::create_exclusive(dst)?;
     io::copy(&mut input, &mut out)
 }
 

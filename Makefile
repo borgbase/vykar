@@ -93,11 +93,13 @@ fuzz-list:
 # .github/workflows/sim.yml) also on a coverage gap. With
 # VYKAR_SIM_RESUME_FILE set, starts the scenario list where the file says
 # and writes the next start to it (the CI job caches it between runs).
+# RUST_BACKTRACE=1: a rare panic (a failed thread join) has no reproducer
+# yet, so every run keeps the backtrace if it hits one.
 SIM_SECONDS ?= 3600
 SIM_TRACE_DIR ?= $(CURDIR)/target/sim-campaign
 
 sim-campaign:
-	VYKAR_SIM_CAMPAIGN_SECS=$(SIM_SECONDS) VYKAR_SIM_TRACE_DIR="$(SIM_TRACE_DIR)" \
+	RUST_BACKTRACE=1 VYKAR_SIM_CAMPAIGN_SECS=$(SIM_SECONDS) VYKAR_SIM_TRACE_DIR="$(SIM_TRACE_DIR)" \
 		cargo test -p vykar-core --lib tests::sim_campaign::campaign -- --exact --nocapture
 
 docs-build:

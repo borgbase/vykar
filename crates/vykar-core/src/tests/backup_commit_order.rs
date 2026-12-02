@@ -95,6 +95,11 @@ struct Shared {
     fail_marker_probe: bool,
     /// Number of marker `exists` calls failed by `fail_marker_probe`.
     marker_probe_failures: Arc<Mutex<usize>>,
+    /// Panic on every delete of a session marker key: the session's
+    /// deregistration, which runs on the cleanup thread after the commit.
+    panic_on_marker_delete: bool,
+    /// Panic on every delete of a session journal (`sessions/<id>.index`).
+    panic_on_journal_delete: bool,
 }
 
 struct ObservingBackend {
@@ -256,8 +261,14 @@ delegate_storage_backend! {
             self.record(Event::LockDelete);
         } else if key.starts_with("sessions/") && key.ends_with(".json") {
             self.record(Event::MarkerDelete);
+            if self.shared.panic_on_marker_delete {
+                injected_panic(key);
+            }
         } else if key.starts_with("sessions/") && key.ends_with(".index") {
             self.record(Event::JournalDelete);
+            if self.shared.panic_on_journal_delete {
+                injected_panic(key);
+            }
         }
         self.inner.delete(key)
     }
@@ -302,6 +313,12 @@ impl vykar_storage::ServerOps for ObservingBackend {
         *self.shared.batches.lock().unwrap() += 1;
         keys.iter().map(|k| self.inner.size(k)).collect()
     }
+}
+
+/// Panics as a backend bug would (outside `delete`, which returns a
+/// `Result`).
+fn injected_panic(key: &str) -> ! {
+    panic!("injected panic deleting {key}")
 }
 
 fn setup() -> (
@@ -1338,4 +1355,78 @@ fn latest_head(storage: &dyn StorageBackend) -> Option<(String, Vec<u8>)> {
     let key = crate::repo::index_store::head_key(generation);
     let bytes = storage.get(&key).unwrap()?;
     Some((key, bytes))
+}
+
+/// A session cleanup that panics after the commit (here deleting the
+/// marker, on the cleanup thread) leaves the backup a success: its snapshot
+/// is committed. The marker stays, as a crashed run's does, until it is
+/// stale; the journal is cleared on the backup's own thread.
+#[test]
+fn a_panicking_session_cleanup_leaves_the_backup_committed() {
+    let (_dir, config, src) = setup();
+    let shared = Shared {
+        panic_on_marker_delete: true,
+        ..Default::default()
+    };
+    // Every marker delete panics; within this run the only one is the
+    // deregistration (no heartbeat rotation, no reap of another session).
+    run_backup(&config, &src, &shared).unwrap();
+
+    assert_eq!(repo_keys(&config, "snapshots/").len(), 1);
+    let sessions = repo_keys(&config, "sessions/");
+    assert!(
+        sessions.iter().any(|k| k.ends_with(".json")),
+        "the marker stays: {sessions:?}"
+    );
+    assert!(
+        !sessions.iter().any(|k| k.ends_with(".index")),
+        "the journal is cleared: {sessions:?}"
+    );
+    let events = shared.events.lock().unwrap().clone();
+    assert_eq!(
+        events.iter().filter(|e| **e == Event::MarkerDelete).count(),
+        1,
+        "the deregistration stopped at its first delete and was not retried: {events:?}"
+    );
+    let marker_delete = events.iter().position(|e| *e == Event::MarkerDelete);
+    let journal_delete = events.iter().position(|e| *e == Event::JournalDelete);
+    assert!(
+        matches!((marker_delete, journal_delete), (Some(m), Some(j)) if m < j),
+        "the journal was written and cleared after the failed cleanup: {events:?}"
+    );
+}
+
+/// A cleanup that panics deleting the journal, after the deregistration,
+/// still leaves the backup a success, and the journal's delete is not
+/// retried on the backup's own thread (where it could panic again): a stale
+/// journal is harmless.
+#[test]
+fn a_cleanup_panicking_on_the_journal_is_not_retried() {
+    let (_dir, config, src) = setup();
+    let shared = Shared {
+        panic_on_journal_delete: true,
+        ..Default::default()
+    };
+    run_backup(&config, &src, &shared).unwrap();
+
+    assert_eq!(repo_keys(&config, "snapshots/").len(), 1);
+    let sessions = repo_keys(&config, "sessions/");
+    assert_eq!(
+        sessions.iter().filter(|k| k.ends_with(".index")).count(),
+        1,
+        "the marker is gone, the journal stays: {sessions:?}"
+    );
+    assert!(
+        !sessions.iter().any(|k| k.ends_with(".json")),
+        "the marker is gone, the journal stays: {sessions:?}"
+    );
+    let events = shared.events.lock().unwrap().clone();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| **e == Event::JournalDelete)
+            .count(),
+        1,
+        "one attempt, on the cleanup thread: {events:?}"
+    );
 }

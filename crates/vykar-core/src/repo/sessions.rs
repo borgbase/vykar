@@ -1680,8 +1680,15 @@ impl SessionGuard {
 impl Drop for SessionGuard {
     fn drop(&mut self) {
         self.stop.signal();
-        if let Some(handle) = self.refresh_handle.take() {
-            let _ = handle.join();
+        // A heartbeat that panicked has ended, so the deregistration below
+        // cannot race a refresh; its marker may have gone unrefreshed.
+        if let Some(handle) = self.refresh_handle.take()
+            && handle.join().is_err()
+        {
+            warn!(
+                session_id = self.marker.session_id(),
+                "the session's heartbeat thread panicked; its marker may have gone unrefreshed"
+            );
         }
         deregister_keys(
             self.storage.as_ref(),

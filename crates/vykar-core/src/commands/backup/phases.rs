@@ -892,6 +892,9 @@ impl CommitInProgress {
         // deleted, so no concurrent refresh call can race with this delete.
         let repo_storage = Arc::clone(repo.storage());
         let mut cleanup: Option<std::thread::JoinHandle<()>> = None;
+        // Set by the helper once the guard is dropped: a panic after it
+        // came from the journal's delete, which is not retried below.
+        let guard_dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let result = result.map(|committed| {
             let events = |e: CommitEvent| emit_progress(progress, e.into());
             let write = write.take().expect("the session is taken once");
@@ -905,10 +908,12 @@ impl CommitInProgress {
                     let guard = session.guard.take();
                     let storage = Arc::clone(&repo_storage);
                     let session_id = session.id.clone();
+                    let dropped = Arc::clone(&guard_dropped);
                     let spawned = std::thread::Builder::new()
                         .name("session-cleanup".into())
                         .spawn(move || {
                             drop(guard);
+                            dropped.store(true, std::sync::atomic::Ordering::Release);
                             // All entries are in the persisted index now. Best-effort —
                             // a stale journal is harmless.
                             crate::repo::session_journal::clear_pending_index(
@@ -923,9 +928,32 @@ impl CommitInProgress {
                 },
             );
         });
-        let journal_cleared = cleanup.is_some();
+        let mut journal_cleared = false;
         if let Some(handle) = cleanup.take() {
-            let _ = handle.join();
+            match handle.join() {
+                Ok(()) => journal_cleared = true,
+                // The snapshot is committed, so the backup still succeeds.
+                // The marker is not deleted again here: a guard that failed
+                // to join its heartbeat cannot tell that it stopped, and a
+                // marker deleted before its last refresh comes back. It is
+                // left as a crashed run leaves it, to go stale. A panic
+                // before the journal step leaves the journal to be cleared
+                // below; one in it (the guard was dropped) is not retried,
+                // since a stale journal is harmless and the same delete
+                // could panic again here, on the backup's own thread.
+                Err(panic) => {
+                    journal_cleared = guard_dropped.load(std::sync::atomic::Ordering::Acquire);
+                    warn!(
+                        session_id = %session.id,
+                        "session cleanup failed after the commit ({}): this session's marker may \
+                         stay until it is stale ({} min); until then other backups to a \
+                         single-writer repository wait at their commit, and compact, \
+                         check --repair and upgrade may refuse to run or keep its packs",
+                        panic_message(panic.as_ref()),
+                        sessions::SESSION_STALE_SECS / 60,
+                    );
+                }
+            }
         }
         // Not reached by the helper (failed commit, or no thread): the same
         // cleanup, inline.
@@ -986,4 +1014,13 @@ impl CommitInProgress {
             instrumentation,
         })
     }
+}
+
+/// A panic payload's message (`panic!` with a literal or a format string).
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("a panic without a message")
 }

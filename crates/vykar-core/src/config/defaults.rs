@@ -9,11 +9,11 @@ pub(super) fn default_encryption_mode() -> EncryptionModeConfig {
 }
 
 pub(super) fn default_algorithm() -> CompressionAlgorithm {
-    CompressionAlgorithm::Lz4
+    CompressionAlgorithm::Auto
 }
 
 pub(super) fn default_zstd_level() -> i32 {
-    3
+    crate::compress::DEFAULT_ZSTD_LEVEL
 }
 
 pub(super) fn default_allow_insecure_http() -> bool {

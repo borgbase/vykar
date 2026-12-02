@@ -1568,6 +1568,65 @@ fn cli_check_verify_data_detects_tampered_pack() {
     assert!(stdout_err.contains("missing from storage"));
 }
 
+/// `--compression` accepts `auto` and the explicit codecs; both kinds of
+/// chunk verify. An unknown name is refused before anything runs.
+#[test]
+fn cli_backup_compression_override() {
+    let fx = CliFixture::new();
+    write_test_config(&fx.config_path, &fx.repo_dir);
+    let cfg = fx.config_path.to_string_lossy().to_string();
+    let source = fx.source_a.to_string_lossy().to_string();
+
+    // xorshift64: bytes the entropy probe flags as incompressible.
+    let random = |seed: u64, len: usize| -> Vec<u8> {
+        let mut x = seed;
+        (0..len)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x.to_le_bytes()[0]
+            })
+            .collect()
+    };
+    let text = b"compressible text for the auto codec\n".repeat(4096);
+    std::fs::write(fx.source_a.join("text.txt"), &text).unwrap();
+    std::fs::write(
+        fx.source_a.join("random.bin"),
+        random(0x9E37_79B9, 256 * 1024),
+    )
+    .unwrap();
+
+    fx.init_repos(&cfg);
+    fx.run_ok(&["--config", &cfg, "backup", "--compression", "auto", &source]);
+
+    // New data, so the lz4 run writes chunks of its own.
+    std::fs::write(
+        fx.source_a.join("text2.txt"),
+        b"more lz4 text\n".repeat(4096),
+    )
+    .unwrap();
+    std::fs::write(
+        fx.source_a.join("random2.bin"),
+        random(0x2545_F491, 256 * 1024),
+    )
+    .unwrap();
+    fx.run_ok(&["--config", &cfg, "backup", "--compression", "lz4", &source]);
+
+    let check = fx.run_ok(&["--config", &cfg, "check", "--verify-data"]);
+    assert!(check.contains("0 errors"), "{check}");
+
+    let (_stdout, stderr) = fx.run_err(&[
+        "--config",
+        &cfg,
+        "backup",
+        "--compression",
+        "brotli",
+        &source,
+    ]);
+    assert!(stderr.contains("unknown compression algorithm"), "{stderr}");
+}
+
 /// Strict restore of a damaged repo exits 1 with a hint; `--continue-on-error`
 /// restores the intact file, lists the damaged one and exits 3.
 #[test]

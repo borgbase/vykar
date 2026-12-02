@@ -58,6 +58,7 @@ pub(crate) fn run_backup(
         Compression::from_config(algo, repo.config.compression.zstd_level)?;
         // Set on config so run_backup_sources uses it
         repo.config.compression.algorithm = match algo.as_str() {
+            "auto" => CompressionAlgorithm::Auto,
             "none" => CompressionAlgorithm::None,
             "lz4" => CompressionAlgorithm::Lz4,
             "zstd" => CompressionAlgorithm::Zstd,

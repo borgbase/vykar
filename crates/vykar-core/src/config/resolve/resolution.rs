@@ -902,6 +902,35 @@ encryption:
     }
 
     #[test]
+    fn compression_defaults_to_auto() {
+        use crate::compress::Compression;
+
+        let repos = load_ok("repositories:\n  - url: /tmp/repo\nsources:\n  - /data\n");
+        let compression = &repos[0].config.compression;
+        assert_eq!(compression.algorithm, "auto");
+        assert_eq!(compression.zstd_level, 3);
+        assert_eq!(compression.to_compression(), Compression::Auto { level: 3 });
+
+        // A section without `algorithm:` means auto at the given level.
+        let repos = load_ok(
+            "repositories:\n  - url: /tmp/repo\nsources:\n  - /data\n\
+             compression:\n  zstd_level: 6\n",
+        );
+        assert_eq!(
+            repos[0].config.compression.to_compression(),
+            Compression::Auto { level: 6 }
+        );
+
+        let err = load_err(&compression_yaml("auto", 99));
+        assert!(err.contains("compression.zstd_level"), "unexpected: {err}");
+        let repos = load_ok(&compression_yaml("auto", -5));
+        assert_eq!(
+            repos[0].config.compression.to_compression(),
+            Compression::Auto { level: -5 }
+        );
+    }
+
+    #[test]
     fn test_encryption_mode_none_is_refused() {
         let err = load_err("repositories:\n  - url: /tmp/repo\nencryption:\n  mode: none\n");
         assert!(

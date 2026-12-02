@@ -227,6 +227,7 @@ fn decode_chunk_round_trips_every_codec() {
             Compression::None,
             Compression::Lz4,
             Compression::Zstd { level: 3 },
+            Compression::Auto { level: 3 },
         ] {
             let raw = chunk_blob(
                 &id,

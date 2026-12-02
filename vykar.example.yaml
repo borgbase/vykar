@@ -28,9 +28,11 @@ repositories:
 
 # --- Common options many users enable ---------------------------------------
 
-# Many users prefer zstd over lz4 for better compression ratio.
+# Default: auto (zstd at zstd_level, incompressible chunks stored raw).
+# Raise zstd_level to 6-9 for text-heavy data behind a slow uplink;
+# lz4 uses the least CPU.
 compression:
-  algorithm: zstd                 # lz4|zstd|none
+  algorithm: auto                 # auto|zstd|lz4|none
   zstd_level: 3
 
 # Optional global hooks (run for backup/prune/check/compact):

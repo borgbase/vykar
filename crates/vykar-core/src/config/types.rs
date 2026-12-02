@@ -513,6 +513,7 @@ pub struct CompressionConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CompressionAlgorithm {
+    Auto,
     None,
     Lz4,
     Zstd,
@@ -521,6 +522,7 @@ pub enum CompressionAlgorithm {
 impl CompressionAlgorithm {
     pub fn as_str(self) -> &'static str {
         match self {
+            CompressionAlgorithm::Auto => "auto",
             CompressionAlgorithm::None => "none",
             CompressionAlgorithm::Lz4 => "lz4",
             CompressionAlgorithm::Zstd => "zstd",
@@ -535,13 +537,16 @@ impl PartialEq<&str> for CompressionAlgorithm {
 }
 
 impl CompressionConfig {
-    /// The codec this section selects. `zstd_level` applies only to zstd.
+    /// The codec this section selects. `zstd_level` applies to zstd and auto.
     pub fn to_compression(&self) -> crate::compress::Compression {
         use crate::compress::Compression;
         match self.algorithm {
             CompressionAlgorithm::None => Compression::None,
             CompressionAlgorithm::Lz4 => Compression::Lz4,
             CompressionAlgorithm::Zstd => Compression::Zstd {
+                level: self.zstd_level,
+            },
+            CompressionAlgorithm::Auto => Compression::Auto {
                 level: self.zstd_level,
             },
         }

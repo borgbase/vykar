@@ -30,26 +30,49 @@ const MAX_DECOMPRESS_SIZE: u64 = 32 * 1024 * 1024;
 /// This limit accommodates very large repos while still bounding memory.
 const MAX_METADATA_DECOMPRESS_SIZE: u64 = 4 * 1024 * 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+/// zstd level used when none is configured; also `auto`'s default.
+pub const DEFAULT_ZSTD_LEVEL: i32 = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Compression {
     None,
-    #[default]
     Lz4,
     Zstd {
         level: i32,
     },
+    /// Per chunk: stored raw (tag none) when an entropy probe on a sample
+    /// says the data is incompressible, else zstd at `level`; writes only
+    /// the none and zstd tags. Readers need nothing new.
+    Auto {
+        level: i32,
+    },
+}
+
+impl Default for Compression {
+    /// The codec of a config without `compression.algorithm`.
+    fn default() -> Self {
+        Compression::Auto {
+            level: DEFAULT_ZSTD_LEVEL,
+        }
+    }
 }
 
 impl Compression {
-    /// Parse from config string like "lz4", "zstd", "none".
+    /// Parse from config string like "auto", "lz4", "zstd", "none".
     pub fn from_config(algorithm: &str, zstd_level: i32) -> Result<Self> {
+        let checked_level = || match zstd_level_error(zstd_level) {
+            Some(reason) => Err(VykarError::Config(format!("zstd_level: {reason}"))),
+            None => Ok(zstd_level),
+        };
         match algorithm {
             "none" => Ok(Compression::None),
             "lz4" => Ok(Compression::Lz4),
-            "zstd" => match zstd_level_error(zstd_level) {
-                Some(reason) => Err(VykarError::Config(format!("zstd_level: {reason}"))),
-                None => Ok(Compression::Zstd { level: zstd_level }),
-            },
+            "zstd" => Ok(Compression::Zstd {
+                level: checked_level()?,
+            }),
+            "auto" => Ok(Compression::Auto {
+                level: checked_level()?,
+            }),
             other => Err(VykarError::Config(format!(
                 "unknown compression algorithm: {other}"
             ))),
@@ -86,15 +109,20 @@ pub fn compressed_size_bound(compression: Compression, data_len: usize) -> usize
         Compression::None => 1 + data_len,
         // TAG + 4-byte LE uncompressed-size + worst-case LZ4 output
         Compression::Lz4 => 1 + 4 + lz4_flex::block::get_maximum_output_size(data_len),
-        Compression::Zstd { .. } => 1 + zstd::zstd_safe::compress_bound(data_len),
+        Compression::Zstd { .. } | Compression::Auto { .. } => {
+            1 + zstd::zstd_safe::compress_bound(data_len)
+        }
     }
 }
 
 /// Append compressed data (including the 1-byte codec tag) directly into
 /// `buf`. The caller should ensure `buf` has enough spare capacity (via
-/// `compressed_size_bound`) to avoid reallocation.
+/// `compressed_size_bound`) to avoid reallocation. `Auto` writes the none
+/// or zstd tag as its entropy probe decides, without the raw fallback of
+/// [`compress_chunk_append`].
 pub fn compress_append(compression: Compression, data: &[u8], buf: &mut Vec<u8>) -> Result<()> {
     match compression {
+        Compression::Auto { level } => compress_append(auto_codec(level, data), data, buf),
         Compression::None => {
             buf.push(TAG_NONE);
             buf.extend_from_slice(data);
@@ -162,11 +190,17 @@ pub fn compress_append(compression: Compression, data: &[u8], buf: &mut Vec<u8>)
 /// so every reader decodes the result. `buf` may already hold bytes; only
 /// what this call appended is replaced. The output is never longer than
 /// `1 + data.len()`, which [`compressed_size_bound`] always covers.
+/// `Auto` first probes `data` (see `auto_codec`); a chunk the probe flags
+/// is stored raw without trying zstd.
 pub fn compress_chunk_append(
     compression: Compression,
     data: &[u8],
     buf: &mut Vec<u8>,
 ) -> Result<()> {
+    let compression = match compression {
+        Compression::Auto { level } => auto_codec(level, data),
+        other => other,
+    };
     if compression == Compression::None {
         return compress_append(compression, data, buf);
     }
@@ -184,6 +218,69 @@ pub fn compress_chunk_append(
 /// the raw encoding (`1 + data_len` bytes): only when strictly smaller.
 fn keeps_compressed(encoded_len: usize, data_len: usize) -> bool {
     encoded_len < 1 + data_len
+}
+
+/// `auto` samples this many windows of `AUTO_PROBE_WINDOW_LEN` bytes,
+/// evenly spaced (the first at 0, the last ending at the chunk end); a
+/// chunk shorter than all of them together is probed whole.
+const AUTO_PROBE_WINDOWS: usize = 4;
+const AUTO_PROBE_WINDOW_LEN: usize = 16 * 1024;
+/// Order-0 entropy (bits/byte) of the sample at or above which `auto`
+/// stores the chunk raw without trying zstd.
+const AUTO_RAW_ENTROPY_BITS: f64 = 7.5;
+
+/// The codec `auto` at `level` uses for `data`.
+fn auto_codec(level: i32, data: &[u8]) -> Compression {
+    if sample_entropy_bits(data) >= AUTO_RAW_ENTROPY_BITS {
+        Compression::None
+    } else {
+        Compression::Zstd { level }
+    }
+}
+
+/// Start of probe window `i` (0-based, `< AUTO_PROBE_WINDOWS`) in a chunk
+/// of `len >= AUTO_PROBE_WINDOWS * AUTO_PROBE_WINDOW_LEN` bytes.
+fn probe_window_start(len: usize, i: usize) -> usize {
+    (len - AUTO_PROBE_WINDOW_LEN) * i / (AUTO_PROBE_WINDOWS - 1)
+}
+
+/// Order-0 entropy of `auto`'s sample of `data`, in bits per byte.
+fn sample_entropy_bits(data: &[u8]) -> f64 {
+    let mut counts = [0u32; 256];
+    let mut tally = |bytes: &[u8]| {
+        for &b in bytes {
+            counts[usize::from(b)] += 1;
+        }
+    };
+    if data.len() < AUTO_PROBE_WINDOWS * AUTO_PROBE_WINDOW_LEN {
+        tally(data);
+    } else {
+        for i in 0..AUTO_PROBE_WINDOWS {
+            let start = probe_window_start(data.len(), i);
+            tally(&data[start..start + AUTO_PROBE_WINDOW_LEN]);
+        }
+    }
+    order0_entropy_bits(&counts)
+}
+
+/// Shannon entropy, in bits per symbol, of the byte histogram `counts`;
+/// 0 for an empty histogram. Only called with the probe's histogram.
+fn order0_entropy_bits(counts: &[u32; 256]) -> f64 {
+    // At most 64 KiB sampled, so the sum fits u32 and converts to f64
+    // exactly (the workspace denies `cast_precision_loss`).
+    let total: u32 = counts.iter().sum();
+    if total == 0 {
+        return 0.0;
+    }
+    let total = f64::from(total);
+    counts
+        .iter()
+        .filter(|&&c| c > 0)
+        .map(|&c| {
+            let p = f64::from(c) / total;
+            -p * p.log2()
+        })
+        .sum()
 }
 
 /// Compress data and prepend a 1-byte tag identifying the codec.
@@ -1042,6 +1139,33 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn from_config_auto() {
+        assert_eq!(
+            Compression::from_config("auto", 3).unwrap(),
+            Compression::Auto { level: 3 }
+        );
+        assert_eq!(
+            Compression::from_config("auto", -3).unwrap(),
+            Compression::Auto { level: -3 }
+        );
+        assert!(matches!(
+            Compression::from_config("auto", 23),
+            Err(VykarError::Config(_))
+        ));
+    }
+
+    #[test]
+    fn default_is_auto_level_3() {
+        assert_eq!(DEFAULT_ZSTD_LEVEL, 3);
+        assert_eq!(
+            Compression::default(),
+            Compression::Auto {
+                level: DEFAULT_ZSTD_LEVEL
+            }
+        );
+    }
+
     /// Pins the range the docs state; a zstd-sys upgrade that moves it must
     /// update `configuration.md` too.
     #[test]
@@ -1161,12 +1285,138 @@ pub(crate) mod tests {
                 Compression::None,
                 Compression::Lz4,
                 Compression::Zstd { level: 3 },
+                Compression::Auto { level: 3 },
             ] {
                 let out = chunk_payload(codec, data);
                 assert!(out.len() <= compressed_size_bound(codec, data.len()));
                 assert!(out.len() <= 1 + data.len());
             }
+            assert_eq!(
+                compressed_size_bound(Compression::Auto { level: 3 }, data.len()),
+                compressed_size_bound(Compression::Zstd { level: 3 }, data.len())
+            );
         }
+    }
+
+    #[test]
+    fn order0_entropy_bits_known_histograms() {
+        let mut one_bin = [0u32; 256];
+        one_bin[7] = 1000;
+        assert_eq!(order0_entropy_bits(&one_bin), 0.0);
+
+        let mut two_bins = [0u32; 256];
+        two_bins[0] = 500;
+        two_bins[255] = 500;
+        assert!((order0_entropy_bits(&two_bins) - 1.0).abs() < 1e-12);
+
+        let uniform = [64u32; 256];
+        assert!((order0_entropy_bits(&uniform) - 8.0).abs() < 1e-12);
+
+        assert_eq!(order0_entropy_bits(&[0u32; 256]), 0.0);
+    }
+
+    #[test]
+    fn probe_windows_are_evenly_spaced() {
+        const W: usize = AUTO_PROBE_WINDOW_LEN;
+        let starts = |len: usize| -> Vec<usize> {
+            (0..AUTO_PROBE_WINDOWS)
+                .map(|i| probe_window_start(len, i))
+                .collect()
+        };
+        assert_eq!(starts(4 * W), vec![0, W, 2 * W, 3 * W]);
+
+        let len = 1024 * 1024;
+        let s = starts(len);
+        assert_eq!(s[0], 0);
+        assert_eq!(s[AUTO_PROBE_WINDOWS - 1], len - W);
+        let gaps: Vec<usize> = s.windows(2).map(|w| w[1] - w[0]).collect();
+        let (min, max) = (gaps.iter().min().unwrap(), gaps.iter().max().unwrap());
+        assert!(max - min <= 1, "{gaps:?}");
+    }
+
+    #[test]
+    fn auto_probe_flags_random_and_passes_redundant_data() {
+        for n in [4096, 64 * 1024, 2 * 1024 * 1024] {
+            let data = crate::testutil::incompressible_bytes(n);
+            assert!(sample_entropy_bits(&data) >= AUTO_RAW_ENTROPY_BITS, "{n}");
+            assert_eq!(auto_codec(3, &data), Compression::None, "{n}");
+        }
+        let text = b"the quick brown fox ".repeat(2 * 1024 * 1024 / 20);
+        for data in [vec![0x42; 2 * 1024 * 1024], text] {
+            assert!(sample_entropy_bits(&data) < AUTO_RAW_ENTROPY_BITS);
+            assert_eq!(auto_codec(3, &data), Compression::Zstd { level: 3 });
+        }
+    }
+
+    #[test]
+    fn auto_probe_samples_beyond_the_first_window() {
+        const MIB: usize = 1024 * 1024;
+        // First window random, the other three zeros: about 2.5 bits/byte.
+        let mut data = crate::testutil::incompressible_bytes(MIB);
+        data.resize(4 * MIB, 0);
+        assert!(sample_entropy_bits(&data) < AUTO_RAW_ENTROPY_BITS);
+        assert_eq!(auto_codec(3, &data), Compression::Zstd { level: 3 });
+
+        // Every sampled window random; a zero run between windows is not
+        // seen.
+        let mut data = crate::testutil::incompressible_bytes(4 * MIB);
+        let gap = AUTO_PROBE_WINDOW_LEN..probe_window_start(data.len(), 1);
+        assert!(!gap.is_empty());
+        data[gap].fill(0);
+        assert_eq!(auto_codec(3, &data), Compression::None);
+    }
+
+    #[test]
+    fn compress_chunk_append_auto() {
+        let auto = Compression::Auto { level: 3 };
+
+        let random = crate::testutil::incompressible_bytes(64 * 1024);
+        let out = chunk_payload(auto, &random);
+        assert_eq!(out[0], TAG_NONE);
+        assert_eq!(&out[1..], &random[..]);
+        assert_eq!(out.len(), 1 + random.len());
+
+        let redundant = vec![0x42; 10_000];
+        let out = chunk_payload(auto, &redundant);
+        assert_eq!(out[0], TAG_ZSTD);
+        assert_eq!(
+            out,
+            compress(Compression::Zstd { level: 3 }, &redundant).unwrap()
+        );
+
+        // Low entropy but zstd does not shrink it: the raw fallback applies.
+        let out = chunk_payload(auto, b"short");
+        assert_eq!(out[0], TAG_NONE);
+        assert_eq!(&out[1..], b"short");
+
+        let out = chunk_payload(Compression::Auto { level: -5 }, &redundant);
+        assert_eq!(out[0], TAG_ZSTD);
+        assert_eq!(decompress(&out).unwrap(), redundant);
+
+        // High order-0 entropy but LZ-redundant: zstd shrinks it, auto's
+        // probe stores it raw. This tells auto apart from zstd.
+        let repeated = crate::testutil::incompressible_bytes(32 * 1024).repeat(8);
+        let zstd_out = chunk_payload(Compression::Zstd { level: 3 }, &repeated);
+        assert_eq!(zstd_out[0], TAG_ZSTD);
+        assert!(zstd_out.len() < repeated.len() / 2, "{}", zstd_out.len());
+        let out = chunk_payload(auto, &repeated);
+        assert_eq!(out[0], TAG_NONE);
+        assert_eq!(&out[1..], &repeated[..]);
+    }
+
+    #[test]
+    fn compress_auto_matches_probe() {
+        let auto = Compression::Auto { level: 3 };
+        let random = crate::testutil::incompressible_bytes(64 * 1024);
+        let out = compress(auto, &random).unwrap();
+        assert_eq!(out[0], TAG_NONE);
+        assert_eq!(decompress(&out).unwrap(), random);
+
+        let redundant = vec![0x42; 10_000];
+        assert_eq!(
+            compress(auto, &redundant).unwrap(),
+            compress(Compression::Zstd { level: 3 }, &redundant).unwrap()
+        );
     }
 
     #[test]

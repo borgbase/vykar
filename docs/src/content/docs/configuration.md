@@ -364,22 +364,24 @@ For `vykar daemon`, every repository must have a non-interactive passphrase sour
 
 ## Compression
 
-LZ4 (default) is optimised for speed — even on incompressible data the overhead is negligible, and reduced I/O usually more than compensates. ZSTD gives better compression ratios at the cost of more CPU; level 3 is a good starting point. `none` disables compression entirely.
+`auto` (default) compresses each chunk with zstd at `zstd_level`. Before compressing, it checks a small sample of the chunk (four 16 KiB windows, or the whole chunk when it is smaller); if the sample looks random — already-compressed media, archives, disk images, encrypted data — it stores the chunk uncompressed without spending CPU on it. Compared with `lz4` it stores much less on text and source code, at somewhat more backup CPU; restore speed is the same. `zstd` compresses every chunk. `lz4` is the lightest on CPU and suits very weak CPUs with fast local storage. `none` disables compression entirely.
 
-A chunk that LZ4 or ZSTD does not make smaller is stored uncompressed, so incompressible data never grows.
+A chunk that LZ4 or ZSTD (including `auto`) does not make smaller is stored uncompressed, so incompressible data never grows.
 
 ```yaml
 compression:
-  algorithm: "zstd"
+  algorithm: "auto"
   zstd_level: 6
 ```
 
 | Field | Default | Values | Description |
 |-------|---------|--------|-------------|
-| `algorithm` | `"lz4"` | `"lz4"`, `"zstd"`, `"none"` | Compression algorithm |
-| `zstd_level` | `3` | integer, -131072 to 22 | Zstd compression level (only used with `zstd`). 1–3 favours speed, 6–9 balances speed and ratio (worth it for text-heavy data behind slow uplinks), 19–22 maximises ratio at significant CPU cost. Negative levels are faster with a lower ratio (in our measurements level -3 was about as fast as LZ4 and stored less). 0 means zstd's default (3). A config with a level outside this range is refused when it is loaded. Most users should stay in the 3–6 range |
+| `algorithm` | `"auto"` | `"auto"`, `"zstd"`, `"lz4"`, `"none"` | Compression algorithm |
+| `zstd_level` | `3` | integer, -131072 to 22 | Zstd compression level (used by `auto` and `zstd`). 1–3 favours speed, 6–9 balances speed and ratio (worth it for text-heavy data behind slow uplinks), 19–22 maximises ratio at significant CPU cost. Negative levels are faster with a lower ratio (in our measurements level -3 was about as fast as LZ4 and stored less). 0 means zstd's default (3). A config with a level outside this range is refused when it is loaded. Most users should stay in the 3–6 range |
 
-Use `--compression` on the CLI to override the configured algorithm for a single backup run:
+**Changed default.** Releases up to 0.30.0-rc.1 used `lz4` when `compression.algorithm` was not set. A config without it now uses `auto`. A repository written before keeps its existing chunks and gains zstd- and none-tagged chunks from the next backup on; every vykar version reads all three, nothing is recompressed, and deduplication is unaffected because chunk IDs hash the uncompressed data. Set `algorithm: lz4` to keep the previous behaviour.
+
+Use `--compression` on the CLI to override the configured algorithm (`auto`, `zstd`, `lz4` or `none`) for a single backup run:
 
 ```bash
 vykar backup --compression zstd

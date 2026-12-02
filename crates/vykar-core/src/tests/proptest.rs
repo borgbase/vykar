@@ -554,6 +554,7 @@ mod compression {
             Just(Compression::None),
             Just(Compression::Lz4),
             Just(Compression::Zstd { level: 3 }),
+            Just(Compression::Auto { level: 3 }),
         ]
     }
 

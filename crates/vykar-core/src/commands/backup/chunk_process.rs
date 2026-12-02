@@ -178,6 +178,7 @@ mod tests {
             Compression::None,
             Compression::Lz4,
             Compression::Zstd { level: 3 },
+            Compression::Auto { level: 3 },
         ];
 
         for codec in codecs {
@@ -211,6 +212,7 @@ mod tests {
             Compression::None,
             Compression::Lz4,
             Compression::Zstd { level: 3 },
+            Compression::Auto { level: 3 },
         ];
 
         for codec in codecs {
@@ -254,6 +256,7 @@ mod tests {
             Compression::None,
             Compression::Lz4,
             Compression::Zstd { level: 3 },
+            Compression::Auto { level: 3 },
         ] {
             let packed = pack_chunk_data(&chunk_id, payload, codec, &engine).unwrap();
 
@@ -292,7 +295,11 @@ mod tests {
         let engine = DeterministicEngine::new(crate::testutil::chunk_hasher_for([0xDD; 32]));
         let payload = crate::testutil::incompressible_bytes(64 * 1024);
         let chunk_id = ChunkId::compute(engine.chunk_hasher(), &payload);
-        for codec in [Compression::Lz4, Compression::Zstd { level: 3 }] {
+        for codec in [
+            Compression::Lz4,
+            Compression::Zstd { level: 3 },
+            Compression::Auto { level: 3 },
+        ] {
             let packed = pack_chunk_data(&chunk_id, &payload, codec, &engine).unwrap();
             let stored = unpack_object_expect_with_context(
                 &packed,
@@ -332,6 +339,7 @@ mod tests {
             Compression::None,
             Compression::Lz4,
             Compression::Zstd { level: 3 },
+            Compression::Auto { level: 3 },
         ] {
             // AEAD layout: [tag 1][nonce 12][ciphertext][gcm tag 16]
             // The streaming function allocates Vec::with_capacity(1 + 12 + estimate + 16).

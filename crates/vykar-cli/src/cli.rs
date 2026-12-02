@@ -75,7 +75,7 @@ pub(crate) enum Commands {
         #[arg(short = 'l', long)]
         label: Option<String>,
 
-        /// Compression algorithm override (lz4, zstd, none)
+        /// Compression algorithm override (auto, lz4, zstd, none)
         #[arg(long)]
         compression: Option<String>,
 

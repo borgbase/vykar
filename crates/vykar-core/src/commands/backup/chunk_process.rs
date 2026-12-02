@@ -195,7 +195,8 @@ mod tests {
     }
 
     /// Verify pack_chunk_data produces output identical to the old two-step
-    /// compress() → pack_object_with_context() chain.
+    /// compress() → pack_object_with_context() chain for a payload the codec
+    /// shrinks (an incompressible one is stored raw instead).
     #[test]
     fn pack_chunk_data_matches_two_step() {
         use crate::compress::compress;
@@ -285,14 +286,47 @@ mod tests {
         }
     }
 
+    /// An incompressible chunk is stored raw (tag none) whatever the codec.
+    #[test]
+    fn pack_chunk_data_stores_incompressible_chunk_raw() {
+        let engine = DeterministicEngine::new(crate::testutil::chunk_hasher_for([0xDD; 32]));
+        let payload = crate::testutil::incompressible_bytes(64 * 1024);
+        let chunk_id = ChunkId::compute(engine.chunk_hasher(), &payload);
+        for codec in [Compression::Lz4, Compression::Zstd { level: 3 }] {
+            let packed = pack_chunk_data(&chunk_id, &payload, codec, &engine).unwrap();
+            let stored = unpack_object_expect_with_context(
+                &packed,
+                ObjectType::ChunkData,
+                chunk_id.as_bytes(),
+                &engine,
+            )
+            .unwrap();
+            assert_eq!(
+                stored,
+                crate::compress::compress(Compression::None, &payload).unwrap(),
+                "{codec:?}"
+            );
+            assert_eq!(decompress(&stored).unwrap(), payload, "{codec:?}");
+        }
+    }
+
     /// Verify compressed_size_bound is tight enough that the streaming buffer
-    /// in pack_chunk_data never needs to reallocate.
+    /// in pack_chunk_data never needs to reallocate, also when an
+    /// incompressible chunk falls back to raw.
     #[test]
     fn pack_chunk_data_no_realloc() {
         let key = [0xCC; 32];
         let engine = DeterministicEngine::new(crate::testutil::chunk_hasher_for(key));
-        let payload = vec![0x42; 8192];
-        let chunk_id = ChunkId::compute(engine.chunk_hasher(), &payload);
+        for payload in [
+            vec![0x42; 8192],
+            crate::testutil::incompressible_bytes(8192),
+        ] {
+            assert_no_realloc(&engine, &payload);
+        }
+    }
+
+    fn assert_no_realloc(engine: &DeterministicEngine, payload: &[u8]) {
+        let chunk_id = ChunkId::compute(engine.chunk_hasher(), payload);
 
         for codec in [
             Compression::None,
@@ -306,7 +340,7 @@ mod tests {
             let requested = 1 + 12 + estimate + 16;
             let initial_capacity = Vec::<u8>::with_capacity(requested).capacity();
 
-            let packed = pack_chunk_data(&chunk_id, &payload, codec, &engine).unwrap();
+            let packed = pack_chunk_data(&chunk_id, payload, codec, engine).unwrap();
             assert!(
                 packed.capacity() <= initial_capacity,
                 "{codec:?}: buffer grew beyond initial allocation \

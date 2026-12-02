@@ -105,15 +105,17 @@ fn init_store_reopen_read() {
     let dir = tmp.path();
 
     // Init and store chunks
-    let data1 = b"chunk one data for integration test";
-    let data2 = b"chunk two data for integration test";
+    // Repetitive enough that lz4 shrinks them, so the lz4 decode path runs
+    // (an incompressible chunk is stored raw).
+    let data1 = b"chunk one data for integration test ".repeat(32);
+    let data2 = b"chunk two data for integration test ".repeat(32);
     let (id1, id2) = {
         let (mut repo, mut ws) = init_local_repo_with_session(dir);
         let (id1, _, _) = ws
-            .store_chunk(&repo, data1, Compression::Lz4, PackType::Data)
+            .store_chunk(&repo, &data1, Compression::Lz4, PackType::Data)
             .unwrap();
         let (id2, _, _) = ws
-            .store_chunk(&repo, data2, Compression::Lz4, PackType::Data)
+            .store_chunk(&repo, &data2, Compression::Lz4, PackType::Data)
             .unwrap();
         // No cfg(test) writer outside the crate: save in an exclusive session.
         commands::util::with_exclusive_session(&mut repo, |w| w.save_session(ws)).unwrap();

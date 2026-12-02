@@ -102,6 +102,7 @@ Rationale:
 - Per-chunk tags allow mixing algorithms within a single repository
 - LZ4 for speed-sensitive workloads, ZSTD for better compression ratios. LZ4 is recommended over None for most workloads — even on incompressible data the overhead is negligible, and the reduced I/O and transfer size typically more than compensate
 - No repository-wide format version lock-in for compression choice
+- When the codec output is not smaller than the chunk, the chunk is stored with the None tag instead. A repository written with LZ4 or ZSTD can therefore hold None-tagged chunks; every reader already decodes every tag, so this is no format change
 - ZSTD compression reuses a thread-local compressor context per level, reducing allocation churn in parallel backup paths
 - Decompression enforces a hard output cap (32 MiB) to bound memory usage and mitigate decompression-bomb inputs
 

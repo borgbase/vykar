@@ -546,6 +546,23 @@ impl CompressionConfig {
             },
         }
     }
+
+    /// Refuse a `zstd_level` libzstd would clamp
+    /// ([`crate::compress::zstd_level_range`]), whatever the algorithm: the
+    /// level must be valid before `--compression zstd` can select it. `scope`
+    /// names the owner for the message (`"repository 'nas'"`); `None` for the
+    /// top-level section.
+    pub fn validate(&self, scope: Option<&str>) -> vykar_types::error::Result<()> {
+        match crate::compress::zstd_level_error(self.zstd_level) {
+            None => Ok(()),
+            Some(reason) => {
+                let prefix = scope.map_or_else(String::new, |s| format!("{s}: "));
+                Err(vykar_types::error::VykarError::Config(format!(
+                    "{prefix}compression.zstd_level: {reason}"
+                )))
+            }
+        }
+    }
 }
 
 impl Default for CompressionConfig {

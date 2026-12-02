@@ -126,9 +126,11 @@ fn store_chunk_dedup() {
 #[test]
 fn store_chunk_with_compression() {
     let (mut repo, mut ws) = test_repo_with_session();
-    let data = b"compressible data that should survive lz4 round-trip";
+    // Repetitive enough that lz4 shrinks it: an incompressible chunk is
+    // stored raw and would not exercise the lz4 decode path.
+    let data = b"compressible data that should survive lz4 round-trip ".repeat(64);
     let (chunk_id, _stored_size, is_new) = ws
-        .store_chunk(&repo, data, Compression::Lz4, PackType::Data)
+        .store_chunk(&repo, &data, Compression::Lz4, PackType::Data)
         .unwrap();
     assert!(is_new);
 

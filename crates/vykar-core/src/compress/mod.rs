@@ -46,12 +46,36 @@ impl Compression {
         match algorithm {
             "none" => Ok(Compression::None),
             "lz4" => Ok(Compression::Lz4),
-            "zstd" => Ok(Compression::Zstd { level: zstd_level }),
+            "zstd" => match zstd_level_error(zstd_level) {
+                Some(reason) => Err(VykarError::Config(format!("zstd_level: {reason}"))),
+                None => Ok(Compression::Zstd { level: zstd_level }),
+            },
             other => Err(VykarError::Config(format!(
                 "unknown compression algorithm: {other}"
             ))),
         }
     }
+}
+
+/// The zstd levels libzstd uses as given: `ZSTD_minCLevel()` (-131072 in
+/// libzstd 1.5.7) to `ZSTD_maxCLevel()` (22). libzstd clamps anything
+/// outside; 0 selects its default level (3). Negative levels trade ratio for
+/// speed.
+pub fn zstd_level_range() -> std::ops::RangeInclusive<i32> {
+    zstd::compression_level_range()
+}
+
+/// The reason `level` is refused (out of [`zstd_level_range`]), or `None`.
+pub fn zstd_level_error(level: i32) -> Option<String> {
+    let range = zstd_level_range();
+    (!range.contains(&level)).then(|| {
+        format!(
+            "{level} is out of range (zstd accepts {} to {}; negative levels are \
+             faster with a lower ratio, 0 means the default level 3)",
+            range.start(),
+            range.end()
+        )
+    })
 }
 
 /// Returns the worst-case output size of `compress_append` (including the
@@ -130,6 +154,36 @@ pub fn compress_append(compression: Compression, data: &[u8], buf: &mut Vec<u8>)
             })
         }
     }
+}
+
+/// Append `data` to `buf` as a stored chunk payload: the tag plus the
+/// `compression` output, or tag `none` plus `data` when the codec output is
+/// not smaller than storing `data` raw. Only the existing tags are written,
+/// so every reader decodes the result. `buf` may already hold bytes; only
+/// what this call appended is replaced. The output is never longer than
+/// `1 + data.len()`, which [`compressed_size_bound`] always covers.
+pub fn compress_chunk_append(
+    compression: Compression,
+    data: &[u8],
+    buf: &mut Vec<u8>,
+) -> Result<()> {
+    if compression == Compression::None {
+        return compress_append(compression, data, buf);
+    }
+    let start = buf.len();
+    compress_append(compression, data, buf)?;
+    if !keeps_compressed(buf.len() - start, data.len()) {
+        buf.truncate(start);
+        buf.push(TAG_NONE);
+        buf.extend_from_slice(data);
+    }
+    Ok(())
+}
+
+/// Whether a tagged codec output of `encoded_len` bytes is kept instead of
+/// the raw encoding (`1 + data_len` bytes): only when strictly smaller.
+fn keeps_compressed(encoded_len: usize, data_len: usize) -> bool {
+    encoded_len < 1 + data_len
 }
 
 /// Compress data and prepend a 1-byte tag identifying the codec.
@@ -969,6 +1023,150 @@ pub(crate) mod tests {
     fn from_config_invalid() {
         let result = Compression::from_config("brotli", 3);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn from_config_rejects_out_of_range_zstd_level() {
+        assert!(matches!(
+            Compression::from_config("zstd", 23),
+            Err(VykarError::Config(_))
+        ));
+        assert_eq!(
+            Compression::from_config("zstd", -3).unwrap(),
+            Compression::Zstd { level: -3 }
+        );
+        // The level is unused for lz4 and none.
+        assert_eq!(
+            Compression::from_config("lz4", 23).unwrap(),
+            Compression::Lz4
+        );
+    }
+
+    /// Pins the range the docs state; a zstd-sys upgrade that moves it must
+    /// update `configuration.md` too.
+    #[test]
+    fn zstd_level_range_matches_bundled_libzstd() {
+        let range = zstd_level_range();
+        assert_eq!(range, -131072..=22);
+        for ok in [*range.start(), -5, -1, 0, 1, 3, 22, *range.end()] {
+            assert_eq!(zstd_level_error(ok), None, "level {ok}");
+        }
+        for bad in [range.end() + 1, range.start() - 1, i32::MAX, i32::MIN] {
+            let reason = zstd_level_error(bad).unwrap_or_else(|| panic!("level {bad}"));
+            assert!(reason.contains(&bad.to_string()), "{reason}");
+        }
+    }
+
+    const CHUNK_CODECS: [Compression; 2] = [Compression::Lz4, Compression::Zstd { level: 3 }];
+
+    fn chunk_payload(compression: Compression, data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        compress_chunk_append(compression, data, &mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn incompressible_fixture_does_not_compress() {
+        let data = crate::testutil::incompressible_bytes(64 * 1024);
+        for codec in CHUNK_CODECS {
+            let compressed = compress(codec, &data).unwrap();
+            // Not smaller than raw storage (`1 + len` bytes).
+            assert!(compressed.len() > data.len(), "{codec:?}");
+        }
+    }
+
+    #[test]
+    fn compress_chunk_append_stores_incompressible_data_raw() {
+        let data = crate::testutil::incompressible_bytes(64 * 1024);
+        for codec in [
+            Compression::Lz4,
+            Compression::Zstd { level: 3 },
+            Compression::Zstd { level: -5 },
+            Compression::Zstd { level: 19 },
+        ] {
+            let out = chunk_payload(codec, &data);
+            assert_eq!(out[0], TAG_NONE, "{codec:?}");
+            assert_eq!(&out[1..], &data[..], "{codec:?}");
+            assert_eq!(out.len(), 1 + data.len(), "{codec:?}");
+            assert_eq!(decompress(&out).unwrap(), data, "{codec:?}");
+        }
+    }
+
+    #[test]
+    fn compress_chunk_append_keeps_smaller_output() {
+        let data = vec![0x42; 10_000];
+        for (codec, tag) in CHUNK_CODECS.into_iter().zip([TAG_LZ4, TAG_ZSTD]) {
+            let out = chunk_payload(codec, &data);
+            assert_eq!(out, compress(codec, &data).unwrap(), "{codec:?}");
+            assert_eq!(out[0], tag, "{codec:?}");
+        }
+    }
+
+    #[test]
+    fn compress_chunk_append_tiny_and_empty_inputs() {
+        for data in [&b""[..], b"x", b"short"] {
+            for codec in CHUNK_CODECS {
+                let out = chunk_payload(codec, data);
+                assert_eq!(out[0], TAG_NONE, "{codec:?} {data:?}");
+                assert_eq!(&out[1..], data, "{codec:?} {data:?}");
+            }
+            assert_eq!(
+                chunk_payload(Compression::None, data),
+                compress(Compression::None, data).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn compress_chunk_append_into_prefilled_buffer() {
+        let prefix = b"existing-data";
+        let incompressible = crate::testutil::incompressible_bytes(4096);
+        let compressible = vec![0x42; 4096];
+        for codec in CHUNK_CODECS {
+            let mut buf = prefix.to_vec();
+            compress_chunk_append(codec, &incompressible, &mut buf).unwrap();
+            assert_eq!(&buf[..prefix.len()], prefix, "{codec:?}");
+            assert_eq!(buf[prefix.len()], TAG_NONE, "{codec:?}");
+            assert_eq!(&buf[prefix.len() + 1..], &incompressible[..], "{codec:?}");
+
+            let mut buf = prefix.to_vec();
+            compress_chunk_append(codec, &compressible, &mut buf).unwrap();
+            assert_eq!(&buf[..prefix.len()], prefix, "{codec:?}");
+            assert_eq!(
+                &buf[prefix.len()..],
+                &compress(codec, &compressible).unwrap()[..],
+                "{codec:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn keeps_compressed_is_strict() {
+        assert!(keeps_compressed(10, 10));
+        assert!(!keeps_compressed(11, 10));
+        assert!(!keeps_compressed(12, 10));
+    }
+
+    #[test]
+    fn compress_chunk_append_within_size_bound() {
+        let payloads = [
+            Vec::new(),
+            b"x".to_vec(),
+            b"short".to_vec(),
+            vec![0x42; 10_000],
+            crate::testutil::incompressible_bytes(64 * 1024),
+        ];
+        for data in &payloads {
+            for codec in [
+                Compression::None,
+                Compression::Lz4,
+                Compression::Zstd { level: 3 },
+            ] {
+                let out = chunk_payload(codec, data);
+                assert!(out.len() <= compressed_size_bound(codec, data.len()));
+                assert!(out.len() <= 1 + data.len());
+            }
+        }
     }
 
     #[test]

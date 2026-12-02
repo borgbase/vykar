@@ -545,13 +545,25 @@ mod backup_restore {
 mod compression {
     use proptest::prelude::*;
 
-    use crate::compress::{Compression, compress, compressed_size_bound, decompress};
+    use crate::compress::{
+        Compression, compress, compress_chunk_append, compressed_size_bound, decompress,
+    };
 
     fn arb_compression() -> impl Strategy<Value = Compression> {
         prop_oneof![
             Just(Compression::None),
             Just(Compression::Lz4),
             Just(Compression::Zstd { level: 3 }),
+        ]
+    }
+
+    /// Uniform random bytes (the codecs lose to raw) or a short block
+    /// repeated (the codecs win), so both chunk branches run.
+    fn arb_chunk_data() -> impl Strategy<Value = Vec<u8>> {
+        prop_oneof![
+            prop::collection::vec(any::<u8>(), 0..65536),
+            (prop::collection::vec(any::<u8>(), 1..64), 0usize..2048)
+                .prop_map(|(block, times)| block.repeat(times)),
         ]
     }
 
@@ -582,6 +594,21 @@ mod compression {
                 "compressed len {} exceeds bound {} for {:?} with input len {}",
                 compressed.len(), bound, codec, data.len(),
             );
+        }
+
+        /// A stored chunk payload decodes to the data and is never larger
+        /// than raw storage, than the codec output, or than the size bound.
+        #[test]
+        fn chunk_payload_roundtrips_and_never_grows(
+            codec in arb_compression(),
+            data in arb_chunk_data(),
+        ) {
+            let mut out = Vec::new();
+            compress_chunk_append(codec, &data, &mut out).unwrap();
+            prop_assert_eq!(&decompress(&out).unwrap(), &data);
+            prop_assert!(out.len() <= 1 + data.len());
+            prop_assert!(out.len() <= compress(codec, &data).unwrap().len());
+            prop_assert!(out.len() <= compressed_size_bound(codec, data.len()));
         }
     }
 }

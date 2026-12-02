@@ -83,6 +83,8 @@ pub(crate) struct StoredChunk {
 /// Uses `pack_object_streaming_with_context` so the compressed data is written
 /// directly into the output buffer and then encrypted in-place, avoiding the
 /// intermediate Vec allocations of the separate compress → `pack_object_with_context` chain.
+/// A chunk whose codec output is not smaller than the chunk is stored raw
+/// (tag none, see [`compress::compress_chunk_append`]).
 pub(crate) fn pack_chunk_data(
     chunk_id: &ChunkId,
     data: &[u8],
@@ -95,7 +97,7 @@ pub(crate) fn pack_chunk_data(
         chunk_id.as_bytes(),
         estimate,
         crypto,
-        |buf| compress::compress_append(compression, data, buf),
+        |buf| compress::compress_chunk_append(compression, data, buf),
     )
 }
 

@@ -71,7 +71,7 @@ Unit tests in `vykar-core` cover each subsystem in isolation. Fast feedback (sec
 | Item serde round-trip | 1,000 | Arbitrary files, directories, and symlinks survive msgpack positional encode/decode |
 | Legacy index blob round-trip | 1,000 | Legacy refcounts, pack offsets, and generation numbers survive encode/decode (the v2/v3 wire format) |
 | Chunker completeness & determinism | 1,000 | No gaps or overlaps; same input always produces same boundaries; size bounds respected; stream and slice APIs agree |
-| Compression round-trip | 1,000 | `decompress(compress(codec, data)) == data` for all codecs (None, LZ4, ZSTD); output within size bound |
+| Compression round-trip | 1,000 | `decompress(compress(codec, data)) == data` for all codecs (None, LZ4, ZSTD); output within size bound; a stored chunk payload decodes back and never exceeds 1 + the data length or the codec output |
 | IndexDelta state machine | 500 | Additions applied once; a file's reuse stage restores the reused set exactly |
 | Session chunk table | 300 | Lookups, promotions, stored IDs, the new entries in order and the journal match the three-map model |
 | Backup-restore round-trip | 16 | Arbitrary nested file trees (empty, small, large files; nested directories) restore byte-identical |

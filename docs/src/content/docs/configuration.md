@@ -366,6 +366,8 @@ For `vykar daemon`, every repository must have a non-interactive passphrase sour
 
 LZ4 (default) is optimised for speed — even on incompressible data the overhead is negligible, and reduced I/O usually more than compensates. ZSTD gives better compression ratios at the cost of more CPU; level 3 is a good starting point. `none` disables compression entirely.
 
+A chunk that LZ4 or ZSTD does not make smaller is stored uncompressed, so incompressible data never grows.
+
 ```yaml
 compression:
   algorithm: "zstd"
@@ -375,7 +377,7 @@ compression:
 | Field | Default | Values | Description |
 |-------|---------|--------|-------------|
 | `algorithm` | `"lz4"` | `"lz4"`, `"zstd"`, `"none"` | Compression algorithm |
-| `zstd_level` | `3` | integer, 1–22 | Zstd compression level (only used with `zstd`). 1–3 favours speed, 6–9 balances speed and ratio, 19–22 maximises ratio at significant CPU cost. Most users should stay in the 3–6 range |
+| `zstd_level` | `3` | integer, -131072 to 22 | Zstd compression level (only used with `zstd`). 1–3 favours speed, 6–9 balances speed and ratio (worth it for text-heavy data behind slow uplinks), 19–22 maximises ratio at significant CPU cost. Negative levels are faster with a lower ratio (in our measurements level -3 was about as fast as LZ4 and stored less). 0 means zstd's default (3). A config with a level outside this range is refused when it is loaded. Most users should stay in the 3–6 range |
 
 Use `--compression` on the CLI to override the configured algorithm for a single backup run:
 

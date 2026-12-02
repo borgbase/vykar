@@ -466,6 +466,20 @@ pub fn chunk_hasher_for(key: [u8; 32]) -> ChunkHasher {
     ChunkHasher::new(HashAlgorithm::Blake2b, key)
 }
 
+/// `len` bytes neither lz4 nor zstd can shrink: the low byte of each step of
+/// a xorshift64 generator with a fixed seed.
+pub fn incompressible_bytes(len: usize) -> Vec<u8> {
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        })
+        .collect()
+}
+
 /// Shared handle to inspect backend traffic: keys written via `put()`, and
 /// counts of `get_range()`, `list()`, `list_sized()`, `list_tree_meta()` and
 /// `size()` calls.

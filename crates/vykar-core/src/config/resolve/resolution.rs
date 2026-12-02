@@ -173,7 +173,7 @@ pub(super) fn resolve_document(
         }
     }
 
-    // Validate global hooks, schedule, retention and chunker params
+    // Validate global hooks, schedule, retention, chunker and compression params
     raw.hooks.validate()?;
     raw.schedule.validate()?;
     raw.limits.validate()?;
@@ -181,8 +181,9 @@ pub(super) fn resolve_document(
     raw.compact.validate();
     raw.check.validate()?;
     raw.retention.validate(None)?;
+    raw.compression.validate(None)?;
 
-    // Validate per-repo hooks, limits, retention and schedule
+    // Validate per-repo hooks, limits, retention, compression and schedule
     for entry in &raw.repositories {
         if let Some(ref h) = entry.hooks {
             h.validate()?;
@@ -193,6 +194,10 @@ pub(super) fn resolve_document(
         if let Some(ref r) = entry.retention {
             let name = entry.label.as_deref().unwrap_or(&entry.url);
             r.validate(Some(&format!("repository '{name}'")))?;
+        }
+        if let Some(ref c) = entry.compression {
+            let name = entry.label.as_deref().unwrap_or(&entry.url);
+            c.validate(Some(&format!("repository '{name}'")))?;
         }
         if let Some(ref s) = entry.schedule {
             s.validate()?;
@@ -845,6 +850,55 @@ encryption:
         let path = dir.path().join("config.yaml");
         fs::write(&path, yaml).unwrap();
         load_and_resolve(&path).unwrap_err().to_string()
+    }
+
+    fn load_ok(yaml: &str) -> Vec<ResolvedRepo> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        fs::write(&path, yaml).unwrap();
+        load_and_resolve(&path).unwrap()
+    }
+
+    fn compression_yaml(algorithm: &str, level: i32) -> String {
+        format!(
+            "repositories:\n  - url: /tmp/repo\nsources:\n  - /data\n\
+             compression:\n  algorithm: {algorithm}\n  zstd_level: {level}\n"
+        )
+    }
+
+    #[test]
+    fn zstd_level_out_of_range_is_rejected() {
+        for level in [23, -200000] {
+            let err = load_err(&compression_yaml("zstd", level));
+            assert!(
+                err.contains("compression.zstd_level") && err.contains(&level.to_string()),
+                "{level}: unexpected: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn zstd_level_out_of_range_in_repository_override_names_it() {
+        let err = load_err(
+            "repositories:\n  - url: /tmp/repo\n    label: nas\n    compression:\n      \
+             algorithm: zstd\n      zstd_level: 99\nsources:\n  - /data\n",
+        );
+        assert!(
+            err.contains("repository 'nas': compression.zstd_level"),
+            "unexpected: {err}"
+        );
+    }
+
+    #[test]
+    fn negative_and_zero_zstd_levels_load() {
+        for level in [-5, 0] {
+            let repos = load_ok(&compression_yaml("zstd", level));
+            assert_eq!(repos[0].config.compression.zstd_level, level);
+        }
+        // The level is checked whatever the algorithm: `--compression zstd`
+        // can select it later.
+        let err = load_err(&compression_yaml("lz4", 30));
+        assert!(err.contains("compression.zstd_level"), "unexpected: {err}");
     }
 
     #[test]

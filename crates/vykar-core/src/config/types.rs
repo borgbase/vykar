@@ -709,6 +709,19 @@ mod tests {
         }
     }
 
+    /// croner 5 rejects names outside their own field and a bare `L` in
+    /// day-of-week, which croner 4 accepted with a wrong schedule
+    /// (`0 0 * * jan` ran on Mondays).
+    #[test]
+    fn validate_rejects_misplaced_cron_names() {
+        for expr in ["0 0 * * jan", "0 0 mon * *", "0 0 * * L"] {
+            assert!(
+                schedule(None, Some(expr)).validate().is_err(),
+                "`{expr}` must be rejected"
+            );
+        }
+    }
+
     #[test]
     fn validate_rejects_six_field_cron() {
         let err = schedule(None, Some("0 0 3 * * *")).validate().unwrap_err();

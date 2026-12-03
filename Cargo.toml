@@ -59,7 +59,7 @@ clap = { version = "4", features = ["derive", "env"] }
 
 # Time
 chrono = { version = "0.4", features = ["serde"] }
-croner = "4"
+croner = "5"
 
 # Logging
 tracing = "0.1"

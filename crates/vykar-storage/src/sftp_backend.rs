@@ -897,8 +897,17 @@ async fn auth_with_agent(
             return Ok(false);
         }
     };
+    // A Windows agent found by probing default locations was not asked for, so a broken one
+    // falls back to key files, as OpenSSH does; a configured agent that fails is retried.
+    let discovered = cfg!(windows)
+        && params.agent_socket.is_none()
+        && std::env::var_os("SSH_AUTH_SOCK").is_none();
     let identities = match agent.request_identities().await {
         Ok(identities) => identities,
+        Err(russh::keys::Error::IO(e)) if discovered && params.agent_key.is_none() => {
+            tracing::warn!("ssh-agent: {e}; trying key files");
+            return Ok(false);
+        }
         Err(russh::keys::Error::IO(e)) => return Err(agent_error(russh::Error::IO(e))),
         Err(_) => return Ok(false),
     };
@@ -962,10 +971,26 @@ async fn connect_agent(
         // Windows OpenSSH's agent pipe (also served by 1Password and Bitwarden), then Pageant.
         None => match AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent").await {
             Ok(agent) => agent.dynamic(),
-            Err(_) => AgentClient::connect_pageant().await?.dynamic(),
+            // connect_pageant succeeds without Pageant and the first request then fails with
+            // "early eof", so check first and report no agent, letting the key files be tried.
+            Err(_) if pageant_running().await => AgentClient::connect_pageant().await?.dynamic(),
+            Err(_) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "no Windows OpenSSH agent or Pageant running",
+                )
+                .into());
+            }
         },
     };
     Ok(agent)
+}
+
+/// Pageant listens on a window, a named pipe, or both.
+#[cfg(windows)]
+async fn pageant_running() -> bool {
+    pageant::wmmessage::is_pageant_running()
+        || pageant::namedpipes::PageantStream::new().await.is_ok()
 }
 
 /// Load SSH private key, trying explicit path first, then default locations.
@@ -2361,6 +2386,34 @@ mod tests {
             .unwrap();
         assert_eq!(read(&server, "index"), b"retried agent");
         assert!(!server.faults.drop_agent_once.load(Ordering::SeqCst));
+    }
+
+    /// Without SSH_AUTH_SOCK, the OpenSSH agent pipe or Pageant, there is no agent and auth
+    /// falls back to key files, rather than failing with "early eof" from a Pageant stream.
+    #[cfg(windows)]
+    #[test]
+    fn absent_windows_agent_falls_back_to_key_files() {
+        let agent_present = std::env::var_os("SSH_AUTH_SOCK").is_some()
+            || ASYNC_RUNTIME.block_on(pageant_running())
+            || ASYNC_RUNTIME
+                .block_on(russh::keys::agent::client::AgentClient::connect_named_pipe(
+                    r"\\.\pipe\openssh-ssh-agent",
+                ))
+                .is_ok();
+        if agent_present {
+            eprintln!("skipped: an SSH agent is running");
+            return;
+        }
+        let server = FaultServer::start();
+        let params = server.backend_with(0, None, None).params;
+        let mut conn = ASYNC_RUNTIME
+            .block_on(SftpBackend::connect(&server.backend(0).params))
+            .unwrap();
+        assert!(
+            !ASYNC_RUNTIME
+                .block_on(auth_with_agent(&mut conn._session, &params, None))
+                .unwrap()
+        );
     }
 
     #[test]

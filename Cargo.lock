@@ -7758,6 +7758,7 @@ dependencies = [
  "hex",
  "http",
  "md-5",
+ "pageant",
  "percent-encoding",
  "quick-xml 0.42.0",
  "rand 0.10.4",

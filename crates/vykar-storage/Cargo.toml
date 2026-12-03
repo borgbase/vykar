@@ -65,9 +65,13 @@ tokio = { workspace = true, features = ["net", "rt-multi-thread", "time", "proce
 # Accept loop for the in-process ssh-agent in the SFTP tests.
 futures-util = "0.3"
 
+[target.'cfg(windows)'.dependencies]
+# Only to tell whether Pageant runs: russh's connect_pageant succeeds without it.
+pageant = { version = "0.2.5", optional = true }
+
 [features]
 default = []
-backend-sftp = ["russh", "russh-sftp", "tokio"]
+backend-sftp = ["russh", "russh-sftp", "tokio", "pageant"]
 
 [[example]]
 name = "put_if_absent_probe"

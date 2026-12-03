@@ -18,6 +18,9 @@
 //! incompressible random key — so honest data is always pre-sized exactly,
 //! while a lying length prefix can reserve at most a small constant multiple
 //! of the input. Under-estimating is harmless: the map simply grows as before.
+//! The bound holds for the compressed input, so data that repeats its random
+//! part (the same chunk id listed many times) can compress below it; such a
+//! claim comes up short and the container grows the same way.
 //!
 //! The budget is thread-local because rmp-serde decodes synchronously on the
 //! calling thread and the serde `deserialize_with` hook has no other channel

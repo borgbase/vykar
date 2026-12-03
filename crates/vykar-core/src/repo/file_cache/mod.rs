@@ -311,8 +311,14 @@ impl CachedChunks {
 /// The deserializer is a hand-written `SeqAccess` visitor rather than
 /// `Vec::<CachedChunkRef>::deserialize`: for million-entry single-chunk
 /// workloads that avoids a million transient `Vec` allocations on load.
+///
+/// A list of two or more refs is pre-sized from its msgpack length prefix
+/// only within the input budget of `compress::decode_metadata_msgpack` (or
+/// serde's 1 MiB cautious clamp when no budget is installed, e.g. a direct
+/// `rmp_serde` decode), never from the bare prefix: a corrupt prefix can
+/// claim up to `u32::MAX` refs in 5 bytes.
 mod cached_chunks_serde {
-    use super::{Arc, CachedChunkRef, CachedChunks};
+    use super::{Arc, CachedChunkRef, CachedChunks, ChunkId};
     use serde::de::{Deserializer, SeqAccess, Visitor};
     use serde::{Serialize, Serializer};
     use std::fmt;
@@ -325,6 +331,21 @@ mod cached_chunks_serde {
             CachedChunks::Single(r) => [*r][..].serialize(s),
             CachedChunks::Many(arc) => arc.as_slice().serialize(s),
         }
+    }
+
+    /// Capacity for a chunk-ref list of two or more, after the first two
+    /// refs were read and the prefix claims `remaining` more. The prefix is
+    /// untrusted, so the reservation goes through the decode's input budget
+    /// (see `crate::compress::presize`): a genuine ref costs at least its
+    /// 32-byte chunk id in the input, so honest data is pre-sized exactly,
+    /// while a lying prefix reserves at most budget / 32 refs, shared with
+    /// every other claim of the decode.
+    pub(super) fn many_capacity(remaining: Option<usize>) -> usize {
+        crate::compress::presize::claim_vec_capacity::<CachedChunkRef>(
+            remaining,
+            std::mem::size_of::<ChunkId>(),
+        )
+        .saturating_add(2)
     }
 
     struct CachedChunksVisitor;
@@ -348,14 +369,20 @@ mod cached_chunks_serde {
             let Some(second) = seq.next_element::<CachedChunkRef>()? else {
                 return Ok(CachedChunks::Single(first));
             };
-            // Two or more: allocate using the size hint when available
-            // (msgpack sequences are length-prefixed, so this is exact).
-            let cap = seq.size_hint().unwrap_or(0).saturating_add(2).max(2);
-            let mut v = Vec::with_capacity(cap);
+            // Two or more: pre-size from the length prefix, within the
+            // decode's input budget. The prefix is not trusted (a corrupt one
+            // claims up to u32::MAX refs for 5 bytes); see `many_capacity`.
+            let mut v = Vec::with_capacity(many_capacity(seq.size_hint()));
             v.push(first);
             v.push(second);
             while let Some(next) = seq.next_element::<CachedChunkRef>()? {
                 v.push(next);
+            }
+            // A list that outgrew its claim (budget short: repeated ids
+            // compress below 32 bytes per ref) grew by doubling; don't keep
+            // the slack.
+            if v.capacity() > v.len() {
+                v.shrink_to_fit();
             }
             Ok(CachedChunks::Many(Arc::new(v)))
         }
@@ -591,6 +618,18 @@ impl<'de> Deserialize<'de> for CacheSection {
 /// costs at least 16 input bytes per entry; see [`compress::presize`] for
 /// the bound. A file in an older binary's hash-map order is sorted once
 /// here; a repeated key fails the decode.
+///
+/// The chunk lists of the section's entries claim from the same budget (32
+/// bytes per ref of a list of two or more, see
+/// `cached_chunks_serde::many_capacity`), after this table's claim. A
+/// genuine input pays for both: each entry carries its 16-byte path hash and
+/// each listed ref its 32-byte chunk id, all random, so honest data whose
+/// ids are distinct cannot exhaust the budget. Repeated chunk ids (duplicate
+/// files, long runs of identical chunks) can compress below that under zstd;
+/// claims past the budget then fall back to growing by doubling, never to a
+/// decode error. A chunk list that grew is shrunk to its length, so its
+/// resident size stays exact; only a later section's table can still end up
+/// grown by doubling.
 fn deserialize_dense_entries<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<DenseTable, D::Error> {
@@ -1893,6 +1932,25 @@ mod tests {
         })
         .unwrap();
         buf
+    }
+
+    /// Fill all 32 bytes of a ChunkId with a splitmix64 stream seeded
+    /// from `i`. A weaker pattern (only populating the lower half)
+    /// makes the test look artificially good — zstd compresses the
+    /// run of zeroes in the upper 16 B, understating bytes/entry.
+    fn random_id(i: u32) -> ChunkId {
+        let mut out = [0u8; 32];
+        let mut x = (i as u64).wrapping_add(0x9E37_79B9_7F4A_7C15);
+        for chunk in out.chunks_mut(8) {
+            x = x
+                .wrapping_add(0x9E37_79B9_7F4A_7C15)
+                .wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            x ^= x >> 30;
+            x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
+            x ^= x >> 27;
+            chunk.copy_from_slice(&x.to_le_bytes());
+        }
+        ChunkId::from_bytes(out)
     }
 
     /// Helper to build a Vec<String> from path literals.
@@ -3754,6 +3812,159 @@ mod tests {
     }
 
     #[test]
+    fn forged_chunk_ref_length_yields_empty_cache() {
+        // A chunk-ref list whose length prefix claims u32::MAX refs must be a
+        // clean decode failure (budget-bounded pre-size), not an allocation
+        // abort: without the bound this asks for u32::MAX x 36 bytes.
+        let mut cache = FileCache::new();
+        cache.begin_sections(&roots(&["/a"]), &[0]);
+        let refs = vec![
+            CachedChunkRef {
+                id: random_id(1),
+                size: 10,
+            },
+            CachedChunkRef {
+                id: random_id(2),
+                size: 20,
+            },
+        ];
+        cache.insert("/a/f", 1, 1, 1, 1, 30, CachedChunks::from_vec(refs.clone()));
+        let mut msgpack = rmp_serde::to_vec(&cache).unwrap();
+        // The list is the last field of the last entry of the last section.
+        let tail = rmp_serde::to_vec(&refs).unwrap();
+        assert!(msgpack.ends_with(&tail));
+        let at = msgpack.len() - tail.len();
+        assert_eq!(msgpack[at], 0x92);
+
+        let wrap = |msgpack: &[u8]| {
+            let mut blob = vec![FORMAT_VERSION_BYTE];
+            crate::compress::compress_stream_zstd(&mut blob, 3, |enc| {
+                std::io::Write::write_all(enc, msgpack)?;
+                Ok(())
+            })
+            .unwrap();
+            blob
+        };
+        // Unpatched, the same wrapping decodes, so the failure below is the patch.
+        assert_eq!(
+            FileCache::decode_from_plaintext(&wrap(&msgpack))
+                .unwrap()
+                .len(),
+            1
+        );
+
+        msgpack.splice(at..=at, [0xdd, 0xff, 0xff, 0xff, 0xff]);
+        let blob = wrap(&msgpack);
+        assert!(matches!(
+            FileCache::decode_from_plaintext_outcome(&blob),
+            CacheDecode::Malformed { .. }
+        ));
+        assert!(FileCache::decode_from_plaintext(&blob).unwrap().is_empty());
+    }
+
+    #[test]
+    fn chunk_ref_capacity_is_bounded_by_budget() {
+        use crate::compress::presize::with_input_budget;
+        // A lying prefix claims at most budget / 32 refs, and the claim is
+        // deducted from the budget shared by the whole decode.
+        with_input_budget(3200, || {
+            assert_eq!(
+                cached_chunks_serde::many_capacity(Some(usize::MAX)),
+                3200 / 32 + 2
+            );
+            assert_eq!(cached_chunks_serde::many_capacity(Some(usize::MAX)), 2);
+        });
+        // An honest hint within the budget is claimed exactly.
+        assert_eq!(
+            with_input_budget(3200, || cached_chunks_serde::many_capacity(Some(5))),
+            7
+        );
+        // Without a budget, serde's cautious 1 MiB clamp applies.
+        assert_eq!(
+            cached_chunks_serde::many_capacity(Some(usize::MAX)),
+            (1024 * 1024) / std::mem::size_of::<CachedChunkRef>() + 2
+        );
+        assert_eq!(cached_chunks_serde::many_capacity(None), 2);
+    }
+
+    #[test]
+    fn decoded_chunk_lists_have_exact_capacity() {
+        // Honest chunk lists (distinct, incompressible ids) keep no spare
+        // capacity after a decode, also in a later section. That the honest
+        // length is claimed in one allocation is pinned by
+        // `chunk_ref_capacity_is_bounded_by_budget`.
+        let list = |base: u32, n: u32| -> Vec<CachedChunkRef> {
+            (0..n)
+                .map(|i| CachedChunkRef {
+                    id: random_id(base + i),
+                    size: i,
+                })
+                .collect()
+        };
+        let mut cache = FileCache::new();
+        cache.begin_sections(&roots(&["/a", "/b"]), &[0, 0]);
+        let expected = [
+            ("/a", "/a/big", list(0, 1000)),
+            ("/a", "/a/small", list(10_000, 3)),
+            ("/b", "/b/small", list(20_000, 3)),
+        ];
+        for (_, path, refs) in &expected {
+            cache.insert(path, 1, 1, 1, 1, 1, CachedChunks::from_vec(refs.clone()));
+        }
+        cache.finalize_sections(SnapshotId::from_bytes([0xEE; 32]));
+        let decoded = FileCache::decode_from_plaintext(&encode_plaintext_v2(&cache)).unwrap();
+
+        for key in ["/a", "/b"] {
+            let base = &decoded.sections[key].base;
+            let mut lens: Vec<usize> = (0..base.len())
+                .map(|i| {
+                    let CachedChunks::Many(arc) = base.chunks(i) else {
+                        panic!("expected a multi-ref list");
+                    };
+                    assert_eq!(arc.capacity(), arc.len());
+                    arc.len()
+                })
+                .collect();
+            lens.sort_unstable();
+            let mut want: Vec<usize> = expected
+                .iter()
+                .filter(|(s, _, _)| *s == key)
+                .map(|(_, _, refs)| refs.len())
+                .collect();
+            want.sort_unstable();
+            assert_eq!(lens, want);
+        }
+
+        let mut decoded = decoded;
+        assert!(decoded.activate_for_walk_roots(&roots(&["/a", "/b"])));
+        for (_, path, refs) in &expected {
+            let got = decoded.lookup(path, 1, 1, 1, 1, 1).unwrap();
+            assert_eq!(got.as_slice(), refs.as_slice());
+        }
+    }
+
+    #[test]
+    fn chunk_list_past_budget_is_shrunk() {
+        // With no budget left the list grows by doubling; the decoded list
+        // must not keep the slack.
+        let refs: Vec<CachedChunkRef> = (0..100)
+            .map(|i| CachedChunkRef {
+                id: random_id(i),
+                size: i,
+            })
+            .collect();
+        let bytes = rmp_serde::to_vec(&refs).unwrap();
+        let decoded = crate::compress::presize::with_input_budget(0, || {
+            cached_chunks_serde::deserialize(&mut rmp_serde::Deserializer::new(&bytes[..])).unwrap()
+        });
+        let CachedChunks::Many(arc) = decoded else {
+            panic!("expected a multi-ref list");
+        };
+        assert_eq!(arc.as_slice(), refs.as_slice());
+        assert_eq!(arc.capacity(), arc.len());
+    }
+
+    #[test]
     fn bogus_data_returns_empty_cache() {
         let garbage = vec![0xFF, 0xFE, 0xFD];
         let result = FileCache::decode_from_plaintext(&garbage);
@@ -3840,27 +4051,6 @@ mod tests {
         // zstd level 3. The 48 B random-bytes floor (16 B PathHash + 32 B
         // ChunkId) is incompressible; the ~30 B metadata/framing is what
         // zstd trims.
-        use vykar_types::chunk_id::ChunkId;
-
-        /// Fill all 32 bytes of a ChunkId with a splitmix64 stream seeded
-        /// from `i`. A weaker pattern (only populating the lower half)
-        /// makes the test look artificially good — zstd compresses the
-        /// run of zeroes in the upper 16 B, understating bytes/entry.
-        fn random_id(i: u32) -> ChunkId {
-            let mut out = [0u8; 32];
-            let mut x = (i as u64).wrapping_add(0x9E37_79B9_7F4A_7C15);
-            for chunk in out.chunks_mut(8) {
-                x = x
-                    .wrapping_add(0x9E37_79B9_7F4A_7C15)
-                    .wrapping_mul(0xBF58_476D_1CE4_E5B9);
-                x ^= x >> 30;
-                x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
-                x ^= x >> 27;
-                chunk.copy_from_slice(&x.to_le_bytes());
-            }
-            ChunkId::from_bytes(out)
-        }
-
         let mut cache = FileCache::new();
         cache.begin_sections(&roots(&["/r"]), &[10_000]);
         for i in 0u32..10_000 {

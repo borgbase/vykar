@@ -320,10 +320,17 @@ impl Run {
         let prefix = self.ledger.prefix().to_string();
         let a = payload("A", &prefix, BODY_LEN);
         let b = payload("B", &prefix, BODY_LEN);
-        let posix_rename = if self.first().supports_posix_rename() {
-            "yes"
-        } else {
-            "no"
+        // russh-sftp reports the advertisement only through the result: an
+        // unadvertised extension answers `Ok(false)` without a request, and an
+        // advertised one sends a rename of two absent paths, which the server
+        // refuses without touching anything.
+        let posix_rename = match (self.key("rename-probe-src"), self.key("rename-probe-dst")) {
+            (Ok(src), Ok(dst)) => match self.first().posix_rename(src, dst).await {
+                Ok(false) => "no",
+                Ok(true) | Err(SftpError::Status(_)) => "yes",
+                Err(_) => "unknown",
+            },
+            _ => "unknown",
         };
 
         let target = match self.key("k") {

@@ -17,7 +17,8 @@ use russh::keys::ssh_key::{LineEnding, private::Ed25519Keypair};
 use russh::server::{Auth, ChannelOpenHandle, Msg, Session};
 use russh::{Channel, ChannelId, Disconnect};
 use russh_sftp::protocol::{
-    Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, Packet, Status, StatusCode, Version,
+    Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, Packet, SftpHandle, Status,
+    StatusCode, Version,
 };
 
 /// Faults armed by a test. Each `*_once` flag fires on the next matching
@@ -324,8 +325,8 @@ struct SftpHandler {
     root: PathBuf,
     faults: Arc<Faults>,
     session: russh::server::Handle,
-    files: HashMap<String, std::fs::File>,
-    dirs: HashMap<String, Option<Vec<File>>>,
+    files: HashMap<SftpHandle, std::fs::File>,
+    dirs: HashMap<SftpHandle, Option<Vec<File>>>,
     next_handle: u64,
 }
 
@@ -358,9 +359,9 @@ impl SftpHandler {
         self.root.join(path.trim_start_matches('/'))
     }
 
-    fn new_handle(&mut self) -> String {
+    fn new_handle(&mut self) -> SftpHandle {
         self.next_handle += 1;
-        self.next_handle.to_string()
+        self.next_handle.to_string().into()
     }
 
     /// Drop the whole SSH connection. Outstanding requests never get a reply.
@@ -433,7 +434,7 @@ impl russh_sftp::server::Handler for SftpHandler {
         Ok(Handle { id, handle })
     }
 
-    async fn close(&mut self, id: u32, handle: String) -> Result<Status, Self::Error> {
+    async fn close(&mut self, id: u32, handle: SftpHandle) -> Result<Status, Self::Error> {
         self.files.remove(&handle);
         self.dirs.remove(&handle);
         Ok(ok(id))
@@ -442,7 +443,7 @@ impl russh_sftp::server::Handler for SftpHandler {
     async fn read(
         &mut self,
         id: u32,
-        handle: String,
+        handle: SftpHandle,
         offset: u64,
         len: u32,
     ) -> Result<Data, Self::Error> {
@@ -461,7 +462,7 @@ impl russh_sftp::server::Handler for SftpHandler {
     async fn write(
         &mut self,
         id: u32,
-        handle: String,
+        handle: SftpHandle,
         offset: u64,
         data: Vec<u8>,
     ) -> Result<Status, Self::Error> {
@@ -555,7 +556,7 @@ impl russh_sftp::server::Handler for SftpHandler {
         Ok(Handle { id, handle })
     }
 
-    async fn readdir(&mut self, id: u32, handle: String) -> Result<Name, Self::Error> {
+    async fn readdir(&mut self, id: u32, handle: SftpHandle) -> Result<Name, Self::Error> {
         match self.dirs.get_mut(&handle).and_then(Option::take) {
             Some(files) => Ok(Name { id, files }),
             None => Err(StatusCode::Eof),

@@ -1294,6 +1294,13 @@ async fn server_now(sftp: &SftpSession, root: &str) -> RetryResult<Option<System
 /// One attempt of an atomic upload: write `data` to the fresh temp file `tmp`,
 /// then `posix-rename` it over `path`. `path` is never removed, so a failure
 /// leaves either the old object or the new one in place.
+///
+/// Returns `Ok(false)`, with the temp removed and `path` untouched, when the
+/// server does not advertise posix-rename@openssh.com. Atomic uploads need
+/// an overwriting rename: plain SSH_FXP_RENAME does not replace an existing
+/// target on OpenSSH, and a delete-then-rename fallback would open a window
+/// with no object at all. russh-sftp exposes the advertisement only through
+/// this result, so an unsupported server is found after the temp is written.
 async fn atomic_put(
     sftp: &SftpSession,
     path: &str,
@@ -1301,7 +1308,7 @@ async fn atomic_put(
     ensure_parent: Option<&str>,
     data: &[u8],
     timeout_secs: u64,
-) -> RetryResult<()> {
+) -> RetryResult<bool> {
     if let Some(parent) = ensure_parent {
         mkdir_p(sftp, parent).await?;
     }
@@ -1336,7 +1343,12 @@ async fn atomic_put(
     }
 
     match sftp.posix_rename(tmp, path).await {
-        Ok(()) => Ok(()),
+        Ok(true) => Ok(true),
+        // Not advertised, so no request was sent and nothing was published.
+        Ok(false) => {
+            remove_temp_best_effort(sftp, tmp).await;
+            Ok(false)
+        }
         // The server answered and refused: nothing was published.
         Err(e @ russh_sftp::client::error::Error::Status(_)) => {
             remove_temp_best_effort(sftp, tmp).await;
@@ -1535,22 +1547,9 @@ impl SftpBackend {
         // connection. A temp left by the final attempt waits for compact.
         let prev_tmp: RefCell<Option<String>> = RefCell::new(None);
         self.retry_op(&format!("PUT {key}"), |sftp| {
-            // Atomic uploads need an overwriting rename. Plain SSH_FXP_RENAME
-            // does not replace an existing target on OpenSSH, and a
-            // delete-then-rename fallback would open a window with no object
-            // at all. Checked before anything is created; reads still work.
-            if !sftp.supports_posix_rename() {
-                return Err(RetryError::permanent(VykarError::UnsupportedBackend(
-                    format!(
-                        "SFTP server {}:{} does not support posix-rename@openssh.com, which \
-                         vykar requires for atomic uploads (OpenSSH's sftp-server provides it)",
-                        self.params.host, self.params.port
-                    ),
-                )));
-            }
             let tmp = temp_path_for(&path);
             let prev = prev_tmp.replace(Some(tmp.clone()));
-            ASYNC_RUNTIME.block_on(async {
+            let renamed = ASYNC_RUNTIME.block_on(async {
                 if let Some(prev) = prev {
                     remove_temp_best_effort(sftp, &prev).await;
                 }
@@ -1563,7 +1562,18 @@ impl SftpBackend {
                     self.params.sftp_timeout_secs,
                 )
                 .await
-            })
+            })?;
+            if renamed {
+                Ok(())
+            } else {
+                Err(RetryError::permanent(VykarError::UnsupportedBackend(
+                    format!(
+                        "SFTP server {}:{} does not support posix-rename@openssh.com, which \
+                         vykar requires for atomic uploads (OpenSSH's sftp-server provides it)",
+                        self.params.host, self.params.port
+                    ),
+                )))
+            }
         })?;
         if let Some(parent) = ensure_parent {
             self.mark_dir_known(parent);

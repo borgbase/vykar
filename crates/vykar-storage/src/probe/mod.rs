@@ -4,16 +4,17 @@
 //! mechanism on keys under it, races concurrent creators, checks the stored
 //! bytes and removes only what it recorded. Driven by the
 //! `put_if_absent_probe` example; nothing in vykar calls it. Never prints.
+//! Compiled only for tests and with the `testing` feature.
 
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use md5::{Digest, Md5};
 use serde::Serialize;
 use vykar_types::error::{Result, VykarError};
 
 mod local;
 
+pub use crate::conditional::{PROBE_PREFIX, new_prefix};
+pub(crate) use crate::conditional::{payload, unix_now};
 pub use local::run_local;
 
 pub use crate::s3_backend::probe::run_s3;
@@ -23,8 +24,6 @@ pub use crate::sftp_backend::probe::{run_sftp, run_sftp_sessions};
 /// Version of the probe's case list and report shape. Bump when a case changes.
 /// 2: the list_after_write case and the stale_listing verdict.
 pub const PROBE_VERSION: u32 = 2;
-/// First component of every name the probe creates.
-pub const PROBE_PREFIX: &str = "vykar-probe-";
 
 /// Case names shared by the backends; [`decide`] matches on them.
 pub(crate) const CREATE: &str = "create";
@@ -482,15 +481,6 @@ pub(crate) struct Ledger {
     uploads: Vec<(String, String)>,
 }
 
-/// A fresh prefix: `vykar-probe-<unix secs>-<32 hex of rand::random::<u128>()>`.
-pub fn new_prefix() -> String {
-    format!(
-        "{PROBE_PREFIX}{}-{:032x}",
-        unix_now(),
-        rand::random::<u128>()
-    )
-}
-
 fn is_safe_name(name: &str) -> bool {
     !name.is_empty() && !name.contains(['/', '\\']) && !name.contains("..")
 }
@@ -591,13 +581,6 @@ impl Ledger {
     pub(crate) fn uploads(&self) -> &[(String, String)] {
         &self.uploads
     }
-}
-
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }
 
 /// Contents of an S3 credentials file. Secrets are never formatted by `Debug`.
@@ -769,34 +752,6 @@ pub(crate) fn decide(cases: &[CaseResult], race: Option<&RaceResult>) -> (Verdic
         _ => {}
     }
     (Verdict::Inconclusive, deviations)
-}
-
-/// Distinct payloads: the 8 bytes `tag`, the 16-byte prefix hash, and `len` pattern bytes,
-/// so every write in a run has different bytes from every other.
-pub(crate) fn payload(tag: &str, prefix: &str, len: usize) -> Vec<u8> {
-    let mut tag_bytes = [b' '; 8];
-    for (dst, src) in tag_bytes.iter_mut().zip(tag.bytes()) {
-        *dst = src;
-    }
-    let mut hasher = Md5::new();
-    hasher.update(prefix.as_bytes());
-    let prefix_hash = hasher.finalize();
-    let mut seed = Md5::new();
-    seed.update(tag_bytes);
-    seed.update(prefix_hash);
-    let seed = seed.finalize();
-
-    let mut out = Vec::with_capacity(24 + len);
-    out.extend_from_slice(&tag_bytes);
-    out.extend_from_slice(&prefix_hash);
-    out.extend(
-        seed.iter()
-            .cycle()
-            .take(len)
-            .enumerate()
-            .map(|(i, b)| b ^ (i as u8)),
-    );
-    out
 }
 
 #[cfg(test)]
@@ -1191,14 +1146,5 @@ mod tests {
         let err = read_s3_credentials_file(&path).unwrap_err().to_string();
         assert!(err.contains("Secret Access Key"), "{err}");
         assert!(!err.contains("AKVALUE"), "{err}");
-    }
-
-    #[test]
-    fn payloads_differ_by_tag_and_prefix() {
-        let a = payload("A", "p1", 64);
-        assert_eq!(a.len(), 88);
-        assert_ne!(a, payload("B", "p1", 64));
-        assert_ne!(a, payload("A", "p2", 64));
-        assert_eq!(a, payload("A", "p1", 64));
     }
 }

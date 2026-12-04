@@ -57,6 +57,9 @@ russh = { version = "0.65.1", default-features = false, features = ["aws-lc-rs",
 russh-sftp = { version = "4.0", optional = true }
 
 [dev-dependencies]
+# Turns on the testing feature for this crate's example and tests; never in a
+# normal build (resolver 3).
+vykar-storage = { path = ".", features = ["testing"] }
 # Argument parsing for the put_if_absent_probe example.
 clap.workspace = true
 # In-process SSH/SFTP fault server for the SFTP backend tests; `process` and
@@ -72,7 +75,11 @@ pageant = { version = "0.2.5", optional = true }
 [features]
 default = []
 backend-sftp = ["russh", "russh-sftp", "tokio", "pageant"]
+# Test support: the put-if-absent probe (src/probe, the put_if_absent_probe
+# example) and the conformance suite (src/conformance.rs, run by vykar-core's
+# tests). Not API; never enable in a product build.
+testing = []
 
 [[example]]
 name = "put_if_absent_probe"
-required-features = ["backend-sftp"]
+required-features = ["backend-sftp", "testing"]

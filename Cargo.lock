@@ -7774,6 +7774,7 @@ dependencies = [
  "url",
  "vykar-common",
  "vykar-protocol",
+ "vykar-storage",
  "vykar-types",
 ]
 

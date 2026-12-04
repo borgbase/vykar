@@ -19,7 +19,7 @@
 //! listing (a LIST started after a write did not show the key). A failed
 //! `--json` write is reported on stderr and does not change the exit code.
 //!
-//! Build: `cargo build --release -p vykar-storage --features backend-sftp --example put_if_absent_probe`.
+//! Build: `cargo build --release -p vykar-storage --features backend-sftp,testing --example put_if_absent_probe`.
 
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 

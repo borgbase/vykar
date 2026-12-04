@@ -20,6 +20,7 @@ use conditional::{OCTET_STREAM, prepare_put};
 mod batch_delete;
 pub(crate) mod conditional;
 mod multipart;
+#[cfg(any(test, feature = "testing"))]
 pub(crate) mod probe;
 pub mod services;
 

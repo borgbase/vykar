@@ -45,7 +45,7 @@ BUILD_CMD = [
     "-p",
     "vykar-storage",
     "--features",
-    "backend-sftp",
+    "backend-sftp,testing",
     "--example",
     "put_if_absent_probe",
 ]

@@ -4,8 +4,9 @@
 //! another backend instance, run by every backend's tests against a real or
 //! in-process store, and opt-in against MinIO, AWS and a real SFTP server.
 //!
-//! Library code (tests in other crates call it), so it reports a failed case
-//! as `Err` naming it instead of panicking.
+//! Library code (tests in other crates call it, through the `testing`
+//! feature), so it reports a failed case as `Err` naming it instead of
+//! panicking.
 
 use std::sync::Barrier;
 
@@ -89,7 +90,7 @@ fn run_cases(
     opts: &ConformanceOptions,
     written: &mut Vec<String>,
 ) -> Outcome {
-    let base = format!("{}{}", opts.prefix, crate::probe::new_prefix());
+    let base = format!("{}{}", opts.prefix, crate::conditional::new_prefix());
     let cond = store
         .conditional()
         .ok_or_else(|| "conditional(): None, the suite needs Some".to_string())?;
@@ -112,8 +113,8 @@ fn run_cases(
 
     // 2. Create.
     let k = format!("{base}-create");
-    let a = crate::probe::payload("A", &k, 256);
-    let b = crate::probe::payload("B", &k, 256);
+    let a = crate::conditional::payload("A", &k, 256);
+    let b = crate::conditional::payload("B", &k, 256);
     written.push(k.clone());
     let got = cond
         .put_if_absent(&k, &a)
@@ -278,7 +279,7 @@ fn race_round(store: &dyn StorageBackend, key: &str, writers: usize) -> Outcome 
         .conditional()
         .ok_or_else(|| format!("{case}: conditional() became None"))?;
     let payloads: Vec<Vec<u8>> = (0..writers)
-        .map(|i| crate::probe::payload(&format!("w{i}"), key, 256))
+        .map(|i| crate::conditional::payload(&format!("w{i}"), key, 256))
         .collect();
     let barrier = Barrier::new(writers);
     let results: Vec<_> = std::thread::scope(|s| {

@@ -11,7 +11,9 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Barrier, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use md5::{Digest, Md5};
 use vykar_types::error::{Result, VykarError};
 
 use crate::StorageBackend;
@@ -23,9 +25,57 @@ use crate::StorageBackend;
 /// append-only mode).
 pub const PROBE_DIR: &str = "sessions/";
 
-/// Prefix of every put-if-absent probe key: [`PROBE_DIR`] +
-/// [`probe::PROBE_PREFIX`](crate::probe::PROBE_PREFIX).
+/// Prefix of every put-if-absent probe key: [`PROBE_DIR`] + [`PROBE_PREFIX`].
 pub const PUT_IF_ABSENT_PROBE_KEY_PREFIX: &str = "sessions/vykar-probe-";
+
+/// First component of every name the put-if-absent check, the probe and the
+/// conformance suite create. [`PUT_IF_ABSENT_PROBE_KEY_PREFIX`] is
+/// [`PROBE_DIR`] + this.
+pub const PROBE_PREFIX: &str = "vykar-probe-";
+
+/// A fresh prefix: `vykar-probe-<unix secs>-<32 hex of rand::random::<u128>()>`.
+pub fn new_prefix() -> String {
+    format!(
+        "{PROBE_PREFIX}{}-{:032x}",
+        unix_now(),
+        rand::random::<u128>()
+    )
+}
+
+pub(crate) fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Distinct payloads: the 8 bytes `tag`, the 16-byte prefix hash, and `len` pattern bytes,
+/// so every write in a run has different bytes from every other.
+pub(crate) fn payload(tag: &str, prefix: &str, len: usize) -> Vec<u8> {
+    let mut tag_bytes = [b' '; 8];
+    for (dst, src) in tag_bytes.iter_mut().zip(tag.bytes()) {
+        *dst = src;
+    }
+    let mut hasher = Md5::new();
+    hasher.update(prefix.as_bytes());
+    let prefix_hash = hasher.finalize();
+    let mut seed = Md5::new();
+    seed.update(tag_bytes);
+    seed.update(prefix_hash);
+    let seed = seed.finalize();
+
+    let mut out = Vec::with_capacity(24 + len);
+    out.extend_from_slice(&tag_bytes);
+    out.extend_from_slice(&prefix_hash);
+    out.extend(
+        seed.iter()
+            .cycle()
+            .take(len)
+            .enumerate()
+            .map(|(i, b)| b ^ (i as u8)),
+    );
+    out
+}
 
 /// Concurrent creators per round of [`Verifier::verify_at_init`]'s race.
 pub const INIT_RACE_WRITERS: usize = 8;
@@ -337,9 +387,9 @@ fn sequential_check(
     raw: RawPut<'_>,
     dir: &str,
 ) -> Result<ConditionalSupport> {
-    let key = format!("{dir}{}", crate::probe::new_prefix());
-    let a = crate::probe::payload("A", &key, 64);
-    let b = crate::probe::payload("B", &key, 64);
+    let key = format!("{dir}{}", new_prefix());
+    let a = payload("A", &key, 64);
+    let b = payload("B", &key, 64);
     let result = check_steps(store, raw, &key, &a, &b);
     if let Err(e) = store.delete(&key) {
         tracing::warn!(key = %key, error = %e, "put-if-absent check: could not delete its probe object");
@@ -361,7 +411,7 @@ fn race_check(
     writers: usize,
     rounds: usize,
 ) -> Result<ConditionalSupport> {
-    let base = format!("{dir}{}", crate::probe::new_prefix());
+    let base = format!("{dir}{}", new_prefix());
     for round in 0..rounds {
         let key = format!("{base}-race{round}");
         let result = race_round(store, raw, &key, writers);
@@ -384,7 +434,7 @@ fn race_round(
     writers: usize,
 ) -> Result<ConditionalSupport> {
     let payloads: Vec<Vec<u8>> = (0..writers)
-        .map(|i| crate::probe::payload(&format!("w{i}"), key, 64))
+        .map(|i| payload(&format!("w{i}"), key, 64))
         .collect();
     let barrier = Barrier::new(writers);
     let outcomes: Vec<Result<Created>> = std::thread::scope(|s| {
@@ -780,10 +830,19 @@ mod tests {
     }
 
     #[test]
+    fn payloads_differ_by_tag_and_prefix() {
+        let a = payload("A", "p1", 64);
+        assert_eq!(a.len(), 88);
+        assert_ne!(a, payload("B", "p1", 64));
+        assert_ne!(a, payload("A", "p2", 64));
+        assert_eq!(a, payload("A", "p1", 64));
+    }
+
+    #[test]
     fn probe_key_prefix_is_dir_plus_probe_prefix() {
         assert_eq!(
             PUT_IF_ABSENT_PROBE_KEY_PREFIX,
-            format!("{PROBE_DIR}{}", crate::probe::PROBE_PREFIX)
+            format!("{PROBE_DIR}{}", PROBE_PREFIX)
         );
     }
 

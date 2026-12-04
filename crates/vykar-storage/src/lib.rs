@@ -13,6 +13,7 @@
 )]
 
 pub mod local_backend;
+#[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub mod probe;
 pub mod rest_backend;
@@ -21,6 +22,7 @@ pub mod s3_backend;
 pub mod sftp_backend;
 
 mod conditional;
+#[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub mod conformance;
 mod delegate;
@@ -935,19 +937,20 @@ fn parse_sftp_url(url: &Url) -> Result<ParsedUrl> {
     })
 }
 
-fn enforce_secure_http(url: &str, allow_insecure_http: bool, field_name: &str) -> Result<()> {
+fn enforce_secure_http(url: &str, allow_insecure_http: bool) -> Result<()> {
     let lowered = url.to_ascii_lowercase();
     if lowered.starts_with("http://") {
         if allow_insecure_http {
             tracing::warn!(
-                "{field_name} uses plaintext HTTP; repository.allow_insecure_http=true enables this unsafe mode"
+                "repository.url uses plaintext HTTP; repository.allow_insecure_http=true enables this unsafe mode"
             );
             return Ok(());
         }
-        return Err(VykarError::Config(format!(
-            "{field_name} uses insecure HTTP and is blocked by default. \
+        return Err(VykarError::Config(
+            "repository.url uses insecure HTTP and is blocked by default. \
 Use HTTPS, or set repository.allow_insecure_http: true to permit plaintext HTTP (unsafe)."
-        )));
+                .into(),
+        ));
     }
     Ok(())
 }
@@ -1138,11 +1141,11 @@ pub fn backend_from_config(cfg: &StorageConfig) -> Result<Box<dyn StorageBackend
     let parsed = parse_repo_url(&cfg.url)?;
 
     if let ParsedUrl::Rest { url } = &parsed {
-        enforce_secure_http(url, cfg.allow_insecure_http, "repository.url")?;
+        enforce_secure_http(url, cfg.allow_insecure_http)?;
     }
 
     if let ParsedUrl::S3 { endpoint, .. } = &parsed {
-        enforce_secure_http(endpoint, cfg.allow_insecure_http, "repository.url")?;
+        enforce_secure_http(endpoint, cfg.allow_insecure_http)?;
     }
 
     match parsed {

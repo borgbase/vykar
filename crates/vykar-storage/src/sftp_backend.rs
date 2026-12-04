@@ -1406,6 +1406,8 @@ pub(super) enum HardlinkOutcome {
     NotAdvertised,
     /// A status reply, and a stat shows the target present.
     Exists {
+        /// Read only by the probe; the backend treats every `Exists` alike.
+        #[cfg_attr(not(any(test, feature = "testing")), allow(dead_code))]
         detail: String,
     },
     /// A status reply, and the target is absent.
@@ -1859,6 +1861,7 @@ impl ConditionalWrite for SftpBackend {
 #[cfg(test)]
 mod fault_server;
 
+#[cfg(any(test, feature = "testing"))]
 pub(crate) mod probe;
 
 #[cfg(test)]

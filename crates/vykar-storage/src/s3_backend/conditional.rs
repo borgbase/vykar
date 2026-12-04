@@ -1,6 +1,7 @@
 //! Put-if-absent on S3: `If-None-Match: *` as a signed header on PutObject.
-//! Shared with the step-0 probe (`probe.rs`), which sends the same request
-//! once, without the retry layer.
+//! Shared with the step-0 probe (`probe.rs`, built only for tests and with the
+//! `testing` feature), which sends the same request once, without the retry
+//! layer.
 
 use base64::Engine;
 use md5::{Digest, Md5};
@@ -22,6 +23,8 @@ pub(super) const OCTET_STREAM: &str = "application/octet-stream";
 pub(super) struct PreparedPut {
     pub(super) url: String,
     pub(super) content_md5: String,
+    /// Read only by the probe (`probe::send_put`), which sends the header itself.
+    #[cfg_attr(not(any(test, feature = "testing")), allow(dead_code))]
     pub(super) if_none_match: bool,
 }
 

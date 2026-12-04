@@ -286,7 +286,6 @@ fn readers_reject_a_chunk_that_ends_inside_an_entry() {
     let fx = four_chunks();
     fx.backup(&fx.src("src"), "s2");
     assert_eq!(fx.item_ptrs("s1"), fx.item_ptrs("s2"));
-    let oracle = items_of(&fx, "s1");
     // Move the last 5 bytes of chunk 1 to the front of chunk 2: the
     // concatenated stream is unchanged, the chunks no longer hold whole
     // entries.
@@ -297,12 +296,9 @@ fn readers_reject_a_chunk_that_ends_inside_an_entry() {
     });
     replace_tree_chunk(&fx, "s2", 2, |plain| [tail, plain].concat());
 
-    assert_eq!(
-        items_of(&fx, "s2"),
-        oracle,
-        "the tolerant reader is unchanged"
-    );
     let needle = "does not decode on its own";
+    let err = load_snapshot_items(&fx.open(), "s2", &CancelToken::new()).unwrap_err();
+    assert!(err.to_string().contains(needle), "load: {err}");
     let err = list_snapshot_items(&fx.config, fx.pass, "s2").unwrap_err();
     assert!(err.to_string().contains(needle), "list: {err}");
     let err = diff_err(&fx, "s1", "s2");

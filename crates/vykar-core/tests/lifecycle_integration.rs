@@ -933,14 +933,8 @@ fn open_counting_repo(repo_dir: &std::path::Path) -> (Repo, Arc<AtomicUsize>) {
     (repo, index_gets)
 }
 
-fn stream_paths(stream: &[u8]) -> Vec<String> {
-    let mut paths = Vec::new();
-    commands::list::for_each_decoded_item(stream, |item| {
-        paths.push(item.path);
-        Ok(())
-    })
-    .unwrap();
-    paths
+fn stream_paths(items: Vec<vykar_core::snapshot::item::Item>) -> Vec<String> {
+    items.into_iter().map(|item| item.path).collect()
 }
 
 #[test]
@@ -950,13 +944,11 @@ fn snapshot_view_index_load_reads_no_head() {
 
     let (mut repo, index_gets) = open_counting_repo(&tmp.path().join("repo"));
     commands::list::ensure_snapshot_view_index(&mut repo).unwrap();
-    let s1 =
-        commands::list::load_snapshot_item_stream(&repo, "snap1", &CancelToken::new()).unwrap();
-    let s2 =
-        commands::list::load_snapshot_item_stream(&repo, "snap2", &CancelToken::new()).unwrap();
+    let s1 = commands::list::load_snapshot_items(&repo, "snap1", &CancelToken::new()).unwrap();
+    let s2 = commands::list::load_snapshot_items(&repo, "snap2", &CancelToken::new()).unwrap();
 
-    assert!(!stream_paths(&s1).iter().any(|p| p.contains("b.txt")));
-    assert!(stream_paths(&s2).iter().any(|p| p.contains("b.txt")));
+    assert!(!stream_paths(s1).iter().any(|p| p.contains("b.txt")));
+    assert!(stream_paths(s2).iter().any(|p| p.contains("b.txt")));
     // The one head GET is the open's.
     assert_eq!(index_gets.load(Ordering::Relaxed), 1);
 }
@@ -968,7 +960,7 @@ fn item_stream_load_checks_cancel_before_resolving() {
     let (repo, index_gets) = open_counting_repo(&tmp.path().join("repo"));
     let cancel = CancelToken::new();
     cancel.cancel();
-    let err = commands::list::load_snapshot_item_stream(&repo, "snap1", &cancel).unwrap_err();
+    let err = commands::list::load_snapshot_items(&repo, "snap1", &cancel).unwrap_err();
 
     assert!(matches!(err, VykarError::Interrupted), "got {err:?}");
     assert_eq!(index_gets.load(Ordering::Relaxed), 1);

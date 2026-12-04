@@ -611,18 +611,15 @@ fn index_sweep_excludes_doomed_snapshots() {
     }
     // Also collect file chunks from item stream
     {
-        let items_stream =
-            commands::list::load_snapshot_item_stream(&repo, "snap-A", &CancelToken::new())
-                .unwrap();
-        commands::list::for_each_decoded_item(&items_stream, |item| {
+        let items =
+            commands::list::load_snapshot_items(&repo, "snap-A", &CancelToken::new()).unwrap();
+        for item in &items {
             if item.entry_type == ItemType::RegularFile {
                 for chunk_ref in &item.chunks {
                     snap_a_chunks.insert(chunk_ref.id);
                 }
             }
-            Ok(())
-        })
-        .unwrap();
+        }
     }
 
     // Collect pack_ids referenced by snap-A chunks
@@ -640,18 +637,15 @@ fn index_sweep_excludes_doomed_snapshots() {
         snap_b_chunks.insert(*chunk_id);
     }
     {
-        let items_stream =
-            commands::list::load_snapshot_item_stream(&repo, "snap-B", &CancelToken::new())
-                .unwrap();
-        commands::list::for_each_decoded_item(&items_stream, |item| {
+        let items =
+            commands::list::load_snapshot_items(&repo, "snap-B", &CancelToken::new()).unwrap();
+        for item in &items {
             if item.entry_type == ItemType::RegularFile {
                 for chunk_ref in &item.chunks {
                     snap_b_chunks.insert(chunk_ref.id);
                 }
             }
-            Ok(())
-        })
-        .unwrap();
+        }
     }
 
     let mut snap_b_pack_ids: HashSet<vykar_types::pack_id::PackId> = HashSet::new();

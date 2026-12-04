@@ -10,7 +10,7 @@ use vykar_types::error::{Result, VykarError};
 use crate::compress::Compression;
 use crate::repo::control::CancelToken;
 use crate::repo::pack::PackType;
-use crate::repo::{EncryptionMode, Repo, WriteSession, WriteSessionOptions};
+use crate::repo::{EncryptionMode, Repo, TreeChunkSource, WriteSession, WriteSessionOptions};
 use crate::testutil::{MemoryBackend, PutLog, RecordingBackend, init_test_environment};
 
 fn repo_on_counting_backend() -> (Repo, WriteSession, PutLog) {
@@ -237,12 +237,19 @@ fn empty_input_is_noop() {
 }
 
 #[test]
-fn load_item_stream_from_ptrs_reports_chunk_not_in_index() {
+fn listing_read_reports_chunk_not_in_index() {
     let (repo, _ws, _log) = repo_on_counting_backend();
     let missing = ChunkId::from_bytes([0xEE; 32]);
-    let err =
-        crate::commands::list::load_item_stream_from_ptrs(&repo, &[missing], &CancelToken::new())
-            .unwrap_err();
+    let err = crate::commands::list::for_each_item_by_chunk(
+        &repo,
+        &[missing],
+        TreeChunkSource::CacheFirst,
+        crate::commands::list::LISTING_BATCH_CHUNKS,
+        crate::commands::list::LISTING_BATCH_STORED_BYTES,
+        &CancelToken::new(),
+        |_| Ok(()),
+    )
+    .unwrap_err();
     assert!(
         matches!(err, VykarError::ChunkNotInIndex(id) if id == missing),
         "got: {err}"
@@ -796,9 +803,15 @@ fn item_stream_bytes_identical_across_widths() {
 
     for width in [1, 2, 4, 16] {
         probe.width.store(width, Ordering::SeqCst);
-        let stream =
-            crate::commands::list::load_item_stream_from_ptrs(&repo, &ids, &CancelToken::new())
-                .unwrap();
+        let mut stream = Vec::new();
+        repo.read_tree_chunks_split(
+            &resolve_chunks(&repo, &ids),
+            &mut stream,
+            &mut Vec::new(),
+            &CancelToken::new(),
+            TreeChunkSource::CacheFirst,
+        )
+        .unwrap();
         assert!(stream == expected, "width {width}: stream differs");
     }
 }

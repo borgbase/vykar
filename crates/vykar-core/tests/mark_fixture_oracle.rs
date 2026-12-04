@@ -13,9 +13,7 @@ mod common;
 use std::collections::HashSet;
 
 use vykar_core::commands;
-use vykar_core::commands::list::{
-    for_each_decoded_item, load_snapshot_item_stream, load_snapshot_meta,
-};
+use vykar_core::commands::list::{load_snapshot_items, load_snapshot_meta};
 use vykar_core::repo::control::CancelToken;
 use vykar_core::snapshot::item::ItemType;
 use vykar_types::chunk_id::ChunkId;
@@ -42,8 +40,7 @@ fn sequential_references(fx: &Fixture) -> HashSet<ChunkId> {
                 found.insert(*id);
             }
         }
-        let stream = load_snapshot_item_stream(&repo, name, &CancelToken::new()).unwrap();
-        for_each_decoded_item(&stream, |item| {
+        for item in load_snapshot_items(&repo, name, &CancelToken::new()).unwrap() {
             if item.entry_type == ItemType::RegularFile {
                 for r in &item.chunks {
                     if repo.chunk_index().contains(&r.id) {
@@ -51,9 +48,7 @@ fn sequential_references(fx: &Fixture) -> HashSet<ChunkId> {
                     }
                 }
             }
-            Ok(())
-        })
-        .unwrap();
+        }
     }
     found
 }

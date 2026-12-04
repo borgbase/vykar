@@ -30,7 +30,7 @@ pub(crate) enum TreeChunkSource {
 }
 
 /// Chunks per unit of work of the cache pass of
-/// [`Repo::read_tree_chunks_into`].
+/// [`Repo::read_tree_chunks_split`].
 const CACHE_BATCH: usize = 256;
 
 /// Thread cap of that cache pass: it is local reads and decode, CPU work,
@@ -408,8 +408,11 @@ impl Repo {
     }
 
     /// [`Self::read_chunks_coalesced_into`] for item-stream chunks, through
-    /// the local tree-chunk cache. Same output, ordering, cancellation and
-    /// error contract.
+    /// the local tree-chunk cache, also recording where each chunk ends:
+    /// after the call, chunk `i` is `out[start_i..ends[i]]` with
+    /// `start_0 = out.len()` on entry and `start_i = ends[i-1]`. `ends` is
+    /// cleared first. Same output, ordering, cancellation and error
+    /// contract; on error `out` and `ends` are unspecified.
     ///
     /// With [`TreeChunkSource::CacheFirst`] every chunk is first looked up in
     /// the cache (on up to `min(available_parallelism, 8)` threads, in
@@ -419,21 +422,6 @@ impl Repo {
     /// and what was downloaded is written to the cache. With
     /// [`TreeChunkSource::Storage`] the cache is neither read nor written.
     /// A cache failure is never an error.
-    pub(crate) fn read_tree_chunks_into(
-        &self,
-        chunks: &[(ChunkId, PackId, u64, u32)],
-        out: &mut Vec<u8>,
-        cancel: &CancelToken,
-        source: TreeChunkSource,
-    ) -> Result<()> {
-        self.read_tree_chunks_impl(chunks, out, None, cancel, source)
-    }
-
-    /// [`Self::read_tree_chunks_into`], also recording where each chunk ends:
-    /// after the call, chunk `i` is `out[start_i..ends[i]]` with
-    /// `start_0 = out.len()` on entry and `start_i = ends[i-1]`. `ends` is
-    /// cleared first. Same ordering, cancellation and error contract; on error
-    /// `out` and `ends` are unspecified.
     pub(crate) fn read_tree_chunks_split(
         &self,
         chunks: &[(ChunkId, PackId, u64, u32)],
@@ -444,19 +432,7 @@ impl Repo {
     ) -> Result<()> {
         ends.clear();
         ends.reserve(chunks.len());
-        self.read_tree_chunks_impl(chunks, out, Some(ends), cancel, source)
-    }
-
-    /// The body of [`Self::read_tree_chunks_into`] and
-    /// [`Self::read_tree_chunks_split`].
-    fn read_tree_chunks_impl(
-        &self,
-        chunks: &[(ChunkId, PackId, u64, u32)],
-        out: &mut Vec<u8>,
-        ends: Option<&mut Vec<usize>>,
-        cancel: &CancelToken,
-        source: TreeChunkSource,
-    ) -> Result<()> {
+        let ends = Some(ends);
         if chunks.is_empty() {
             return Ok(());
         }

@@ -16,7 +16,8 @@ use crate::commands;
 use crate::commands::check::{IntegrityIssue, RepairMode};
 use crate::commands::compact::{UnreferencedReport, report_unreferenced_on_repo};
 use crate::commands::list::{
-    for_each_decoded_item, load_snapshot_item_stream_from_storage, load_snapshot_meta,
+    LISTING_BATCH_CHUNKS, LISTING_BATCH_STORED_BYTES, for_each_decoded_item,
+    for_each_item_by_chunk, load_snapshot_meta,
 };
 use crate::commands::mark::{
     MarkOptions, MissingRefs, TreeChunkSet, load_snapshots_strict, mark_live,
@@ -32,7 +33,8 @@ use crate::snapshot::SnapshotMeta;
 use crate::snapshot::item::{Item, ItemType};
 
 use super::helpers::{
-    PAST_T_PACK, age_repo_objects, backup_single_source_with, make_test_config, source_entry,
+    PAST_T_PACK, age_repo_objects, backup_single_source_with, load_snapshot_items_from_storage,
+    make_test_config, source_entry,
 };
 
 use crate::testing::TEST_PASSPHRASE;
@@ -334,18 +336,24 @@ fn sequential_counts(repo: &mut Repo) -> HashMap<ChunkId, u32> {
                 *counts.entry(*id).or_insert(0) += 1;
             }
         }
-        let stream =
-            load_snapshot_item_stream_from_storage(repo, name, &CancelToken::new()).unwrap();
-        for_each_decoded_item(&stream, |item| {
-            if item.entry_type == ItemType::RegularFile {
-                for r in &item.chunks {
-                    if repo.chunk_index().contains(&r.id) {
-                        *counts.entry(r.id).or_insert(0) += 1;
+        for_each_item_by_chunk(
+            repo,
+            &meta.item_ptrs,
+            TreeChunkSource::Storage,
+            LISTING_BATCH_CHUNKS,
+            LISTING_BATCH_STORED_BYTES,
+            &CancelToken::new(),
+            |item| {
+                if item.entry_type == ItemType::RegularFile {
+                    for r in &item.chunks {
+                        if repo.chunk_index().contains(&r.id) {
+                            *counts.entry(r.id).or_insert(0) += 1;
+                        }
                     }
                 }
-            }
-            Ok(())
-        })
+                Ok(())
+            },
+        )
         .unwrap();
     }
     counts
@@ -618,7 +626,7 @@ fn mark_decodes_each_distinct_tree_chunk_once() {
     // One snapshot's listing, read from storage.
     let (mut repo, reads) = fx.open_probe(None);
     repo.set_tree_cache(None);
-    load_snapshot_item_stream_from_storage(&repo, "s1", &CancelToken::new()).unwrap();
+    load_snapshot_items_from_storage(&repo, "s1");
     let one_copy = bytes_read_from(&reads, &repo, &p1);
     assert!(one_copy.1 > 0);
 
@@ -1062,44 +1070,50 @@ fn sequential_check(repo: &mut Repo) -> (Vec<String>, usize, Vec<Vec<HashSet<Chu
                 ));
             }
         }
-        let stream =
-            load_snapshot_item_stream_from_storage(repo, &entry.name, &CancelToken::new()).unwrap();
         let mut idx = 0;
         let mut per_item = Vec::new();
-        for_each_decoded_item(&stream, |item| {
-            if let Err(e) = item.validate() {
-                issues.push(format!(
-                    "{:?}",
-                    IntegrityIssue::InvalidItem {
-                        snapshot_id: entry.id,
-                        snapshot_name: Some(entry.name.clone()),
-                        item_index: idx,
-                        item_path: item.path.clone(),
-                        reason: e.to_string(),
-                    }
-                ));
-            }
-            let mut set = HashSet::new();
-            if item.entry_type == ItemType::RegularFile {
-                for r in &item.chunks {
-                    set.insert(r.id);
-                    if !repo.chunk_index().contains(&r.id) {
-                        issues.push(format!(
-                            "{:?}",
-                            IntegrityIssue::DanglingFileChunk {
-                                snapshot_name: entry.name.clone(),
-                                item_index: idx,
-                                path: item.path.clone(),
-                                chunk_id: r.id,
-                            }
-                        ));
+        for_each_item_by_chunk(
+            repo,
+            &meta.item_ptrs,
+            TreeChunkSource::Storage,
+            LISTING_BATCH_CHUNKS,
+            LISTING_BATCH_STORED_BYTES,
+            &CancelToken::new(),
+            |item| {
+                if let Err(e) = item.validate() {
+                    issues.push(format!(
+                        "{:?}",
+                        IntegrityIssue::InvalidItem {
+                            snapshot_id: entry.id,
+                            snapshot_name: Some(entry.name.clone()),
+                            item_index: idx,
+                            item_path: item.path.clone(),
+                            reason: e.to_string(),
+                        }
+                    ));
+                }
+                let mut set = HashSet::new();
+                if item.entry_type == ItemType::RegularFile {
+                    for r in &item.chunks {
+                        set.insert(r.id);
+                        if !repo.chunk_index().contains(&r.id) {
+                            issues.push(format!(
+                                "{:?}",
+                                IntegrityIssue::DanglingFileChunk {
+                                    snapshot_name: entry.name.clone(),
+                                    item_index: idx,
+                                    path: item.path.clone(),
+                                    chunk_id: r.id,
+                                }
+                            ));
+                        }
                     }
                 }
-            }
-            per_item.push(set);
-            idx += 1;
-            Ok(())
-        })
+                per_item.push(set);
+                idx += 1;
+                Ok(())
+            },
+        )
         .unwrap();
         items_total += idx;
         per_item_all.push(per_item);

@@ -1,18 +1,14 @@
 use std::collections::{BTreeMap, HashSet};
 
 use super::backup::command_dump::DUMPS_ROOT;
-use super::list::{
-    ensure_snapshot_view_index, for_each_decoded_item, load_snapshot_meta_of, resolve_from_index,
-};
+use super::list::{ensure_snapshot_view_index, load_snapshot_meta_of, resolve_from_index};
 use super::listing::ListingView;
-use super::mark::{
-    ChunkOutcome, OnChunkError, TreeChunkSet, default_decode_threads, walk_tree_chunks,
-};
+use super::mark::{TreeChunkSet, decode_tree_chunks};
 use crate::config::VykarConfig;
 use crate::index::hasher::{BuildChunkIdHasher, ChunkIdHashMap};
 use crate::repo::control::CancelToken;
 use crate::repo::manifest::SnapshotEntry;
-use crate::repo::{OpenOptions, Repo, TreeChunkSource};
+use crate::repo::{OpenOptions, Repo};
 use crate::snapshot::SnapshotMeta;
 use crate::snapshot::item::{Item, ItemType};
 use crate::snapshot::listing::rel_in;
@@ -303,45 +299,14 @@ fn decode_into(
     cancel: &CancelToken,
 ) -> Result<()> {
     let set = TreeChunkSet::build(ids);
-    let decode = |_k: usize, plain: &[u8]| -> std::result::Result<Vec<DecodedFile>, VykarError> {
-        let mut out = Vec::new();
-        for_each_decoded_item(plain, |item| {
-            if cancel.is_cancelled() {
-                return Err(VykarError::Interrupted);
-            }
-            if item.entry_type == ItemType::RegularFile {
-                out.push(DecodedFile::from_item(item));
-            }
-            Ok(())
-        })?;
-        Ok(out)
-    };
-    let walk = walk_tree_chunks(
-        repo,
-        &set,
-        TreeChunkSource::CacheFirst,
-        OnChunkError::Abort,
-        default_decode_threads(),
-        cancel,
-        decode,
-        |k, outcome| {
-            let id = *set.id(k);
-            match outcome {
-                ChunkOutcome::Decoded(Ok(decoded)) => {
-                    files.insert(id, decoded);
-                    Ok(())
-                }
-                ChunkOutcome::Decoded(Err(e @ VykarError::Interrupted)) => Err(e),
-                ChunkOutcome::Decoded(Err(e)) => Err(VykarError::Other(format!(
-                    "tree chunk {id} does not decode on its own: {e}"
-                ))),
-                // Abort mode hands `collect` decoded chunks only.
-                _ => Err(VykarError::Other(format!(
-                    "internal error: tree chunk {id} not decoded"
-                ))),
-            }
-        },
-    )?;
+    let (decoded, walk) = decode_tree_chunks(repo, &set, cancel, |item| {
+        (item.entry_type == ItemType::RegularFile).then(|| DecodedFile::from_item(item))
+    })?;
+    for (k, chunk) in decoded.into_iter().enumerate() {
+        if let Some(chunk) = chunk {
+            files.insert(*set.id(k), chunk);
+        }
+    }
     stats.decoded_chunks += walk.chunks;
     stats.stored_bytes += walk.stored_bytes;
     stats.plaintext_bytes += walk.plaintext_bytes;
@@ -439,6 +404,7 @@ mod tests {
     use vykar_types::snapshot_id::SnapshotId;
 
     use super::*;
+    use crate::commands::list::for_each_decoded_item;
     use crate::snapshot::item::{ChunkRef, Item};
 
     /// The regular files of `items`, as the diff decodes them.

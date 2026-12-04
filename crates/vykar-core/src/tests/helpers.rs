@@ -188,6 +188,30 @@ pub fn open_local_repo(repo_dir: &Path) -> Repo {
     .unwrap()
 }
 
+/// The items of snapshot `name`, in stream order, every tree chunk read
+/// from storage (the local tree-chunk cache neither read nor written).
+pub(crate) fn load_snapshot_items_from_storage(
+    repo: &Repo,
+    name: &str,
+) -> Vec<crate::snapshot::item::Item> {
+    let meta = commands::list::load_snapshot_meta(repo, name).unwrap();
+    let mut items = Vec::new();
+    commands::list::for_each_item_by_chunk(
+        repo,
+        &meta.item_ptrs,
+        crate::repo::TreeChunkSource::Storage,
+        commands::list::LISTING_BATCH_CHUNKS,
+        commands::list::LISTING_BATCH_STORED_BYTES,
+        &crate::repo::control::CancelToken::new(),
+        |item| {
+            items.push(item);
+            Ok(())
+        },
+    )
+    .unwrap();
+    items
+}
+
 /// Delete the local tree-chunk cache of the repository at `repo_dir`, so the
 /// next item-stream read goes to storage (for tests whose point is a tree
 /// read that fails).

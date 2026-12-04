@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use super::types::{IntegrityIssue, RepairAction, RepairPlan};
 use crate::commands::list::{
-    for_each_decoded_item, load_snapshot_item_stream_from_storage, load_snapshot_meta,
+    LISTING_BATCH_CHUNKS, LISTING_BATCH_STORED_BYTES, for_each_item_by_chunk, load_snapshot_meta,
     load_snapshot_meta_of,
 };
 use crate::commands::mark::{
@@ -262,7 +262,7 @@ fn apply_item_level_rewrites(
 /// the resulting tree chunks (via the write session `ws`), and pack a
 /// fresh `SnapshotMeta` blob for publication. Does not write the blob.
 fn prepare_rewrite(
-    repo: &mut Repo,
+    repo: &Repo,
     ws: &mut WriteSession,
     snapshot_id: SnapshotId,
     snapshot_name: &str,
@@ -274,8 +274,6 @@ fn prepare_rewrite(
     let drop: HashSet<usize> = item_indices.iter().copied().collect();
 
     let old_meta: SnapshotMeta = load_snapshot_meta(repo, snapshot_name)?;
-    let old_stream =
-        load_snapshot_item_stream_from_storage(repo, snapshot_name, &CancelToken::new())?;
 
     let mut listing = ListingWriter::new(repo.crypto().chunk_hasher(), Compression::default());
     let mut nfiles: u64 = 0;
@@ -283,19 +281,27 @@ fn prepare_rewrite(
     let mut idx: usize = 0;
 
     let mut kept: usize = 0;
-    for_each_decoded_item(&old_stream, |item| {
-        let here = idx;
-        idx += 1;
-        if drop.contains(&here) {
-            return Ok(());
-        }
-        kept += 1;
-        if item.entry_type == ItemType::RegularFile {
-            nfiles += 1;
-            original_size += item.size;
-        }
-        listing.push(repo, ws, &item)
-    })?;
+    for_each_item_by_chunk(
+        repo,
+        &old_meta.item_ptrs,
+        TreeChunkSource::Storage,
+        LISTING_BATCH_CHUNKS,
+        LISTING_BATCH_STORED_BYTES,
+        &CancelToken::new(),
+        |item| {
+            let here = idx;
+            idx += 1;
+            if drop.contains(&here) {
+                return Ok(());
+            }
+            kept += 1;
+            if item.entry_type == ItemType::RegularFile {
+                nfiles += 1;
+                original_size += item.size;
+            }
+            listing.push(repo, ws, &item)
+        },
+    )?;
 
     if kept == 0 {
         return Err(VykarError::Other(format!(
@@ -712,7 +718,7 @@ mod tests {
     use crate::index::ChunkIndexEntry;
     use crate::repo::ChunkerParams;
     use crate::repo::{EncryptionMode, KEY_PRIMARY, KEY_SECONDARY};
-    use crate::tests::helpers::pass;
+    use crate::tests::helpers::{load_snapshot_items_from_storage, pass};
     use crate::testutil::MemoryBackend;
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1034,17 +1040,15 @@ mod tests {
 
         // Delete the pack of 0_shared.bin, which both snapshots name.
         let repo = open_local_repo(&repo_dir);
-        let stream =
-            crate::commands::list::load_snapshot_item_stream(&repo, "snap-a", &CancelToken::new())
+        let items =
+            crate::commands::list::load_snapshot_items(&repo, "snap-a", &CancelToken::new())
                 .unwrap();
         let mut shared: Vec<ChunkId> = Vec::new();
-        for_each_decoded_item(&stream, |item| {
+        for item in &items {
             if item.path.ends_with("0_shared.bin") {
                 shared.extend(item.chunks.iter().map(|c| c.id));
             }
-            Ok(())
-        })
-        .unwrap();
+        }
         assert!(!shared.is_empty());
         let lost_pack = repo.chunk_index().get(&shared[0]).unwrap().pack_id;
         assert!(
@@ -1183,7 +1187,7 @@ mod tests {
         let repo = open_local_repo(&repo_dir);
         for (name, old) in [("snap-a", id_a), ("snap-b", id_b)] {
             assert_ne!(original(&repo, name), old);
-            load_snapshot_item_stream_from_storage(&repo, name, &CancelToken::new()).unwrap();
+            load_snapshot_items_from_storage(&repo, name);
         }
     }
 
@@ -1263,26 +1267,19 @@ mod tests {
         make_tree_cut_source(&source_dir);
         backup_single_source(&config, &source_dir, "src", "snap1");
 
-        let mut repo = open_local_repo(&repo_dir);
+        let repo = open_local_repo(&repo_dir);
         let old_meta = load_snapshot_meta(&repo, "snap1").unwrap();
         assert!(
             old_meta.item_ptrs.len() >= 8,
             "only {} tree chunks",
             old_meta.item_ptrs.len()
         );
-        let mut nitems = 0usize;
-        let stream =
-            load_snapshot_item_stream_from_storage(&repo, "snap1", &CancelToken::new()).unwrap();
-        for_each_decoded_item(&stream, |_| {
-            nitems += 1;
-            Ok(())
-        })
-        .unwrap();
+        let nitems = load_snapshot_items_from_storage(&repo, "snap1").len();
 
         let mut ws = repo.begin_write_session(&WriteSessionOptions::default());
         let id = repo.manifest().find_snapshot("snap1").unwrap().id;
         let mut rewrite = |drop: &[usize]| -> SnapshotMeta {
-            let rw = prepare_rewrite(&mut repo, &mut ws, id, "snap1", drop, 0).unwrap();
+            let rw = prepare_rewrite(&repo, &mut ws, id, "snap1", drop, 0).unwrap();
             let bytes = unpack_object_expect_with_context(
                 &rw.new_packed,
                 ObjectType::SnapshotMeta,
@@ -1365,14 +1362,14 @@ mod tests {
         )
         .unwrap();
 
-        let mut repo = open_local_repo(&repo_dir);
+        let repo = open_local_repo(&repo_dir);
         let old_meta = load_snapshot_meta(&repo, "snap1").unwrap();
         let old_index = decode_ext(old_meta.ext.as_deref(), old_meta.item_ptrs.len()).unwrap();
         assert_eq!(old_index.segments.len(), 3);
 
         let mut ws = repo.begin_write_session(&WriteSessionOptions::default());
         let id = repo.manifest().find_snapshot("snap1").unwrap().id;
-        let rw = prepare_rewrite(&mut repo, &mut ws, id, "snap1", &[5], 0).unwrap();
+        let rw = prepare_rewrite(&repo, &mut ws, id, "snap1", &[5], 0).unwrap();
         let bytes = unpack_object_expect_with_context(
             &rw.new_packed,
             ObjectType::SnapshotMeta,

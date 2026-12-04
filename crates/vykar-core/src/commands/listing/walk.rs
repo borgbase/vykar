@@ -1,6 +1,7 @@
 //! The walk over a set of distinct tree chunks: resolved through the index,
 //! read in batches sorted by pack and offset, each decoded once on a pool
-//! of threads ([`walk_tree_chunks`]). Used by the mark, check, find and diff.
+//! of threads ([`walk_tree_chunks`]). Used by the mark, check, find and diff;
+//! find and diff through [`decode_tree_chunks`].
 
 // Slot indices come from `TreeChunkSet` (below its length; its columns are
 // pushed together) and batch positions from ranges over the batch. Plaintext
@@ -16,9 +17,12 @@ use std::time::{Duration, Instant};
 use crate::index::hasher::ChunkIdHashMap;
 use crate::repo::control::CancelToken;
 use crate::repo::{Repo, TreeChunkSource};
+use crate::snapshot::item::Item;
 use vykar_types::chunk_id::ChunkId;
 use vykar_types::error::{Result, VykarError};
 use vykar_types::pack_id::PackId;
+
+use super::stream::for_each_decoded_item;
 
 /// Upper bound on tree chunks per read batch.
 pub(crate) const MARK_BATCH_CHUNKS: usize = 2_000;
@@ -490,6 +494,65 @@ where
         }
     }
     Ok(stats)
+}
+
+/// Decode every chunk of `set` once ([`walk_tree_chunks`] from the local
+/// tree-chunk cache first, aborting on the first failure) and keep what
+/// `per_item` returns for its items, in chunk order. Returns the results
+/// indexed by slot, each `Some` after a walk that succeeded. A chunk that does
+/// not decode on its own fails with an error naming it; read errors are
+/// returned as the read returned them.
+pub(crate) fn decode_tree_chunks<T, F>(
+    repo: &Repo,
+    set: &TreeChunkSet,
+    cancel: &CancelToken,
+    per_item: F,
+) -> Result<(Vec<Option<Vec<T>>>, WalkStats)>
+where
+    T: Send,
+    F: Fn(Item) -> Option<T> + Sync,
+{
+    let decode = |_k: usize, plain: &[u8]| -> Result<Vec<T>> {
+        let mut out = Vec::new();
+        for_each_decoded_item(plain, |item| {
+            if cancel.is_cancelled() {
+                return Err(VykarError::Interrupted);
+            }
+            out.extend(per_item(item));
+            Ok(())
+        })?;
+        Ok(out)
+    };
+    let mut slots: Vec<Option<Vec<T>>> = (0..set.len()).map(|_| None).collect();
+    let stats = walk_tree_chunks(
+        repo,
+        set,
+        TreeChunkSource::CacheFirst,
+        OnChunkError::Abort,
+        default_decode_threads(),
+        cancel,
+        decode,
+        |k, outcome| {
+            let id = *set.id(k);
+            match outcome {
+                ChunkOutcome::Decoded(Ok(decoded)) => {
+                    if let Some(slot) = slots.get_mut(k) {
+                        *slot = Some(decoded);
+                    }
+                    Ok(())
+                }
+                ChunkOutcome::Decoded(Err(e @ VykarError::Interrupted)) => Err(e),
+                ChunkOutcome::Decoded(Err(e)) => Err(VykarError::Other(format!(
+                    "tree chunk {id} does not decode on its own: {e}"
+                ))),
+                // Abort mode hands `collect` decoded chunks only.
+                _ => Err(VykarError::Other(format!(
+                    "internal error: tree chunk {id} not decoded"
+                ))),
+            }
+        },
+    )?;
+    Ok((slots, stats))
 }
 
 #[cfg(test)]

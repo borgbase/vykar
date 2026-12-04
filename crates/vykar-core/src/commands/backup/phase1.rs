@@ -12,13 +12,16 @@ use super::{
     BackupProgressEvent, BackupRequest, DatalessTally, ListingWriter, Prepared, command_dump,
     emit_progress, pipeline, source,
 };
+use crate::commands::list::{
+    LISTING_BATCH_CHUNKS, LISTING_BATCH_STORED_BYTES, for_each_item_by_chunk, load_snapshot_meta,
+};
 use crate::config::VykarConfig;
 use crate::repo::control::{CancelToken, EventSink};
 use crate::repo::file_cache::{FileCache, ParentReuseBuilder, ParentReuseIndex, ParentReuseRoot};
 use crate::repo::format::{ObjectType, pack_object_with_context};
 use crate::repo::manifest::SnapshotEntry;
 use crate::repo::sessions;
-use crate::repo::{Repo, WriteSession};
+use crate::repo::{Repo, TreeChunkSource, WriteSession};
 use crate::snapshot::{SnapshotMeta, SnapshotStats};
 use vykar_types::error::{Result, VykarError};
 use vykar_types::snapshot_id::SnapshotId;
@@ -159,8 +162,9 @@ pub(super) fn phase1_upload(
 
         if !section_valid {
             // Cold start: build parent reuse index from latest matching
-            // snapshot. Uses incremental builder inside the streaming
-            // callback to avoid materializing Vec<Item>.
+            // snapshot. Its listing is read a bounded batch of tree chunks
+            // at a time and each item handed to the incremental builder, so
+            // neither the listing's bytes nor a Vec<Item> is held whole.
             let latest = repo
                 .manifest()
                 .snapshots
@@ -174,17 +178,22 @@ pub(super) fn phase1_upload(
                     .map(|s| s.parent_reuse_root())
                     .collect();
                 let mut builder = ParentReuseBuilder::new(parent_roots);
-                let stream_result = crate::commands::list::for_each_snapshot_item(
-                    repo,
-                    &parent_name,
-                    cancel,
-                    |item| {
-                        builder.push(item);
-                        Ok(())
-                    },
-                );
+                let stream_result = load_snapshot_meta(repo, &parent_name).and_then(|meta| {
+                    for_each_item_by_chunk(
+                        repo,
+                        &meta.item_ptrs,
+                        TreeChunkSource::CacheFirst,
+                        LISTING_BATCH_CHUNKS,
+                        LISTING_BATCH_STORED_BYTES,
+                        cancel,
+                        |item| {
+                            builder.push(item);
+                            Ok(())
+                        },
+                    )
+                });
                 match stream_result {
-                    Ok(()) => {
+                    Ok(_) => {
                         parent_reuse_index = builder.finish();
                         if parent_reuse_index.is_some() {
                             info!(

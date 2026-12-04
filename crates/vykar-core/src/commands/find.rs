@@ -6,15 +6,13 @@ use globset::GlobMatcher;
 use crate::config::VykarConfig;
 use crate::repo::control::CancelToken;
 use crate::repo::manifest::SnapshotEntry;
-use crate::repo::{OpenOptions, Repo, TreeChunkSource};
+use crate::repo::{OpenOptions, Repo};
 use crate::snapshot::item::{Item, ItemType};
 use vykar_types::chunk_id::ChunkId;
 use vykar_types::error::{Result, VykarError};
 
 use super::list::{self, ensure_snapshot_view_index};
-use super::mark::{
-    ChunkOutcome, OnChunkError, TreeChunkSet, WalkStats, default_decode_threads, walk_tree_chunks,
-};
+use super::mark::{TreeChunkSet, WalkStats, decode_tree_chunks};
 
 /// Filter criteria (all fields are AND-combined).
 ///
@@ -235,54 +233,16 @@ pub(crate) fn find_on_repo(
     stats.pointers = ptrs.iter().map(Vec::len).sum();
     stats.distinct = set.len();
 
-    let decode = |_k: usize, plain: &[u8]| -> std::result::Result<Vec<SlotHit>, VykarError> {
-        let mut hits = Vec::new();
-        list::for_each_decoded_item(plain, |item| {
-            if cancel.is_cancelled() {
-                return Err(VykarError::Interrupted);
-            }
-            if matches_filter(&item, filter) {
-                hits.push(SlotHit {
-                    path: item.path,
-                    size: item.size,
-                    mtime: item.mtime,
-                    entry_type: item.entry_type,
-                    chunk_ids: item.chunks.iter().map(|c| c.id).collect(),
-                });
-            }
-            Ok(())
-        })?;
-        Ok(hits)
-    };
-    let mut slots: Vec<Option<Vec<SlotHit>>> = (0..set.len()).map(|_| None).collect();
-    stats.walk = walk_tree_chunks(
-        repo,
-        &set,
-        TreeChunkSource::CacheFirst,
-        OnChunkError::Abort,
-        default_decode_threads(),
-        cancel,
-        decode,
-        |k, outcome| {
-            let id = *set.id(k);
-            match outcome {
-                ChunkOutcome::Decoded(Ok(hits)) => {
-                    if let Some(slot) = slots.get_mut(k) {
-                        *slot = Some(hits);
-                    }
-                    Ok(())
-                }
-                ChunkOutcome::Decoded(Err(e @ VykarError::Interrupted)) => Err(e),
-                ChunkOutcome::Decoded(Err(e)) => Err(VykarError::Other(format!(
-                    "tree chunk {id} does not decode on its own: {e}"
-                ))),
-                // Abort mode hands `collect` decoded chunks only.
-                _ => Err(VykarError::Other(format!(
-                    "internal error: tree chunk {id} not decoded"
-                ))),
-            }
-        },
-    )?;
+    let (mut slots, walk) = decode_tree_chunks(repo, &set, cancel, |item| {
+        matches_filter(&item, filter).then(|| SlotHit {
+            path: item.path,
+            size: item.size,
+            mtime: item.mtime,
+            entry_type: item.entry_type,
+            chunk_ids: item.chunks.iter().map(|c| c.id).collect(),
+        })
+    })?;
+    stats.walk = walk;
 
     // Expand the hits per snapshot occurrence, in today's order: snapshots
     // chronologically, each in stream order. A slot's hits move out on its

@@ -3,12 +3,12 @@ use std::collections::{HashMap, HashSet};
 use super::scan::{ScanResult, is_transient_io};
 use super::types::{IndexRecovery, IntegrityIssue, RepairAction, RepairPlan};
 use crate::commands::list::{
-    for_each_decoded_item, load_item_stream_of_meta, load_snapshot_meta_of,
+    LISTING_BATCH_CHUNKS, LISTING_BATCH_STORED_BYTES, for_each_item_by_chunk, load_snapshot_meta_of,
 };
 use crate::index::ChunkIndexEntry;
-use crate::repo::Repo;
 use crate::repo::control::CancelToken;
 use crate::repo::manifest::SnapshotEntry;
+use crate::repo::{Repo, TreeChunkSource};
 use crate::snapshot::SnapshotMeta;
 use crate::snapshot::item::{Item, ItemType};
 use vykar_types::chunk_id::ChunkId;
@@ -826,13 +826,22 @@ fn counted_stats_match(meta: &SnapshotMeta, items: &[Item]) -> bool {
     meta.stats.nfiles == nfiles && meta.stats.original_size == size
 }
 
+/// The items of `meta`'s listing, every tree chunk read from storage and
+/// decoded on its own ([`for_each_item_by_chunk`]).
 fn items_of(repo: &Repo, meta: &SnapshotMeta, cancel: &CancelToken) -> Result<Vec<Item>> {
-    let stream = load_item_stream_of_meta(repo, meta, cancel)?;
     let mut items = Vec::new();
-    for_each_decoded_item(&stream, |item| {
-        items.push(item);
-        Ok(())
-    })?;
+    for_each_item_by_chunk(
+        repo,
+        &meta.item_ptrs,
+        TreeChunkSource::Storage,
+        LISTING_BATCH_CHUNKS,
+        LISTING_BATCH_STORED_BYTES,
+        cancel,
+        |item| {
+            items.push(item);
+            Ok(())
+        },
+    )?;
     Ok(items)
 }
 

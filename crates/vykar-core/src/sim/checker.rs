@@ -35,7 +35,7 @@ use super::store::SimStore;
 use crate::commands::list;
 use crate::commands::restore::{self, RestoreOptions, RestoreRequest, RestoreSelection};
 use crate::repo::control::CancelToken;
-use crate::repo::{OpenOptions, Repo, index_store};
+use crate::repo::{OpenOptions, Repo, TreeChunkSource, index_store};
 use crate::snapshot::item::ItemType;
 use chrono::{DateTime, Utc};
 
@@ -667,32 +667,28 @@ fn check_snapshots(
         if report.violations.len() > before {
             continue;
         }
-        let stream =
-            match list::load_snapshot_item_stream_from_storage(repo, name, &CancelToken::new()) {
-                Ok(s) => s,
-                Err(e) => {
-                    report.add(
-                        ViolationKind::ItemStreamUnreadable,
-                        name,
-                        format!("item stream unreadable: {e}"),
-                    );
-                    continue;
-                }
-            };
         let mut file_chunks: Vec<(String, ChunkId)> = Vec::new();
-        let decoded = list::for_each_decoded_item(&stream, |item| {
-            if item.entry_type == ItemType::RegularFile {
-                for c in &item.chunks {
-                    file_chunks.push((item.path.clone(), c.id));
+        let listed = list::for_each_item_by_chunk(
+            repo,
+            &meta.item_ptrs,
+            TreeChunkSource::Storage,
+            list::LISTING_BATCH_CHUNKS,
+            list::LISTING_BATCH_STORED_BYTES,
+            &CancelToken::new(),
+            |item| {
+                if item.entry_type == ItemType::RegularFile {
+                    for c in &item.chunks {
+                        file_chunks.push((item.path.clone(), c.id));
+                    }
                 }
-            }
-            Ok(())
-        });
-        if let Err(e) = decoded {
+                Ok(())
+            },
+        );
+        if let Err(e) = listed {
             report.add(
                 ViolationKind::ItemStreamUnreadable,
                 name,
-                format!("items do not decode: {e}"),
+                format!("item stream unreadable: {e}"),
             );
             continue;
         }

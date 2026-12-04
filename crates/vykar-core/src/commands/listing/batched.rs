@@ -33,15 +33,13 @@ pub(crate) struct ChunkedListingStats {
 ///
 /// Every pointer is resolved through `repo.chunk_index()` before any read,
 /// so a pointer the index lacks fails with [`VykarError::ChunkNotInIndex`]
-/// even when its chunk is cached (as [`load_item_stream_from_ptrs`]).
+/// even when its chunk is cached.
 /// A batch is at most `max_chunks` chunks and `max_stored` stored bytes
 /// ([`LISTING_BATCH_CHUNKS`], [`LISTING_BATCH_STORED_BYTES`] outside
 /// tests), read through [`Repo::read_tree_chunks_split`] from `source`.
 /// Read errors are returned as the read returned them. A tree chunk that
 /// does not decode on its own (one that ends inside an entry included) is
 /// an error naming the chunk; errors from `visit` are returned unchanged.
-///
-/// [`load_item_stream_from_ptrs`]: super::stream::load_item_stream_from_ptrs
 pub(crate) fn for_each_item_by_chunk(
     repo: &Repo,
     item_ptrs: &[ChunkId],

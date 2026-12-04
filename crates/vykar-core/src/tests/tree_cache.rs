@@ -109,7 +109,7 @@ fn store_tree_chunks(
 
 fn read(repo: &Repo, locs: &[Loc], source: TreeChunkSource) -> Vec<u8> {
     let mut out = Vec::new();
-    repo.read_tree_chunks_into(locs, &mut out, &CancelToken::new(), source)
+    repo.read_tree_chunks_split(locs, &mut out, &mut Vec::new(), &CancelToken::new(), source)
         .unwrap();
     out
 }
@@ -275,8 +275,16 @@ fn a_pointer_missing_from_the_index_fails_even_when_cached() {
     let ids: Vec<ChunkId> = locs.iter().map(|l| l.0).collect();
     repo.unchecked_writer().chunk_index_mut().remove(&ids[1]);
     assert!(cache_of(&repo).contains(&ids[1]));
-    let err =
-        commands::list::load_item_stream_from_ptrs(&repo, &ids, &CancelToken::new()).unwrap_err();
+    let err = commands::list::for_each_item_by_chunk(
+        &repo,
+        &ids,
+        TreeChunkSource::CacheFirst,
+        commands::list::LISTING_BATCH_CHUNKS,
+        commands::list::LISTING_BATCH_STORED_BYTES,
+        &CancelToken::new(),
+        |_| Ok(()),
+    )
+    .unwrap_err();
     assert!(
         matches!(err, VykarError::ChunkNotInIndex(id) if id == ids[1]),
         "got {err:?}"

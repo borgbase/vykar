@@ -577,7 +577,7 @@ fn pick_data_only_pack(
     PackId,
     Vec<(String, String, usize, vykar_types::snapshot_id::SnapshotId)>,
 ) {
-    use crate::commands::list::{for_each_decoded_item, load_snapshot_item_stream};
+    use crate::commands::list::load_snapshot_items;
     use crate::snapshot::item::ItemType;
 
     let repo = open_local_repo(repo_dir);
@@ -613,19 +613,14 @@ fn pick_data_only_pack(
     let mut affected: Vec<(String, String, usize, vykar_types::snapshot_id::SnapshotId)> =
         Vec::new();
     for entry in &entries {
-        let stream = load_snapshot_item_stream(&repo, &entry.name, &CancelToken::new()).unwrap();
-        let mut idx: usize = 0;
-        for_each_decoded_item(&stream, |item| {
-            let i = idx;
-            idx += 1;
+        let items = load_snapshot_items(&repo, &entry.name, &CancelToken::new()).unwrap();
+        for (i, item) in items.iter().enumerate() {
             if item.entry_type == ItemType::RegularFile
                 && item.chunks.iter().any(|c| candidate_chunks.contains(&c.id))
             {
                 affected.push((entry.name.clone(), item.path.clone(), i, entry.id));
             }
-            Ok(())
-        })
-        .unwrap();
+        }
     }
 
     (candidate.0, affected)

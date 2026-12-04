@@ -4,7 +4,8 @@ use std::sync::{Arc, Mutex};
 
 use super::types::{CheckProgressEvent, IntegrityIssue, ItemImpact, emit_progress};
 use crate::commands::list::{
-    for_each_decoded_item, load_item_stream_of_meta, load_snapshot_meta_of,
+    LISTING_BATCH_CHUNKS, LISTING_BATCH_STORED_BYTES, for_each_decoded_item,
+    for_each_item_by_chunk, load_snapshot_meta_of,
 };
 use crate::commands::mark::{
     ChunkOutcome, OnChunkError, TreeChunkSet, default_decode_threads, walk_tree_chunks,
@@ -1050,13 +1051,14 @@ pub(super) fn integrity_scan(
 /// Walk every snapshot's item stream and emit one [`ItemImpact`] per
 /// regular-file item that references a chunk in `missing_packs`.
 ///
-/// Snapshots whose item stream fails to load — or whose decode aborts mid-stream
-/// — are silently skipped. Such failures are already surfaced by the main scan
-/// as `UnreadableSnapshot` / `SnapshotReadFailed` issues. A cancellation is the
+/// Snapshots whose listing fails to load or decode, even part-way through
+/// (a tree chunk that does not decode on its own included), are silently
+/// skipped. Such failures are already surfaced by the main scan as
+/// `UnreadableSnapshot` / `SnapshotReadFailed` issues. A cancellation is the
 /// one failure that is *not* skipped: it is re-raised, so a truncated impact
 /// list can never be mistaken for a complete one.
 fn locate_items_in_missing_packs(
-    repo: &mut Repo,
+    repo: &Repo,
     missing_packs: &HashSet<PackId>,
     cancel: &CancelToken,
 ) -> Result<Vec<ItemImpact>> {
@@ -1082,46 +1084,52 @@ fn locate_items_in_missing_packs(
     for entry in &entries {
         cancel.check()?;
         // By the entry's own object: several objects can carry one name.
-        let items_stream = match load_snapshot_meta_of(repo, entry)
-            .and_then(|meta| load_item_stream_of_meta(repo, &meta, cancel))
-        {
-            Ok(s) => s,
+        let meta = match load_snapshot_meta_of(repo, entry) {
+            Ok(meta) => meta,
             Err(e @ VykarError::Interrupted) => return Err(e),
             Err(_) => continue,
         };
 
         let mut item_index: usize = 0;
         let mut local: Vec<ItemImpact> = Vec::new();
-        let walk = for_each_decoded_item(&items_stream, |item| {
-            cancel.check()?;
-            let idx = item_index;
-            item_index += 1;
-            if item.entry_type == ItemType::RegularFile {
-                let mut affected: Vec<(ChunkId, PackId)> = Vec::new();
-                for chunk_ref in &item.chunks {
-                    if let Some(pack_id) = chunk_to_missing_pack.get(&chunk_ref.id) {
-                        affected.push((chunk_ref.id, *pack_id));
+        let walk = for_each_item_by_chunk(
+            repo,
+            &meta.item_ptrs,
+            TreeChunkSource::Storage,
+            LISTING_BATCH_CHUNKS,
+            LISTING_BATCH_STORED_BYTES,
+            cancel,
+            |item| {
+                cancel.check()?;
+                let idx = item_index;
+                item_index += 1;
+                if item.entry_type == ItemType::RegularFile {
+                    let mut affected: Vec<(ChunkId, PackId)> = Vec::new();
+                    for chunk_ref in &item.chunks {
+                        if let Some(pack_id) = chunk_to_missing_pack.get(&chunk_ref.id) {
+                            affected.push((chunk_ref.id, *pack_id));
+                        }
+                    }
+                    if !affected.is_empty() {
+                        local.push(ItemImpact {
+                            snapshot_id: entry.id,
+                            snapshot_name: entry.name.clone(),
+                            item_index: idx,
+                            item_path: item.path.clone(),
+                            affected_chunks: affected,
+                        });
                     }
                 }
-                if !affected.is_empty() {
-                    local.push(ItemImpact {
-                        snapshot_id: entry.id,
-                        snapshot_name: entry.name.clone(),
-                        item_index: idx,
-                        item_path: item.path.clone(),
-                        affected_chunks: affected,
-                    });
-                }
-            }
-            Ok(())
-        });
-        // Drop partial impacts if decode aborted mid-stream — the snapshot is
-        // already reported as UnreadableSnapshot by the main scan, and #123
-        // will treat it as whole-snapshot doomed. A cancelled walk is the
-        // exception: silently dropping it and moving to the next snapshot
+                Ok(())
+            },
+        );
+        // Drop partial impacts if the read or decode failed part-way — the
+        // snapshot is already reported as UnreadableSnapshot by the main scan,
+        // and #123 will treat it as whole-snapshot doomed. A cancelled walk is
+        // the exception: silently dropping it and moving to the next snapshot
         // would hand back a truncated list as if it were complete.
         match walk {
-            Ok(()) => impacts.extend(local),
+            Ok(_) => impacts.extend(local),
             Err(e @ VykarError::Interrupted) => return Err(e),
             Err(_) => {}
         }

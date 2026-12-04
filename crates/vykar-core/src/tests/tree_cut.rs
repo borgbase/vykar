@@ -7,7 +7,8 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use crate::commands::list::{for_each_decoded_item, load_snapshot_item_stream, load_snapshot_meta};
+use crate::commands::list::{for_each_decoded_item, load_snapshot_meta, resolve_from_index};
+use crate::repo::TreeChunkSource;
 use crate::repo::control::CancelToken;
 use crate::tests::helpers::{backup_single_source, init_repo, open_local_repo};
 use vykar_types::chunk_id::ChunkId;
@@ -61,7 +62,16 @@ fn every_tree_chunk_holds_whole_entries() {
         }
         concat.extend_from_slice(&chunk);
     }
-    let stream = load_snapshot_item_stream(&repo, "snap1", &CancelToken::new()).unwrap();
+    let locs = resolve_from_index(repo.chunk_index(), &ptrs).unwrap();
+    let mut stream = Vec::new();
+    repo.read_tree_chunks_split(
+        &locs,
+        &mut stream,
+        &mut Vec::new(),
+        &CancelToken::new(),
+        TreeChunkSource::CacheFirst,
+    )
+    .unwrap();
     assert!(
         concat == stream,
         "tree chunks do not concatenate to the stream"

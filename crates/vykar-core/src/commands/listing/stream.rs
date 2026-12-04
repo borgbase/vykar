@@ -1,5 +1,5 @@
-//! A listing's item stream: the lazy reader ([`LazyItemStream`]), the
-//! whole-stream loaders and the item decoder ([`for_each_decoded_item`]).
+//! A listing's item stream: the lazy reader ([`LazyItemStream`]) and the
+//! item decoder ([`for_each_decoded_item`]).
 
 use std::io::{BufRead, Read};
 use std::sync::Arc;
@@ -7,12 +7,11 @@ use std::sync::Arc;
 use serde::Deserialize;
 use tracing::info;
 
+use crate::repo::Repo;
 use crate::repo::control::CancelToken;
 use crate::repo::format::{BlobLocation, decode_chunk_into};
 use crate::repo::relocate::{self, MAX_RELOCATE_ROUNDS, RelocationSource, pack_not_found};
 use crate::repo::tree_cache::TreeChunkCache;
-use crate::repo::{Repo, TreeChunkSource};
-use crate::snapshot::SnapshotMeta;
 use crate::snapshot::item::Item;
 use vykar_crypto::CryptoEngine;
 use vykar_storage::StorageBackend;
@@ -20,55 +19,34 @@ use vykar_types::chunk_id::ChunkId;
 use vykar_types::error::{Result, VykarError};
 use vykar_types::pack_id::PackId;
 
-use super::meta::load_snapshot_meta;
-
-/// Load and deserialize all items from a snapshot.
+/// Load and deserialize all items from a snapshot, in stream order, a
+/// batch of tree chunks at a time (the local tree-chunk cache first), each
+/// tree chunk decoded on its own.
+#[cfg(any(test, feature = "testing"))]
 pub fn load_snapshot_items(
     repo: &Repo,
     snapshot_name: &str,
     cancel: &CancelToken,
 ) -> Result<Vec<Item>> {
-    let items_stream = load_snapshot_item_stream(repo, snapshot_name, cancel)?;
-    decode_items_stream(&items_stream)
-}
+    use super::batched::{
+        LISTING_BATCH_CHUNKS, LISTING_BATCH_STORED_BYTES, for_each_item_by_chunk,
+    };
 
-/// Load the raw concatenated item stream bytes for a snapshot, reading tree
-/// chunks from the local tree-chunk cache first.
-pub fn load_snapshot_item_stream(
-    repo: &Repo,
-    snapshot_name: &str,
-    cancel: &CancelToken,
-) -> Result<Vec<u8>> {
-    let snapshot_meta = load_snapshot_meta(repo, snapshot_name)?;
-    load_item_stream_from_ptrs(repo, &snapshot_meta.item_ptrs, cancel)
-}
-
-/// [`load_snapshot_item_stream`], reading every tree chunk from storage (never
-/// the local tree-chunk cache, which is not filled either). For commands that
-/// verify the repository.
-pub fn load_snapshot_item_stream_from_storage(
-    repo: &Repo,
-    snapshot_name: &str,
-    cancel: &CancelToken,
-) -> Result<Vec<u8>> {
-    let snapshot_meta = load_snapshot_meta(repo, snapshot_name)?;
-    load_item_stream_of_meta(repo, &snapshot_meta, cancel)
-}
-
-/// The item stream of `meta`, read like
-/// [`load_snapshot_item_stream_from_storage`].
-pub(crate) fn load_item_stream_of_meta(
-    repo: &Repo,
-    meta: &SnapshotMeta,
-    cancel: &CancelToken,
-) -> Result<Vec<u8>> {
-    resolve_and_read(
+    let snapshot_meta = super::meta::load_snapshot_meta(repo, snapshot_name)?;
+    let mut items = Vec::new();
+    for_each_item_by_chunk(
         repo,
-        &meta.item_ptrs,
-        resolve_through_index,
+        &snapshot_meta.item_ptrs,
+        crate::repo::TreeChunkSource::CacheFirst,
+        LISTING_BATCH_CHUNKS,
+        LISTING_BATCH_STORED_BYTES,
         cancel,
-        TreeChunkSource::Storage,
-    )
+        |item| {
+            items.push(item);
+            Ok(())
+        },
+    )?;
+    Ok(items)
 }
 
 /// Load the chunk index of the snapshot view captured at open (the local
@@ -82,7 +60,7 @@ pub fn ensure_snapshot_view_index(repo: &mut Repo) -> Result<()> {
 pub(crate) type ChunkLoc = (ChunkId, PackId, u64, u32);
 
 /// Upper bound on one range read of [`LazyItemStream`]. Smaller than the
-/// eager reader's 16 MiB coalescing cap because the raw window stays resident
+/// coalesced tree-chunk reads' 16 MiB cap because the raw window stays resident
 /// while its chunks are decoded; item-stream chunks average about 32 KiB
 /// plaintext, so one window still spans dozens of them.
 const LAZY_WINDOW_MAX: u64 = 4 * 1024 * 1024;
@@ -564,59 +542,6 @@ impl ItemSource for &mut LazyItemStream<'_> {
     }
 }
 
-/// Load the raw concatenated item stream bytes from chunk pointers using the chunk index,
-/// reading tree chunks from the local tree-chunk cache first.
-/// Returns ChunkNotInIndex if a chunk is missing from the chunk index, cached or not.
-pub fn load_item_stream_from_ptrs(
-    repo: &Repo,
-    item_ptrs: &[ChunkId],
-    cancel: &CancelToken,
-) -> Result<Vec<u8>> {
-    resolve_and_read(
-        repo,
-        item_ptrs,
-        resolve_through_index,
-        cancel,
-        TreeChunkSource::CacheFirst,
-    )
-}
-
-/// The location of `chunk_id` in the repository's chunk index.
-fn resolve_through_index(chunk_id: &ChunkId, repo: &Repo) -> Result<(PackId, u64, u32)> {
-    let entry = repo
-        .chunk_index()
-        .get(chunk_id)
-        .ok_or(VykarError::ChunkNotInIndex(*chunk_id))?;
-    Ok((entry.pack_id, entry.pack_offset, entry.stored_size))
-}
-
-/// Resolve every chunk location first, then read them via coalesced range
-/// reads from `source`. Resolution comes before any read, so a pointer the
-/// index lacks fails even when its chunk is cached.
-fn resolve_and_read<R>(
-    repo: &Repo,
-    item_ptrs: &[ChunkId],
-    resolve: R,
-    cancel: &CancelToken,
-    source: TreeChunkSource,
-) -> Result<Vec<u8>>
-where
-    R: Fn(&ChunkId, &Repo) -> Result<(PackId, u64, u32)>,
-{
-    cancel.check()?;
-    let chunks: Vec<(ChunkId, PackId, u64, u32)> = item_ptrs
-        .iter()
-        .map(|chunk_id| {
-            let (pack_id, pack_offset, stored_size) = resolve(chunk_id, repo)?;
-            Ok((*chunk_id, pack_id, pack_offset, stored_size))
-        })
-        .collect::<Result<_>>()?;
-
-    let mut items_stream = Vec::new();
-    repo.read_tree_chunks_into(&chunks, &mut items_stream, cancel, source)?;
-    Ok(items_stream)
-}
-
 /// Decode item stream bytes and call `visit` for each item in stream order.
 ///
 /// Applied to one tree chunk, an error includes a chunk that ends inside an
@@ -638,29 +563,9 @@ pub fn for_each_decoded_item(
     Ok(())
 }
 
-/// Stream items from a snapshot without materializing `Vec<Item>`.
-pub fn for_each_snapshot_item(
-    repo: &Repo,
-    snapshot_name: &str,
-    cancel: &CancelToken,
-    visit: impl FnMut(Item) -> Result<()>,
-) -> Result<()> {
-    let items_stream = load_snapshot_item_stream(repo, snapshot_name, cancel)?;
-    for_each_decoded_item(&items_stream, visit)
-}
-
-fn decode_items_stream(items_stream: &[u8]) -> Result<Vec<Item>> {
-    let mut items = Vec::new();
-    for_each_decoded_item(items_stream, |item| {
-        items.push(item);
-        Ok(())
-    })?;
-    Ok(items)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::decode_items_stream;
+    use super::for_each_decoded_item;
     use crate::snapshot::item::Item;
 
     #[test]
@@ -688,7 +593,12 @@ mod tests {
         bytes.extend_from_slice(&rmp_serde::to_vec(&item).unwrap());
         bytes.extend_from_slice(&rmp_serde::to_vec(&item).unwrap());
 
-        let decoded = decode_items_stream(&bytes).unwrap();
+        let mut decoded = Vec::new();
+        for_each_decoded_item(&bytes, |item| {
+            decoded.push(item);
+            Ok(())
+        })
+        .unwrap();
         assert_eq!(decoded.len(), 2);
         assert_eq!(decoded[0].path, "b.txt");
         assert_eq!(decoded[1].path, "b.txt");

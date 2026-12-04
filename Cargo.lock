@@ -7574,7 +7574,6 @@ dependencies = [
  "libc",
  "libmimalloc-sys",
  "mimalloc",
- "rand 0.10.4",
  "rmp-serde",
  "serde",
  "serde_json",

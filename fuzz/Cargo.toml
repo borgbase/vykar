@@ -15,11 +15,9 @@ resolver = "3"
 [dependencies]
 libfuzzer-sys = "0.4"
 rmp-serde = "1"
-rmp = "0.8"
 serde = { version = "1", features = ["derive"] }
 chrono = { version = "0.4", features = ["serde"] }
 aes-gcm = "0.11"
-blake3 = "1"
 argon2 = "0.6"
 
 vykar-core = { path = "../crates/vykar-core", default-features = false, features = ["fuzzing"] }
@@ -50,11 +48,6 @@ doc = false
 [[bin]]
 name = "fuzz_msgpack_snapshot_meta"
 path = "fuzz_targets/fuzz_msgpack_snapshot_meta.rs"
-doc = false
-
-[[bin]]
-name = "fuzz_msgpack_index_blob"
-path = "fuzz_targets/fuzz_msgpack_index_blob.rs"
 doc = false
 
 [[bin]]

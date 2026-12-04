@@ -25,6 +25,12 @@ pub use serde_bytes::ByteBuf;
 pub const BASE_CONTEXT: &[u8] = index_store::BASE_CONTEXT;
 /// AEAD context of a stored index segment.
 pub const SEGMENT_CONTEXT: &[u8] = index_store::SEGMENT_CONTEXT;
+/// AEAD context of a stored index head.
+pub const HEAD_CONTEXT: &[u8] = index_store::HEAD_CONTEXT;
+/// AEAD context of a stored sweep record.
+pub const SWEEP_RECORD_CONTEXT: &[u8] = index_store::SWEEP_RECORD_CONTEXT;
+/// Leading tag byte of a zstd-compressed payload (`compress`).
+pub const TAG_ZSTD: u8 = crate::compress::TAG_ZSTD;
 
 /// `repo::index_store::decode_segment_v2`.
 pub fn decode_segment_v2(

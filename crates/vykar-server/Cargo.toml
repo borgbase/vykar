@@ -26,7 +26,7 @@ vykar-protocol.workspace = true
 vykar-types.workspace = true
 
 # Web framework
-axum = "0.8"
+axum.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "time", "signal"] }
 tower = { version = "0.5", features = ["limit"] }
 tower-http = { version = "0.7", features = ["trace"] }
@@ -47,16 +47,16 @@ tracing-subscriber = { workspace = true, features = ["json"] }
 chrono.workspace = true
 
 # Crypto (constant-time compare for auth token)
-subtle = "2"
+subtle.workspace = true
 
 # Streaming
-futures-util = "0.3"
+futures-util.workspace = true
 
 # Hex encoding
 hex.workspace = true
 
 # System calls (statvfs, quotactl)
-libc = "0.2"
+libc.workspace = true
 
 # RAII temp files for atomic PUT/repack writes (unlinked on drop, so a
 # cancelled handler future leaves no debris)

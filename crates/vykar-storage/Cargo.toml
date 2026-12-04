@@ -25,14 +25,14 @@ rand.workspace = true
 
 # Content-MD5 for S3 Object Lock compatibility
 md-5 = "0.11"
-base64 = "0.23"
+base64.workspace = true
 
 # S3 LastModified (RFC 3339) in list_meta
 chrono.workspace = true
 
 # URL parsing
 url = "2"
-percent-encoding = "2"
+percent-encoding.workspace = true
 
 # HTTP client (S3 + REST backends)
 rusty-s3 = "0.12"
@@ -66,7 +66,7 @@ clap.workspace = true
 # `io-util` run sftp-server over stdio in the put_if_absent_probe example.
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "time", "process", "io-util"] }
 # Accept loop for the in-process ssh-agent in the SFTP tests.
-futures-util = "0.3"
+futures-util.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # Only to tell whether Pageant runs: russh's connect_pageant succeeds without it.

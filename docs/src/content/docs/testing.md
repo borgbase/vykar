@@ -16,7 +16,7 @@ flowchart TB
 
     subgraph PostPush["After a protocol or parser change on main (separate CI workflows, not gating)"]
         SimLong["Simulation Campaign (DFS K=2-4 + random, 35 min, resumes)"]
-        Fuzz["Fuzz Campaign (21 libFuzzer targets, 3 shards of ~10 min; ~30 min every 5 days)"]
+        Fuzz["Fuzz Campaign (20 libFuzzer targets, 3 shards of ~10 min; ~30 min every 5 days)"]
     end
 
     subgraph Manual["On-Demand / Release"]
@@ -199,7 +199,7 @@ CI (every push to main and pull request against main) and `make pre-commit-full`
 
 ## Fuzz Tests
 
-21 coverage-guided fuzz targets via `cargo-fuzz` (libFuzzer). Each target feeds adversarial byte sequences into a parser, deserializer, or decrypt path, mutating from committed corpus seeds toward crashes, hangs, and OOM. Complements proptest by running for hours/days and optimizing for code-path coverage rather than round-trip invariants.
+20 coverage-guided fuzz targets via `cargo-fuzz` (libFuzzer). Each target feeds adversarial byte sequences into a parser, deserializer, or decrypt path, mutating from committed corpus seeds toward crashes, hangs, and OOM. Complements proptest by running for hours/days and optimizing for code-path coverage rather than round-trip invariants.
 
 | Layer | Target | Function under test | Risk surface |
 |---|---|---|---|
@@ -212,7 +212,6 @@ CI (every push to main and pull request against main) and `make pre-commit-full`
 | Index & metadata | `fuzz_index_segment_v2` | `SegmentBody::decode` | Keyed segment: header counts before allocation, sections, kinds, pack table, re-encode identity |
 | Index & metadata | `fuzz_sweep_record` | `SweepRecord::decode`, `encode` | Lying lengths and counts in sweep records, re-encode identity |
 | Index & metadata | `fuzz_index_object` | Store-level segment/base decode of `index.d/` objects (deterministic AEAD) | Name check, zstd streaming, decode bounds, damage classification |
-| Index & metadata | `fuzz_msgpack_index_blob` | `from_slice::<IndexBlob>` | Massive chunk index allocation |
 | Index & metadata | `fuzz_metadata_msgpack` | `decode_metadata_msgpack::<IndexBlob>` | Streaming msgpack decode disagreeing with buffered path |
 | Index & metadata | `fuzz_file_cache_decode` | `FileCache::decode_from_plaintext` (+ skipping variant) | Manual msgpack marker parsing, allocation cap, legacy fallback |
 | Snapshots & restore | `fuzz_msgpack_snapshot_meta` | `from_slice::<SnapshotMeta>` | Large collection size declarations |

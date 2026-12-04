@@ -3,9 +3,7 @@ use libfuzzer_sys::fuzz_target;
 use vykar_core::compress::{
     decompress, decompress_into_with_hint, decompress_metadata, decompress_with_hint,
 };
-
-/// `compress/mod.rs` `TAG_ZSTD`.
-const TAG_ZSTD: u8 = 0x02;
+use vykar_core::fuzzing::TAG_ZSTD;
 
 fuzz_target!(|data: &[u8]| {
     let unhinted = decompress(data);

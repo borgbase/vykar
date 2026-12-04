@@ -19,7 +19,7 @@ fn read_u32_le(bytes: [u8; 4]) -> u32 {
 
 const TAG_NONE: u8 = 0x00;
 const TAG_LZ4: u8 = 0x01;
-const TAG_ZSTD: u8 = 0x02;
+pub(crate) const TAG_ZSTD: u8 = 0x02;
 
 /// Maximum decompressed output size (32 MiB = 4× max chunk size).
 /// Prevents decompression bombs from consuming unbounded memory.

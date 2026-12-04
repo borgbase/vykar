@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use vykar_core::config::VykarConfig;
 use vykar_core::repo::HostEnv;
 use vykar_core::repo::sessions;
+use vykar_core::storage::StorageBackend;
 
 use crate::error::{CliError, CliResult};
 
@@ -50,7 +51,7 @@ pub(crate) fn run_clear_sessions(config: &VykarConfig, stale: bool) -> CliResult
 }
 
 /// Remove everything under `locks/` and say how many lock files went.
-fn remove_legacy_locks(storage: &dyn vykar_storage::StorageBackend) -> CliResult<usize> {
+fn remove_legacy_locks(storage: &dyn StorageBackend) -> CliResult<usize> {
     let removed = sessions::clear_legacy_locks(storage)?;
     if removed > 0 {
         println!(
@@ -61,7 +62,7 @@ fn remove_legacy_locks(storage: &dyn vykar_storage::StorageBackend) -> CliResult
 }
 
 /// Remove the stale markers and report what was removed and what was left.
-fn clear_stale(storage: &dyn vykar_storage::StorageBackend) -> CliResult<()> {
+fn clear_stale(storage: &dyn StorageBackend) -> CliResult<()> {
     let cleared = sessions::clear_stale_sessions(storage, &HostEnv::system())?;
     if !cleared.store_now_known {
         eprintln!(
@@ -108,10 +109,7 @@ fn print_session(now: &DateTime<Utc>, id: &str, entry: Option<&sessions::Session
 
 /// List the session markers and remove them all after confirmation.
 /// `locks_removed`: the lock files removed before, named in the refusal.
-fn clear_sessions(
-    storage: &dyn vykar_storage::StorageBackend,
-    locks_removed: usize,
-) -> CliResult<()> {
+fn clear_sessions(storage: &dyn StorageBackend, locks_removed: usize) -> CliResult<()> {
     let entries = sessions::list_session_entries(storage)?;
 
     if entries.is_empty() {

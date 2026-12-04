@@ -21,9 +21,6 @@ use vykar_types::chunk_id::ChunkHasher;
 use vykar_types::error::VykarError;
 use vykar_types::hash::HashAlgorithm;
 
-/// `compress/mod.rs` `TAG_ZSTD`.
-const TAG_ZSTD: u8 = 0x02;
-
 fn acceptable(e: &VykarError) -> bool {
     fuzzing::is_object_damage(e) || matches!(e, VykarError::UnsupportedVersion(_))
 }
@@ -95,7 +92,7 @@ fuzz_target!(|data: &[u8]| {
         &engine,
     )
     .ok()
-    .filter(|plain| plain.first() == Some(&TAG_ZSTD))
+    .filter(|plain| plain.first() == Some(&fuzzing::TAG_ZSTD))
     .and_then(|plain| decompress_metadata(&plain).ok())
     .and_then(|body| validate_base_body(&body).ok())
     .map(|(_, entries)| u64::from(entries));

@@ -245,15 +245,6 @@ fn seed_snapshot_meta() {
     write_seed("fuzz_msgpack_snapshot_meta", "valid_v1", &encoded);
 }
 
-fn seed_index_blob() {
-    let blob = IndexBlob {
-        generation: 42,
-        chunks: Default::default(),
-    };
-    let encoded = rmp_serde::to_vec(&blob).unwrap();
-    write_seed("fuzz_msgpack_index_blob", "empty_index", &encoded);
-}
-
 fn seed_index_head() {
     write_seed(
         "fuzz_index_head",
@@ -618,56 +609,41 @@ fn seed_pack_map() {
 fn seed_unpack_object() {
     let plaintext = b"fuzz seed plaintext data";
 
-    // Legacy path: AAD = [tag]
-    let tag = ObjectType::ChunkData as u8;
-    let packed = pack_object_deterministic(ObjectType::ChunkData, plaintext, &[tag]);
-    write_seed("fuzz_unpack_object", "legacy_chunk_data", &packed);
-
     // Context-bound path: AAD = [tag] + prefix + context (chunk_id)
     let chunk_id_context: &[u8; 32] = &[0xCC; 32];
-    let mut aad = vec![tag];
-    aad.extend_from_slice(OBJECT_CONTEXT_AAD_PREFIX);
-    aad.extend_from_slice(chunk_id_context);
+    let aad = contextual_aad(ObjectType::ChunkData, chunk_id_context);
     let packed = pack_object_deterministic(ObjectType::ChunkData, plaintext, &aad);
     write_seed("fuzz_unpack_object", "context_chunk_data", &packed);
 
     // Context-bound: index context
-    let tag = ObjectType::ChunkIndex as u8;
-    let mut aad = vec![tag];
-    aad.extend_from_slice(OBJECT_CONTEXT_AAD_PREFIX);
-    aad.extend_from_slice(b"index");
+    let aad = contextual_aad(ObjectType::ChunkIndex, b"index");
     let packed = pack_object_deterministic(ObjectType::ChunkIndex, b"index payload", &aad);
     write_seed("fuzz_unpack_object", "context_index", &packed);
-
-    // Minimal: empty plaintext, legacy AAD
-    let tag = ObjectType::Config as u8;
-    let packed = pack_object_deterministic(ObjectType::Config, b"", &[tag]);
-    write_seed("fuzz_unpack_object", "empty_config", &packed);
 
     // Index objects, each with its production context.
     let seeds: [(&str, ObjectType, &[u8], Vec<u8>); 4] = [
         (
             "context_index_head",
             ObjectType::IndexHead,
-            b"index.h",
+            fuzzing::HEAD_CONTEXT,
             IndexHead::initial().encode().unwrap(),
         ),
         (
             "context_sweep_record",
             ObjectType::SweepRecord,
-            b"index.d/sweep",
+            fuzzing::SWEEP_RECORD_CONTEXT,
             sweep_record().encode().unwrap(),
         ),
         (
             "context_index_base",
             ObjectType::IndexBase,
-            b"index.d/base",
+            fuzzing::BASE_CONTEXT,
             b"index base payload".to_vec(),
         ),
         (
             "context_index_segment",
             ObjectType::IndexSegment,
-            b"index.d/segment",
+            fuzzing::SEGMENT_CONTEXT,
             // Any payload will do; these are the bytes of the empty v1
             // segment this seed was first generated from (version 1, a zero
             // state hash, four zero counts), so the seed stays the same.
@@ -1204,9 +1180,6 @@ fn main() {
 
     seed_snapshot_meta();
     println!("  fuzz_msgpack_snapshot_meta: done");
-
-    seed_index_blob();
-    println!("  fuzz_msgpack_index_blob: done");
 
     seed_item_stream();
     println!("  fuzz_item_stream: done");

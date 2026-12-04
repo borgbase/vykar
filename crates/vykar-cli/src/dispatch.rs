@@ -2,7 +2,7 @@ use vykar_core::app::AppService;
 use vykar_core::app::passphrase::RepoPassphrase;
 use vykar_core::config::{ResolvedRepo, VykarConfig};
 use vykar_core::repo::control::CancelToken;
-use vykar_storage::{ParsedUrl, parse_repo_url};
+use vykar_core::storage::{ParsedUrl, parse_repo_url};
 
 use crate::cli::{Commands, KeyCommand};
 use crate::cmd;

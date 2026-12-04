@@ -16,7 +16,6 @@ Coverage-guided fuzz tests for vykar's parser, deserializer, and decrypt paths. 
 | `fuzz_decompress` | LZ4/Zstd decompression (`decompress`, `decompress_metadata`, and the streaming zstd metadata reader against it); chunk decoding with and without a size hint must agree |
 | `fuzz_msgpack_snapshot_meta` | `SnapshotMeta` deserialization |
 | `fuzz_listing_ext` | Snapshot key index (`SnapshotMeta.ext`): `decode_ext`, `check_ext` against a listing built from the input, re-encode, and the writer's own index decoding and checking clean |
-| `fuzz_msgpack_index_blob` | `IndexBlob` deserialization (the v2/v3 index, read only by the upgrade) |
 | `fuzz_item_stream` | Streaming item decode (`for_each_decoded_item`) |
 | `fuzz_file_cache_decode` | `FileCache::decode_from_plaintext` (custom msgpack parser) |
 | `fuzz_unpack_object` | AEAD envelope parse + decrypt (context-bound path, chunk/index/head/base/segment types, in-place variant) |
@@ -30,7 +29,7 @@ Coverage-guided fuzz tests for vykar's parser, deserializer, and decrypt paths. 
 | `fuzz_restore_paths` | Restore path sanitizer and symlink audit over an item stream, against an independent model |
 | `fuzz_pending_journal` | Session journal decode (`decode_pending_journal`, versions 2 and 3), re-encode and recovery seeding |
 | `fuzz_protocol_keys` | Server storage-key validators, pack-key temp paths, `Range` parsing (`parse_byte_range`), `validate_pack_header` |
-| `fuzz_metadata_msgpack` | Streaming `decode_metadata_msgpack::<IndexBlob>` against the buffered decode |
+| `fuzz_metadata_msgpack` | Streaming `decode_metadata_msgpack::<IndexBlob>` against the buffered decode (decompress, then `rmp_serde::from_slice`) |
 
 ## Corpus
 

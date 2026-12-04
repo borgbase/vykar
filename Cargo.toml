@@ -53,6 +53,11 @@ blake3 = "1"
 rand = "0.10"
 zeroize = { version = "1", features = ["derive"] }
 hex = "0.4"
+subtle = "2"
+
+# Encoding
+base64 = "0.23"
+percent-encoding = "2"
 
 # CLI
 clap = { version = "4", features = ["derive", "env"] }
@@ -72,11 +77,21 @@ ureq = "3"
 crossbeam-channel = "0.5"
 tokio = { version = "1", default-features = false }
 
+# Web server, async streams
+axum = "0.8"
+futures-util = "0.3"
+
 # Hash tables keyed by something other than the stored value; no default hasher.
 hashbrown = { version = "0.17", default-features = false }
 
 # Filesystem
 dunce = "1"
+
+# Platform: base entries only; each crate names the features it needs.
+libc = "0.2"
+nix = "0.32.0"
+windows-sys = "0.61"
+memmap2 = "0.9"
 
 # Allocator (musl only — its default allocator serialises multithreaded work)
 mimalloc = { version = "0.1", default-features = false }
@@ -87,6 +102,8 @@ libmimalloc-sys = { version = "0.1.49", default-features = false, features = ["e
 tempfile = "3"
 proptest = "1"
 test-case = "3"
+tar = "0.4"
+flate2 = "1"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

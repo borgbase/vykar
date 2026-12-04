@@ -284,7 +284,7 @@ fn reload_index(repo: &mut Repo) -> Result<()> {
 /// marker was reaped by age (a 45-minute stall) while it commits (known
 /// hazard `H-committing-reaped`). This run's own marker is checked before
 /// the sweep head's create (the fence of the run,
-/// `util::with_maintenance_session`): a reaped marker means another compact
+/// `session_run::with_maintenance_session`): a reaped marker means another compact
 /// may have taken this run for ended; only a stall inside that create
 /// remains (`AgedSessionReaped`).
 ///

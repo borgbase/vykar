@@ -3,7 +3,8 @@
 
 use std::sync::Arc;
 
-use super::util::{ExclusiveSession, open_repo, with_exclusive_session_as};
+use super::session_run::{ExclusiveSession, with_exclusive_session_as};
+use super::util::open_repo;
 use crate::config::VykarConfig;
 use crate::repo::control::CancelToken;
 use crate::repo::{LegacyUpgradeLock, OpenOptions, Repo, RepoWriter, UpgradeOutcome, WriterMode};

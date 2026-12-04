@@ -48,7 +48,7 @@ pub fn with_store_kind<T>(kind: StoreKind, f: impl FnOnce() -> T) -> T {
 }
 use crate::commands::check::{self, RepairAction, RepairMode};
 use crate::commands::restore::{self, RestoreOptions, RestoreRequest, RestoreSelection};
-use crate::commands::{backup, compact, delete, prune, util};
+use crate::commands::{backup, compact, delete, prune, session_run, util};
 use crate::compress::Compression;
 use crate::config::{
     EncryptionConfig, EncryptionModeConfig, RepositoryConfig, RetentionConfig, VykarConfig,
@@ -636,7 +636,7 @@ impl Sim {
     }
 
     /// [`Self::custom`] in a maintenance session
-    /// (`util::with_maintenance_session` with `flags`) instead of an
+    /// (`session_run::with_maintenance_session` with `flags`) instead of an
     /// exclusive one:
     /// what a shared maintenance writer may do, for scripted tests of
     /// what the checker judges in shared runs. The run is
@@ -655,7 +655,7 @@ impl Sim {
         };
         self.run_inline(c, op, |store, cfg, _, _, env| {
             let mut repo = open_for(store, c, &cfg, env)?;
-            util::with_maintenance_session(&mut repo, flags, |repo, _| f(repo))?;
+            session_run::with_maintenance_session(&mut repo, flags, |repo, _| f(repo))?;
             Ok((Vec::new(), String::new()))
         })
     }

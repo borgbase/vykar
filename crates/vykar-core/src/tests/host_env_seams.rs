@@ -41,6 +41,10 @@ const FILES: &[(&str, &str)] = &[
     ),
     ("commands/util.rs", include_str!("../commands/util.rs")),
     (
+        "commands/session_run.rs",
+        include_str!("../commands/session_run.rs"),
+    ),
+    (
         "commands/backup/phases.rs",
         include_str!("../commands/backup/phases.rs"),
     ),

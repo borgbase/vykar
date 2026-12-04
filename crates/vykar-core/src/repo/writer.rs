@@ -27,8 +27,8 @@ pub(crate) struct Fence(FenceKind);
 #[derive(Clone)]
 enum FenceKind {
     /// A maintenance session or an exclusive session: its marker is present
-    /// and its record continuous (`commands::util::maintenance_marker_fence`,
-    /// `commands::util::exclusive_write_check`).
+    /// and its record continuous (`commands::session_run::maintenance_marker_fence`,
+    /// `commands::session_run::exclusive_write_check`).
     Marker(FenceFn),
     /// A backup commit: no marker check here; the commit machine checks
     /// its marker itself (`HeadCheck` at the head fence,
@@ -278,7 +278,7 @@ impl RepoWriter<'_> {
 
 impl Repo {
     /// A writer under `fence`. Only the exclusion scopes of
-    /// `commands::util`, the backup commit and tests call this.
+    /// `commands::session_run`, the backup commit and tests call this.
     pub(crate) fn writer(&mut self, fence: Fence) -> RepoWriter<'_> {
         RepoWriter { repo: self, fence }
     }

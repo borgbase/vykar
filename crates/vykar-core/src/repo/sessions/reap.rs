@@ -504,3 +504,103 @@ pub fn clear_stale_sessions(
         store_now_known: now.is_some(),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::repo::sessions::{SessionEntry, build_active_session_list};
+
+    fn entry(hostname: &str, pid: u32, last_refresh: &str) -> SessionEntry {
+        SessionEntry {
+            hostname: hostname.to_string(),
+            pid,
+            registered_at: last_refresh.to_string(),
+            last_refresh: last_refresh.to_string(),
+            boot_id: None,
+            installation_id: None,
+            pid_ns: None,
+            elapsed_secs: None,
+            committing: false,
+            writes_heads: false,
+        }
+    }
+
+    #[test]
+    fn build_list_formats_parseable_entry() {
+        let now = chrono::Utc::now();
+        let fifteen_min_ago = (now - chrono::Duration::minutes(15)).to_rfc3339();
+        let entries = vec![(
+            "sess1".to_string(),
+            Some(entry("host-a", 7, &fifteen_min_ago)),
+        )];
+
+        let list = build_active_session_list(entries, &now);
+
+        assert_eq!(list.0.len(), 1);
+        let d = list.0[0].details.as_ref().expect("should be parseable");
+        assert_eq!(list.0[0].id, "sess1");
+        assert_eq!(d.hostname, "host-a");
+        assert_eq!(d.pid, 7);
+        assert!(!d.age.is_empty() && d.age != "unknown");
+        assert!(!list.has_malformed());
+    }
+
+    #[test]
+    fn build_list_preserves_malformed_entry() {
+        let now = chrono::Utc::now();
+        let entries = vec![("corrupt".to_string(), None)];
+
+        let list = build_active_session_list(entries, &now);
+
+        assert_eq!(list.0.len(), 1);
+        assert_eq!(list.0[0].id, "corrupt");
+        assert!(list.0[0].details.is_none(), "None must be preserved");
+        assert!(list.has_malformed());
+    }
+
+    #[test]
+    fn build_list_mixed_entries() {
+        let now = chrono::Utc::now();
+        let recent = (now - chrono::Duration::minutes(5)).to_rfc3339();
+        let entries = vec![
+            ("live".to_string(), Some(entry("host-b", 99, &recent))),
+            ("corrupt".to_string(), None),
+        ];
+
+        let list = build_active_session_list(entries, &now);
+
+        assert_eq!(list.0.len(), 2);
+        assert!(list.0[0].details.is_some());
+        assert!(list.0[1].details.is_none());
+        assert!(list.has_malformed());
+    }
+
+    #[test]
+    fn display_includes_remediation_hint() {
+        let now = chrono::Utc::now();
+        let recent = (now - chrono::Duration::minutes(5)).to_rfc3339();
+        let list =
+            build_active_session_list(vec![("s".to_string(), Some(entry("h", 1, &recent)))], &now);
+
+        let rendered = format!("{list}");
+        assert!(
+            rendered.contains("vykar clear-sessions"),
+            "display must mention the remediation command, got: {rendered}"
+        );
+        assert!(rendered.contains("host=h"));
+        assert!(rendered.contains("pid=1"));
+    }
+
+    #[test]
+    fn display_malformed_entry_is_not_awkward() {
+        let now = chrono::Utc::now();
+        let list = build_active_session_list(vec![("corrupt".to_string(), None)], &now);
+
+        let rendered = format!("{list}");
+        // Must not produce phrases like "last refresh unknown (malformed marker) ago".
+        assert!(
+            !rendered.contains("last refresh"),
+            "malformed entries should use their own format, got: {rendered}"
+        );
+        assert!(rendered.contains("malformed marker"));
+    }
+}

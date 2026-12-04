@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::commands::util::{with_exclusive_session, with_exclusive_session_as};
+use crate::commands::session_run::{with_exclusive_session, with_exclusive_session_as};
 use crate::compress::Compression;
 use crate::repo::ChunkerParams;
 use crate::repo::InitOptions;

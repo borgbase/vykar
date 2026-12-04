@@ -794,7 +794,7 @@ pub fn run_with_repair_on_repo(
         // the index and deletes snapshots: it does not run beside any other
         // session, and the registration refused already when one is live.
         repo.require_writer_mode()?;
-        crate::commands::util::with_exclusive_session_as(repo, None, |repo, session| {
+        crate::commands::session_run::with_exclusive_session_as(repo, None, |repo, session| {
             // The registration read `config` again: decide the mode again
             // if it changed.
             repo.commit_mode()?;

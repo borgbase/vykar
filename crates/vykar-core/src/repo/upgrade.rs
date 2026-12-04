@@ -565,7 +565,7 @@ impl LegacyLockEntry {
 /// lock of any version makes the upgrade refuse. Its [check](Self::check)
 /// runs before every write of the upgrade, after the exclusive session's
 /// check (the writer's fence and the session's [`WriteChecked`](super::write_check::WriteChecked) storage
-/// wrapper, `commands::util::with_exclusive_session_as`), rewrites the key every few minutes
+/// wrapper, `commands::session_run::with_exclusive_session_as`), rewrites the key every few minutes
 /// and lists `locks/` after each rewrite. It fails once the key is gone, once
 /// that listing shows another lock (deleting the key first), or once its last
 /// confirmed rewrite is 5.5 h old.

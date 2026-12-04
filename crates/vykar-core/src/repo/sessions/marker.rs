@@ -86,7 +86,7 @@ pub(super) fn put_marker(
 }
 
 /// How long one EXISTS of an exclusive session's marker vouches for it
-/// (`commands::util::exclusive_write_check`): a repair or an upgrade writes
+/// (`commands::session_run::exclusive_write_check`): a repair or an upgrade writes
 /// thousands of objects, and an EXISTS per write would double their
 /// requests.
 pub(crate) const EXCLUSIVE_CHECK_REUSE: std::time::Duration = std::time::Duration::from_secs(5);

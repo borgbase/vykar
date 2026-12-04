@@ -9,8 +9,7 @@
 //! The CLI owns the armor format, file I/O and printing. Everything that
 //! decides *whether* a key may be exported or imported lives here.
 
-use std::path::PathBuf;
-
+use crate::commands::util::cache_dir_from_config;
 use crate::config::VykarConfig;
 use crate::repo::identity::{self, KeyProof};
 use crate::repo::{
@@ -94,10 +93,6 @@ fn open_raw(config: &VykarConfig) -> Result<(Box<dyn StorageBackend>, RepoConfig
     Ok((backend, repo_config, format))
 }
 
-fn cache_dir(config: &VykarConfig) -> Option<PathBuf> {
-    config.cache_dir.as_deref().map(PathBuf::from)
-}
-
 /// The URL the identity pin is keyed by, or `None` when `--trust-repo` waives
 /// the pin — in which case it must not be consulted at all, or a stale pin
 /// would reject every candidate before the waiver ever applied.
@@ -135,7 +130,7 @@ fn require_passphrase<'a>(passphrase: Option<&'a str>, what: &str) -> Result<&'a
 pub fn export(config: &VykarConfig, passphrase: Option<&str>) -> Result<ExportedKey> {
     let (backend, repo_config, format) = open_raw(config)?;
     let passphrase = require_passphrase(passphrase, "export")?;
-    let cache_dir = cache_dir(config);
+    let cache_dir = cache_dir_from_config(config);
 
     let loaded = select_repository_key(
         backend.as_ref(),
@@ -212,7 +207,7 @@ pub fn import(
         )
     })?;
 
-    let cache_dir = cache_dir(config);
+    let cache_dir = cache_dir_from_config(config);
     let proof = identity::prove_key(
         backend.as_ref(),
         &repo_config,

@@ -17,6 +17,7 @@ pub mod mount;
 pub mod pack_maps;
 pub mod prune;
 pub mod restore;
+pub(crate) mod session_run;
 pub(crate) mod snapshot_ops;
 pub mod upgrade;
 pub mod util;

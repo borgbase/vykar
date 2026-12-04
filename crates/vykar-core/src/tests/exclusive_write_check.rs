@@ -1,4 +1,4 @@
-//! The exclusive write check (`commands::util::exclusive_write_check`), at
+//! The exclusive write check (`commands::session_run::exclusive_write_check`), at
 //! unit level on a memory backend and virtual time: the check before every
 //! write of `check --repair`, `vykar upgrade` and pack maps. It replaced
 //! the lock's fence, which these tests covered before (it went with the
@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use chrono::Utc;
 
-use crate::commands::util::exclusive_write_check;
+use crate::commands::session_run::exclusive_write_check;
 use crate::repo::sessions::{self, EXCLUSIVE_CHECK_REUSE, SessionMarker};
 use crate::repo::{FenceFn, HostEnv};
 use crate::sim::env::{SimTime, TimeMode};

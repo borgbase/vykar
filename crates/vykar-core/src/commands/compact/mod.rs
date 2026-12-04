@@ -4,10 +4,10 @@ use tracing::{debug, info, warn};
 
 use super::compact_refusal;
 use super::mark;
-use super::util::{
-    MaintenanceSession, list_live_sessions_registered, open_repo, refuse_on_append_only_server,
-    with_maintenance_session,
+use super::session_run::{
+    MaintenanceSession, list_live_sessions_registered, with_maintenance_session,
 };
+use super::util::{open_repo, refuse_on_append_only_server};
 use crate::config::VykarConfig;
 use crate::index::table::IndexPositions;
 use crate::repo::OpenOptions;

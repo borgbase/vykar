@@ -2,8 +2,9 @@ use std::collections::HashSet;
 
 use vykar_types::error::Result;
 
+use super::session_run::with_snapshot_removal_session;
 use super::snapshot_ops::{RemovalTarget, prepare_removal_targets, remove_snapshots};
-use super::util::{open_repo, refuse_on_append_only_server, with_snapshot_removal_session};
+use super::util::{open_repo, refuse_on_append_only_server};
 use crate::repo::control::CancelToken;
 use crate::repo::{OpenOptions, Repo, RepoWriter};
 

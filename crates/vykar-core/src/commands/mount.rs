@@ -1165,31 +1165,41 @@ impl fmt::Debug for VykarDavFile {
 /// Read a chunk via the LRU cache, falling back to the repository. Neither
 /// lock is held across the storage read, so concurrent misses read in
 /// parallel (and two misses on the same chunk both read it).
+///
+/// The decoded chunk must be exactly `chunk_ref.size` bytes. The cache is
+/// keyed by id alone and holds the chunk as decoded, so the length is checked
+/// against the ref on every return, hit or miss: another item may name the
+/// same chunk with a different, wrong size.
 fn read_chunk_cached(
     repo: &Repo,
     cache: &ChunkCache,
-    chunk_id: &ChunkId,
+    chunk_ref: &ChunkRef,
 ) -> FsResult<Arc<Vec<u8>>> {
-    // Fast path: cache hit
-    {
+    let cached = {
         let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(data) = guard.get(chunk_id) {
-            return Ok(data.clone());
+        guard.get(&chunk_ref.id).cloned()
+    };
+    let data = match cached {
+        Some(data) => data,
+        None => {
+            let data = Arc::new(repo.read_chunk(&chunk_ref.id).map_err(|e| {
+                tracing::warn!("mount: chunk {}: {e}", chunk_ref.id);
+                FsError::GeneralFailure
+            })?);
+            let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+            guard.put(chunk_ref.id, Arc::clone(&data));
+            data
         }
+    };
+    if data.len() != chunk_ref.size as usize {
+        tracing::warn!(
+            "mount: chunk {}: decoded {} bytes, the snapshot records {}",
+            chunk_ref.id,
+            data.len(),
+            chunk_ref.size
+        );
+        return Err(FsError::GeneralFailure);
     }
-
-    // Slow path: read from repository
-    let data = repo
-        .read_chunk(chunk_id)
-        .map_err(|_| FsError::GeneralFailure)?;
-
-    let data = Arc::new(data);
-
-    {
-        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-        guard.put(*chunk_id, data.clone());
-    }
-
     Ok(data)
 }
 
@@ -1230,16 +1240,19 @@ impl DavFile for VykarDavFile {
                         break;
                     }
 
-                    let chunk_data = read_chunk_cached(&repo, &cache, &chunk_ref.id)?;
+                    let chunk_data = read_chunk_cached(&repo, &cache, chunk_ref)?;
 
-                    let start_in_chunk = (offset - chunk_start) as usize;
-                    let available = chunk_data.len() - start_in_chunk;
-                    let to_copy = remaining.min(available);
-
-                    let slice = chunk_data
-                        .get(start_in_chunk..start_in_chunk + to_copy)
-                        .expect("start + to_copy <= chunk_data.len() (to_copy <= available)");
-                    buf.extend_from_slice(slice);
+                    // read_chunk_cached guarantees the chunk is chunk_ref.size
+                    // bytes, so chunk_start <= offset < chunk_end holds; the
+                    // checked arithmetic keeps a broken invariant an error
+                    // rather than a panic.
+                    let rest = offset
+                        .checked_sub(chunk_start)
+                        .and_then(|s| usize::try_from(s).ok())
+                        .and_then(|s| chunk_data.get(s..))
+                        .ok_or(FsError::GeneralFailure)?;
+                    let to_copy = remaining.min(rest.len());
+                    buf.extend_from_slice(rest.get(..to_copy).ok_or(FsError::GeneralFailure)?);
 
                     remaining -= to_copy;
                     offset += to_copy as u64;
@@ -2143,15 +2156,156 @@ mod tests {
         rv.armed.store(true, std::sync::atomic::Ordering::SeqCst);
 
         let repo = Arc::new(repo);
-        let cache: ChunkCache = Arc::new(Mutex::new(LruCache::new(NonZeroUsize::new(16).unwrap())));
+        let cache = new_cache();
+        let (ref_a, ref_b) = (chunk_ref(id_a, data_a.len()), chunk_ref(id_b, data_b.len()));
         let (a, b) = std::thread::scope(|s| {
-            let a = s.spawn(|| read_chunk_cached(&repo, &cache, &id_a));
-            let b = s.spawn(|| read_chunk_cached(&repo, &cache, &id_b));
+            let a = s.spawn(|| read_chunk_cached(&repo, &cache, &ref_a));
+            let b = s.spawn(|| read_chunk_cached(&repo, &cache, &ref_b));
             (a.join().unwrap(), b.join().unwrap())
         });
 
         assert_eq!(*a.ok().unwrap(), data_a);
         assert_eq!(*b.ok().unwrap(), data_b);
         assert_eq!(rv.state.lock().unwrap().1, 2);
+    }
+
+    /// A repository on a MemoryBackend holding one uncompressed chunk per
+    /// entry of `datas`.
+    fn repo_with_chunks(datas: &[&[u8]]) -> (Arc<Repo>, Vec<ChunkId>) {
+        use crate::compress::Compression;
+        use crate::repo::pack::PackType;
+        use crate::repo::{EncryptionMode, WriteSessionOptions};
+
+        crate::testutil::init_test_environment();
+        let mut repo = Repo::init(
+            Box::new(crate::testutil::MemoryBackend::new()),
+            EncryptionMode::Aes256Gcm,
+            crate::repo::ChunkerParams::default(),
+            Some(crate::testing::TEST_PASSPHRASE),
+            None,
+            None,
+        )
+        .unwrap();
+        let mut ws = repo.begin_write_session(&WriteSessionOptions::default());
+        let ids = datas
+            .iter()
+            .map(|d| {
+                ws.store_chunk(&repo, d, Compression::None, PackType::Data)
+                    .unwrap()
+                    .0
+            })
+            .collect();
+        repo.unchecked_writer().save_session(ws).unwrap();
+        (Arc::new(repo), ids)
+    }
+
+    fn chunk_ref(id: ChunkId, size: usize) -> ChunkRef {
+        ChunkRef {
+            id,
+            size: u32::try_from(size).unwrap(),
+            csize: 0,
+        }
+    }
+
+    fn new_cache() -> ChunkCache {
+        Arc::new(Mutex::new(LruCache::new(NonZeroUsize::new(16).unwrap())))
+    }
+
+    /// A file over `refs` claiming `size` bytes, positioned at `pos`.
+    fn dav_file(
+        repo: &Arc<Repo>,
+        cache: &ChunkCache,
+        refs: Vec<ChunkRef>,
+        size: u64,
+        pos: u64,
+    ) -> VykarDavFile {
+        VykarDavFile {
+            chunks: Arc::new(refs),
+            meta: VfsMeta {
+                size,
+                mtime: UNIX_EPOCH,
+                is_dir: false,
+                is_symlink: false,
+            },
+            pos,
+            repo: Arc::clone(repo),
+            cache: Arc::clone(cache),
+        }
+    }
+
+    /// `read_bytes(count)` driven on a runtime (`read_bytes` uses
+    /// `spawn_blocking`).
+    fn read(file: &mut VykarDavFile, count: usize) -> FsResult<Bytes> {
+        tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(file.read_bytes(count))
+    }
+
+    fn chunk_data() -> (Vec<u8>, Vec<u8>) {
+        (b"mount chunk a".repeat(100), b"mount chunk b".repeat(50))
+    }
+
+    #[test]
+    fn read_bytes_serves_chunks_whose_size_matches() {
+        let (a, b) = chunk_data();
+        let (repo, ids) = repo_with_chunks(&[&a, &b]);
+        let cache = new_cache();
+        let refs = vec![chunk_ref(ids[0], a.len()), chunk_ref(ids[1], b.len())];
+        let whole = [a.as_slice(), b.as_slice()].concat();
+
+        let mut file = dav_file(&repo, &cache, refs.clone(), 1950, 0);
+        assert_eq!(read(&mut file, 1950).unwrap(), whole);
+        assert_eq!(file.pos, 1950);
+
+        // Across the chunk boundary.
+        let mut file = dav_file(&repo, &cache, refs, 1950, 1000);
+        assert_eq!(read(&mut file, 600).unwrap(), whole[1000..1600]);
+        assert_eq!(file.pos, 1600);
+    }
+
+    /// Before the fix, the read served all of `a` and then `b` shifted.
+    #[test]
+    fn read_bytes_refuses_a_chunk_larger_than_recorded() {
+        let (a, b) = chunk_data();
+        let (repo, ids) = repo_with_chunks(&[&a, &b]);
+        let cache = new_cache();
+        let refs = vec![chunk_ref(ids[0], 1000), chunk_ref(ids[1], b.len())];
+        let mut file = dav_file(&repo, &cache, refs, 1650, 0);
+        assert_eq!(read(&mut file, 1650), Err(FsError::GeneralFailure));
+        assert_eq!(file.pos, 0);
+    }
+
+    /// Before the fix, a read from the start was short and a read past the
+    /// decoded end underflowed (a panic, which aborts a release build).
+    #[test]
+    fn read_bytes_refuses_a_chunk_smaller_than_recorded() {
+        let (a, _) = chunk_data();
+        let (repo, ids) = repo_with_chunks(&[&a]);
+        let cache = new_cache();
+        let refs = vec![chunk_ref(ids[0], 2000)];
+
+        let mut file = dav_file(&repo, &cache, refs.clone(), 2000, 0);
+        assert_eq!(read(&mut file, 2000), Err(FsError::GeneralFailure));
+
+        let mut file = dav_file(&repo, &cache, refs, 2000, 1500);
+        assert_eq!(read(&mut file, 100), Err(FsError::GeneralFailure));
+        assert_eq!(file.pos, 1500);
+    }
+
+    /// The cache is keyed by id alone: a cached chunk is still checked
+    /// against the size each ref records, and a refusal leaves it cached.
+    #[test]
+    fn cached_chunk_is_checked_against_each_ref() {
+        let (a, _) = chunk_data();
+        let (repo, ids) = repo_with_chunks(&[&a]);
+        let cache = new_cache();
+        let good = chunk_ref(ids[0], a.len());
+        assert_eq!(read_chunk_cached(&repo, &cache, &good).unwrap().len(), 1300);
+        assert!(cache.lock().unwrap().contains(&ids[0]));
+        assert_eq!(
+            read_chunk_cached(&repo, &cache, &chunk_ref(ids[0], 1000)),
+            Err(FsError::GeneralFailure)
+        );
+        assert_eq!(*read_chunk_cached(&repo, &cache, &good).unwrap(), a);
     }
 }

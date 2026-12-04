@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use vykar_types::error::{Result, VykarError};
 
+use crate::remote_request_width;
 use crate::retry::HttpRetryError;
 
 /// Build the `Range` header value for a `length`-byte read at `offset`.
@@ -222,6 +223,59 @@ pub(crate) fn part_concurrency(env_name: &str, max_connections: Option<usize>) -
     (max_connections.unwrap_or(2) * 4).clamp(4, 32)
 }
 
+/// Idle-connection pool size for the HTTP backends, derived from the
+/// repository's `max_connections`.
+///
+/// ureq's defaults (3 idle per host, 10 total) are far below the number of
+/// threads vykar points at a single host: listing and existence checks run at
+/// [`remote_request_width`], so anything smaller throws away connections and
+/// pays a fresh TLS handshake per request. Idle connections are a reuse cache
+/// rather than a concurrency cap, so sizing to the worst-case consumer only
+/// costs a few idle sockets. A repository is a single host, so the per-host
+/// and total limits are the same number.
+pub(crate) fn http_idle_pool_size(max_connections: Option<usize>) -> usize {
+    remote_request_width(max_connections).max(4)
+}
+
+/// How long an idle connection may sit in the pool before being discarded.
+/// ureq's 15s default expires connections between phases of a backup.
+pub(crate) const HTTP_IDLE_AGE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// TLS settings for the REST and S3 agents.
+///
+/// Repositories are often self-hosted behind an internal CA, so verify against
+/// the OS trust store rather than ureq's bundled Mozilla roots. There is no
+/// fallback to those roots: a Linux host with no CA bundle fails with a clear
+/// error instead of quietly trusting a different set of authorities.
+pub(crate) fn http_tls_config() -> ureq::tls::TlsConfig {
+    ureq::tls::TlsConfig::builder()
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .build()
+}
+
+// HTTP phase timeouts for REST and S3. ureq leaves request-header writes and
+// the wait for response headers unbounded by default, so a pooled connection
+// whose peer silently vanished would block forever. These values aim for
+// "never infinite", not fast failure.
+
+/// DNS resolution of a new connection.
+pub(crate) const HTTP_RESOLVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// Writing request headers (the body has its own budget).
+pub(crate) const HTTP_SEND_REQUEST_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(30);
+/// Waiting for response headers on plain data operations.
+pub(crate) const HTTP_RECV_RESPONSE_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(5 * 60);
+/// Waiting for response headers on vykar-server admin actions. Coupled to the
+/// server's `ADMIN_ACTION_TIMEOUT` (600s) plus margin; raise both together.
+pub(crate) const HTTP_ADMIN_RECV_RESPONSE_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(11 * 60);
+/// Waiting for a server-side repack result. A finite deadline is only safe
+/// because compact deletes source packs itself after persisting the index; a
+/// timed-out repack leaves orphan new packs, never dangling index entries.
+pub(crate) const HTTP_REPACK_RECV_RESPONSE_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(60 * 60);
+
 /// Phase timeouts for the REST and S3 agents; S3 uses `Default`. `Default`
 /// uses the crate constants; tests shrink them to exercise stalled servers.
 #[derive(Debug, Clone, Copy)]
@@ -239,11 +293,11 @@ pub(crate) struct HttpTimeouts {
 impl Default for HttpTimeouts {
     fn default() -> Self {
         Self {
-            resolve: crate::HTTP_RESOLVE_TIMEOUT,
-            send_request: crate::HTTP_SEND_REQUEST_TIMEOUT,
-            recv_response: crate::HTTP_RECV_RESPONSE_TIMEOUT,
-            admin: crate::HTTP_ADMIN_RECV_RESPONSE_TIMEOUT,
-            repack: crate::HTTP_REPACK_RECV_RESPONSE_TIMEOUT,
+            resolve: HTTP_RESOLVE_TIMEOUT,
+            send_request: HTTP_SEND_REQUEST_TIMEOUT,
+            recv_response: HTTP_RECV_RESPONSE_TIMEOUT,
+            admin: HTTP_ADMIN_RECV_RESPONSE_TIMEOUT,
+            repack: HTTP_REPACK_RECV_RESPONSE_TIMEOUT,
         }
     }
 }
@@ -264,8 +318,8 @@ pub(crate) fn build_agent(timeouts: &HttpTimeouts, pool: usize) -> ureq::Agent {
         .timeout_recv_body(Some(Duration::from_secs(5 * 60)))
         .max_idle_connections_per_host(pool)
         .max_idle_connections(pool)
-        .max_idle_age(crate::HTTP_IDLE_AGE)
-        .tls_config(crate::http_tls_config())
+        .max_idle_age(HTTP_IDLE_AGE)
+        .tls_config(http_tls_config())
         .build()
         .into()
 }
@@ -350,15 +404,15 @@ mod tests {
         let agent = build_agent(&HttpTimeouts::default(), 7);
         let config = agent.config();
         let t = config.timeouts();
-        assert_eq!(t.resolve, Some(crate::HTTP_RESOLVE_TIMEOUT));
+        assert_eq!(t.resolve, Some(HTTP_RESOLVE_TIMEOUT));
         assert_eq!(t.connect, Some(Duration::from_secs(30)));
-        assert_eq!(t.send_request, Some(crate::HTTP_SEND_REQUEST_TIMEOUT));
-        assert_eq!(t.recv_response, Some(crate::HTTP_RECV_RESPONSE_TIMEOUT));
+        assert_eq!(t.send_request, Some(HTTP_SEND_REQUEST_TIMEOUT));
+        assert_eq!(t.recv_response, Some(HTTP_RECV_RESPONSE_TIMEOUT));
         assert_eq!(t.send_body, Some(Duration::from_secs(300)));
         assert_eq!(t.recv_body, Some(Duration::from_secs(300)));
         assert_eq!(config.max_idle_connections(), 7);
         assert_eq!(config.max_idle_connections_per_host(), 7);
-        assert_eq!(config.max_idle_age(), crate::HTTP_IDLE_AGE);
+        assert_eq!(config.max_idle_age(), HTTP_IDLE_AGE);
         assert!(!config.http_status_as_error());
         assert!(matches!(
             config.tls_config().root_certs(),
@@ -462,5 +516,13 @@ mod tests {
         assert_eq!(result, Ok(()));
         let max = max.load(Ordering::SeqCst);
         assert!((1..=3).contains(&max), "max in flight {max}");
+    }
+
+    #[test]
+    fn http_tls_uses_platform_verifier() {
+        assert!(matches!(
+            http_tls_config().root_certs(),
+            ureq::tls::RootCerts::PlatformVerifier
+        ));
     }
 }

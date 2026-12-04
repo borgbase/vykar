@@ -196,7 +196,7 @@ impl RestBackend {
         // Part streams plus a few control connections stay pooled: ureq hands
         // out the oldest idle connection, and a part sent on a fresh one pays
         // a handshake and slow start.
-        let pool = crate::http_idle_pool_size(max_connections).max(part_concurrency + 4);
+        let pool = crate::http_util::http_idle_pool_size(max_connections).max(part_concurrency + 4);
         let agent = crate::http_util::build_agent(&timeouts, pool);
 
         let base = base_url.trim_end_matches('/').to_string();

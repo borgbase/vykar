@@ -185,7 +185,7 @@ impl FaultServer {
                 }
             });
             tokio::spawn(russh::keys::agent::server::serve(Box::pin(conns), ()));
-            super::connect_agent(Some(&sock))
+            super::connect::connect_agent(Some(&sock))
                 .await
                 .unwrap()
                 .add_identity(&client_private_key(), &[])

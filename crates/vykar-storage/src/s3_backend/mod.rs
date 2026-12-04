@@ -96,7 +96,7 @@ impl S3Backend {
         // Keep every part stream pooled plus a few for control requests
         // (create/complete, locks, index), so a part never pays a fresh
         // connection (cold congestion window, TLS handshake).
-        let pool = crate::http_idle_pool_size(max_connections).max(part_concurrency + 4);
+        let pool = crate::http_util::http_idle_pool_size(max_connections).max(part_concurrency + 4);
         let agent = crate::http_util::build_agent(&crate::http_util::HttpTimeouts::default(), pool);
 
         // Normalize root: strip leading/trailing slashes, ensure trailing slash if non-empty.

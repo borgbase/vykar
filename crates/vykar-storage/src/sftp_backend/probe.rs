@@ -10,10 +10,9 @@ use russh_sftp::protocol::OpenFlags;
 use tokio::io::AsyncWriteExt;
 use vykar_types::error::{Result, VykarError};
 
-use super::{
-    HardlinkOutcome, SftpBackend, SftpConn, hardlink_no_clobber, is_not_found, posix_join,
-    status_detail,
-};
+use super::connect::SftpConn;
+use super::ops::{HardlinkOutcome, hardlink_no_clobber, is_not_found, status_detail};
+use super::{SftpBackend, posix_join};
 use crate::probe::{
     CREATE, CaseResult, Cleanup, LIST_AFTER_WRITE, Ledger, Outcome, ProbeOptions, REPEAT_OTHER,
     REPEAT_SAME, RaceResult, Report, is_created, is_exists, is_listed, listing_outcome, payload,
@@ -751,7 +750,7 @@ mod tests {
         n: usize,
     ) -> (
         Vec<SftpSession>,
-        Vec<russh::client::Handle<super::super::SshHandler>>,
+        Vec<russh::client::Handle<super::super::connect::SshHandler>>,
     ) {
         let backend = server.backend(0);
         let mut sessions = Vec::new();

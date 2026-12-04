@@ -40,7 +40,7 @@ pub fn run_s3(cfg: &StorageConfig, opts: &ProbeOptions) -> Result<Report> {
             "probe s3: URL must be s3://endpoint/bucket[/root] or s3+http://...".into(),
         ));
     };
-    crate::enforce_secure_http(&endpoint, cfg.allow_insecure_http)?;
+    crate::config::enforce_secure_http(&endpoint, cfg.allow_insecure_http)?;
     let region = cfg.region.as_deref().unwrap_or("us-east-1");
     let key_id = cfg
         .access_key_id

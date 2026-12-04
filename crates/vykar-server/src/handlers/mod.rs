@@ -1,5 +1,5 @@
-pub mod admin;
-pub mod objects;
+mod admin;
+mod objects;
 mod parts;
 
 #[cfg(test)]

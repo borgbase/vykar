@@ -60,10 +60,9 @@ pub fn setup_app_in(
         data_dir: data_dir.to_string_lossy().into_owned(),
         token: TEST_TOKEN.to_string(),
         append_only,
-        ..Default::default()
     };
 
-    let state = AppState::new_with_quota(config, quota_state);
+    let state = AppState::new_with_quota(config, quota_state).unwrap();
     let router = super::router(state.clone());
     (router, state, tmp)
 }

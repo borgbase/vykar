@@ -1825,7 +1825,7 @@ mod tests {
         let manifest = tmp.path().join("manifest");
         std::fs::write(&manifest, b"old").unwrap();
         std::fs::write(tmp.path().join("config"), b"cfg").unwrap();
-        // Building the state runs the startup check, which exits on failure.
+        // Building the state runs the startup check, which fails on an unexpected entry.
         let (router, _state, tmp) = setup_app_in(tmp, 0, append_only);
         let ctx = format!("append_only={append_only}");
 

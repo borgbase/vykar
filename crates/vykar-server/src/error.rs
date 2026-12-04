@@ -3,7 +3,7 @@ use axum::response::{IntoResponse, Response};
 
 /// Failures that prevent the server from starting.
 ///
-/// Deliberately separate from [`ServerError`], which models per-request HTTP
+/// Deliberately separate from `ServerError`, which models per-request HTTP
 /// responses (status mapping, body redaction) and has no meaning at startup.
 #[derive(Debug)]
 pub enum StartupError {
@@ -15,6 +15,12 @@ pub enum StartupError {
     DataDir {
         path: String,
         source: std::io::Error,
+    },
+    /// The data directory contains top-level entries that are not part of a
+    /// repository layout (see `state::unexpected_entries`).
+    UnexpectedEntries {
+        path: std::path::PathBuf,
+        entries: Vec<String>,
     },
     /// SIGINT/SIGTERM handlers could not be installed. Treated as fatal: a
     /// partially registered set would leave one signal swallowed for the life
@@ -37,6 +43,14 @@ impl std::fmt::Display for StartupError {
             Self::DataDir { path, source } => {
                 write!(f, "cannot create data directory '{path}': {source}")
             }
+            Self::UnexpectedEntries { path, entries } => write!(
+                f,
+                "data directory '{}' contains unexpected entries: {}\n\
+                 The data directory must contain only repository files. \
+                 Remove unrelated files or choose a different --data-dir.",
+                path.display(),
+                entries.join(", ")
+            ),
             Self::Signals(e) => write!(f, "failed to install signal handlers: {e}"),
             Self::Bind { addr, source } => write!(f, "cannot bind to {addr}: {source}"),
             Self::Serve(e) => write!(f, "server failed: {e}"),
@@ -52,14 +66,14 @@ impl std::error::Error for StartupError {
             | Self::DataDir { source: e, .. }
             | Self::Bind { source: e, .. }
             | Self::Serve(e) => Some(e),
-            Self::MissingToken => None,
+            Self::MissingToken | Self::UnexpectedEntries { .. } => None,
         }
     }
 }
 
 /// Server error type that maps to HTTP status codes.
 #[derive(Debug)]
-pub enum ServerError {
+pub(crate) enum ServerError {
     NotFound(String),
     Forbidden(String),
     PayloadTooLarge(String),

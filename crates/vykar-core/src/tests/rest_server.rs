@@ -46,10 +46,10 @@ impl Server {
                 data_dir: data.path().to_string_lossy().into_owned(),
                 token: TOKEN.into(),
                 append_only,
-                ..Default::default()
             },
             Some(1 << 40),
-        );
+        )
+        .unwrap();
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()

@@ -14,7 +14,7 @@ const FREE_SPACE_MARGIN: u64 = 50 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum QuotaSource {
+pub(crate) enum QuotaSource {
     /// Limit set via `--quota` flag.
     Explicit,
     /// Limit from XFS/ext4 user or project quota via `quotactl`.
@@ -45,7 +45,7 @@ impl QuotaSource {
     }
 }
 
-pub struct QuotaState {
+pub(crate) struct QuotaState {
     source: AtomicU8,
     effective_limit: AtomicU64,
     /// If true, `--quota` was explicitly set; `refresh()` is a no-op.
@@ -54,7 +54,12 @@ pub struct QuotaState {
 }
 
 impl QuotaState {
-    pub fn new(source: QuotaSource, limit: u64, explicit: bool, data_dir: PathBuf) -> Arc<Self> {
+    pub(crate) fn new(
+        source: QuotaSource,
+        limit: u64,
+        explicit: bool,
+        data_dir: PathBuf,
+    ) -> Arc<Self> {
         Arc::new(Self {
             source: AtomicU8::new(source.to_u8()),
             effective_limit: AtomicU64::new(limit),
@@ -64,19 +69,19 @@ impl QuotaState {
     }
 
     /// Current effective quota limit in bytes. 0 = unlimited.
-    pub fn limit(&self) -> u64 {
+    pub(crate) fn limit(&self) -> u64 {
         self.effective_limit.load(Relaxed)
     }
 
     /// Current quota source.
-    pub fn source(&self) -> QuotaSource {
+    pub(crate) fn source(&self) -> QuotaSource {
         QuotaSource::from_u8(self.source.load(Relaxed))
     }
 
     /// Re-detect quota from the filesystem. **Blocking** — call via `spawn_blocking`.
     ///
     /// No-op if the quota was set explicitly via `--quota`.
-    pub fn refresh(&self, current_usage: u64) {
+    pub(crate) fn refresh(&self, current_usage: u64) {
         if self.explicit {
             return;
         }
@@ -92,7 +97,7 @@ impl QuotaState {
 ///
 /// If `explicit_override` is `Some(n)` with `n > 0`, returns `(Explicit, n)`.
 /// Otherwise tries filesystem quota, then free space, then unlimited.
-pub fn detect_quota(
+pub(crate) fn detect_quota(
     data_dir: &Path,
     explicit_override: Option<u64>,
     current_usage: u64,
@@ -364,7 +369,7 @@ fn format_bytes(bytes: u64) -> String {
 }
 
 /// Log the detected quota at startup.
-pub fn log_quota(source: QuotaSource, limit: u64) {
+pub(crate) fn log_quota(source: QuotaSource, limit: u64) {
     match source {
         QuotaSource::Explicit => {
             info!("quota: source=Explicit limit={}", format_bytes(limit));

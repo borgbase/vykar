@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 
 use crate::cleanup::{TEMP_DEBRIS_MAX_AGE, scan_usage};
 use crate::config::ServerSection;
+use crate::error::StartupError;
 use crate::index_etag::IndexValidator;
 use crate::quota::{self, QuotaState};
 use crate::uploads::PartUploads;
@@ -14,26 +15,26 @@ use vykar_protocol::{is_safe_relative_path, is_valid_storage_key};
 /// Shared application state, wrapped in Arc for axum handlers.
 #[derive(Clone)]
 pub struct AppState {
-    pub inner: Arc<AppStateInner>,
+    pub(crate) inner: Arc<AppStateInner>,
 }
 
-pub struct AppStateInner {
-    pub config: ServerSection,
-    pub data_dir: PathBuf,
+pub(crate) struct AppStateInner {
+    pub(crate) config: ServerSection,
+    pub(crate) data_dir: PathBuf,
     /// Committed quota usage in bytes (bytes actually on disk).
-    pub quota_usage: AtomicU64,
+    pub(crate) quota_usage: AtomicU64,
     /// In-flight reserved bytes for uploads/repacks not yet committed. Kept
     /// separate from `quota_usage` so a background rescan of committed usage
     /// (`rescan_usage`) never clobbers concurrent reservations.
-    pub quota_reserved: AtomicU64,
+    pub(crate) quota_reserved: AtomicU64,
     /// Auto-detected or explicit quota state.
-    pub quota_state: Arc<QuotaState>,
+    pub(crate) quota_state: Arc<QuotaState>,
 
     /// Last backup timestamp (updated on new snapshot write).
-    pub last_backup_at: RwLock<Option<DateTime<Utc>>>,
+    pub(crate) last_backup_at: RwLock<Option<DateTime<Utc>>>,
 
     /// In-progress pack part uploads (see `crate::uploads`).
-    pub part_uploads: PartUploads,
+    pub(crate) part_uploads: PartUploads,
 
     /// Conditional-GET record for `index` (see `crate::index_etag`).
     pub(crate) index_validator: Mutex<Option<IndexValidator>>,
@@ -96,76 +97,58 @@ pub(crate) fn unexpected_entries(data_dir: &Path) -> Vec<String> {
 }
 
 impl AppState {
-    pub fn new(config: ServerSection, explicit_quota: Option<u64>) -> Self {
-        let configured_data_dir = PathBuf::from(&config.data_dir);
-        let data_dir = configured_data_dir
-            .canonicalize()
-            .unwrap_or(configured_data_dir);
-
-        let bad = unexpected_entries(&data_dir);
-        if !bad.is_empty() {
-            eprintln!(
-                "Error: data directory '{}' contains unexpected entries: {}",
-                data_dir.display(),
-                bad.join(", ")
-            );
-            eprintln!(
-                "The data directory must contain only repository files. \
-                 Remove unrelated files or choose a different --data-dir."
-            );
-            std::process::exit(1);
-        }
-
-        // Initialize quota usage by scanning data_dir, sweeping aged temp
-        // debris (crash leftovers) on the way so it never enters usage.
-        let (quota_usage, _) = scan_usage(&data_dir, Some(TEMP_DEBRIS_MAX_AGE));
-
-        // Detect quota
-        let (source, limit) = quota::detect_quota(&data_dir, explicit_quota, quota_usage);
-        quota::log_quota(source, limit);
-        let is_explicit = matches!(explicit_quota, Some(v) if v > 0);
-        let quota_state = QuotaState::new(source, limit, is_explicit, data_dir.clone());
-
-        Self {
-            inner: Arc::new(AppStateInner {
-                config,
-                data_dir,
-                quota_usage: AtomicU64::new(quota_usage),
-                quota_reserved: AtomicU64::new(0),
-                quota_state,
-                last_backup_at: RwLock::new(None),
-                part_uploads: PartUploads::default(),
-                index_validator: Mutex::new(None),
-            }),
-        }
+    /// Build the state for `config.data_dir`, scanning its usage and detecting
+    /// the quota (`explicit_quota` overrides detection).
+    ///
+    /// # Errors
+    ///
+    /// [`StartupError::UnexpectedEntries`] when the data directory holds
+    /// anything that is not part of a repository layout.
+    pub fn new(config: ServerSection, explicit_quota: Option<u64>) -> Result<Self, StartupError> {
+        Self::build(config, |data_dir, usage| {
+            let (source, limit) = quota::detect_quota(data_dir, explicit_quota, usage);
+            quota::log_quota(source, limit);
+            let is_explicit = matches!(explicit_quota, Some(v) if v > 0);
+            QuotaState::new(source, limit, is_explicit, data_dir.to_path_buf())
+        })
     }
 
     /// Build state with a pre-constructed `QuotaState`, skipping auto-detection.
     /// Used by tests to get deterministic behavior.
     #[cfg(test)]
-    pub fn new_with_quota(config: ServerSection, quota_state: Arc<QuotaState>) -> Self {
+    pub(crate) fn new_with_quota(
+        config: ServerSection,
+        quota_state: Arc<QuotaState>,
+    ) -> Result<Self, StartupError> {
+        Self::build(config, |_, _| quota_state)
+    }
+
+    /// Canonicalize the data directory, refuse unexpected entries, scan
+    /// committed usage (sweeping aged temp debris) and let `make_quota` derive
+    /// the quota state from the data directory and that usage.
+    fn build(
+        config: ServerSection,
+        make_quota: impl FnOnce(&Path, u64) -> Arc<QuotaState>,
+    ) -> Result<Self, StartupError> {
         let configured_data_dir = PathBuf::from(&config.data_dir);
         let data_dir = configured_data_dir
             .canonicalize()
             .unwrap_or(configured_data_dir);
 
-        let bad = unexpected_entries(&data_dir);
-        if !bad.is_empty() {
-            eprintln!(
-                "Error: data directory '{}' contains unexpected entries: {}",
-                data_dir.display(),
-                bad.join(", ")
-            );
-            eprintln!(
-                "The data directory must contain only repository files. \
-                 Remove unrelated files or choose a different --data-dir."
-            );
-            std::process::exit(1);
+        let entries = unexpected_entries(&data_dir);
+        if !entries.is_empty() {
+            return Err(StartupError::UnexpectedEntries {
+                path: data_dir,
+                entries,
+            });
         }
 
+        // Initialize quota usage by scanning data_dir, sweeping aged temp
+        // debris (crash leftovers) on the way so it never enters usage.
         let (quota_usage, _) = scan_usage(&data_dir, Some(TEMP_DEBRIS_MAX_AGE));
+        let quota_state = make_quota(&data_dir, quota_usage);
 
-        Self {
+        Ok(Self {
             inner: Arc::new(AppStateInner {
                 config,
                 data_dir,
@@ -176,7 +159,7 @@ impl AppState {
                 part_uploads: PartUploads::default(),
                 index_validator: Mutex::new(None),
             }),
-        }
+        })
     }
 
     /// The conditional-GET record for `index`. Held across the rename in
@@ -191,7 +174,7 @@ impl AppState {
     }
 
     /// Resolve a full file path within the repo, ensuring it stays within `data_dir`.
-    pub fn file_path(&self, key: &str) -> Option<PathBuf> {
+    pub(crate) fn file_path(&self, key: &str) -> Option<PathBuf> {
         if !is_valid_storage_key(key) {
             return None;
         }
@@ -213,7 +196,7 @@ impl AppState {
     /// Lenient path resolution for cleanup/deletion. Performs path-traversal safety
     /// checks but does NOT enforce the strict repo key schema, allowing deletion of
     /// `.tmp.*` leftover files from interrupted PUTs.
-    pub fn file_path_for_cleanup(&self, key: &str) -> Option<PathBuf> {
+    pub(crate) fn file_path_for_cleanup(&self, key: &str) -> Option<PathBuf> {
         if !is_safe_relative_path(key) {
             return None;
         }
@@ -232,18 +215,18 @@ impl AppState {
     }
 
     /// Get current effective quota limit in bytes. 0 = unlimited.
-    pub fn quota_limit(&self) -> u64 {
+    pub(crate) fn quota_limit(&self) -> u64 {
         self.inner.quota_state.limit()
     }
 
     /// Get current committed quota usage.
-    pub fn quota_used(&self) -> u64 {
+    pub(crate) fn quota_used(&self) -> u64 {
         self.inner.quota_usage.load(Ordering::Relaxed)
     }
 
     /// Get current in-flight reserved bytes (uploads/repacks not yet committed).
     #[cfg(test)]
-    pub fn quota_reserved(&self) -> u64 {
+    pub(crate) fn quota_reserved(&self) -> u64 {
         self.inner.quota_reserved.load(Ordering::Relaxed)
     }
 
@@ -265,7 +248,7 @@ impl AppState {
     /// full net size, so committed usage can transiently over-count until the
     /// next `rescan_usage()`. Over-counting is the safe direction (rejects
     /// rather than admits).
-    pub fn try_reserve_quota(&self, bytes: u64) -> Result<QuotaReservation, (u64, u64)> {
+    pub(crate) fn try_reserve_quota(&self, bytes: u64) -> Result<QuotaReservation, (u64, u64)> {
         let limit = self.quota_limit();
         if limit == 0 {
             // Unlimited: track reserved bytes for accounting symmetry.
@@ -296,12 +279,12 @@ impl AppState {
     }
 
     /// Update quota usage after a write.
-    pub fn add_quota_usage(&self, bytes: u64) {
+    pub(crate) fn add_quota_usage(&self, bytes: u64) {
         self.inner.quota_usage.fetch_add(bytes, Ordering::Relaxed);
     }
 
     /// Update quota usage after a delete.
-    pub fn sub_quota_usage(&self, bytes: u64) {
+    pub(crate) fn sub_quota_usage(&self, bytes: u64) {
         // Use fetch_update for saturating subtraction
         let _ =
             self.inner
@@ -312,7 +295,7 @@ impl AppState {
     }
 
     /// Record that a new snapshot was written (backup completed).
-    pub fn record_backup(&self) {
+    pub(crate) fn record_backup(&self) {
         let mut ts = write_unpoisoned(&self.inner.last_backup_at, "last_backup_at");
         *ts = Some(Utc::now());
 
@@ -324,7 +307,7 @@ impl AppState {
     /// Rescan committed usage, sweep aged temp debris and refresh the quota
     /// limit in the background (fire-and-forget). Called after every completed
     /// backup and from the periodic loop in `lib.rs`.
-    pub fn rescan_in_background(&self) {
+    pub(crate) fn rescan_in_background(&self) {
         let inner = self.inner.clone();
         tokio::task::spawn_blocking(move || rescan_usage(&inner));
     }
@@ -333,7 +316,7 @@ impl AppState {
 /// RAII quota reservation: holds bytes reserved in `quota_reserved` and, on
 /// `Drop`, releases whatever has not been committed. Grown or committed as an
 /// upload streams; see [`AppState::try_reserve_quota`].
-pub struct QuotaReservation {
+pub(crate) struct QuotaReservation {
     state: AppState,
     /// Reserved bytes not yet committed to `quota_usage`.
     remaining: u64,
@@ -341,7 +324,7 @@ pub struct QuotaReservation {
 
 impl QuotaReservation {
     /// Reserved bytes not yet committed.
-    pub fn remaining(&self) -> u64 {
+    pub(crate) fn remaining(&self) -> u64 {
         self.remaining
     }
 
@@ -350,7 +333,7 @@ impl QuotaReservation {
     /// # Errors
     ///
     /// Returns `Err((used, limit))` when growing would exceed the quota.
-    pub fn grow(&mut self, bytes: u64) -> Result<(), (u64, u64)> {
+    pub(crate) fn grow(&mut self, bytes: u64) -> Result<(), (u64, u64)> {
         let limit = self.state.quota_limit();
         if limit == 0 {
             self.state
@@ -386,7 +369,7 @@ impl QuotaReservation {
     /// concurrent reservation can only be falsely rejected (safe direction).
     /// The reverse order would leave the bytes invisible to both counters,
     /// letting a concurrent reservation overrun the limit.
-    pub fn commit_partial(&mut self, bytes: u64) {
+    pub(crate) fn commit_partial(&mut self, bytes: u64) {
         let bytes = bytes.min(self.remaining);
         self.state.add_quota_usage(bytes);
         self.release_reserved(bytes);
@@ -395,7 +378,7 @@ impl QuotaReservation {
 
     /// Commit all remaining reserved bytes into committed usage.
     /// Same ordering invariant as [`Self::commit_partial`].
-    pub fn commit(mut self) {
+    pub(crate) fn commit(mut self) {
         let bytes = self.remaining;
         self.state.add_quota_usage(bytes);
         self.release_reserved(bytes);
@@ -531,7 +514,7 @@ mod tests {
             token: "t".to_string(),
             ..Default::default()
         };
-        (AppState::new_with_quota(config, quota_state), tmp)
+        (AppState::new_with_quota(config, quota_state).unwrap(), tmp)
     }
 
     /// A segmented-index repository must not stop the server from starting.
@@ -606,10 +589,51 @@ mod tests {
             token: "t".to_string(),
             ..Default::default()
         };
-        let state = AppState::new_with_quota(config, quota_state);
+        let state = AppState::new_with_quota(config, quota_state).unwrap();
 
         assert!(!debris.exists(), "startup sweep removes aged debris");
         assert_eq!(state.quota_used(), 100, "swept bytes excluded from usage");
+    }
+
+    /// An unrelated file in the data directory refuses startup with an error
+    /// instead of exiting the process, before the startup sweep touches
+    /// anything.
+    #[test]
+    fn unexpected_entry_refuses_startup() {
+        use crate::quota::{QuotaSource, QuotaState};
+
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("packs/ab")).unwrap();
+        std::fs::write(tmp.path().join("config"), b"c").unwrap();
+        std::fs::write(tmp.path().join("unknown"), b"u").unwrap();
+        let debris = tmp.path().join("packs/ab/.tmp.deadbeef.3");
+        write_aged_temp(&debris, 4096);
+
+        let quota_state =
+            QuotaState::new(QuotaSource::Unlimited, 0, true, tmp.path().to_path_buf());
+        let config = ServerSection {
+            data_dir: tmp.path().to_string_lossy().into_owned(),
+            token: "t".to_string(),
+            ..Default::default()
+        };
+        let Err(err) = AppState::new_with_quota(config, quota_state) else {
+            panic!("startup must refuse an unexpected entry");
+        };
+        let StartupError::UnexpectedEntries { path, entries } = &err else {
+            panic!("wrong error: {err}");
+        };
+        assert_eq!(entries, &["unknown".to_string()]);
+        assert_eq!(path, &tmp.path().canonicalize().unwrap());
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "data directory '{}' contains unexpected entries: unknown\n\
+                 The data directory must contain only repository files. \
+                 Remove unrelated files or choose a different --data-dir.",
+                path.display()
+            )
+        );
+        assert!(debris.exists(), "a refused directory is not swept");
     }
 
     #[test]

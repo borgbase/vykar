@@ -1,4 +1,3 @@
-#![allow(clippy::print_stderr)]
 #![cfg_attr(
     test,
     allow(
@@ -8,6 +7,7 @@
         clippy::indexing_slicing,
         clippy::manual_let_else,
         clippy::panic,
+        clippy::print_stderr,
         clippy::single_match_else,
         clippy::unwrap_used
     )
@@ -18,7 +18,7 @@ pub mod config;
 pub mod error;
 pub mod handlers;
 mod index_etag;
-pub mod quota;
+mod quota;
 pub mod state;
 mod uploads;
 mod writeback;
@@ -99,11 +99,9 @@ async fn serve(cli: Cli) -> Result<(), StartupError> {
     }
 
     let config = ServerSection {
-        listen: cli.listen,
         data_dir: cli.data_dir,
         token,
         append_only: cli.append_only,
-        log_format: cli.log_format,
     };
 
     // Initialize tracing
@@ -112,7 +110,7 @@ async fn serve(cli: Cli) -> Result<(), StartupError> {
     } else {
         tracing::Level::INFO
     };
-    match config.log_format.as_str() {
+    match cli.log_format.as_str() {
         "json" => {
             tracing_subscriber::fmt()
                 .json()
@@ -130,8 +128,8 @@ async fn serve(cli: Cli) -> Result<(), StartupError> {
         source,
     })?;
 
-    let listen_addr = config.listen.clone();
-    let state = AppState::new(config, cli.quota);
+    let listen_addr = cli.listen;
+    let state = AppState::new(config, cli.quota)?;
 
     // Periodic rescan + debris sweep. `record_backup` alone is not enough:
     // fresh (<24 h) debris counted at startup can be what blocks the next

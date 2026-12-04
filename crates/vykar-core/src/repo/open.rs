@@ -12,9 +12,9 @@ use super::snapshot_cache;
 use super::tree_cache::TreeChunkCache;
 use super::writer_mode::{ModeCheck, init_time_check};
 use super::{
-    ChunkerParams, EncryptionMode, HostEnv, InitOptions, KEY_PRIMARY, KEY_SECONDARY,
-    MAX_PACK_SIZE_LIMIT, MIN_V6_SERVER_RELEASE, OpenOptions, Repo, RepoConfig, RepoFormat,
-    WriterMode, default_max_pack_size, default_min_pack_size,
+    ChunkerParams, EncryptionMode, HostEnv, KEY_PRIMARY, KEY_SECONDARY, MAX_PACK_SIZE_LIMIT,
+    MIN_V6_SERVER_RELEASE, Repo, RepoConfig, RepoFormat, WriterMode, default_max_pack_size,
+    default_min_pack_size,
 };
 use crate::index::LiveIndex;
 use crate::index::head::IndexHead;
@@ -22,6 +22,104 @@ use vykar_crypto::CryptoEngine;
 use vykar_crypto::key::{EncryptedKey, MasterKey};
 use vykar_storage::StorageBackend;
 use vykar_types::error::{Result, VykarError};
+
+/// What `Repo::init` takes from the client's repository settings.
+#[derive(Debug, Clone)]
+pub struct InitOptions {
+    /// Repository URL. Names the server in the capability-probe error only.
+    pub url: Option<String>,
+    pub min_pack_size: u32,
+    pub max_pack_size: u32,
+}
+
+impl Default for InitOptions {
+    fn default() -> Self {
+        Self {
+            url: None,
+            min_pack_size: default_min_pack_size(),
+            max_pack_size: default_max_pack_size(),
+        }
+    }
+}
+
+/// What opening a repository needs from the client besides its backend and
+/// passphrase: where its local caches live, and the identity context.
+#[derive(Debug, Clone, Default)]
+pub struct OpenRequest {
+    /// Repository URL: names the repository in errors and keys the identity pin.
+    pub url: String,
+    /// Override for the local cache root.
+    pub cache_dir: Option<PathBuf>,
+    /// Accept a key that contradicts the local identity pin (`--trust-repo`).
+    pub trust_repo: bool,
+}
+
+/// Options controlling which expensive subsystems are loaded when opening a
+/// repository. Both default to `false` (skip). Only `backup` needs both.
+#[derive(Clone, Debug, Default)]
+pub struct OpenOptions {
+    pub load_index: bool,
+    pub load_file_cache: bool,
+    /// Repository URL, when the caller knows it. Only the identity pin needs
+    /// it, and `Repo::open` itself has no other way to learn it.
+    pub repo_url: Option<String>,
+    /// Accept a key whose fingerprint contradicts the local identity pin.
+    /// Mirrors `--trust-repo`, the single deliberate escape hatch.
+    pub trust_repo: bool,
+    /// Suppress the best-effort backfill of a missing key copy. Set by
+    /// `check --repair --dry-run`, which prints "no changes applied" and must
+    /// not have written one underneath that statement.
+    pub skip_key_backfill: bool,
+    /// Open a segmented repository whose index head cannot be read (an
+    /// older binary overwrote it). Set by `check --repair`, which rebuilds
+    /// the index; every other command refuses such a repository.
+    pub tolerate_broken_index: bool,
+    /// Open a v2/v3 repository instead of refusing it. Only `vykar upgrade`
+    /// sets this. Such a handle supports `upgrade_index_layout_with` and
+    /// `legacy_index` only; it has no head, and `load_index` is refused.
+    pub legacy_format: bool,
+    /// Clock and identity for the session and maintenance code.
+    /// Default: [`HostEnv::system`]. The simulator sets one per client.
+    pub host_env: HostEnv,
+}
+
+impl OpenOptions {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn with_index(mut self) -> Self {
+        self.load_index = true;
+        self
+    }
+    pub fn with_file_cache(mut self) -> Self {
+        self.load_file_cache = true;
+        self
+    }
+    pub fn with_repo_url(mut self, url: impl Into<String>) -> Self {
+        self.repo_url = Some(url.into());
+        self
+    }
+    pub fn trust_repo(mut self, trust: bool) -> Self {
+        self.trust_repo = trust;
+        self
+    }
+    pub fn skip_key_backfill(mut self) -> Self {
+        self.skip_key_backfill = true;
+        self
+    }
+    pub fn tolerate_broken_index(mut self) -> Self {
+        self.tolerate_broken_index = true;
+        self
+    }
+    pub fn legacy_format(mut self) -> Self {
+        self.legacy_format = true;
+        self
+    }
+    pub fn host_env(mut self, env: HostEnv) -> Self {
+        self.host_env = env;
+        self
+    }
+}
 
 /// Best-effort repository label for the capability-probe error message.
 fn storage_label(init_opts: Option<&InitOptions>) -> String {

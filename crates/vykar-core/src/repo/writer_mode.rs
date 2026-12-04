@@ -6,7 +6,33 @@
 use vykar_storage::{ConditionalSupport, StorageBackend};
 use vykar_types::error::{Result, VykarError};
 
-use super::{Repo, WriterMode};
+use super::Repo;
+
+/// A repository's commit mode as its config records it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriterMode {
+    /// No `multi_writer`: one writer at a time, kept apart by a best-effort
+    /// check of the session markers (the single-writer check).
+    Single,
+    /// `multi_writer`: commits side by side, with put-if-absent heads.
+    Multi,
+}
+
+impl WriterMode {
+    /// "single-writer" / "multi-writer", as `vykar info` prints it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Single => "single-writer",
+            Self::Multi => "multi-writer",
+        }
+    }
+}
+
+impl std::fmt::Display for WriterMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 /// Why a repository is single-writer when the storage offers no
 /// put-if-absent at all (no `ConditionalWrite`, or one an earlier check on
@@ -91,6 +117,30 @@ impl Repo {
     /// The URL, or "the storage backend", for messages.
     pub(crate) fn backend_label(&self) -> &str {
         self.repo_url.as_deref().unwrap_or("the storage backend")
+    }
+
+    /// The repository's mode as this handle commits in it, decided once per
+    /// handle from `config` (or from the re-read of the suspend rule,
+    /// [`Self::reread_writer_mode`]): `Multi` once this handle's storage
+    /// passed its put-if-absent check ([`Self::require_writer_mode`]; else
+    /// `MultiWriterUnsupported`, never a fallback; an undecided check is an
+    /// error), `Single` with no request. An error is not cached.
+    pub(crate) fn commit_mode(&mut self) -> Result<WriterMode> {
+        if let Some(mode) = self.commit_mode {
+            return Ok(mode);
+        }
+        let mode = self.config.writer_mode();
+        match mode {
+            WriterMode::Multi => {
+                self.require_writer_mode()?;
+                tracing::debug!("this client creates heads with put-if-absent (multi-writer)");
+            }
+            WriterMode::Single => {
+                tracing::debug!("this client commits as the single writer (single-writer)");
+            }
+        }
+        self.commit_mode = Some(mode);
+        Ok(mode)
     }
 
     /// Read `config` again and take the repository's mode from it: GET

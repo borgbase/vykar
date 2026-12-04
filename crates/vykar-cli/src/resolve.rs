@@ -1,9 +1,16 @@
+use std::process::ExitCode;
+use std::sync::atomic::Ordering;
+
 use vykar_core::app::AppService;
 use vykar_core::app::passphrase::RepoPassphrase;
 use vykar_core::config::ResolvedRepo;
 
+use crate::cli::{self, Cli};
+use crate::dispatch::{run_repo_command, swallow_skip, warn_if_untrusted_rest};
 use crate::error::CliResult;
+use crate::json::Output;
 use crate::passphrase::TtyPrompt;
+use crate::{EXIT_ERROR, EXIT_INTERRUPTED, EXIT_PARTIAL, signal};
 
 /// Display name of the repo at a probe-result index. Every index handed here
 /// comes from a classifier in this module, so an out-of-range one is a bug.
@@ -186,6 +193,206 @@ pub(crate) fn classify_diff_target(
                 snapshot: snapshot.to_string(),
                 repos: ambiguous_in,
             }
+        }
+    }
+}
+
+/// Reduce a single-repo command's outcome to an exit code, honoring a shutdown
+/// signal that arrived while it ran.
+fn finish(result: CliResult<bool>) -> ExitCode {
+    if signal::SHUTDOWN.load(Ordering::SeqCst) {
+        eprintln!("Interrupted");
+        return ExitCode::from(EXIT_INTERRUPTED);
+    }
+    match result {
+        Ok(true) => ExitCode::from(EXIT_PARTIAL),
+        Ok(false) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("Error: {e}");
+            ExitCode::from(EXIT_ERROR)
+        }
+    }
+}
+
+/// Multi-repo dispatch for commands that name a specific snapshot: probe the
+/// repositories, pick the one that actually holds it, and run there. Returns
+/// `None` when the command should fall through to the run-everywhere path.
+pub(crate) fn dispatch_targeted(
+    cli: &Cli,
+    repos: &[&ResolvedRepo],
+    service: &mut AppService,
+) -> Option<ExitCode> {
+    if repos.len() < 2 {
+        return None;
+    }
+
+    // A key belongs to exactly one repository. `key export` across several
+    // would concatenate armor blocks (to stdout) or overwrite one file (with
+    // `-o`), and `key import` carries one repository's key. Refused here,
+    // before any repository is opened, so nothing is touched.
+    if let Some(cli::Commands::Key { command }) = cli.command.as_ref() {
+        let sub = match command {
+            cli::KeyCommand::Export { .. } => "export",
+            cli::KeyCommand::Import { .. } => "import",
+        };
+        eprintln!(
+            "Error: `key {sub}` requires -R / --repo when multiple repositories are \
+             configured — a key belongs to exactly one repository."
+        );
+        return Some(ExitCode::from(EXIT_ERROR));
+    }
+
+    // Bulk snapshot delete requires -R when multiple repos are configured,
+    // since the smart single-snapshot probe cannot handle multiple names.
+    if let Some(cli::Commands::Snapshot {
+        command: cli::SnapshotCommand::Delete { snapshots, .. },
+    }) = cli.command.as_ref()
+        && snapshots.len() > 1
+    {
+        eprintln!(
+            "Error: deleting multiple snapshots requires -R / --repo \
+                 when multiple repositories are configured"
+        );
+        return Some(ExitCode::from(EXIT_ERROR));
+    }
+
+    if let Some(cli::Commands::Snapshot {
+        command:
+            cli::SnapshotCommand::Diff {
+                snapshot_a,
+                snapshot_b,
+                ..
+            },
+    }) = cli.command.as_ref()
+    {
+        return Some(dispatch_diff(cli, repos, service, snapshot_a, snapshot_b));
+    }
+
+    let snap = cli.command.as_ref().and_then(|c| c.snapshot_name())?;
+    Some(dispatch_snapshot(cli, repos, service, snap))
+}
+
+/// Probe both snapshot names and run the diff in the single repository that
+/// holds them both, or explain why that could not be determined.
+fn dispatch_diff(
+    cli: &Cli,
+    repos: &[&ResolvedRepo],
+    service: &mut AppService,
+    snapshot_a: &str,
+    snapshot_b: &str,
+) -> ExitCode {
+    // Emit REST warnings before probing backends.
+    for repo in repos {
+        warn_if_untrusted_rest(&repo.config, repo.label.as_deref());
+    }
+    match classify_diff_target(service, snapshot_a, snapshot_b, repos) {
+        DiffDispatch::LatestRequiresRepo => {
+            eprintln!(
+                "Error: \'latest\' requires -R / --repo in snapshot diff when multiple \
+                 repositories are configured"
+            );
+            ExitCode::from(EXIT_ERROR)
+        }
+        DiffDispatch::SnapshotNotFound { snapshot } => {
+            eprintln!("Error: snapshot \'{snapshot}\' not found in any configured repository");
+            ExitCode::from(EXIT_ERROR)
+        }
+        DiffDispatch::DifferentRepos { a_repo, b_repo } => {
+            eprintln!(
+                "Error: snapshot diff requires both snapshots to live in the same \
+                 repository: \'{snapshot_a}\' is in \'{a_repo}\', \'{snapshot_b}\' is in \'{b_repo}\'"
+            );
+            ExitCode::from(EXIT_ERROR)
+        }
+        DiffDispatch::Ambiguous {
+            snapshot,
+            repos: rs,
+        } => {
+            eprintln!(
+                "Error: snapshot \'{snapshot}\' is present in multiple repositories: {}. \
+                 Use -R / --repo to select one.",
+                repo_names_at(repos, &rs).join(", ")
+            );
+            ExitCode::from(EXIT_ERROR)
+        }
+        DiffDispatch::ProbeError { errors } => {
+            eprintln!("Error: could not probe all repositories");
+            for (i, err) in &errors {
+                eprintln!("  {}:  {err}", repo_name_at(repos, *i));
+            }
+            eprintln!("Use -R / --repo to target a specific repository.");
+            ExitCode::from(EXIT_ERROR)
+        }
+        DiffDispatch::Unique(idx) => {
+            let Some(repo) = repos.get(idx).copied() else {
+                eprintln!("Internal error: diff target repo index out of range");
+                return ExitCode::from(EXIT_ERROR);
+            };
+            finish(swallow_skip(run_repo_command(
+                cli,
+                repo,
+                service,
+                Output::Human,
+            )))
+        }
+    }
+}
+
+/// Probe the repositories for `snap` and run the command in the one that holds
+/// it, or explain why that could not be determined.
+fn dispatch_snapshot(
+    cli: &Cli,
+    repos: &[&ResolvedRepo],
+    service: &mut AppService,
+    snap: &str,
+) -> ExitCode {
+    // Emit REST warnings before probing backends.
+    for repo in repos {
+        warn_if_untrusted_rest(&repo.config, repo.label.as_deref());
+    }
+
+    match classify_snapshot_target(service, snap, repos) {
+        SnapshotDispatch::RequireRepo => {
+            eprintln!(
+                "Error: \'latest\' requires -R / --repo when multiple repositories are configured"
+            );
+            ExitCode::from(EXIT_ERROR)
+        }
+        SnapshotDispatch::NotFound => {
+            eprintln!("Error: snapshot \'{snap}\' not found in any configured repository");
+            ExitCode::from(EXIT_ERROR)
+        }
+        SnapshotDispatch::Unique(idx) => {
+            // Single match — dispatch without banner
+            let Some(repo) = repos.get(idx).copied() else {
+                eprintln!("Internal error: snapshot dispatch index out of range");
+                return ExitCode::from(EXIT_ERROR);
+            };
+            finish(swallow_skip(run_repo_command(
+                cli,
+                repo,
+                service,
+                Output::Human,
+            )))
+        }
+        SnapshotDispatch::Ambiguous(indices) => {
+            eprintln!(
+                "Error: snapshot \'{snap}\' found in multiple repositories: {}. \
+                 Use -R / --repo to select one.",
+                repo_names_at(repos, &indices).join(", ")
+            );
+            ExitCode::from(EXIT_ERROR)
+        }
+        SnapshotDispatch::ProbeError { matches, errors } => {
+            eprintln!("Error: could not probe all repositories");
+            for (i, err) in &errors {
+                eprintln!("  {}:  {err}", repo_name_at(repos, *i));
+            }
+            for i in &matches {
+                eprintln!("  {}:  found \'{snap}\'", repo_name_at(repos, *i));
+            }
+            eprintln!("Use -R / --repo to target a specific repository.");
+            ExitCode::from(EXIT_ERROR)
         }
     }
 }

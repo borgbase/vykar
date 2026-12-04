@@ -1,16 +1,12 @@
-use tracing::warn;
+//! How a write session runs ([`WriteSessionOptions`]) and how one begins over a
+//! repository's index ([`Repo::begin_write_session`]).
 
-use super::Repo;
-use super::journal_recovery::PendingIndexRecovery;
-use super::memory_budget::PackPolicy;
-use super::pack::{PackType, compute_data_pack_target, compute_tree_pack_target};
-use super::write_session::{DEFAULT_SESSION_ID, SessionView, WriteMetricsSnapshot, WriteSession};
+use super::{DEFAULT_SESSION_ID, SessionView, WriteSession};
 use crate::index::IndexDelta;
-use crate::index::table::DedupPrefilter;
+use crate::repo::Repo;
+use crate::repo::memory_budget::PackPolicy;
+use crate::repo::pack::{compute_data_pack_target, compute_tree_pack_target};
 use vykar_storage::BackendProfile;
-#[cfg(test)]
-use vykar_types::chunk_id::ChunkId;
-use vykar_types::error::Result;
 
 /// `max_in_flight_uploads` of `WriteSessionOptions::default()`.
 const DEFAULT_MAX_IN_FLIGHT_UPLOADS: usize = 2;
@@ -105,7 +101,7 @@ impl Repo {
         ws.memory
             .configure(opts.pack_policy, !opts.stream_data_packs);
         ws.existing_packs = Some(std::sync::Arc::new(
-            super::existing_pack::ExistingPacks::new(self.host_env.clone()),
+            crate::repo::existing_pack::ExistingPacks::new(self.host_env.clone()),
         ));
         ws.view = self.chunk_index.view().map(|view| SessionView {
             view,
@@ -122,13 +118,6 @@ impl Repo {
             None => IndexDelta::new(),
         });
         ws
-    }
-
-    /// Independent read-only requests worth issuing at once against this
-    /// repository's backend (journal recovery's pack lookups, commit-time
-    /// pack verification, item-stream range reads). At least 1.
-    pub(super) fn request_width(&self) -> usize {
-        self.storage.profile().request_width.max(1)
     }
 
     /// Make `index` the repository's table and restart `ws`'s lookups and
@@ -153,168 +142,6 @@ impl Repo {
         };
         ws.index_delta = Some(IndexDelta::for_view(&view.view));
         ws.view = Some(view);
-    }
-}
-
-impl WriteSession {
-    /// The backup's session marker, pulled back by the age of every pack
-    /// upload an append-only server refuses because the pack is stored
-    /// already (`existing_pack`).
-    pub(crate) fn attach_session_marker(
-        &self,
-        marker: std::sync::Arc<super::sessions::SessionMarker>,
-    ) {
-        if let Some(existing) = self.existing_packs.as_ref() {
-            existing.attach_marker(marker);
-        }
-    }
-
-    /// Snapshot of the session's diagnostic counters.
-    pub(crate) fn write_metrics(&self) -> WriteMetricsSnapshot {
-        self.metrics.snapshot()
-    }
-
-    /// The worker-side prefilter over the session's view: `None` without a
-    /// view (an edited or unloaded index).
-    pub(crate) fn dedup_prefilter(&self) -> Option<DedupPrefilter> {
-        self.view
-            .as_ref()
-            .map(|v| DedupPrefilter::new(v.view.clone()))
-    }
-
-    /// Best-effort cleanup after a failed backup or other operation; ends
-    /// the session.
-    ///
-    /// Seals any partial pack writers, waits for in-flight uploads to land,
-    /// and writes the final `pending_index` journal so a subsequent run can
-    /// recover. All errors are logged but never propagated. Also after a
-    /// failed upload, which makes every other entry refuse.
-    ///
-    /// Returns at once when there is nothing to clean up.
-    pub fn flush_on_abort(mut self, repo: &Repo) {
-        self.finished = true;
-        let has_partial_packs =
-            self.data_pack_writer.has_pending() || self.tree_pack_writer.has_pending();
-        if self.uploads.is_empty() && self.journal.entries.is_empty() && !has_partial_packs {
-            return;
-        }
-
-        warn!("saving progress for next run\u{2026}");
-
-        // Seal and flush any partial data/tree pack writers.
-        // Sample both has_pending() flags before flushing either writer:
-        // the data and tree pack writers are independent, so flushing one
-        // can't change the other's pending state.
-        let flush_data = self.data_pack_writer.has_pending();
-        let flush_tree = self.tree_pack_writer.has_pending();
-
-        if flush_data && let Err(e) = self.flush_writer_async(repo, PackType::Data) {
-            warn!("flush_on_abort: failed to seal data pack: {e}");
-        }
-        if flush_tree && let Err(e) = self.flush_writer_async(repo, PackType::Tree) {
-            warn!("flush_on_abort: failed to seal tree pack: {e}");
-        }
-
-        // Wait for every queued upload so packs land on storage.
-        for upload in self.uploads.take_all() {
-            if let Err(e) = self.finish_upload(upload) {
-                warn!("flush_on_abort: upload failed: {e}");
-            }
-        }
-
-        // Write final pending_index so next run can recover.
-        self.write_pending_index_best_effort(&*repo.storage, &*repo.crypto);
-    }
-
-    /// Recover chunk→pack mappings from a previous interrupted session's
-    /// `pending_index` file. Verifies each pack exists before adding entries.
-    ///
-    /// Must be called after the session is registered, before any chunk is
-    /// stored.
-    /// Pack lookups use the backend's request width
-    /// (`BackendProfile::request_width`) and stop when `cancel` fires.
-    pub fn recover_pending_index(
-        &mut self,
-        repo: &Repo,
-        cancel: &super::control::CancelToken,
-    ) -> Result<PendingIndexRecovery> {
-        self.recover_pending_index_from(
-            &*repo.storage,
-            &*repo.crypto,
-            &repo.chunk_index,
-            repo.request_width(),
-            repo.host_env.clock.as_ref(),
-            cancel,
-        )
-    }
-
-    // --- Per-file reuse stage (FileTxn) ---
-    //
-    // A file committed in pieces (a segmented large file) stages the reuse
-    // it records, so a skip can drop it. Its new chunks are never undone:
-    // they are in the session's packs and stay in the index unreferenced
-    // (the next compact sweeps them). One stage at a time: the backup
-    // consumer is serial.
-
-    /// Open the stage: reuse first recorded from here on can be dropped.
-    /// Panics if a stage is open (see [`ReusedChunks::checkpoint`]).
-    ///
-    /// [`ReusedChunks::checkpoint`]: crate::index::reused::ReusedChunks::checkpoint
-    pub(crate) fn stage_file_reuse(&mut self) {
-        self.index_delta
-            .as_mut()
-            .expect("an active session has an index delta")
-            .reused
-            .checkpoint();
-    }
-
-    /// Keep the staged reuse and close the stage. No-op without one.
-    pub(crate) fn keep_file_reuse(&mut self) {
-        if let Some(delta) = self.index_delta.as_mut() {
-            delta.reused.discard_checkpoint();
-        }
-    }
-
-    /// Drop the reuse first recorded since [`Self::stage_file_reuse`] and
-    /// close the stage. No-op without one.
-    pub(crate) fn drop_file_reuse(&mut self) {
-        if let Some(delta) = self.index_delta.as_mut() {
-            delta.reused.rollback();
-        }
-    }
-}
-
-#[cfg(test)]
-impl WriteSession {
-    /// Current data pack target size in bytes (for testing).
-    pub(crate) fn data_pack_target(&self) -> usize {
-        self.data_pack_writer.target_size()
-    }
-
-    /// The session's index delta (for testing).
-    pub(crate) fn write_session_delta_for_test(&self) -> &IndexDelta {
-        self.index_delta.as_ref().unwrap()
-    }
-
-    /// Whether the session's delta records `id` as reused, by key, by
-    /// table position or by position among the view's additions (for
-    /// testing).
-    pub(crate) fn delta_reuses(&self, id: &ChunkId) -> bool {
-        self.index_delta.as_ref().is_some_and(|delta| {
-            delta.reused.contains(id)
-                || self
-                    .view
-                    .as_ref()
-                    .and_then(|v| v.view.find_added_at(id))
-                    .is_some_and(|(_, p)| delta.reused.contains_added(p))
-        })
-    }
-
-    /// True while a file's reuse is staged (for testing).
-    pub(crate) fn file_reuse_staged(&self) -> bool {
-        self.index_delta
-            .as_ref()
-            .is_some_and(|d| d.reused.is_armed())
     }
 }
 

@@ -1,6 +1,8 @@
 //! The backup commit's and the index write's storage writes are issued by
 //! their steppable machines (`repo/commit_machine.rs`,
-//! `repo/publish_machine.rs`), not by `repo/commit.rs` or
+//! `repo/publish_machine.rs`), not by `repo/commit.rs` (with
+//! `repo/index_load.rs`, `repo/repo_state.rs` and
+//! `repo/write_session/delta.rs`, split out of it) or
 //! `repo/index_write.rs` around them, so every write of the commit window
 //! is a machine step the simulator's driver can schedule (the steppable
 //! machines, `repo/machine.rs`). A
@@ -8,6 +10,12 @@
 
 const SCANNED: &[(&str, &str)] = &[
     ("repo/commit.rs", include_str!("../repo/commit.rs")),
+    ("repo/index_load.rs", include_str!("../repo/index_load.rs")),
+    ("repo/repo_state.rs", include_str!("../repo/repo_state.rs")),
+    (
+        "repo/write_session/delta.rs",
+        include_str!("../repo/write_session/delta.rs"),
+    ),
     (
         "repo/index_write.rs",
         include_str!("../repo/index_write.rs"),

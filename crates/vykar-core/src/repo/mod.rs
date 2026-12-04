@@ -22,7 +22,6 @@ pub(crate) mod tree_cache;
 mod upload_queue;
 pub(crate) mod write_session;
 
-mod chunks;
 mod commit;
 pub(crate) use commit::needs_recheck;
 mod commit_machine;
@@ -37,6 +36,7 @@ pub(crate) use config::{MAX_PACK_SIZE_LIMIT, default_max_pack_size, default_min_
 mod file_cache_save;
 #[cfg(test)]
 pub(crate) use file_cache_save::FileCacheSave;
+mod index_load;
 pub(crate) mod index_rebuild;
 pub(crate) mod index_store;
 pub(crate) mod index_write;
@@ -60,20 +60,20 @@ pub use key::{LoadedKey, select_repository_key};
 #[cfg(any(test, feature = "testing"))]
 pub use open::{count_repo_opens, with_cheap_kdf};
 mod read;
+mod repo_state;
 pub(crate) use read::TreeChunkSource;
 pub(crate) mod relocate;
-mod session;
 pub use memory_budget::PackPolicy;
-pub use session::WriteSessionOptions;
+pub use write_session::WriteSessionOptions;
 mod upgrade;
 pub use upgrade::{UpgradeOutcome, WriterModeReport};
 pub(crate) mod write_check;
 mod writer;
 pub(crate) mod writer_mode;
-pub(crate) use chunks::{
+pub use write_session::WriteSession;
+pub(crate) use write_session::{
     ChunkInput, ExistingAt, ExistingChunk, PreparedChunk, StoredChunk, WorkerChunk, pack_chunk_data,
 };
-pub use write_session::WriteSession;
 pub use writer::RepoWriter;
 pub(crate) use writer::{Fence, FenceFn};
 pub use writer_mode::WriterMode;

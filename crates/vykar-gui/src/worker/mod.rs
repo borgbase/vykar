@@ -18,7 +18,9 @@ mod backup;
 mod config_cmds;
 mod mount;
 mod repo_info;
+mod repo_setup;
 mod shared;
+mod snapshots;
 #[cfg(test)]
 mod test_support;
 
@@ -200,12 +202,12 @@ pub(crate) fn run_worker(
                 repo_info::handle_refresh_repo_after_action(&mut ctx, repo_name)
             }
             AppCommand::RefreshSnapshots { repo_selector } => {
-                repo_info::handle_refresh_snapshots(&mut ctx, repo_selector)
+                snapshots::handle_refresh_snapshots(&mut ctx, repo_selector)
             }
             AppCommand::FetchSnapshotContents {
                 repo_name,
                 snapshot_name,
-            } => repo_info::handle_fetch_snapshot_contents(&mut ctx, repo_name, snapshot_name),
+            } => snapshots::handle_fetch_snapshot_contents(&mut ctx, repo_name, snapshot_name),
             AppCommand::RestoreSelected {
                 repo_name,
                 snapshot,

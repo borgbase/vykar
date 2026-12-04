@@ -435,7 +435,7 @@ mod tests {
     #[test]
     fn restore_selected_opens_the_repository_once() {
         let mut h = snapshot_harness();
-        super::super::repo_info::handle_fetch_snapshot_contents(
+        super::super::snapshots::handle_fetch_snapshot_contents(
             &mut h.ctx,
             "nas".into(),
             "latest".into(),

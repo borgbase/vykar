@@ -5,7 +5,7 @@ use std::path::Path;
 
 use vykar_core::config;
 
-use crate::messages::{AppCommand, UiEvent};
+use crate::messages::{AppCommand, SnapshotRefresh, UiEvent};
 
 use super::WorkerContext;
 
@@ -59,7 +59,7 @@ pub(super) fn harness(build_yaml: impl FnOnce(&Path) -> String) -> Harness {
     }
 }
 
-fn yaml_str(s: &str) -> String {
+pub(super) fn yaml_str(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
@@ -106,6 +106,30 @@ pub(super) fn drain(rx: &crossbeam_channel::Receiver<UiEvent>) -> (Vec<String>, 
         }
     }
     (logs, errors)
+}
+
+/// Log lines, red-status messages and `RepoModelData` (labels, snapshot
+/// intent) emitted so far.
+#[allow(clippy::type_complexity)]
+pub(super) fn drain_models(
+    h: &Harness,
+) -> (
+    Vec<String>,
+    Vec<String>,
+    Vec<(Vec<String>, SnapshotRefresh)>,
+) {
+    let (mut logs, mut errors, mut models) = (Vec::new(), Vec::new(), Vec::new());
+    for event in h.ui_rx.try_iter() {
+        match event {
+            UiEvent::LogEntry { message, .. } => logs.push(message),
+            UiEvent::ErrorStatus(message) => errors.push(message),
+            UiEvent::RepoModelData {
+                labels, snapshots, ..
+            } => models.push((labels.iter().map(|l| l.to_string()).collect(), snapshots)),
+            _ => {}
+        }
+    }
+    (logs, errors, models)
 }
 
 /// Hook command appending `line` (a literal word) to `path`, mirroring

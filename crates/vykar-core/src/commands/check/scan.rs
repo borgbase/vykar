@@ -108,9 +108,9 @@ pub(super) struct ScanResult {
     pub(super) key_copies_to_restore: Vec<String>,
     /// `(snapshot name, reason)` of every snapshot whose listing key index
     /// does not match its listing (06 step 4). A warning, not an issue:
-    /// readers then scan, and nothing is repaired. Each is logged where it
-    /// is found; only the unit tests read this list.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// readers then scan, and nothing is repaired. Only the unit tests read
+    /// this list; each is logged where it is found.
+    #[cfg(test)]
     pub(super) listing_index_warnings: Vec<(String, String)>,
 }
 
@@ -1043,6 +1043,7 @@ pub(super) fn integrity_scan(
         item_impacts,
         key_source: key_scan.source,
         key_copies_to_restore: key_scan.to_restore,
+        #[cfg(test)]
         listing_index_warnings,
     })
 }

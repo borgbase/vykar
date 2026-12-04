@@ -618,7 +618,7 @@ fn mark_decodes_each_distinct_tree_chunk_once() {
     // One snapshot's listing, read from storage.
     let (mut repo, reads) = fx.open_probe(None);
     repo.set_tree_cache(None);
-    load_snapshot_item_stream_from_storage(&mut repo, "s1", &CancelToken::new()).unwrap();
+    load_snapshot_item_stream_from_storage(&repo, "s1", &CancelToken::new()).unwrap();
     let one_copy = bytes_read_from(&reads, &repo, &p1);
     assert!(one_copy.1 > 0);
 
@@ -872,8 +872,8 @@ fn the_strict_listing_fails_on_a_listed_snapshot_that_is_gone() {
 
 /// A `RegularFile` chunk reference of snapshot `name`.
 fn a_file_chunk(fx: &Fx, name: &str) -> ChunkId {
-    let mut repo = fx.open();
-    commands::list::load_snapshot_items(&mut repo, name, &CancelToken::new())
+    let repo = fx.open();
+    commands::list::load_snapshot_items(&repo, name, &CancelToken::new())
         .unwrap()
         .iter()
         .find(|i| i.entry_type == ItemType::RegularFile && !i.chunks.is_empty())
@@ -1120,8 +1120,8 @@ fn check_reports_unchanged_issues() {
     assert!(fx.item_ptrs("B").len() >= 3, "B needs several tree chunks");
     let path = invalidate_item(&fx, "B", 1);
     // A file both A and B hold.
-    let mut repo = fx.open();
-    let items_a = commands::list::load_snapshot_items(&mut repo, "A", &CancelToken::new()).unwrap();
+    let repo = fx.open();
+    let items_a = commands::list::load_snapshot_items(&repo, "A", &CancelToken::new()).unwrap();
     let shared = items_a
         .iter()
         .rev()

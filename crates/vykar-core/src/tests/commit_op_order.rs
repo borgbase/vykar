@@ -221,7 +221,7 @@ fn commit_with_no_new_additions_writes_a_head_only() {
         ws.store_chunk(repo, data, Compression::None, PackType::Data)?;
         let mut first = Repo::open(
             Box::new(other),
-            store.passphrase(),
+            Some(crate::sim::SIM_PASSPHRASE),
             Some(cache.path().to_path_buf()),
             OpenOptions::new().with_index(),
         )?;
@@ -519,7 +519,7 @@ fn multi_writer_commit_with_no_new_additions_writes_a_head() {
     let open = |client| {
         Repo::open(
             Box::new(sim.store().handle(client)),
-            sim.store().passphrase(),
+            Some(crate::sim::SIM_PASSPHRASE),
             Some(sim.client_dir(client).join("repo-cache")),
             OpenOptions::new()
                 .with_index()

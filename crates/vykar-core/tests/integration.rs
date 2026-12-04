@@ -528,9 +528,9 @@ fn backup_deduplicates_identical_files_and_extracts_correctly() {
     assert!(stats.deduplicated_size > 0);
     assert!(stats.deduplicated_size < stats.compressed_size);
 
-    let mut repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
     let items =
-        commands::list::load_snapshot_items(&mut repo, "snap-dedup", &CancelToken::new()).unwrap();
+        commands::list::load_snapshot_items(&repo, "snap-dedup", &CancelToken::new()).unwrap();
     let file_items: Vec<_> = items
         .iter()
         .filter(|item| item.entry_type == ItemType::RegularFile)
@@ -826,10 +826,9 @@ fn backup_warns_but_does_not_fail_on_unsupported_special_file() {
         );
 
         // The regular file alongside the socket must still have been backed up.
-        let mut repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+        let repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
         let items =
-            commands::list::load_snapshot_items(&mut repo, snapshot_name, &CancelToken::new())
-                .unwrap();
+            commands::list::load_snapshot_items(&repo, snapshot_name, &CancelToken::new()).unwrap();
         assert!(
             items.iter().any(|i| i.path.ends_with("regular.txt")),
             "threads={threads}: the regular file must still be in the snapshot"
@@ -887,9 +886,9 @@ fn backup_and_restore_preserves_file_xattrs_when_enabled() {
     )
     .unwrap();
 
-    let mut repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
     let items =
-        commands::list::load_snapshot_items(&mut repo, "snap-xattrs", &CancelToken::new()).unwrap();
+        commands::list::load_snapshot_items(&repo, "snap-xattrs", &CancelToken::new()).unwrap();
     let item = items.iter().find(|i| i.path == "file.txt").unwrap();
     let stored = item
         .xattrs
@@ -966,10 +965,9 @@ fn backup_skips_xattrs_when_disabled() {
     )
     .unwrap();
 
-    let mut repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
     let items =
-        commands::list::load_snapshot_items(&mut repo, "snap-no-xattrs", &CancelToken::new())
-            .unwrap();
+        commands::list::load_snapshot_items(&repo, "snap-no-xattrs", &CancelToken::new()).unwrap();
     let item = items.iter().find(|i| i.path == "file.txt").unwrap();
     assert!(item.xattrs.is_none());
 }
@@ -1031,9 +1029,8 @@ fn backup_and_restore_preserves_hard_links() {
     backup_sources(&config, "snap-hl", &sources);
 
     // Both items carry the same hardlink key.
-    let mut repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
-    let items =
-        commands::list::load_snapshot_items(&mut repo, "snap-hl", &CancelToken::new()).unwrap();
+    let repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let items = commands::list::load_snapshot_items(&repo, "snap-hl", &CancelToken::new()).unwrap();
     let a_item = items.iter().find(|i| i.path == "a.txt").unwrap();
     let b_item = items.iter().find(|i| i.path == "b.txt").unwrap();
     assert!(a_item.hardlink.is_some());
@@ -1140,10 +1137,9 @@ fn restore_single_in_set_hardlink_is_standalone_file() {
     backup_sources(&config, "snap-hl-single", &sources);
 
     // The item records hardlink (nlink > 1) but is the only member in the set.
-    let mut repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
     let items =
-        commands::list::load_snapshot_items(&mut repo, "snap-hl-single", &CancelToken::new())
-            .unwrap();
+        commands::list::load_snapshot_items(&repo, "snap-hl-single", &CancelToken::new()).unwrap();
     let item = items.iter().find(|i| i.path == "in_set.txt").unwrap();
     assert!(item.hardlink.is_some());
 
@@ -1254,9 +1250,9 @@ fn second_backup_cache_hit_preserves_hard_link() {
     // Second backup of the unchanged tree: file bodies hit the local cache.
     backup_sources(&config, "snap-hl-2", &sources);
 
-    let mut repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
     let items =
-        commands::list::load_snapshot_items(&mut repo, "snap-hl-2", &CancelToken::new()).unwrap();
+        commands::list::load_snapshot_items(&repo, "snap-hl-2", &CancelToken::new()).unwrap();
     let a_item = items.iter().find(|i| i.path == "a.txt").unwrap();
     let b_item = items.iter().find(|i| i.path == "b.txt").unwrap();
     assert!(
@@ -1720,7 +1716,7 @@ fn file_cache_persists_and_matches_snapshot_items() {
     {
         let mut repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
         let items =
-            commands::list::load_snapshot_items(&mut repo, "snap-1", &CancelToken::new()).unwrap();
+            commands::list::load_snapshot_items(&repo, "snap-1", &CancelToken::new()).unwrap();
         let files: Vec<_> = items
             .iter()
             .filter(|i| i.entry_type == ItemType::RegularFile)
@@ -1783,11 +1779,9 @@ fn file_cache_persists_and_matches_snapshot_items() {
     )
     .unwrap();
 
-    let mut repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
-    let items1 =
-        commands::list::load_snapshot_items(&mut repo, "snap-1", &CancelToken::new()).unwrap();
-    let items2 =
-        commands::list::load_snapshot_items(&mut repo, "snap-2", &CancelToken::new()).unwrap();
+    let repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let items1 = commands::list::load_snapshot_items(&repo, "snap-1", &CancelToken::new()).unwrap();
+    let items2 = commands::list::load_snapshot_items(&repo, "snap-2", &CancelToken::new()).unwrap();
     let files1: Vec<_> = items1
         .iter()
         .filter(|i| i.entry_type == ItemType::RegularFile)
@@ -1861,9 +1855,9 @@ fn file_cache_misses_on_modified_file() {
 
     // Collect chunk IDs from the first snapshot.
     let snap1_chunks: std::collections::HashMap<String, Vec<_>> = {
-        let mut repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+        let repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
         let items =
-            commands::list::load_snapshot_items(&mut repo, "snap-1", &CancelToken::new()).unwrap();
+            commands::list::load_snapshot_items(&repo, "snap-1", &CancelToken::new()).unwrap();
         items
             .iter()
             .filter(|i| i.entry_type == ItemType::RegularFile)
@@ -1896,8 +1890,7 @@ fn file_cache_misses_on_modified_file() {
     .unwrap();
 
     let mut repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
-    let items2 =
-        commands::list::load_snapshot_items(&mut repo, "snap-2", &CancelToken::new()).unwrap();
+    let items2 = commands::list::load_snapshot_items(&repo, "snap-2", &CancelToken::new()).unwrap();
     let files2: std::collections::HashMap<String, Vec<_>> = items2
         .iter()
         .filter(|i| i.entry_type == ItemType::RegularFile)
@@ -2065,9 +2058,9 @@ fn command_dump_backup_and_restore() {
     assert!(stats.original_size > 0);
 
     // List snapshot contents — verify vykar-dumps/hello.txt appears
-    let mut repo = open_local_repo_cached(repo_dir.path(), Some(common::TEST_PASSPHRASE));
+    let repo = open_local_repo_cached(repo_dir.path(), Some(common::TEST_PASSPHRASE));
     let items =
-        commands::list::load_snapshot_items(&mut repo, "snap-dumps", &CancelToken::new()).unwrap();
+        commands::list::load_snapshot_items(&repo, "snap-dumps", &CancelToken::new()).unwrap();
     let dump_items: Vec<_> = items
         .iter()
         .filter(|i| i.path == "vykar-dumps/hello.txt")
@@ -2188,9 +2181,9 @@ fn command_dump_mixed_with_files() {
     // Should have both the real file and the dump
     assert_eq!(stats.nfiles, 2);
 
-    let mut repo = open_local_repo_cached(repo_dir.path(), Some(common::TEST_PASSPHRASE));
+    let repo = open_local_repo_cached(repo_dir.path(), Some(common::TEST_PASSPHRASE));
     let items =
-        commands::list::load_snapshot_items(&mut repo, "snap-mixed", &CancelToken::new()).unwrap();
+        commands::list::load_snapshot_items(&repo, "snap-mixed", &CancelToken::new()).unwrap();
     let has_real = items.iter().any(|i| i.path == "real.txt");
     let has_dump = items.iter().any(|i| i.path == "vykar-dumps/dump.txt");
     assert!(has_real, "should contain real.txt");
@@ -2273,10 +2266,9 @@ fn backup_many_small_files_plus_large_file_roundtrip() {
 
     // Verify all items present in the snapshot.
     {
-        let mut repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
-        let items =
-            commands::list::load_snapshot_items(&mut repo, "snap-small-1", &CancelToken::new())
-                .unwrap();
+        let repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+        let items = commands::list::load_snapshot_items(&repo, "snap-small-1", &CancelToken::new())
+            .unwrap();
         let files: Vec<_> = items
             .iter()
             .filter(|i| i.entry_type == ItemType::RegularFile)
@@ -2356,10 +2348,9 @@ fn backup_many_small_files_plus_large_file_roundtrip() {
 
     // Verify the second snapshot also has correct walk order.
     {
-        let mut repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
-        let items =
-            commands::list::load_snapshot_items(&mut repo, "snap-small-2", &CancelToken::new())
-                .unwrap();
+        let repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+        let items = commands::list::load_snapshot_items(&repo, "snap-small-2", &CancelToken::new())
+            .unwrap();
         let files: Vec<_> = items
             .iter()
             .filter(|i| i.entry_type == ItemType::RegularFile)
@@ -2547,9 +2538,9 @@ fn backup_pipeline_preserves_walk_order_with_mixed_file_sizes() {
 
     assert_eq!(stats.nfiles, 4);
 
-    let mut repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
     let items =
-        commands::list::load_snapshot_items(&mut repo, "snap-order", &CancelToken::new()).unwrap();
+        commands::list::load_snapshot_items(&repo, "snap-order", &CancelToken::new()).unwrap();
     let mut paths: Vec<_> = items.iter().map(|i| i.path.clone()).collect();
     paths.sort();
     assert_eq!(
@@ -3389,10 +3380,9 @@ fn large_file_chunk_ids_do_not_depend_on_threads() {
             "threads {threads}: big.bin must be read, not taken from the file cache"
         );
 
-        let mut repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
-        let items =
-            commands::list::load_snapshot_items(&mut repo, &snapshot_name, &CancelToken::new())
-                .unwrap();
+        let repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+        let items = commands::list::load_snapshot_items(&repo, &snapshot_name, &CancelToken::new())
+            .unwrap();
         let item = items
             .iter()
             .find(|i| i.path.ends_with("big.bin"))
@@ -3499,13 +3489,11 @@ fn backup_item_metadata_does_not_depend_on_threads() {
     .unwrap();
 
     // Compare item lists — should be identical
-    let mut repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
     let items_p =
-        commands::list::load_snapshot_items(&mut repo, "snap-pipeline", &CancelToken::new())
-            .unwrap();
+        commands::list::load_snapshot_items(&repo, "snap-pipeline", &CancelToken::new()).unwrap();
     let items_s =
-        commands::list::load_snapshot_items(&mut repo, "snap-one-thread", &CancelToken::new())
-            .unwrap();
+        commands::list::load_snapshot_items(&repo, "snap-one-thread", &CancelToken::new()).unwrap();
 
     // Sort by path for deterministic comparison (walk order may differ)
     let mut sorted_p: Vec<_> = items_p.iter().collect();

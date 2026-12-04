@@ -321,7 +321,7 @@ fn v2_fixtures_survive_delete_prune_compact_and_restore() {
             &CancelToken::new(),
         )
         .unwrap();
-        assert_eq!(deleted.stats.len(), 1, "{mode}");
+        assert_eq!(deleted.len(), 1, "{mode}");
 
         // Prune refuses to run without a retention rule; keep everything that
         // is left so this step exercises the code path without deleting more.

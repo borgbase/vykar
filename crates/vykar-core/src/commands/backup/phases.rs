@@ -77,7 +77,7 @@ pub(super) struct Phase1Output {
 /// Phase 1: prepare the write session `ws` (begun with the backup's options:
 /// per-session `pending_index`, upload limits, staging, so command dumps
 /// already run under the backup's upload limits), run command dumps and the
-/// walk, and upload every pack (no lock). Returns the packed snapshot for
+/// walk, and upload every pack. Returns the packed snapshot for
 /// Phase 2.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn phase1_upload(
@@ -467,7 +467,7 @@ pub(super) struct RunReport {
 }
 
 /// A backup between its phases: session registered, packs uploaded,
-/// snapshot packed, no lock held. `session` is the first field so it drops
+/// snapshot packed. `session` is the first field so it drops
 /// (and deregisters) before `repo` and `write` (whose journal joins its
 /// background write on drop), as the locals of the upload did. One protocol
 /// protects its commit in both modes ([`Self::protect_commit`]): the
@@ -503,8 +503,8 @@ pub(crate) enum Protection {
     Restart,
 }
 
-/// Phase 2 in progress: the marker flagged and the commit machine. No lock
-/// is held. Production drives it with [`Self::drive`], the simulator one
+/// Phase 2 in progress: the marker flagged and the commit machine.
+/// Production drives it with [`Self::drive`], the simulator one
 /// step at a time with [`Self::step`]; either way [`Self::finish`] ends it.
 /// Dropped without `finish` (a crashed client in the simulator), the
 /// session deregisters.
@@ -556,7 +556,7 @@ impl PendingCommit {
     /// - single-writer: unless marked, the listing before the mark
     ///   ([`Self::list_before_mark`]) and the mark; the listing after it
     ///   ([`Self::list_after_mark`], which unmarks on contention); the
-    ///   pre-head listing of `sessions/` ([`Self::try_probe`]; a live
+    ///   pre-head listing of `sessions/` ([`Self::list_before_head`]; a live
     ///   exclusive session keeps the mark and waits); the suspend rule
     ///   ([`Self::suspend_rule`]);
     /// - multi-writer: unless marked, the mark; the pre-head listing; the
@@ -608,7 +608,7 @@ impl PendingCommit {
                     }
                 }
             }
-            self.try_probe()?;
+            self.list_before_head()?;
             match self.suspend_rule()? {
                 Protection::Proceed => return Ok(()),
                 Protection::Restart => {}
@@ -678,12 +678,11 @@ impl PendingCommit {
     }
 
     /// The pre-head listing of `sessions/` after the mark
-    /// ([`sessions::exclusive_listing`] with the marker's current key; named for
-    /// the probe of `locks/` it replaced in 10-single-protocol step 8), both
+    /// ([`sessions::exclusive_listing`] with the marker's current key), both
     /// modes: `Ok` records "now" (the key's mtime, for the fold's segment
     /// ages); `Err(Locked)` while an exclusive session is live (the mark
     /// stays, the commit waits).
-    pub(crate) fn try_probe(&mut self) -> Result<()> {
+    pub(crate) fn list_before_head(&mut self) -> Result<()> {
         let (_, key) = self.marker()?.current();
         let now =
             sessions::exclusive_listing(self.repo.storage().as_ref(), self.repo.host_env(), &key)?;
@@ -692,7 +691,7 @@ impl PendingCommit {
     }
 
     /// The suspend rule (10-single-protocol step 7, open decision 3), after
-    /// a successful probe. `Proceed` for a session whose marker record is
+    /// a successful pre-head listing. `Proceed` for a session whose marker record is
     /// [continuous](sessions::MarkerReport::continuous) (no request). A record
     /// that is not (a machine suspended over `MARKER_GAP_LIMIT`, marker
     /// writes failing that long, a slow marker write, a miss) means another
@@ -884,9 +883,9 @@ impl CommitInProgress {
 
         // Once the snapshot is committed, deregister the session and delete
         // its journal on a helper thread while the commit finishes its local
-        // post-commit work (the file cache save), instead of after it. No
-        // lock is held: deregistration, which ends the `committing` flag,
-        // follows the snapshot PUT, which is all the marker handshake, the
+        // post-commit work (the file cache save), instead of after it.
+        // Deregistration, which ends the `committing` flag, may run this
+        // early: it follows the snapshot PUT, which is all the marker handshake, the
         // single-writer check and a compact's mark need. The guard's Drop
         // stops the heartbeat thread and joins it before the markers are
         // deleted, so no concurrent refresh call can race with this delete.

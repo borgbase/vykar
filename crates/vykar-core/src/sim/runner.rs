@@ -203,12 +203,6 @@ pub enum Call {
     ExclusiveDelete {
         names: Vec<String>,
     },
-    /// [`Call::Custom`]: `f` as an exclusive session. History op:
-    /// `ClientOp::Custom`.
-    ExclusiveCustom {
-        label: String,
-        f: CustomFn,
-    },
     /// Tests: [`Call::Backup`] that records in `rechecks` whether its commit
     /// machine re-checks reused chunks on every attempt (the suspend rule's
     /// `recheck_reuse_always`, 10-single-protocol step 7), as
@@ -973,13 +967,8 @@ impl Sim {
                     move |store: &SimStore, cfg: VykarConfig, _: &Path, _: usize, env: HostEnv| {
                         let mut repo = open_for(store, c, &cfg, env)?;
                         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-                        let result =
+                        let removed =
                             delete::run_on_repo(&mut repo, &refs, false, &CancelToken::new())?;
-                        let removed = result
-                            .stats
-                            .iter()
-                            .map(|s| s.snapshot_name.clone())
-                            .collect();
                         Ok((removed, String::new()))
                     },
                 );
@@ -1165,16 +1154,6 @@ impl Sim {
                 );
                 (op, body)
             }
-            Call::ExclusiveCustom { label, f } => {
-                let body: Body = Box::new(
-                    move |store: &SimStore, cfg: VykarConfig, _: &Path, _: usize, env: HostEnv| {
-                        let mut repo = open_for(store, c, &cfg, env)?;
-                        util::with_exclusive_session(&mut repo, f)?;
-                        Ok((Vec::new(), String::new()))
-                    },
-                );
-                (ClientOp::Custom { label }, body)
-            }
             Call::ExclusiveDelete { names } => {
                 let op = ClientOp::Delete {
                     names: names.clone(),
@@ -1183,14 +1162,9 @@ impl Sim {
                     move |store: &SimStore, cfg: VykarConfig, _: &Path, _: usize, env: HostEnv| {
                         let mut repo = open_for(store, c, &cfg, env)?;
                         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-                        let result = util::with_exclusive_session(&mut repo, |w| {
+                        let removed = util::with_exclusive_session(&mut repo, |w| {
                             delete::delete_on_writer(w, &refs, &CancelToken::new())
                         })?;
-                        let removed = result
-                            .stats
-                            .iter()
-                            .map(|s| s.snapshot_name.clone())
-                            .collect();
                         Ok((removed, String::new()))
                     },
                 );
@@ -1568,7 +1542,7 @@ fn observe_store(store: &SimStore, cause: ObservationCause) -> Observation {
     let cache = tempfile::tempdir().expect("observer cache");
     let repo = Repo::open(
         Box::new(store.observer()),
-        store.passphrase(),
+        Some(SIM_PASSPHRASE),
         Some(cache.path().to_path_buf()),
         OpenOptions::new()
             .tolerate_broken_index()

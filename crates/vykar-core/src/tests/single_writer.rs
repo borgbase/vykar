@@ -144,7 +144,7 @@ fn suspend_for(sim: &mut Sim, gap: Duration) {
 fn open(sim: &Sim, c: ClientId) -> Repo {
     Repo::open(
         Box::new(sim.store().handle(c)),
-        sim.store().passphrase(),
+        Some(crate::sim::SIM_PASSPHRASE),
         Some(sim.client_dir(c).join("repo-cache")),
         OpenOptions::new().with_index().host_env(sim.host_env(c)),
     )
@@ -222,7 +222,7 @@ fn chunk_id(repo: &Repo, data: &[u8]) -> vykar_types::chunk_id::ChunkId {
 fn indexed(sim: &Sim, c: ClientId, data: &[u8]) -> bool {
     let repo = Repo::open(
         Box::new(sim.store().handle(c)),
-        sim.store().passphrase(),
+        Some(crate::sim::SIM_PASSPHRASE),
         Some(sim.client_dir(c).join("fresh-cache")),
         OpenOptions::new().with_index().host_env(sim.host_env(c)),
     )

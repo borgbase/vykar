@@ -16,12 +16,13 @@ use crate::repo::{OpenOptions, Repo};
 /// snapshots alone used is reclaimed by the next `vykar compact`.
 ///
 /// Serialized in `vykar prune --json` (schema 1): the field names are JSON
-/// names, so only add fields.
+/// names, so only add fields. The document's `stats` also carries
+/// `warnings`, always empty, which the CLI adds (`vykar-cli/src/json.rs`
+/// `PruneStatsJson`): every prune failure is returned as an error.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct PruneStats {
     pub kept: usize,
     pub pruned: usize,
-    pub warnings: Vec<String>,
 }
 
 /// Formatted list entry for --list output (and `vykar prune --json`).
@@ -168,7 +169,6 @@ pub fn run_on_repo(
             PruneStats {
                 kept: d.kept,
                 pruned: d.to_prune.len(),
-                warnings: Vec::new(),
             },
             d.list_entries,
         ));
@@ -193,7 +193,6 @@ pub fn run_on_repo(
             PruneStats {
                 kept,
                 pruned: removed.len(),
-                warnings: Vec::new(),
             },
             list_entries,
         ))

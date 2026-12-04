@@ -83,8 +83,8 @@ pub struct SnapshotRefresh {
 /// One-line summary of an unreadable-snapshot set, or `None` when it is empty.
 ///
 /// Returning a formatted string from the core is deliberate and consistent with
-/// `PruneStats.warnings` / `CheckError.message`: it is a value the frontend
-/// chooses where and whether to render, not a print.
+/// `CheckError.message`: it is a value the frontend chooses where and whether
+/// to render, not a print.
 pub fn describe_skipped(skipped: &[SkippedSnapshot]) -> Option<String> {
     if skipped.is_empty() {
         return None;

@@ -8,8 +8,8 @@ pub(crate) enum CheckState {
 #[derive(Debug, Clone)]
 pub(crate) struct TreeNode {
     pub name: String,
-    /// Display path (used in tests and for node identification).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Display path, for tests to find a node.
+    #[cfg(test)]
     pub full_path: String,
     pub entry_type: String,
     pub permissions: String,

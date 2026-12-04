@@ -382,7 +382,6 @@ fn compact_after_prune_leaves_the_table_at_the_new_state_so_next_backup_is_fast(
         )
         .unwrap();
         assert_eq!(stats.pruned, 1);
-        assert!(stats.warnings.is_empty(), "{:?}", stats.warnings);
         let before = env.open_fresh().index_head().unwrap().clone();
         commands::compact::run(
             &env.config,
@@ -794,7 +793,6 @@ fn prune_uses_index_current_at_session_time() {
         .unwrap();
         drop(repo);
         assert_eq!(stats.pruned, 1);
-        assert!(stats.warnings.is_empty(), "{:?}", stats.warnings);
 
         let names: Vec<String> = env
             .open_fresh()
@@ -824,7 +822,7 @@ fn delete_uses_index_current_at_session_time() {
         let result =
             commands::delete::run_on_repo(&mut repo, &["s1"], false, &CancelToken::new()).unwrap();
         drop(repo);
-        assert_eq!(result.stats.len(), 1);
+        assert_eq!(result.len(), 1);
 
         assert_present(&env, &s2_chunks);
         env.assert_check_clean();

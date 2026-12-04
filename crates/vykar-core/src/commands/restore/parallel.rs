@@ -820,7 +820,7 @@ fn write_targets(
             if contiguous || decompress_buf.len() >= MAX_WRITE_BATCH {
                 // Contiguous overflow or standalone large chunk — write
                 // directly from decompress_buf so no data lingers in the
-                // accumulator (same cancellation safety as the old code).
+                // accumulator.
                 write_buf(
                     decompress_buf,
                     target.file_idx,

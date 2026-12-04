@@ -59,7 +59,7 @@ pub(super) fn skip_large_file(
     };
     accum.txn.abort(ws, stats);
     stats.errors += 1;
-    super::super::emit_post_commit_warning(
+    super::super::emit_warning(
         progress,
         format!("skipping file '{}': {reason}", accum.abs_path),
     );

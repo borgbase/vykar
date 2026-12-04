@@ -272,7 +272,7 @@ pub(super) fn materialize_item(walked: WalkedEntry, xattrs_enabled: bool) -> Res
 // Walk entries and iterators for the parallel pipeline
 // ---------------------------------------------------------------------------
 
-/// Walk entry produced by the sequential walk phase.
+/// Walk entry produced by the walk thread (stage A of `run_parallel_pipeline`).
 pub(super) enum WalkEntry {
     /// `File` and `FileSegment` carry the real OS path: on Unix it may be
     /// non-UTF-8, and the lossy display string would not open.

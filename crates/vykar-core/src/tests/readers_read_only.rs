@@ -14,7 +14,6 @@ use vykar_types::error::{Result, VykarError};
 
 use super::mark::Fx;
 use crate::commands;
-use crate::commands::delete::DeleteResult;
 use crate::commands::find::FindFilter;
 use crate::commands::list::{
     LISTING_BATCH_CHUNKS, LISTING_BATCH_STORED_BYTES, ensure_snapshot_view_index,
@@ -227,14 +226,6 @@ fn decisions(list: &[PruneListEntry]) -> Vec<(String, String)> {
     out
 }
 
-fn deleted_names(result: &DeleteResult) -> Vec<&str> {
-    result
-        .stats
-        .iter()
-        .map(|s| s.snapshot_name.as_str())
-        .collect()
-}
-
 #[test]
 fn dry_runs_of_prune_and_delete_write_nothing() {
     let fx = fixture();
@@ -243,7 +234,7 @@ fn dry_runs_of_prune_and_delete_write_nothing() {
 
     let mut repo = open_read_only(&fx, &writes);
     let result = commands::delete::run_on_repo(&mut repo, &["s1", "s1"], true, &cancel).unwrap();
-    assert_eq!(deleted_names(&result), ["s1"], "names deduplicated");
+    assert_eq!(result, ["s1"], "names deduplicated");
 
     let mut repo = open_read_only(&fx, &writes);
     let err = commands::delete::run_on_repo(&mut repo, &["nope"], true, &cancel)
@@ -263,7 +254,6 @@ fn dry_runs_of_prune_and_delete_write_nothing() {
     let mut repo = open_read_only(&fx, &writes);
     let (stats, list) = commands::prune::run_on_repo(&mut repo, &cfg, &dry, &cancel).unwrap();
     assert_eq!((stats.kept, stats.pruned), (1, 1));
-    assert!(stats.warnings.is_empty());
     assert_eq!(
         decisions(&list),
         [
@@ -431,6 +421,6 @@ fn removals_register_a_session_and_dry_runs_do_not() {
 
     let mut repo = open_recording(&fx, &log);
     let result = commands::delete::run_on_repo(&mut repo, &["s2"], false, &cancel).unwrap();
-    assert_eq!(deleted_names(&result), ["s2"]);
+    assert_eq!(result, ["s2"]);
     assert_one_session(&log, "delete");
 }

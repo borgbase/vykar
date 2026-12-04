@@ -27,7 +27,7 @@ const MODES: &[&str] = &["aes256gcm", "chacha20poly1305"];
 /// Every index entry a sequential walk over every snapshot reaches: the
 /// tree chunks and the chunk references of regular files.
 fn sequential_references(fx: &Fixture) -> HashSet<ChunkId> {
-    let mut repo = fx.open();
+    let repo = fx.open();
     let names: Vec<String> = repo
         .manifest()
         .snapshots
@@ -42,7 +42,7 @@ fn sequential_references(fx: &Fixture) -> HashSet<ChunkId> {
                 found.insert(*id);
             }
         }
-        let stream = load_snapshot_item_stream(&mut repo, name, &CancelToken::new()).unwrap();
+        let stream = load_snapshot_item_stream(&repo, name, &CancelToken::new()).unwrap();
         for_each_decoded_item(&stream, |item| {
             if item.entry_type == ItemType::RegularFile {
                 for r in &item.chunks {

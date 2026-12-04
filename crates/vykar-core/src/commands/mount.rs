@@ -47,7 +47,7 @@ enum VfsNode {
         meta: VfsMeta,
     },
     Symlink {
-        _target: String,
+        target: String,
         meta: VfsMeta,
     },
 }
@@ -456,10 +456,7 @@ fn load_indexed(
                     chunks: Arc::new(chunks),
                     meta,
                 },
-                ChildBuild::Symlink { target, meta } => VfsNode::Symlink {
-                    _target: target,
-                    meta,
-                },
+                ChildBuild::Symlink { target, meta } => VfsNode::Symlink { target, meta },
             };
             (name, node)
         })
@@ -509,10 +506,7 @@ impl BuildNode {
                 chunks: Arc::new(chunks),
                 meta,
             },
-            BuildNode::Symlink { target, meta } => VfsNode::Symlink {
-                _target: target,
-                meta,
-            },
+            BuildNode::Symlink { target, meta } => VfsNode::Symlink { target, meta },
         }
     }
 }
@@ -874,9 +868,9 @@ fn render_directory_html(path: &str, root: &VfsNode, is_snapshot_root: bool) -> 
             .map_or(0, |d| d.as_millis());
         let name_sort = html_escape(&name.to_lowercase());
         let (icon, display) = match child {
-            VfsNode::Symlink { _target, .. } => (
+            VfsNode::Symlink { target, .. } => (
                 "🔗",
-                format!("{} → {}", html_escape(name), html_escape(_target)),
+                format!("{} → {}", html_escape(name), html_escape(target)),
             ),
             _ => ("📄", html_escape(name)),
         };
@@ -1741,7 +1735,7 @@ mod tests {
             (VfsNode::File { chunks: l, .. }, VfsNode::File { chunks: e, .. }) => {
                 assert_eq!(l, e, "{path:?}");
             }
-            (VfsNode::Symlink { _target: l, .. }, VfsNode::Symlink { _target: e, .. }) => {
+            (VfsNode::Symlink { target: l, .. }, VfsNode::Symlink { target: e, .. }) => {
                 assert_eq!(l, e, "{path:?}");
             }
             _ => panic!("{path:?}: kinds differ"),

@@ -315,7 +315,7 @@ fn worker(cfg: &CampaignConfig, report: &Mutex<CampaignReport>, next: &AtomicUsi
         };
         let mut n = 0usize;
         let e = explore_with(
-            templates.get(base.template),
+            templates.get(),
             base,
             Bound {
                 preemptions: *k,

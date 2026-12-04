@@ -74,6 +74,7 @@ impl FileTree {
                 let node_idx = arena.len();
                 arena.push(TreeNode {
                     name: part.to_string(),
+                    #[cfg(test)]
                     full_path: current_path.clone(),
                     entry_type: "dir".to_string(),
                     permissions,
@@ -137,6 +138,7 @@ impl FileTree {
             let node_idx = arena.len();
             arena.push(TreeNode {
                 name,
+                #[cfg(test)]
                 full_path: ti.display_path.clone(),
                 entry_type: type_str,
                 permissions: format!("{:o}", ti.mode & 0o7777),

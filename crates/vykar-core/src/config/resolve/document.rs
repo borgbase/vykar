@@ -94,37 +94,6 @@ impl RepositoryEntry {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StrictChunkerConfig {
-    #[serde(default = "default_min_size")]
-    min_size: u32,
-    #[serde(default = "default_avg_size")]
-    avg_size: u32,
-    #[serde(default = "default_max_size")]
-    max_size: u32,
-}
-
-impl From<StrictChunkerConfig> for ChunkerConfig {
-    fn from(value: StrictChunkerConfig) -> Self {
-        Self {
-            min_size: value.min_size,
-            avg_size: value.avg_size,
-            max_size: value.max_size,
-        }
-    }
-}
-
-// The stored type (`ChunkerParams`, in repository config and snapshot
-// metadata) stays forward-compatible; strict YAML config parsing is enforced
-// here instead.
-fn deserialize_strict_chunker_config<'de, D>(deserializer: D) -> Result<ChunkerConfig, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    StrictChunkerConfig::deserialize(deserializer).map(Into::into)
-}
-
 /// Intermediate deserialization struct for the YAML config file.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -145,7 +114,7 @@ pub(super) struct ConfigDocument {
     pub(super) git_ignore: bool,
     #[serde(default)]
     pub(super) xattrs: XattrsConfig,
-    #[serde(default, deserialize_with = "deserialize_strict_chunker_config")]
+    #[serde(default)]
     pub(super) chunker: ChunkerConfig,
     #[serde(default)]
     pub(super) compression: CompressionConfig,
@@ -214,6 +183,34 @@ chunker:
             msg.contains("unexpected") || msg.contains("unknown field"),
             "expected unknown-field error, got: {msg}"
         );
+    }
+
+    /// A document that sets only a repository's `url` resolves to the
+    /// hand-built defaults (`VykarConfig::default`, `RepositoryConfig::default`
+    /// with that url), as their docs say.
+    #[test]
+    fn minimal_document_resolves_to_the_defaults() {
+        use super::super::super::types::{RepositoryConfig, VykarConfig};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        fs::write(&path, "repositories:\n  - url: /tmp/repo\n").unwrap();
+
+        let resolved = load_and_resolve(&path).unwrap();
+        assert_eq!(resolved.len(), 1);
+        let repository = RepositoryConfig {
+            url: "/tmp/repo".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            format!("{:?}", resolved[0].config.repository),
+            format!("{repository:?}")
+        );
+        let config = VykarConfig {
+            repository,
+            ..Default::default()
+        };
+        assert_eq!(format!("{:?}", resolved[0].config), format!("{config:?}"));
     }
 
     #[test]

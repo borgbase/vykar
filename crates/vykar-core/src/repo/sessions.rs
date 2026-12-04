@@ -618,8 +618,7 @@ impl Registration {
 /// `Err(Locked)` naming the exclusive session's key.
 ///
 /// Blocks the calling thread on `env.clock` between attempts. Callers running
-/// inside an async runtime must invoke this via `tokio::task::spawn_blocking`
-/// (see `commands/mount.rs` for the established pattern).
+/// inside an async runtime must invoke this via `tokio::task::spawn_blocking`.
 pub fn register_session(
     storage: &dyn StorageBackend,
     session_id: &str,
@@ -804,8 +803,7 @@ pub(crate) fn register_exclusive(
 /// registration marker. Best-effort: retries twice on failure.
 ///
 /// Blocks the calling thread on `env.clock` between retries. Callers running
-/// inside an async runtime must invoke this via `tokio::task::spawn_blocking`
-/// (see `commands/mount.rs` for the established pattern).
+/// inside an async runtime must invoke this via `tokio::task::spawn_blocking`.
 pub fn deregister_session(storage: &dyn StorageBackend, session_id: &str, env: &HostEnv) {
     deregister_keys(storage, session_id, &[session_marker_key(session_id)], env);
 }

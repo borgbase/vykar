@@ -133,7 +133,7 @@ fn compact_report_and_dry_run_refuse_on_a_multi_writer_repository() {
     let cache = tempfile::tempdir().unwrap();
     let mut repo = Repo::open(
         Box::new(sim.store().handle(u)),
-        sim.store().passphrase(),
+        Some(crate::sim::SIM_PASSPHRASE),
         Some(cache.path().to_path_buf()),
         crate::repo::OpenOptions::new().host_env(sim.host_env(u)),
     )
@@ -447,7 +447,7 @@ fn a_failed_init_race_records_single_writer() {
 fn open_handle(sim: &Sim, c: ClientId) -> Repo {
     Repo::open(
         Box::new(sim.store().handle(c)),
-        sim.store().passphrase(),
+        Some(crate::sim::SIM_PASSPHRASE),
         Some(sim.client_dir(c).join("repo-cache")),
         crate::repo::OpenOptions::new().host_env(sim.host_env(c)),
     )

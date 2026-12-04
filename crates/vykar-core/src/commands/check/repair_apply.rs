@@ -1033,13 +1033,10 @@ mod tests {
         backup_single_source(&config, &src_b, "src-b", "snap-b");
 
         // Delete the pack of 0_shared.bin, which both snapshots name.
-        let mut repo = open_local_repo(&repo_dir);
-        let stream = crate::commands::list::load_snapshot_item_stream(
-            &mut repo,
-            "snap-a",
-            &CancelToken::new(),
-        )
-        .unwrap();
+        let repo = open_local_repo(&repo_dir);
+        let stream =
+            crate::commands::list::load_snapshot_item_stream(&repo, "snap-a", &CancelToken::new())
+                .unwrap();
         let mut shared: Vec<ChunkId> = Vec::new();
         for_each_decoded_item(&stream, |item| {
             if item.path.ends_with("0_shared.bin") {
@@ -1183,10 +1180,10 @@ mod tests {
         )
         .unwrap();
         assert!(check.errors.is_empty(), "{:?}", check.errors);
-        let mut repo = open_local_repo(&repo_dir);
+        let repo = open_local_repo(&repo_dir);
         for (name, old) in [("snap-a", id_a), ("snap-b", id_b)] {
             assert_ne!(original(&repo, name), old);
-            load_snapshot_item_stream_from_storage(&mut repo, name, &CancelToken::new()).unwrap();
+            load_snapshot_item_stream_from_storage(&repo, name, &CancelToken::new()).unwrap();
         }
     }
 
@@ -1275,8 +1272,7 @@ mod tests {
         );
         let mut nitems = 0usize;
         let stream =
-            load_snapshot_item_stream_from_storage(&mut repo, "snap1", &CancelToken::new())
-                .unwrap();
+            load_snapshot_item_stream_from_storage(&repo, "snap1", &CancelToken::new()).unwrap();
         for_each_decoded_item(&stream, |_| {
             nitems += 1;
             Ok(())

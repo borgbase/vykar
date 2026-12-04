@@ -596,11 +596,6 @@ impl SimStore {
         &self.shared.config
     }
 
-    /// The passphrase of the repository the harness initialised here.
-    pub fn passphrase(&self) -> Option<&'static str> {
-        Some(SIM_PASSPHRASE)
-    }
-
     pub fn register_client(&self, name: &str) -> ClientId {
         let mut st = self.state();
         let id = ClientId(u16::try_from(st.names.len()).expect("too many clients"));

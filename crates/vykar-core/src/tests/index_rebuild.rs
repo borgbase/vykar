@@ -713,9 +713,9 @@ fn rebuild_after_removing_a_corrupt_chunk_leaves_it_out() {
     assert!(entries.len() > 1, "{entries:?}");
     assert_eq!(fx.pack_maps(), 0);
     // The chunk of a.bin: in the pack, and not referenced by `s2`.
-    let mut repo = fx.open();
+    let repo = fx.open();
     let in_s2: std::collections::HashSet<ChunkId> =
-        commands::list::load_snapshot_items(&mut repo, "s2", &CancelToken::new())
+        commands::list::load_snapshot_items(&repo, "s2", &CancelToken::new())
             .unwrap()
             .iter()
             .flat_map(|i| i.chunks.iter().map(|c| c.id))

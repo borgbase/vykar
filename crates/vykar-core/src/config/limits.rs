@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use vykar_types::error::{Result, VykarError};
 
@@ -15,7 +15,7 @@ pub const THREADS_MIN: usize = 0;
 /// Maximum value for `limits.threads`.
 pub const THREADS_MAX: usize = 128;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResourceLimitsConfig {
     /// Parallel backend operations (SFTP pool, pack uploads, restore readers).

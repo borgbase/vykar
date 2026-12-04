@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use super::deserialize::{deserialize_strict_hooks_map, deserialize_string_or_vec};
 use vykar_types::error::{Result, VykarError};
@@ -16,7 +16,7 @@ pub const HOOK_COMMANDS: &[&str] = &["backup", "prune", "compact", "check"];
 ///
 /// Valid keys are bare prefixes (`before`, `after`, `failed`, `finally`) and
 /// command-specific variants (`before_backup`, `finally_prune`, etc.).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct HooksConfig {
     #[serde(flatten, deserialize_with = "deserialize_strict_hooks_map")]
     pub hooks: HashMap<String, Vec<String>>,
@@ -56,7 +56,7 @@ impl HooksConfig {
 }
 
 /// Source-level hooks — simpler than `HooksConfig`, only bare prefixes.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourceHooksConfig {
     #[serde(default, deserialize_with = "deserialize_string_or_vec")]

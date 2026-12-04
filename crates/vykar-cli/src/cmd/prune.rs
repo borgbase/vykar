@@ -5,7 +5,7 @@ use vykar_core::repo::OpenOptions;
 use vykar_core::repo::control::CancelToken;
 
 use crate::error::{CliError, CliResult};
-use crate::json::{JsonResult, Output, PruneJson};
+use crate::json::{JsonResult, Output, PruneJson, PruneStatsJson};
 use vykar_core::app::passphrase::RepoPassphrase;
 
 #[allow(clippy::too_many_arguments)]
@@ -37,12 +37,12 @@ pub(crate) fn run_prune(
     drop(repo);
 
     if out.is_json() {
-        for w in &stats.warnings {
-            eprintln!("warning: {w}");
-        }
         out.keep(JsonResult::Prune(PruneJson {
             dry_run,
-            stats,
+            stats: PruneStatsJson {
+                stats,
+                warnings: [],
+            },
             entries: list_entries,
             compact_stats: None,
             compact_outcome: None,
@@ -77,10 +77,6 @@ pub(crate) fn run_prune(
         if stats.pruned > 0 && !compact {
             println!("Run `vykar compact` to reclaim their space.");
         }
-    }
-
-    for w in &stats.warnings {
-        eprintln!("warning: {w}");
     }
 
     Ok(())

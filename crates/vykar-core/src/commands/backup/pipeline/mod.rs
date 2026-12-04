@@ -279,9 +279,8 @@ pub(crate) struct PipelineBuffers<'a> {
 /// Walk → bounded work channel → N worker threads → bounded result channel
 /// → reorder buffer → sequential consumer.
 ///
-/// Unlike the previous pariter-based design, no single thread both feeds
-/// work and delivers results, eliminating the deadlock where budget
-/// acquisition in the walk thread could block result delivery.
+/// No single thread both feeds work and delivers results, so budget
+/// acquisition in the walk thread cannot block result delivery.
 ///
 /// Returns the run's timings, also logged at debug.
 pub(crate) fn run_parallel_pipeline(
@@ -556,17 +555,11 @@ pub(crate) fn run_parallel_pipeline(
                 match result {
                     Ok(ProcessedEntry::Skipped { path, reason }) => {
                         stats.errors += 1;
-                        super::emit_post_commit_warning(
-                            progress,
-                            format!("skipping file '{path}': {reason}"),
-                        );
+                        super::emit_warning(progress, format!("skipping file '{path}': {reason}"));
                     }
                     Ok(ProcessedEntry::WalkSkip { path, reason }) => {
                         stats.errors += 1;
-                        super::emit_post_commit_warning(
-                            progress,
-                            format!("skipping entry '{path}': {reason}"),
-                        );
+                        super::emit_warning(progress, format!("skipping entry '{path}': {reason}"));
                     }
                     Ok(ProcessedEntry::DatalessSkipped { kind }) => {
                         // Walker already emitted a tracing::debug! with the
@@ -593,7 +586,7 @@ pub(crate) fn run_parallel_pipeline(
                         // rsync's "skipping non-regular file"). Note: borg and
                         // restic DO model device nodes/FIFOs natively — vykar
                         // does not, so this is the narrower skip precedent.
-                        super::emit_post_commit_warning(
+                        super::emit_warning(
                             progress,
                             format!("skipping unsupported {file_type}: '{path}'"),
                         );
@@ -607,7 +600,7 @@ pub(crate) fn run_parallel_pipeline(
                         if segment_index == 0 || large_file_accum.is_none() {
                             // Nothing committed yet — simple count + drain.
                             stats.errors += 1;
-                            super::emit_post_commit_warning(
+                            super::emit_warning(
                                 progress,
                                 format!("skipping file '{path}': {reason}"),
                             );

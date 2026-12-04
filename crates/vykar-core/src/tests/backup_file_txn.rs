@@ -53,8 +53,8 @@ fn config_in(dir: &Path) -> VykarConfig {
 }
 
 fn items_of(config: &VykarConfig, snapshot: &str) -> Vec<Item> {
-    let mut repo = open_local_repo(Path::new(&config.repository.url));
-    commands::list::load_snapshot_items(&mut repo, snapshot, &CancelToken::new()).unwrap()
+    let repo = open_local_repo(Path::new(&config.repository.url));
+    commands::list::load_snapshot_items(&repo, snapshot, &CancelToken::new()).unwrap()
 }
 
 fn item<'a>(items: &'a [Item], name: &str) -> Option<&'a Item> {

@@ -35,7 +35,7 @@ use super::mark::{
 // ---------------------------------------------------------------------------
 
 fn items_of(fx: &Fx, name: &str) -> Vec<Item> {
-    load_snapshot_items(&mut fx.open(), name, &CancelToken::new()).unwrap()
+    load_snapshot_items(&fx.open(), name, &CancelToken::new()).unwrap()
 }
 
 fn entry(repo: &Repo, name: &str) -> SnapshotEntry {
@@ -138,11 +138,11 @@ fn found(timelines: Vec<PathTimeline>) -> Found {
 
 /// The find before 06 step 2: each snapshot's whole stream in order.
 fn oracle_find(fx: &Fx, names: &[&str], filter: &FindFilter) -> Found {
-    let mut repo = fx.open();
+    let repo = fx.open();
     let mut hits_by_path: BTreeMap<String, Vec<FindHit>> = BTreeMap::new();
     for name in names {
         let e = entry(&repo, name);
-        for item in load_snapshot_items(&mut repo, name, &CancelToken::new()).unwrap() {
+        for item in load_snapshot_items(&repo, name, &CancelToken::new()).unwrap() {
             if matches_filter(&item, filter) {
                 hits_by_path
                     .entry(item.path.clone())

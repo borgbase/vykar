@@ -238,14 +238,11 @@ fn empty_input_is_noop() {
 
 #[test]
 fn load_item_stream_from_ptrs_reports_chunk_not_in_index() {
-    let (mut repo, _ws, _log) = repo_on_counting_backend();
+    let (repo, _ws, _log) = repo_on_counting_backend();
     let missing = ChunkId::from_bytes([0xEE; 32]);
-    let err = crate::commands::list::load_item_stream_from_ptrs(
-        &mut repo,
-        &[missing],
-        &CancelToken::new(),
-    )
-    .unwrap_err();
+    let err =
+        crate::commands::list::load_item_stream_from_ptrs(&repo, &[missing], &CancelToken::new())
+            .unwrap_err();
     assert!(
         matches!(err, VykarError::ChunkNotInIndex(id) if id == missing),
         "got: {err}"
@@ -800,7 +797,7 @@ fn item_stream_bytes_identical_across_widths() {
     for width in [1, 2, 4, 16] {
         probe.width.store(width, Ordering::SeqCst);
         let stream =
-            crate::commands::list::load_item_stream_from_ptrs(&mut repo, &ids, &CancelToken::new())
+            crate::commands::list::load_item_stream_from_ptrs(&repo, &ids, &CancelToken::new())
                 .unwrap();
         assert!(stream == expected, "width {width}: stream differs");
     }

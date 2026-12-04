@@ -38,13 +38,13 @@ fn backup_call(name: &str) -> Call {
     }
 }
 
-/// The key `ExclusiveCustom`'s held body probes: a gate on its EXISTS holds
+/// The key `Call::Custom`'s held body probes: a gate on its EXISTS holds
 /// the run inside its exclusive session.
 const INSIDE: &str = "snapshots/gate";
 
 /// An exclusive session whose body checks [`INSIDE`] (a read: no write).
 fn exclusive_hold() -> Call {
-    Call::ExclusiveCustom {
+    Call::Custom {
         label: "hold".into(),
         f: Box::new(|w| w.storage().exists(INSIDE).map(|_| ())),
     }

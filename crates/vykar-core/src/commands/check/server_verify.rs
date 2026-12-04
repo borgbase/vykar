@@ -52,7 +52,6 @@ pub(crate) fn try_server_verify(
         return ServerVerifyOutcome::Ok {
             errors: Vec::new(),
             packs_responded: 0,
-            packs_passed: 0,
             chunks_verified: 0,
             verified_packs: HashSet::new(),
         };
@@ -66,7 +65,6 @@ pub(crate) fn try_server_verify(
 
     let mut all_errors = Vec::new();
     let mut total_packs_responded: usize = 0;
-    let mut total_packs_passed: usize = 0;
     let mut total_chunks_verified: usize = 0;
     let mut verified_packs: HashSet<PackId> = HashSet::new();
     let mut is_first_batch = true;
@@ -132,7 +130,6 @@ pub(crate) fn try_server_verify(
                 let truncated = resp.truncated;
                 let result = process_verify_response(&resp, &requested_refs, &mut all_errors);
                 total_packs_responded += result.packs_responded;
-                total_packs_passed += result.packs_passed;
                 total_chunks_verified += result.chunks_verified;
 
                 // Record which packs the server actually verified.
@@ -169,7 +166,6 @@ pub(crate) fn try_server_verify(
     ServerVerifyOutcome::Ok {
         errors: all_errors,
         packs_responded: total_packs_responded,
-        packs_passed: total_packs_passed,
         chunks_verified: total_chunks_verified,
         verified_packs,
     }
@@ -213,7 +209,6 @@ pub(crate) fn process_verify_response(
     let mut seen: HashSet<&str> = HashSet::new();
 
     let mut packs_responded: usize = 0;
-    let mut packs_passed: usize = 0;
     let mut chunks_verified: usize = 0;
 
     for result in &resp.results {
@@ -233,7 +228,6 @@ pub(crate) fn process_verify_response(
 
         if result.hash_valid && result.header_valid && result.blobs_valid && result.error.is_none()
         {
-            packs_passed += 1;
             chunks_verified += chunk_count;
         } else {
             let msg = if let Some(ref err_msg) = result.error {
@@ -277,7 +271,6 @@ pub(crate) fn process_verify_response(
 
     ProcessedVerifyResult {
         packs_responded,
-        packs_passed,
         chunks_verified,
     }
 }

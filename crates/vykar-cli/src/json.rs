@@ -96,7 +96,7 @@ impl HiddenSnapshot {
 #[derive(Serialize)]
 pub(crate) struct PruneJson {
     pub dry_run: bool,
-    pub stats: PruneStats,
+    pub stats: PruneStatsJson,
     /// Every keep/prune decision (always filled under --json).
     pub entries: Vec<PruneListEntry>,
     /// `prune --compact`: the compact's stats; null without --compact or when
@@ -105,6 +105,15 @@ pub(crate) struct PruneJson {
     /// `prune --compact`: the outcome of the compact half; null without
     /// --compact and when the prune did not succeed (compact did not run).
     pub compact_outcome: Option<StepOutcome>,
+}
+
+/// `stats` of a prune document: [`PruneStats`] plus `warnings`, a key of
+/// schema 1 that is always empty (every prune failure is an error).
+#[derive(Serialize)]
+pub(crate) struct PruneStatsJson {
+    #[serde(flatten)]
+    pub stats: PruneStats,
+    pub warnings: [String; 0],
 }
 
 #[derive(Serialize)]
@@ -323,6 +332,40 @@ mod tests {
         // Struct order, not sorted keys.
         assert!(
             text.starts_with("{\n  \"schema\": 1,\n  \"command\": \"compact\",\n  \"repos\": [")
+        );
+    }
+
+    /// Schema 1 pin of a prune result: `stats` keeps its `warnings` key,
+    /// always empty, after `kept` and `pruned`.
+    #[test]
+    fn prune_document_keeps_the_empty_warnings_key() {
+        let result = JsonResult::Prune(PruneJson {
+            dry_run: false,
+            stats: PruneStatsJson {
+                stats: PruneStats { kept: 1, pruned: 2 },
+                warnings: [],
+            },
+            entries: vec![],
+            compact_stats: None,
+            compact_outcome: None,
+        });
+        assert_eq!(
+            serde_json::to_string_pretty(&result).unwrap(),
+            r#"{
+  "dry_run": false,
+  "stats": {
+    "kept": 1,
+    "pruned": 2,
+    "warnings": []
+  },
+  "entries": [],
+  "compact_stats": null,
+  "compact_outcome": null
+}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&result).unwrap(),
+            r#"{"dry_run":false,"stats":{"kept":1,"pruned":2,"warnings":[]},"entries":[],"compact_stats":null,"compact_outcome":null}"#
         );
     }
 }

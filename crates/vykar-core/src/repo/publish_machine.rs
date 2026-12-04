@@ -1462,7 +1462,7 @@ mod tests {
                 let env = sim.host_env(a);
                 let mut repo = Repo::open(
                     Box::new(sim.store().handle(a)),
-                    sim.store().passphrase(),
+                    Some(crate::sim::SIM_PASSPHRASE),
                     Some(sim.client_dir(a).join("repo-cache")),
                     OpenOptions::new().with_index().host_env(env.clone()),
                 )

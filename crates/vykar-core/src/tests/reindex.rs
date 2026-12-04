@@ -361,8 +361,7 @@ fn a_partly_recoverable_snapshot_keeps_what_the_packs_still_hold() {
     let c_pack = {
         let mut repo = fx.open(&fx.config);
         repo.load_chunk_index_uncached().unwrap();
-        let items =
-            commands::list::load_snapshot_items(&mut repo, "s2", &CancelToken::new()).unwrap();
+        let items = commands::list::load_snapshot_items(&repo, "s2", &CancelToken::new()).unwrap();
         let c = items.iter().find(|i| i.path.ends_with('c')).unwrap();
         let packs: HashSet<PackId> = c
             .chunks

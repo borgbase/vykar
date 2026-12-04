@@ -236,6 +236,11 @@ pub struct Case {
 /// The repository a [`Template`] holds. `Plain` (the label of cases
 /// recorded before 10-single-protocol step 2, which ran encrypted since)
 /// went in step 10.
+///
+/// It has one variant and stays because committed seeds and traces carry
+/// `"template":"Encrypted"` and [`Case::template`] is required.
+/// [`Templates`] ignores the kind: a second variant would need
+/// `Templates::get` to take it again, and the compiler would not ask.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TemplateKind {
     /// AES-256-GCM with a cheap KDF: object names are random per run
@@ -394,7 +399,6 @@ impl Case {
 /// store (`StoreKind::Plain`), whatever `runner::with_store_kind` says.
 pub struct Template {
     sim: Sim,
-    kind: TemplateKind,
 }
 
 impl Default for Template {
@@ -406,10 +410,6 @@ impl Default for Template {
 impl Template {
     pub fn new() -> Self {
         Self::build(true)
-    }
-
-    pub fn kind(&self) -> TemplateKind {
-        self.kind
     }
 
     /// The template without the jump after c0's backup: c0's segment is
@@ -431,10 +431,7 @@ impl Template {
             // reuse of a swept chunk stay reachable without jumps.
             sim.advance(crate::repo::ages::T_PACK + std::time::Duration::from_secs(60));
         }
-        Self {
-            sim,
-            kind: TemplateKind::Encrypted,
-        }
+        Self { sim }
     }
 
     /// A fork of the template, as each case starts from.
@@ -453,7 +450,7 @@ impl Template {
 /// holds (the campaign, the seed runner, replays).
 #[derive(Default)]
 pub struct Templates {
-    encrypted: std::cell::OnceCell<Template>,
+    template: std::cell::OnceCell<Template>,
 }
 
 impl Templates {
@@ -461,16 +458,14 @@ impl Templates {
         Self::default()
     }
 
-    /// The template of `kind`, built on first use.
-    pub fn get(&self, kind: TemplateKind) -> &Template {
-        match kind {
-            TemplateKind::Encrypted => self.encrypted.get_or_init(Template::new),
-        }
+    /// The template, built on first use (every `TemplateKind` names it).
+    pub fn get(&self) -> &Template {
+        self.template.get_or_init(Template::new)
     }
 
-    /// [`run_case`] on the template `case` names.
+    /// [`run_case`] on the template.
     pub fn run(&self, case: &Case) -> Outcome {
-        run_case(self.get(case.template), case)
+        run_case(self.get(), case)
     }
 }
 
@@ -859,14 +854,7 @@ pub struct Outcome {
 }
 
 /// Run `case` on a fork of `template`'s store and judge the end state.
-///
-/// Panics when `template` is not of the case's `template` kind.
 pub fn run_case(template: &Template, case: &Case) -> Outcome {
-    assert_eq!(
-        template.kind, case.template,
-        "a case of template {:?} run on a {:?} template",
-        case.template, template.kind
-    );
     let mut d = Driver::new(template, case);
     d.run();
     d.verdict()
@@ -1547,7 +1535,7 @@ impl<'c> Driver<'c> {
         self.label(i, LABEL_LIST_EXCLUSIVE);
         let probed = w
             .pending
-            .try_probe()
+            .list_before_head()
             .and_then(|()| w.pending.suspend_rule());
         match probed {
             Ok(backup::Protection::Proceed) => {

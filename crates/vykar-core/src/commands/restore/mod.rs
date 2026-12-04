@@ -1019,8 +1019,6 @@ where
     Ok((stats, listing_read))
 }
 
-/// Surface a worker-pass error: source failures are wrapped so the caller can
-/// tell "repository data unreadable" apart; everything else is returned as is.
 /// Coalesce `chunk_targets` into read groups at the locations `lookup` gives,
 /// sorted by pack ID (shard-aligned) then offset for sequential I/O.
 fn sorted_read_groups<L>(
@@ -1044,6 +1042,8 @@ where
     Ok(groups)
 }
 
+/// Surface a worker-pass error: source failures are wrapped so the caller can
+/// tell "repository data unreadable" apart; everything else is returned as is.
 fn restore_error(e: parallel::ReadError) -> VykarError {
     match e {
         parallel::ReadError::Source(e) => VykarError::RestoreSourceUnreadable(Box::new(e)),
@@ -1205,13 +1205,14 @@ pub(super) fn apply_item_xattrs(
 // ---------------------------------------------------------------------------
 // Pre-publish cancellation fault (tests only).
 //
-// The final `flush_batch` runs *before* `for_each_decoded_item` returns, so a
-// filter-driven cancel on the last item is always caught by the per-item guard
-// and can never reach the window between "staging complete" and "rename into
-// dest". This hook opens that window deliberately: it fires once, records how
-// much was staged, and cancels the token. Thread-local for the same
-// reason as `finalize`'s fault state — the restore orchestration is a serial
-// pass on the test's own thread.
+// `plan::stream_and_plan` calls the final `flush_batch` after
+// `ItemSource::for_each_item` returns, so a filter-driven cancel on the last
+// item is not seen by the per-item guard but by the flush closure's entry guard
+// (its `cancel.check()`). Neither reaches the window between "staging complete"
+// and "rename into dest". This hook opens that window deliberately: it fires
+// once, records how much was staged, and cancels the token. Thread-local for
+// the same reason as `finalize`'s fault state — the restore orchestration is a
+// serial pass on the test's own thread.
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
@@ -1680,9 +1681,9 @@ mod tests {
     }
 
     /// The window a filter-driven cancel can never reach: staging is complete
-    /// and the only thing left is the rename into `dest`. The final
-    /// `flush_batch` runs *after* `for_each_decoded_item` returns, so a flag set
-    /// on the last item is caught by that closure's own guard — hence the
+    /// and the only thing left is the rename into `dest`. `stream_and_plan`
+    /// calls the final `flush_batch` after `for_each_item` returns, so a flag
+    /// set on the last item is caught by that closure's entry guard — hence the
     /// injection hook. Deleting the pre-publish guard makes this test fail with
     /// a fully populated `dest`.
     #[test]

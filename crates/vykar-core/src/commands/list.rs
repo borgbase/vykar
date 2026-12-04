@@ -194,10 +194,28 @@ impl ReadOrigin {
 
 /// How [`list_under_on_repo`] read, for the debug line and tests.
 #[derive(Debug)]
-#[cfg_attr(not(test), allow(dead_code))] // the counts are read by tests
 pub(crate) enum ListUnderRead {
     Index(ListingRead),
     Whole(ChunkedListingStats),
+}
+
+impl ListUnderRead {
+    /// The debug line of one [`list_under_on_repo`] read.
+    fn log(&self) {
+        match self {
+            Self::Index(stats) => tracing::debug!(
+                "list under: index (via_index {}, fallback {:?}, {} tree chunks, {} B stored, {} matches)",
+                stats.via_index,
+                stats.fallback,
+                stats.chunks_read,
+                stats.stored_bytes,
+                stats.matches
+            ),
+            Self::Whole(stats) => {
+                tracing::debug!("list under: whole listing ({} tree chunks)", stats.chunks)
+            }
+        }
+    }
 }
 
 /// Whether a display path can be narrowed to the raw-byte subtree of the
@@ -237,16 +255,7 @@ pub(crate) fn list_under_on_repo(
     };
     let view = ListingView::new(meta);
     let read = if narrowable_display_path(dir) && view.index().is_ok() {
-        let stats = view.subtree(repo, dir.as_bytes(), cancel, &mut keep)?;
-        tracing::debug!(
-            "list under: index (via_index {}, fallback {:?}, {} tree chunks, {} B stored, {} matches)",
-            stats.via_index,
-            stats.fallback,
-            stats.chunks_read,
-            stats.stored_bytes,
-            stats.matches
-        );
-        ListUnderRead::Index(stats)
+        ListUnderRead::Index(view.subtree(repo, dir.as_bytes(), cancel, &mut keep)?)
     } else {
         let stats = for_each_item_by_chunk(
             repo,
@@ -257,9 +266,9 @@ pub(crate) fn list_under_on_repo(
             cancel,
             keep,
         )?;
-        tracing::debug!("list under: whole listing ({} tree chunks)", stats.chunks);
         ListUnderRead::Whole(stats)
     };
+    read.log();
     Ok(read)
 }
 
@@ -452,7 +461,7 @@ pub(crate) fn decode_snapshot_meta(
 
 /// Load and deserialize all items from a snapshot.
 pub fn load_snapshot_items(
-    repo: &mut Repo,
+    repo: &Repo,
     snapshot_name: &str,
     cancel: &CancelToken,
 ) -> Result<Vec<Item>> {
@@ -463,7 +472,7 @@ pub fn load_snapshot_items(
 /// Load the raw concatenated item stream bytes for a snapshot, reading tree
 /// chunks from the local tree-chunk cache first.
 pub fn load_snapshot_item_stream(
-    repo: &mut Repo,
+    repo: &Repo,
     snapshot_name: &str,
     cancel: &CancelToken,
 ) -> Result<Vec<u8>> {
@@ -475,7 +484,7 @@ pub fn load_snapshot_item_stream(
 /// the local tree-chunk cache, which is not filled either). For commands that
 /// verify the repository.
 pub fn load_snapshot_item_stream_from_storage(
-    repo: &mut Repo,
+    repo: &Repo,
     snapshot_name: &str,
     cancel: &CancelToken,
 ) -> Result<Vec<u8>> {
@@ -486,7 +495,7 @@ pub fn load_snapshot_item_stream_from_storage(
 /// The item stream of `meta`, read like
 /// [`load_snapshot_item_stream_from_storage`].
 pub(crate) fn load_item_stream_of_meta(
-    repo: &mut Repo,
+    repo: &Repo,
     meta: &SnapshotMeta,
     cancel: &CancelToken,
 ) -> Result<Vec<u8>> {
@@ -996,7 +1005,7 @@ impl ItemSource for &mut LazyItemStream<'_> {
 /// reading tree chunks from the local tree-chunk cache first.
 /// Returns ChunkNotInIndex if a chunk is missing from the chunk index, cached or not.
 pub fn load_item_stream_from_ptrs(
-    repo: &mut Repo,
+    repo: &Repo,
     item_ptrs: &[ChunkId],
     cancel: &CancelToken,
 ) -> Result<Vec<u8>> {
@@ -1022,7 +1031,7 @@ fn resolve_through_index(chunk_id: &ChunkId, repo: &Repo) -> Result<(PackId, u64
 /// reads from `source`. Resolution comes before any read, so a pointer the
 /// index lacks fails even when its chunk is cached.
 fn resolve_and_read<R>(
-    repo: &mut Repo,
+    repo: &Repo,
     item_ptrs: &[ChunkId],
     resolve: R,
     cancel: &CancelToken,
@@ -1068,7 +1077,7 @@ pub fn for_each_decoded_item(
 
 /// Stream items from a snapshot without materializing `Vec<Item>`.
 pub fn for_each_snapshot_item(
-    repo: &mut Repo,
+    repo: &Repo,
     snapshot_name: &str,
     cancel: &CancelToken,
     visit: impl FnMut(Item) -> Result<()>,

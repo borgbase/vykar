@@ -16,17 +16,17 @@ pub(crate) fn run_delete(
 ) -> CliResult<()> {
     let name_refs: Vec<&str> = snapshot_names.iter().map(|s| s.as_str()).collect();
     let mut repo = passphrase.open::<CliError>(OpenOptions::new(), cancel)?;
-    let result = commands::delete::run_on_repo(&mut repo, &name_refs, dry_run, cancel)?;
+    let removed = commands::delete::run_on_repo(&mut repo, &name_refs, dry_run, cancel)?;
     drop(repo);
 
-    for stats in &result.stats {
+    for name in &removed {
         if dry_run {
-            println!("Dry run: would delete snapshot '{}'", stats.snapshot_name);
+            println!("Dry run: would delete snapshot '{name}'");
         } else {
-            println!("Deleted snapshot '{}'", stats.snapshot_name);
+            println!("Deleted snapshot '{name}'");
         }
     }
-    if !dry_run && !result.stats.is_empty() {
+    if !dry_run && !removed.is_empty() {
         println!("Run `vykar compact` to reclaim their space.");
     }
 

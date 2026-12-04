@@ -140,11 +140,7 @@ fn backup_run_report_json() {
 
 #[test]
 fn prune_stats_and_entries_json() {
-    let stats = PruneStats {
-        kept: 1,
-        pruned: 1,
-        warnings: vec!["w".into()],
-    };
+    let stats = PruneStats { kept: 1, pruned: 1 };
     let entries = vec![
         PruneListEntry {
             action: "keep".into(),
@@ -161,10 +157,7 @@ fn prune_stats_and_entries_json() {
         pretty(&stats),
         r#"{
   "kept": 1,
-  "pruned": 1,
-  "warnings": [
-    "w"
-  ]
+  "pruned": 1
 }"#
     );
     assert_eq!(

@@ -569,8 +569,6 @@ pub(crate) enum ServerVerifyOutcome {
     Ok {
         errors: Vec<CheckError>,
         packs_responded: usize,
-        #[allow(dead_code)] // used in tests only
-        packs_passed: usize,
         chunks_verified: usize,
         verified_packs: HashSet<PackId>,
     },
@@ -581,6 +579,5 @@ pub(crate) enum ServerVerifyOutcome {
 /// Result of processing a single batch of server verify responses.
 pub(crate) struct ProcessedVerifyResult {
     pub packs_responded: usize,
-    pub packs_passed: usize,
     pub chunks_verified: usize,
 }

@@ -169,27 +169,24 @@ pub(super) fn handle_delete_snapshots(
     // validation failure (e.g. SnapshotNotFound) leaves the repo untouched, so
     // one error covers the whole batch.
     let names: Vec<&str> = snapshot_names.iter().map(String::as_str).collect();
-    let result = match with_open_repo_op(ctx, &repo_name, status, "delete", |_, r, cancel| {
+    let removed = match with_open_repo_op(ctx, &repo_name, status, "delete", |_, r, cancel| {
         commands::delete::run_on_repo(r, &names, false, cancel)
     }) {
         Ok(r) => r,
         Err(_) => return,
     };
 
-    if let [s] = result.stats.as_slice() {
+    if let [name] = removed.as_slice() {
         send_log(
             &ctx.ui_tx,
-            format!(
-                "[{repo_name}] Deleted snapshot '{}'; compact reclaims its space",
-                s.snapshot_name,
-            ),
+            format!("[{repo_name}] Deleted snapshot '{name}'; compact reclaims its space"),
         );
     } else {
         send_log(
             &ctx.ui_tx,
             format!(
                 "[{repo_name}] Deleted {} snapshots; compact reclaims their space",
-                result.stats.len(),
+                removed.len(),
             ),
         );
     }
@@ -297,9 +294,6 @@ pub(super) fn handle_prune_repo(ctx: &mut WorkerContext, repo_name: String) {
             stats.pruned, stats.kept,
         ),
     );
-    for w in &stats.warnings {
-        send_log(&ctx.ui_tx, format!("[{repo_name}] warning: {w}"));
-    }
     let _ = ctx
         .app_tx
         .send(AppCommand::RefreshRepoAfterAction { repo_name });

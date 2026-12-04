@@ -9,7 +9,7 @@
 //!
 //! Since 10-single-protocol step 7 no backup or compact takes the lock, and
 //! since step 8 no command does: the holders here are exclusive sessions
-//! (`Call::ExclusiveCustom`, `Call::ExclusiveDelete`), as `check --repair`,
+//! (`Call::Custom`, `Call::ExclusiveDelete`), as `check --repair`,
 //! upgrade and pack maps run. `a_locked_compact_fails_locked_beside_a_committing_backup`
 //! moved to `tests::single_writer` (a single-writer compact), and
 //! `a_backup_with_a_gap_yields_to_a_committing_backup` became
@@ -89,11 +89,11 @@ fn sessions_listing(c: ClientId, n: u32) -> GateRule {
 }
 
 /// An exclusive session that writes a head: a fold
-/// ([`Call::ExclusiveCustom`]), as `check --repair`, upgrade and pack maps
+/// ([`Call::Custom`]), as `check --repair`, upgrade and pack maps
 /// run since 10-single-protocol step 8 (a fold under the maintenance lock
 /// before).
 pub(super) fn exclusive_fold() -> Call {
-    Call::ExclusiveCustom {
+    Call::Custom {
         label: "exclusive fold".into(),
         f: Box::new(|repo| {
             repo.load_latest_chunk_index()?;

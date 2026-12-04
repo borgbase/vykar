@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::chunker::ChunkerParams;
 
@@ -8,51 +8,36 @@ use super::defaults::*;
 use super::deserialize::*;
 use super::limits::ResourceLimitsConfig;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct VykarConfig {
     pub repository: RepositoryConfig,
-    #[serde(default)]
     pub encryption: EncryptionConfig,
-    #[serde(default)]
     pub exclude_patterns: Vec<String>,
-    #[serde(default)]
     pub exclude_if_present: Vec<String>,
-    #[serde(default = "default_one_file_system")]
     pub one_file_system: bool,
-    #[serde(default)]
     pub git_ignore: bool,
-    #[serde(default)]
     pub chunker: ChunkerConfig,
-    #[serde(default)]
     pub compression: CompressionConfig,
-    #[serde(default)]
     pub retention: RetentionConfig,
-    #[serde(default)]
     pub xattrs: XattrsConfig,
-    #[serde(default)]
     pub schedule: ScheduleConfig,
-    #[serde(default)]
     pub limits: ResourceLimitsConfig,
-    #[serde(default)]
     pub compact: CompactConfig,
-    #[serde(default)]
     pub check: CheckConfig,
     /// Root directory for all local caches and pack temp files.
     /// Default: platform cache dir + "vykar" (e.g. ~/.cache/vykar/).
-    #[serde(default)]
     pub cache_dir: Option<String>,
     /// Runtime-only: accept a changed repository identity and re-pin.
-    #[serde(skip)]
     pub trust_repo: bool,
     /// Override hostname in snapshot metadata. Runtime-only.
-    #[serde(skip)]
     pub hostname_override: Option<String>,
 }
 
 impl Default for VykarConfig {
-    /// The config an empty YAML document would deserialize to (bar the
-    /// mandatory `repository.url`). Not derived, for the same reason
-    /// [`RepositoryConfig`]'s impl is not.
+    /// What resolution (`resolve/resolution.rs`) builds for a document whose
+    /// only setting is one repository's `url` (empty here), with every
+    /// section at its default. Written out because [`RepositoryConfig`]'s
+    /// default is.
     fn default() -> Self {
         Self {
             repository: RepositoryConfig::default(),
@@ -76,7 +61,7 @@ impl Default for VykarConfig {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RetentionConfig {
     /// Keep all snapshots within this time interval (e.g. "2d", "48h", "1w")
@@ -130,7 +115,7 @@ impl RetentionConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct XattrsConfig {
     #[serde(default = "default_xattrs_enabled")]
@@ -145,7 +130,7 @@ impl Default for XattrsConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScheduleConfig {
     #[serde(default)]
@@ -222,8 +207,7 @@ impl ScheduleConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone)]
 pub struct RepositoryConfig {
     /// Repository URL: bare path, `file://`, `s3://`, `s3+http://`, `sftp://`, or `http(s)://`.
     pub url: String,
@@ -244,26 +228,20 @@ pub struct RepositoryConfig {
     /// Bearer token for server backend authentication.
     pub access_token: Option<String>,
     /// Allow plaintext HTTP transport for remote endpoints (unsafe; defaults to false).
-    #[serde(default = "default_allow_insecure_http")]
     pub allow_insecure_http: bool,
-    #[serde(default = "default_min_pack_size")]
     pub min_pack_size: u32,
-    #[serde(default = "default_max_pack_size")]
     pub max_pack_size: u32,
     /// Retry settings for remote backends (S3, SFTP, REST).
-    #[serde(default)]
     pub retry: RetryConfig,
     /// Use soft-delete for S3 Object Lock compatibility.
     ///
     /// When enabled, `delete()` overwrites the object with a zero-byte tombstone
     /// instead of issuing a real DELETE. Combined with S3 Object Lock, this
     /// preserves previous versions for the configured retention period.
-    #[serde(default)]
     pub s3_soft_delete: bool,
     /// Put-if-absent on S3: `auto` (hosts of a tested or documented service,
     /// today AWS, after a check), `on` (assert the service supports it; still
     /// checked; refused on a known-bad service), `off`. See backends.md.
-    #[serde(default)]
     pub s3_conditional_writes: S3ConditionalWrites,
 }
 
@@ -331,8 +309,9 @@ impl RepositoryConfig {
 }
 
 impl Default for RepositoryConfig {
-    /// Mirrors the `#[serde(default = …)]` attributes above, so a hand-built
-    /// config and one deserialized from YAML that omits those keys agree.
+    /// Equals what `RepositoryEntry::to_repo_config` (`resolve/document.rs`)
+    /// builds for an entry that sets only `url` (empty here), so a hand-built
+    /// config and a resolved one agree.
     ///
     /// Written out rather than derived: `#[derive(Default)]` would zero the
     /// pack sizes, and a zero `min_pack_size`/`max_pack_size` is rejected by
@@ -358,7 +337,7 @@ impl Default for RepositoryConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EncryptionConfig {
     #[serde(default = "default_encryption_mode")]
@@ -371,7 +350,7 @@ pub struct EncryptionConfig {
 
 pub use crate::repo::PLAINTEXT_MODE_REFUSAL;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "EncryptionModeName")]
 pub enum EncryptionModeConfig {
     #[serde(rename = "auto")]
@@ -438,8 +417,10 @@ impl Default for EncryptionConfig {
 pub use crate::chunker::CHUNK_MAX_SIZE_HARD_CAP;
 
 /// The YAML `chunker:` section. A repository stores its parameters as
-/// `ChunkerParams` (see `ChunkerConfig::params`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// `ChunkerParams` (see `ChunkerConfig::params`). Unknown keys are refused
+/// here; the stored `ChunkerParams` stays forward-compatible.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ChunkerConfig {
     #[serde(default = "default_min_size")]
     pub min_size: u32,
@@ -501,7 +482,7 @@ impl ChunkerConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CompressionConfig {
     #[serde(default = "default_algorithm")]
@@ -510,7 +491,7 @@ pub struct CompressionConfig {
     pub zstd_level: i32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CompressionAlgorithm {
     Auto,
@@ -579,7 +560,7 @@ impl Default for CompressionConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CompactConfig {
     #[serde(default = "default_compact_threshold")]
@@ -606,7 +587,7 @@ impl CompactConfig {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckConfig {
     /// Percentage of packs/snapshots to verify per cycle (0–100).

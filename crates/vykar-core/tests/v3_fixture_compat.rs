@@ -345,10 +345,10 @@ fn assert_formats_list_identically(fx: &Fixture, fresh: &str, label: &str) {
         Option<String>,
         Vec<(vykar_types::chunk_id::ChunkId, u32)>,
     );
-    let mut repo = fx.open();
-    let mut listing = |name: &str| -> Vec<Entry> {
+    let repo = fx.open();
+    let listing = |name: &str| -> Vec<Entry> {
         let mut out: Vec<Entry> =
-            commands::list::load_snapshot_items(&mut repo, name, &CancelToken::new())
+            commands::list::load_snapshot_items(&repo, name, &CancelToken::new())
                 .unwrap()
                 .into_iter()
                 .map(|i| {
@@ -368,7 +368,6 @@ fn assert_formats_list_identically(fx: &Fixture, fresh: &str, label: &str) {
     let new = listing(fresh);
     assert!(!old.is_empty(), "{label}: empty fixture listing");
     assert_eq!(old, new, "{label}: format 1 and format 2 list differently");
-    drop(listing);
     let version = |name: &str| {
         commands::list::load_snapshot_meta(&repo, name)
             .unwrap()
@@ -382,12 +381,11 @@ fn assert_formats_list_identically(fx: &Fixture, fresh: &str, label: &str) {
 /// once agree with whole-stream decodes on the fixture's format-1 snapshots.
 fn assert_readers_match_whole_stream(fx: &Fixture, label: &str) {
     let config = fx.config();
-    let mut repo = fx.open();
+    let repo = fx.open();
     let mut names: Vec<_> = repo.manifest().snapshots.clone();
     names.sort_by_key(|e| e.time);
-    let mut items = |name: &str| {
-        commands::list::load_snapshot_items(&mut repo, name, &CancelToken::new()).unwrap()
-    };
+    let items =
+        |name: &str| commands::list::load_snapshot_items(&repo, name, &CancelToken::new()).unwrap();
 
     // Today's diff: regular files by display path, the last one winning.
     type Sig = (u64, Vec<vykar_types::chunk_id::ChunkId>);

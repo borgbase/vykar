@@ -43,7 +43,7 @@ fn every_tree_chunk_holds_whole_entries() {
     make_tree_cut_source(&source_dir);
     backup_single_source(&config, &source_dir, "src", "snap1");
 
-    let mut repo = open_local_repo(&repo_dir);
+    let repo = open_local_repo(&repo_dir);
     let ptrs = load_snapshot_meta(&repo, "snap1").unwrap().item_ptrs;
     assert!(ptrs.len() >= 8, "only {} tree chunks", ptrs.len());
 
@@ -61,7 +61,7 @@ fn every_tree_chunk_holds_whole_entries() {
         }
         concat.extend_from_slice(&chunk);
     }
-    let stream = load_snapshot_item_stream(&mut repo, "snap1", &CancelToken::new()).unwrap();
+    let stream = load_snapshot_item_stream(&repo, "snap1", &CancelToken::new()).unwrap();
     assert!(
         concat == stream,
         "tree chunks do not concatenate to the stream"

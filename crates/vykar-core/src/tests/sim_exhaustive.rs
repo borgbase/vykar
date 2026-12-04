@@ -864,7 +864,7 @@ impl Contender {
     }
 }
 
-/// Two clients register exclusive sessions (`Call::ExclusiveCustom`,
+/// Two clients register exclusive sessions (`Call::Custom`,
 /// 10-single-protocol step 8) and each runs a no-op in it, on `template`.
 /// Every op of both on `sessions/` (the main threads only: their PUT,
 /// LIST, GETs, EXISTS and DELETE) is held at a gate; the search picks which
@@ -916,7 +916,7 @@ fn exclusive_registrations(
                 inside.lock().unwrap().push((id, store.step()));
                 Ok(())
             });
-            let call = Call::ExclusiveCustom {
+            let call = Call::Custom {
                 label: "hold".into(),
                 f,
             };
@@ -1072,7 +1072,7 @@ fn exclusive_backup_gated(op: OpKind, key: &str) -> bool {
         || (op.is_write() && (key.starts_with("index.h/") || key.starts_with("snapshots/")))
 }
 
-/// An exclusive session (client a, `Call::ExclusiveCustom` recording its
+/// An exclusive session (client a, `Call::Custom` recording its
 /// entry) against a backup (client b) on a `kind` store, every op of both
 /// in [`exclusive_backup_gated`] (the main threads only) held at a gate,
 /// the search picking which proceeds next (as [`single_writer_search`]:
@@ -1120,7 +1120,7 @@ fn exclusive_against_backup_search(
         for (i, c) in cs.iter_mut().enumerate() {
             let call = if i == 0 {
                 let (store, entered) = (sim.store().clone(), Arc::clone(&entered));
-                Call::ExclusiveCustom {
+                Call::Custom {
                     label: "hold".into(),
                     f: Box::new(move |_| {
                         *entered.lock().unwrap() = Some(store.step());

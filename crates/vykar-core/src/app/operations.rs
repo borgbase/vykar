@@ -168,8 +168,8 @@ pub enum CycleEvent {
         scope: HookScope,
         warning: String,
     },
-    /// Non-fatal warning from a cycle step (e.g. a post-commit cleanup of
-    /// prune failed). `tracing::warn!` has already fired — this is for GUI
+    /// Non-fatal warning from a cycle step (e.g. a backup source that
+    /// failed). `tracing::warn!` has already fired — this is for GUI
     /// visibility since the GUI does not subscribe to tracing.
     StepWarning {
         step: CycleStep,
@@ -759,7 +759,7 @@ pub(crate) fn run_full_cycle(
                 repo,
                 events,
                 &mut steps,
-                |evt| {
+                |_evt| {
                     let r = cycle_session(&mut session, passphrase, cancel).and_then(|repo| {
                         commands::prune::run_on_repo(
                             repo,
@@ -780,15 +780,6 @@ pub(crate) fn run_full_cycle(
                         session = None;
                     }
                     let stats = r?;
-                    // Surface post-commit warnings as cycle events so GUI/CLI
-                    // consumers can log them as persistent entries. tracing
-                    // already fired inside commands::prune::run_on_repo.
-                    for w in &stats.warnings {
-                        evt.emit(CycleEvent::StepWarning {
-                            step: CycleStep::Prune,
-                            message: w.clone(),
-                        });
-                    }
                     Ok(stats)
                 },
                 |_| StepOutcome::Ok,

@@ -10,7 +10,6 @@ use vykar_protocol::PACK_HEADER_SIZE;
 use super::helpers::{backup_single_source, init_repo, open_local_repo, pass};
 
 #[derive(Debug, Clone, Copy)]
-#[allow(dead_code)]
 pub(super) enum Corruption {
     BitFlipInPack,
     BitFlipInBlob,

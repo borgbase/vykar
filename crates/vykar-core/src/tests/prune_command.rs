@@ -310,7 +310,6 @@ fn prune_reads_no_pack_and_writes_no_index() {
     )
     .unwrap();
     assert_eq!(stats.pruned, 1);
-    assert!(stats.warnings.is_empty(), "{:?}", stats.warnings);
     assert_eq!((listing("index.h"), listing("index.d")), index_before);
     assert_eq!(listing("snapshots").len(), 1);
 }

@@ -729,7 +729,7 @@ enum Read {
 
 /// Read `entry`'s object. Errs (refusing the repair) on a transient failure
 /// and for an object a newer vykar wrote; passes `Interrupted` on.
-fn read_object(repo: &mut Repo, entry: &SnapshotEntry, cancel: &CancelToken) -> Result<Read> {
+fn read_object(repo: &Repo, entry: &SnapshotEntry, cancel: &CancelToken) -> Result<Read> {
     let refuse_transient = |e: &VykarError| {
         VykarError::Other(format!(
             "aborting repair: reading snapshot object {} of '{}' failed: {e}; retry when \
@@ -826,7 +826,7 @@ fn counted_stats_match(meta: &SnapshotMeta, items: &[Item]) -> bool {
     meta.stats.nfiles == nfiles && meta.stats.original_size == size
 }
 
-fn items_of(repo: &mut Repo, meta: &SnapshotMeta, cancel: &CancelToken) -> Result<Vec<Item>> {
+fn items_of(repo: &Repo, meta: &SnapshotMeta, cancel: &CancelToken) -> Result<Vec<Item>> {
     let stream = load_item_stream_of_meta(repo, meta, cancel)?;
     let mut items = Vec::new();
     for_each_decoded_item(&stream, |item| {

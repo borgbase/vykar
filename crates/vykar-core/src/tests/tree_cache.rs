@@ -275,8 +275,8 @@ fn a_pointer_missing_from_the_index_fails_even_when_cached() {
     let ids: Vec<ChunkId> = locs.iter().map(|l| l.0).collect();
     repo.unchecked_writer().chunk_index_mut().remove(&ids[1]);
     assert!(cache_of(&repo).contains(&ids[1]));
-    let err = commands::list::load_item_stream_from_ptrs(&mut repo, &ids, &CancelToken::new())
-        .unwrap_err();
+    let err =
+        commands::list::load_item_stream_from_ptrs(&repo, &ids, &CancelToken::new()).unwrap_err();
     assert!(
         matches!(err, VykarError::ChunkNotInIndex(id) if id == ids[1]),
         "got {err:?}"
@@ -576,12 +576,12 @@ fn backup_writes_new_tree_chunks_to_the_cache() {
 fn another_handle_reads_what_backup_cached() {
     let host = Host::new();
     host.backup("s1");
-    let (mut repo, reads) = host.open();
+    let (repo, reads) = host.open();
     let ptrs = commands::list::load_snapshot_meta(&repo, "s1")
         .unwrap()
         .item_ptrs;
     reads.lock().unwrap().clear();
-    let items = commands::list::load_snapshot_items(&mut repo, "s1", &CancelToken::new()).unwrap();
+    let items = commands::list::load_snapshot_items(&repo, "s1", &CancelToken::new()).unwrap();
     assert!(items.iter().any(|i| i.path.ends_with("s1.txt")));
     assert_eq!(reads_of(&reads, &pack_keys(&repo, &ptrs)), 0);
 }
@@ -669,7 +669,6 @@ fn compact_after_prune_drops_the_pruned_snapshots_unique_tree_chunks() {
     )
     .unwrap();
     assert_eq!(stats.pruned, 1);
-    assert!(stats.warnings.is_empty(), "{:?}", stats.warnings);
     assert_eq!(pack_reads(&reads), 0);
     drop(repo);
     assert_eq!(host.cached(), before, "prune keeps the cache");
@@ -719,7 +718,7 @@ fn delete_keeps_the_cache_and_compact_drops_unreferenced_tree_chunks() {
     reads.lock().unwrap().clear();
     let result =
         commands::delete::run_on_repo(&mut repo, &["s1"], false, &CancelToken::new()).unwrap();
-    assert_eq!(result.stats.len(), 1);
+    assert_eq!(result.len(), 1);
     assert_eq!(pack_reads(&reads), 0, "delete reads no pack");
     drop(repo);
     assert_eq!(host.cached(), before, "delete keeps the cache");
@@ -745,7 +744,7 @@ fn delete_dry_run_keeps_the_cache() {
     reads.lock().unwrap().clear();
     let result =
         commands::delete::run_on_repo(&mut repo, &["s1"], true, &CancelToken::new()).unwrap();
-    assert_eq!(result.stats.len(), 1);
+    assert_eq!(result.len(), 1);
     assert_eq!(
         pack_reads(&reads),
         0,

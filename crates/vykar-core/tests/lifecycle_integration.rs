@@ -63,7 +63,7 @@ fn lifecycle_delete_compact_check_and_restore() {
         config.xattrs.enabled,
     );
 
-    let delete_result = commands::delete::run(
+    let removed = commands::delete::run(
         &config,
         common::pass(&config),
         &["snap-v1"],
@@ -71,11 +71,7 @@ fn lifecycle_delete_compact_check_and_restore() {
         &CancelToken::new(),
     )
     .unwrap();
-    let stats = delete_result
-        .stats
-        .first()
-        .expect("delete returned no stats");
-    assert_eq!(stats.snapshot_name, "snap-v1");
+    assert_eq!(removed, ["snap-v1"]);
 
     // snap-v1's backup segment and packs are old: the sweep takes its
     // entries (compact keeps those of segments younger than T_pack).
@@ -700,9 +696,8 @@ fn one_file_repo(
         config.xattrs.enabled,
     );
 
-    let mut repo = open_local_repo(&repo_dir, Some(common::TEST_PASSPHRASE));
-    let items =
-        commands::list::load_snapshot_items(&mut repo, "snap1", &CancelToken::new()).unwrap();
+    let repo = open_local_repo(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let items = commands::list::load_snapshot_items(&repo, "snap1", &CancelToken::new()).unwrap();
     let file = items
         .iter()
         .find(|i| i.path.ends_with("file.txt"))
@@ -956,9 +951,9 @@ fn snapshot_view_index_load_reads_no_head() {
     let (mut repo, index_gets) = open_counting_repo(&tmp.path().join("repo"));
     commands::list::ensure_snapshot_view_index(&mut repo).unwrap();
     let s1 =
-        commands::list::load_snapshot_item_stream(&mut repo, "snap1", &CancelToken::new()).unwrap();
+        commands::list::load_snapshot_item_stream(&repo, "snap1", &CancelToken::new()).unwrap();
     let s2 =
-        commands::list::load_snapshot_item_stream(&mut repo, "snap2", &CancelToken::new()).unwrap();
+        commands::list::load_snapshot_item_stream(&repo, "snap2", &CancelToken::new()).unwrap();
 
     assert!(!stream_paths(&s1).iter().any(|p| p.contains("b.txt")));
     assert!(stream_paths(&s2).iter().any(|p| p.contains("b.txt")));
@@ -970,10 +965,10 @@ fn item_stream_load_checks_cancel_before_resolving() {
     let tmp = tempfile::tempdir().unwrap();
     two_snapshot_repo(tmp.path());
 
-    let (mut repo, index_gets) = open_counting_repo(&tmp.path().join("repo"));
+    let (repo, index_gets) = open_counting_repo(&tmp.path().join("repo"));
     let cancel = CancelToken::new();
     cancel.cancel();
-    let err = commands::list::load_snapshot_item_stream(&mut repo, "snap1", &cancel).unwrap_err();
+    let err = commands::list::load_snapshot_item_stream(&repo, "snap1", &cancel).unwrap_err();
 
     assert!(matches!(err, VykarError::Interrupted), "got {err:?}");
     assert_eq!(index_gets.load(Ordering::Relaxed), 1);

@@ -588,7 +588,6 @@ fn check_pass(
                 packs_responded,
                 chunks_verified,
                 errors,
-                ..
             } => (verified_packs, packs_responded, chunks_verified, errors),
             ServerVerifyOutcome::Fallback => (HashSet::new(), 0, 0, Vec::new()),
         };

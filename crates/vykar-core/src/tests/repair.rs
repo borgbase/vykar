@@ -601,7 +601,7 @@ fn index_sweep_excludes_doomed_snapshots() {
     backup_single_source(&config, &source_b, "src-b", "snap-B");
 
     // Open repo to collect chunk IDs per snapshot and map to pack_ids
-    let mut repo = open_local_repo(&repo_dir);
+    let repo = open_local_repo(&repo_dir);
 
     // Collect all chunk IDs referenced by snap-A
     let meta_a = commands::list::load_snapshot_meta(&repo, "snap-A").unwrap();
@@ -612,7 +612,7 @@ fn index_sweep_excludes_doomed_snapshots() {
     // Also collect file chunks from item stream
     {
         let items_stream =
-            commands::list::load_snapshot_item_stream(&mut repo, "snap-A", &CancelToken::new())
+            commands::list::load_snapshot_item_stream(&repo, "snap-A", &CancelToken::new())
                 .unwrap();
         commands::list::for_each_decoded_item(&items_stream, |item| {
             if item.entry_type == ItemType::RegularFile {
@@ -641,7 +641,7 @@ fn index_sweep_excludes_doomed_snapshots() {
     }
     {
         let items_stream =
-            commands::list::load_snapshot_item_stream(&mut repo, "snap-B", &CancelToken::new())
+            commands::list::load_snapshot_item_stream(&repo, "snap-B", &CancelToken::new())
                 .unwrap();
         commands::list::for_each_decoded_item(&items_stream, |item| {
             if item.entry_type == ItemType::RegularFile {

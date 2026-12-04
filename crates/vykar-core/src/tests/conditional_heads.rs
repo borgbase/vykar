@@ -299,7 +299,7 @@ impl Clock for Suspendable {
 fn open(sim: &Sim, c: ClientId, env: HostEnv) -> Repo {
     Repo::open(
         Box::new(sim.store().handle(c)),
-        sim.store().passphrase(),
+        Some(crate::sim::SIM_PASSPHRASE),
         Some(sim.client_dir(c).join("repo-cache")),
         OpenOptions::new().with_index().host_env(env),
     )
@@ -831,7 +831,7 @@ fn init_records_the_mode_the_check_decides() {
                 Box::new(store.handle(i)),
                 crate::repo::EncryptionMode::Aes256Gcm,
                 crate::repo::ChunkerParams::default(),
-                store.passphrase(),
+                Some(crate::sim::SIM_PASSPHRASE),
                 None,
                 None,
             )
@@ -852,7 +852,7 @@ fn init_records_the_mode_the_check_decides() {
         let cache = tempfile::tempdir().unwrap();
         let later = Repo::open(
             Box::new(store.handle(b)),
-            store.passphrase(),
+            Some(crate::sim::SIM_PASSPHRASE),
             Some(cache.path().to_path_buf()),
             OpenOptions::new(),
         )
@@ -872,7 +872,7 @@ fn index_agrees(sim: &Sim, c: ClientId, handle: &Repo, chunks: &[&[u8]]) {
     let cold_dir = tempfile::tempdir().unwrap();
     let cold = Repo::open(
         Box::new(sim.store().handle(c)),
-        sim.store().passphrase(),
+        Some(crate::sim::SIM_PASSPHRASE),
         Some(cold_dir.path().to_path_buf()),
         OpenOptions::new().with_index().host_env(sim.host_env(c)),
     )

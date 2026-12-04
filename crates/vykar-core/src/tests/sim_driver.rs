@@ -752,7 +752,6 @@ fn stepped(c: &Case) -> Case {
 #[test]
 fn the_encrypted_template_is_encrypted_with_a_cheap_key() {
     let t = Template::new();
-    assert_eq!(t.kind(), TemplateKind::Encrypted);
     let sim = t.fork();
     let tmp = tempfile::tempdir().unwrap();
     let repo = crate::sim::checker::open_observer(sim.store(), tmp.path()).unwrap();

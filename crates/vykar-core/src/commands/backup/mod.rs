@@ -257,8 +257,7 @@ pub(crate) fn emit_dataless_summary(
             "dataless: skipped {count} cloud-only files with no prior backup \
              (run while files are downloaded to back them up)"
         );
-        warn!("{msg}");
-        emit_progress(progress, BackupProgressEvent::Warning { message: msg });
+        emit_warning(progress, msg);
     }
     if dirs > 0 {
         let count = format_count(dirs);
@@ -266,19 +265,15 @@ pub(crate) fn emit_dataless_summary(
             "dataless: {count} cloud-only directories could not be listed — \
              their contents are absent from this snapshot"
         );
-        warn!("{msg}");
-        emit_progress(progress, BackupProgressEvent::Warning { message: msg });
+        emit_warning(progress, msg);
     }
 }
 
-/// Emit a post-commit warning: `tracing::warn!` + `BackupProgressEvent::Warning`
-/// always happen together. The tracing half reaches stderr (via the tracing
+/// Emit a warning: `tracing::warn!` and `BackupProgressEvent::Warning`
+/// always together. The tracing half reaches stderr (via the tracing
 /// subscriber in the CLI); the progress event half reaches the GUI log panel.
 /// Keeping both sides in one helper prevents drift.
-pub(crate) fn emit_post_commit_warning(
-    progress: Option<&dyn EventSink<BackupProgressEvent>>,
-    msg: String,
-) {
+pub(crate) fn emit_warning(progress: Option<&dyn EventSink<BackupProgressEvent>>, msg: String) {
     warn!("{msg}");
     emit_progress(progress, BackupProgressEvent::Warning { message: msg });
 }
@@ -403,8 +398,8 @@ pub(crate) fn run_scoped(
 ) -> std::result::Result<BackupOutcome, (FailureScope, VykarError)> {
     let pending = upload(config, &req, events, cancel, wrap_backend, host_env)?;
 
-    // ── Phase 2: Commit (no lock; the marker handshake, and the
-    // single-writer check on a single-writer repository) ─────────────────
+    // ── Phase 2: Commit (the marker handshake, and the single-writer
+    // check on a single-writer repository) ──────────────────────────────
     let mut pending = pending;
     if let Err(e) = pending.protect_commit(events, cancel) {
         pending.abandon();
@@ -540,7 +535,7 @@ fn upload_prepared(
     let session_id = format!("{:032x}", rand::random::<u128>());
     let session_opts = WriteSessionOptions::for_backup(session_id.clone(), profile);
 
-    // ── Phase 1: Register session and upload (no lock) ──────────────────
+    // ── Phase 1: Register session and upload ────────────────────────────
     //
     // Ends with all packs durable in storage (and recorded in the session's
     // pending_index journal), so Phase 2 has no uploads left to wait for.
@@ -615,7 +610,7 @@ fn upload_prepared(
     // commit. Never persisted into the snapshot (see `SnapshotStats`).
     let mut dataless = DatalessTally::default();
 
-    // Write session, command dumps, walk and uploads (no lock).
+    // Write session, command dumps, walk and uploads.
     let phase1_result = phases::phase1_upload(
         &mut repo,
         &mut ws,

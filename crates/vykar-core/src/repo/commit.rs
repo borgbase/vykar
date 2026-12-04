@@ -302,17 +302,18 @@ impl Repo {
         }
     }
 
-    /// Re-list snapshots/ and rebuild the in-memory manifest.
-    /// Used by concurrent session commit to get a fresh snapshot list.
+    /// Re-list snapshots/ and rebuild the in-memory manifest. `check` calls
+    /// it before a pass (and repair before planning), so it judges the
+    /// snapshots storage holds now.
     pub fn refresh_snapshot_list(&mut self) -> Result<()> {
-        // Strict I/O: fail on GET errors so a transient failure can't hide an
-        // existing snapshot name and allow a duplicate during commit.
+        // Strict I/O: fail on GET errors so a transient failure can't hide a
+        // snapshot from that check or repair.
         let refresh = snapshot_cache::refresh_snapshot_cache(
             self.storage.as_ref(),
             self.crypto.as_ref(),
             &self.config.id,
             self.cache_dir_override.as_deref(),
-            true, // strict_io: true — commit uniqueness check
+            true, // strict_io: true — no snapshot hidden from check or repair
         )?;
         self.apply_snapshot_refresh(refresh);
         Ok(())

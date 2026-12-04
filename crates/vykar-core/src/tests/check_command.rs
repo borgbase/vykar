@@ -411,7 +411,6 @@ fn test_process_verify_response_mixed_pass_fail() {
     let mut errors: Vec<CheckError> = Vec::new();
     let result = process_verify_response(&resp, &requested, &mut errors);
 
-    assert_eq!(result.packs_passed, 1);
     assert_eq!(
         result.chunks_verified, 10,
         "only the passing pack's chunks count"
@@ -438,7 +437,6 @@ fn test_process_verify_response_duplicate_keys() {
         result.packs_responded, 1,
         "duplicate should not inflate count"
     );
-    assert_eq!(result.packs_passed, 1);
     assert_eq!(result.chunks_verified, 5, "chunks counted only once");
     assert!(errors.is_empty());
 }
@@ -582,7 +580,7 @@ fn pick_data_only_pack(
     use crate::commands::list::{for_each_decoded_item, load_snapshot_item_stream};
     use crate::snapshot::item::ItemType;
 
-    let mut repo = open_local_repo(repo_dir);
+    let repo = open_local_repo(repo_dir);
 
     // Collect item_ptrs chunk ids across every snapshot — these must NOT be in
     // the pack we delete (otherwise the snapshot becomes unreadable).
@@ -615,8 +613,7 @@ fn pick_data_only_pack(
     let mut affected: Vec<(String, String, usize, vykar_types::snapshot_id::SnapshotId)> =
         Vec::new();
     for entry in &entries {
-        let stream =
-            load_snapshot_item_stream(&mut repo, &entry.name, &CancelToken::new()).unwrap();
+        let stream = load_snapshot_item_stream(&repo, &entry.name, &CancelToken::new()).unwrap();
         let mut idx: usize = 0;
         for_each_decoded_item(&stream, |item| {
             let i = idx;

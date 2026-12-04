@@ -1,7 +1,7 @@
 use std::fmt;
 
+use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, Visitor};
-use serde::{Deserialize, Serialize};
 
 use super::deserialize::*;
 use super::hooks::SourceHooksConfig;
@@ -9,7 +9,7 @@ use super::types::{RetentionConfig, XattrsConfig};
 use super::util::{expand_tilde, label_from_path};
 
 /// A command whose stdout is captured and stored as a virtual file in the backup.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CommandDump {
     /// Virtual filename (e.g. "mydb.sql"). Must not contain `/` or `\`.

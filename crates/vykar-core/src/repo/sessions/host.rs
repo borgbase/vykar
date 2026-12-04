@@ -8,7 +8,7 @@ use vykar_storage::StoreNow;
 use crate::repo::host_env::HostEnv;
 
 /// An entry's age as a reaper judges it. Also judges foreign locks for
-/// the v2/v3 upgrade's legacy lock key (`upgrade::LegacyUpgradeLock`).
+/// the v2/v3 upgrade's legacy lock key (`legacy_lock::LegacyUpgradeLock`).
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum EntryAge {
     /// On the store's clock: (store now − the entry's mtime).

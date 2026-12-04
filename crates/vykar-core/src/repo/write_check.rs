@@ -2,7 +2,7 @@
 //! storage of every exclusive session (`check --repair`, `vykar upgrade`,
 //! pack maps; `commands::util::with_exclusive_session`), whose check on a
 //! v2/v3 upgrade also runs the legacy lock key's
-//! (`upgrade::LegacyUpgradeLock`).
+//! (`legacy_lock::LegacyUpgradeLock`).
 //!
 //! Checked: `put`, `delete`, `create_dir`, `put_owned`, `put_pack`,
 //! `remove_stale_temp_files`, a staged put's `commit`,

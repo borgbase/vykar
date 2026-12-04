@@ -5,7 +5,7 @@
 //!
 //! The advisory lock of releases up to 0.24 and of development builds is
 //! gone: `locks/` is read only by the v2/v3 upgrade's legacy key
-//! (`upgrade::LegacyUpgradeLock`) and cleared by [`clear_legacy_locks`].
+//! (`legacy_lock::LegacyUpgradeLock`) and cleared by [`clear_legacy_locks`].
 
 mod contention;
 mod heartbeat;

@@ -41,6 +41,8 @@ pub(crate) mod index_rebuild;
 pub(crate) mod index_store;
 pub(crate) mod index_write;
 mod key;
+mod legacy_lock;
+pub(crate) use legacy_lock::LegacyUpgradeLock;
 pub(crate) mod machine;
 mod open;
 #[cfg(test)]
@@ -64,7 +66,6 @@ mod session;
 pub use memory_budget::PackPolicy;
 pub use session::WriteSessionOptions;
 mod upgrade;
-pub(crate) use upgrade::LegacyUpgradeLock;
 pub use upgrade::{UpgradeOutcome, WriterModeReport};
 pub(crate) mod write_check;
 mod writer;

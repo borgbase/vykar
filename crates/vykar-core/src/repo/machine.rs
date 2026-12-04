@@ -163,7 +163,7 @@ impl StepKind {
             // instance), whose probe lives under `sessions/`. During a v2/v3
             // upgrade the fence also does EXISTS and PUT on the legacy key
             // under `locks/`, a LIST of `locks/` after each PUT and possibly
-            // a DELETE of the key (`upgrade::LegacyUpgradeLock`); this table
+            // a DELETE of the key (`legacy_lock::LegacyUpgradeLock`); this table
             // is checked only on v6 repositories.
             StepKind::Fence => &[
                 (Read, "sessions/"),

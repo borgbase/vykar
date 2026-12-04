@@ -1,5 +1,6 @@
 use axum::response::{IntoResponse, Response};
 
+use crate::cleanup::walk_files;
 use crate::error::ServerError;
 use crate::state::{AppState, read_unpoisoned};
 
@@ -36,43 +37,121 @@ pub(super) async fn repo_stats(state: AppState) -> Result<Response, ServerError>
     .into_response())
 }
 
-/// Accumulate file count and total size under `dir`, recursively.
+/// `(total_bytes, total_objects, total_packs)` for the repository at
+/// `repo_dir`, in one walk.
 ///
-/// Unreadable directories are skipped rather than propagated: this only feeds
-/// an informational stats endpoint, and one bad inode must not fail the whole
-/// report. A file whose metadata cannot be read still counts toward `files`,
-/// contributing zero bytes. Listings (`objects::list_dir_keys`, used by
-/// `?list` and `GET /?list`) deliberately do not skip: their callers act on
-/// the listing, so anything but an entry vanishing mid-walk fails them with
-/// a 500.
-fn walk(dir: &std::path::Path, bytes: &mut u64, files: &mut u64) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            walk(&path, bytes, files);
-        } else {
-            *files += 1;
-            if let Ok(meta) = path.metadata() {
-                *bytes += meta.len();
-            }
-        }
-    }
-}
-
+/// Walks like the quota scan (`cleanup::scan_usage`, through
+/// [`walk_files`]): regular files only, symlinks neither followed nor
+/// counted, unreadable directories skipped. `total_bytes` counts every regular
+/// file, including in-flight temp files, so it equals `scan_usage(dir, None)`;
+/// a rescan rebuilds `quota_used_bytes` from that figure, less the aged temp
+/// debris it sweeps. The object and pack counts leave temp files
+/// out, because they are not keys (listings hide them). A file whose metadata
+/// cannot be read still counts as an object, with zero bytes.
 fn count_repo_stats(repo_dir: &std::path::Path) -> (u64, u64, u64) {
+    let packs_dir = repo_dir.join("packs");
     let mut total_bytes = 0u64;
     let mut total_objects = 0u64;
-    walk(repo_dir, &mut total_bytes, &mut total_objects);
-
-    // Count packs specifically; their byte total is already in `total_bytes`.
     let mut total_packs = 0u64;
-    let packs_dir = repo_dir.join("packs");
-    if packs_dir.exists() {
-        walk(&packs_dir, &mut 0, &mut total_packs);
+    walk_files(repo_dir, &mut |entry| {
+        if let Ok(meta) = entry.metadata() {
+            total_bytes += meta.len();
+        }
+        if vykar_protocol::is_temp_file(&entry.file_name().to_string_lossy()) {
+            return;
+        }
+        total_objects += 1;
+        if entry.path().starts_with(&packs_dir) {
+            total_packs += 1;
+        }
+    });
+    (total_bytes, total_objects, total_packs)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::cleanup::scan_usage;
+
+    /// `config` (100 B), one pack (1000 B) and one snapshot (10 B).
+    fn make_repo(root: &Path) {
+        std::fs::write(root.join("config"), vec![0u8; 100]).unwrap();
+        let pack_dir = root.join("packs/ab");
+        std::fs::create_dir_all(&pack_dir).unwrap();
+        std::fs::write(pack_dir.join("a".repeat(64)), vec![0u8; 1000]).unwrap();
+        std::fs::create_dir_all(root.join("snapshots")).unwrap();
+        std::fs::write(root.join("snapshots/s1"), vec![0u8; 10]).unwrap();
     }
 
-    (total_bytes, total_objects, total_packs)
+    /// Fresh temp file under `packs/`: its bytes count, but it is no object.
+    #[test]
+    fn count_on_plain_tree_counts_regular_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        make_repo(root);
+        std::fs::write(root.join("packs/ab/.tmp.x"), vec![0u8; 50]).unwrap();
+
+        let counts = count_repo_stats(root);
+        assert_eq!(counts, (100 + 1000 + 10 + 50, 3, 1));
+        assert_eq!(counts.0, scan_usage(root, None).0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn count_skips_symlinks_temps_and_special_files() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("repo");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("big"), vec![0u8; 777]).unwrap();
+        make_repo(&root);
+
+        std::fs::write(root.join("packs/ab/.tmp.inflight"), vec![0u8; 50]).unwrap();
+        symlink(&outside, root.join("packs/zz")).unwrap();
+        symlink("..", root.join("packs/ab/loop")).unwrap();
+        symlink("..", root.join("packs/ab/loop2")).unwrap();
+        symlink(root.join("config"), root.join("snapshots/link")).unwrap();
+        symlink("missing", root.join("snapshots/dangling")).unwrap();
+        // A socket inode; counted neither way, so a failed bind (path too
+        // long) does not change the expected values.
+        let _sock = std::os::unix::net::UnixListener::bind(root.join("packs/ab/sock")).ok();
+
+        let counts = count_repo_stats(&root);
+        assert_eq!(counts, (100 + 1000 + 10 + 50, 3, 1));
+        assert_eq!(counts.0, scan_usage(&root, None).0);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stats_total_bytes_matches_quota_used() {
+        use std::os::unix::fs::symlink;
+
+        use axum::http::StatusCode;
+
+        use crate::handlers::test_helpers::*;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let outside_dir = tempfile::tempdir().unwrap();
+        std::fs::write(outside_dir.path().join("big"), vec![0u8; 777]).unwrap();
+        make_repo(tmp.path());
+        std::fs::write(tmp.path().join("packs/ab/.tmp.inflight"), vec![0u8; 50]).unwrap();
+        symlink(outside_dir.path(), tmp.path().join("packs/zz")).unwrap();
+        symlink("..", tmp.path().join("packs/ab/loop")).unwrap();
+        symlink("..", tmp.path().join("packs/ab/loop2")).unwrap();
+
+        // Built after the tree, so the startup scan sets `quota_usage`.
+        let (router, _state, _tmp) = setup_app_in(tmp, 0, false);
+        let resp = authed_get(router, "/?stats").await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let json: serde_json::Value = serde_json::from_slice(&body_bytes(resp).await).unwrap();
+
+        assert_eq!(json["total_bytes"], json["quota_used_bytes"]);
+        assert_eq!(json["total_bytes"], 100 + 1000 + 10 + 50);
+        assert_eq!(json["total_packs"], 1);
+    }
 }

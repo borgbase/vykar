@@ -70,7 +70,31 @@ pub(crate) struct SweepStats {
 pub(crate) fn scan_usage(data_dir: &Path, sweep_older_than: Option<Duration>) -> (u64, SweepStats) {
     let mut usage = 0u64;
     let mut swept = SweepStats::default();
-    walk(data_dir, sweep_older_than, &mut usage, &mut swept);
+    walk_files(data_dir, &mut |entry| {
+        let Ok(meta) = entry.metadata() else {
+            return;
+        };
+        let len = meta.len();
+        if let Some(max_age) = sweep_older_than {
+            let name = entry.file_name();
+            if vykar_protocol::is_temp_file(&name.to_string_lossy())
+                && is_older_than(&meta, max_age)
+            {
+                let path = entry.path();
+                match std::fs::remove_file(&path) {
+                    Ok(()) => {
+                        swept.files += 1;
+                        swept.bytes += len;
+                        return;
+                    }
+                    Err(e) => {
+                        warn!(path = %path.display(), "failed to remove temp-file debris: {e}");
+                    }
+                }
+            }
+        }
+        usage += len;
+    });
     if swept.files > 0 {
         info!(
             files = swept.files,
@@ -81,46 +105,28 @@ pub(crate) fn scan_usage(data_dir: &Path, sweep_older_than: Option<Duration>) ->
     (usage, swept)
 }
 
-fn walk(dir: &Path, sweep_older_than: Option<Duration>, usage: &mut u64, swept: &mut SweepStats) {
+/// Call `visit` for every regular file under `dir`, recursively.
+///
+/// Symlinks are neither followed nor visited: `DirEntry::file_type` does
+/// not follow them (unlike `Path::is_dir`), so a link inside `data_dir` can
+/// neither send a walk outside the repository nor loop it. Other non-regular
+/// files (sockets, FIFOs, devices) are skipped too. Unreadable directories and
+/// entries are skipped rather than reported: every caller is best-effort
+/// accounting or cleanup. Listings deliberately differ (see
+/// `handlers::objects::list_dir_keys`). `dir` itself is opened as given.
+pub(crate) fn walk_files<F: FnMut(&std::fs::DirEntry)>(dir: &Path, visit: &mut F) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
-        // `file_type()` does not follow symlinks (unlike `Path::is_dir`).
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
-        let path = entry.path();
         if file_type.is_dir() {
-            walk(&path, sweep_older_than, usage, swept);
-            continue;
+            walk_files(&entry.path(), visit);
+        } else if file_type.is_file() {
+            visit(&entry);
         }
-        if !file_type.is_file() {
-            continue;
-        }
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        let len = meta.len();
-
-        if let Some(max_age) = sweep_older_than {
-            let name = entry.file_name();
-            if vykar_protocol::is_temp_file(&name.to_string_lossy())
-                && is_older_than(&meta, max_age)
-            {
-                match std::fs::remove_file(&path) {
-                    Ok(()) => {
-                        swept.files += 1;
-                        swept.bytes += len;
-                        continue;
-                    }
-                    Err(e) => {
-                        warn!(path = %path.display(), "failed to remove temp-file debris: {e}");
-                    }
-                }
-            }
-        }
-        *usage += len;
     }
 }
 
@@ -142,30 +148,13 @@ pub(crate) fn purge_temp_files(data_dir: &Path) -> Vec<PathBuf> {
         let name = entry.file_name();
         if file_type.is_dir() {
             if vykar_protocol::KNOWN_ROOT_DIRS.contains(&&*name.to_string_lossy()) {
-                purge_walk(&entry.path(), &mut removed);
+                walk_files(&entry.path(), &mut |e| purge_file(e, &mut removed));
             }
         } else if file_type.is_file() {
             purge_file(&entry, &mut removed);
         }
     }
     removed
-}
-
-fn purge_walk(dir: &Path, removed: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        let path = entry.path();
-        if file_type.is_dir() {
-            purge_walk(&path, removed);
-        } else if file_type.is_file() {
-            purge_file(&entry, removed);
-        }
-    }
 }
 
 fn purge_file(entry: &std::fs::DirEntry, removed: &mut Vec<PathBuf>) {

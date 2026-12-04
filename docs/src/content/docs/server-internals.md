@@ -99,6 +99,8 @@ The stats response includes:
 }
 ```
 
+`total_bytes` is the size of all regular files under the data directory, including in-flight temp files, and is computed by the same walk as the quota usage, so it matches `quota_used_bytes` after a rescan. `total_objects` and `total_packs` count regular files and leave temp files out. Symlinks are neither followed nor counted.
+
 ## Pack Uploads in Parts
 
 Over a long-RTT link one TCP stream is capped by its window (about 100 MiB/s at 40 ms), and a whole-object `PUT` keeps one pack on one stream. Servers that advertise `"pack_parts": true` in `/health` also accept a pack in parts, so the client can send one pack over several connections:

@@ -28,7 +28,7 @@ use serde::Deserialize;
 use serde_bytes::ByteBuf;
 use tracing::debug;
 
-use crate::commands::list::{LazyItemStream, resolve_from_index};
+use super::stream::{LazyItemStream, resolve_from_index};
 use crate::repo::control::CancelToken;
 use crate::repo::{Repo, TreeChunkSource};
 use crate::snapshot::SnapshotMeta;

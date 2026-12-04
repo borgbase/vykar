@@ -3,7 +3,38 @@
 //! a proof.
 
 const FILES: &[(&str, &str)] = &[
-    ("repo/sessions.rs", include_str!("../repo/sessions.rs")),
+    (
+        "repo/sessions/mod.rs",
+        include_str!("../repo/sessions/mod.rs"),
+    ),
+    (
+        "repo/sessions/contention.rs",
+        include_str!("../repo/sessions/contention.rs"),
+    ),
+    (
+        "repo/sessions/heartbeat.rs",
+        include_str!("../repo/sessions/heartbeat.rs"),
+    ),
+    (
+        "repo/sessions/host.rs",
+        include_str!("../repo/sessions/host.rs"),
+    ),
+    (
+        "repo/sessions/legacy.rs",
+        include_str!("../repo/sessions/legacy.rs"),
+    ),
+    (
+        "repo/sessions/marker.rs",
+        include_str!("../repo/sessions/marker.rs"),
+    ),
+    (
+        "repo/sessions/reap.rs",
+        include_str!("../repo/sessions/reap.rs"),
+    ),
+    (
+        "repo/sessions/register.rs",
+        include_str!("../repo/sessions/register.rs"),
+    ),
     (
         "repo/journal_recovery.rs",
         include_str!("../repo/journal_recovery.rs"),

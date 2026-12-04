@@ -184,6 +184,7 @@ pub(crate) struct CycleSummary {
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub(crate) struct ProcessInfo {
+    /// The machine's short hostname (`platform::short_hostname`).
     pub hostname: String,
     pub pid: u32,
     pub version: String,
@@ -236,12 +237,6 @@ fn utc(t: SystemTime) -> DateTime<Utc> {
     DateTime::<Utc>::from(t).trunc_subsecs(0)
 }
 
-fn hostname() -> String {
-    std::env::var("HOSTNAME")
-        .or_else(|_| std::env::var("COMPUTERNAME"))
-        .unwrap_or_else(|_| "unknown".to_string())
-}
-
 pub(crate) const RECENT_SNAPSHOTS_LIMIT: usize = 10;
 
 /// Initialize the static parts (process info, sources, schedule) at startup
@@ -259,7 +254,8 @@ pub(crate) fn init(status: &SharedStatus, repos: &[ResolvedRepo], started_at: In
     // Kept across reloads: the process started once.
     let started = s.process.started_at.unwrap_or(wall_start);
     s.process = ProcessInfo {
-        hostname: hostname(),
+        // The short hostname, as snapshots record it (without `hostname` override).
+        hostname: vykar_core::platform::short_hostname(),
         pid: std::process::id(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         started_at: Some(started),
@@ -593,6 +589,17 @@ mod tests {
         assert_eq!(s.repos[0].status, RepoState::Pending);
         assert_eq!(s.repos[0].next_run_at, None);
         assert!(s.process.started_at.is_some());
+    }
+
+    #[test]
+    fn init_reports_the_short_system_hostname() {
+        // Snapshot rows record `platform::short_hostname()`; the env var
+        // `HOSTNAME` is not exported by bash and absent under systemd or cron.
+        let status = new_shared();
+        init(&status, &[resolved("a", "/a")], Instant::now());
+
+        let s = status.read().unwrap();
+        assert_eq!(s.process.hostname, vykar_core::platform::short_hostname());
     }
 
     #[test]

@@ -97,7 +97,7 @@ Endpoints:
 
 The JSON carries `"schema": 1`, the same version as [`--json`](/commands#json-output), with the same rules: RFC 3339 UTC timestamps, sizes in bytes, `null` for absent values, and fields only added within a version. Its field set changed with schema 1; earlier versions served formatted strings.
 
-- `process`: `hostname`, `pid`, `version`, `started_at`, `uptime_seconds` and `next_run_at` (the earliest scheduled run, `null` when nothing is scheduled).
+- `process`: `hostname` (the short system hostname, as recorded in snapshots without a [`hostname`](/configuration#hostname) override), `pid`, `version`, `started_at`, `uptime_seconds` and `next_run_at` (the earliest scheduled run, `null` when nothing is scheduled).
 - `schedule_brief`: the cadence shared by all repositories, `"Off"`, or the literal `"per-repo"` when they differ.
 - `repos`: one entry per repository with `name` (the label when there is one, else the url; the same value as `repository.name` in `--json`), `url`, `snapshot_count`, `last_snapshot_at`, `unique_stored_size` (the three are `null` until the first fetch), its own `next_run_at` (`null` when it is not scheduled), a `status` (`pending` / `ok` / `skipped` / `failed`) and `refreshed_at` (`null` until the first successful fetch).
 - `recent_snapshots`: the newest snapshots across repositories, each with `repo_name` and the fields of a snapshot in `vykar list --json`.

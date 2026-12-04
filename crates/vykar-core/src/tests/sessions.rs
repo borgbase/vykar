@@ -511,7 +511,7 @@ fn cleanup_preserves_marker_with_bad_timestamp() {
     );
 }
 
-// --- Session marker rotation (04 step 2) ---
+// --- Session marker rotation ---
 
 /// A [`MemoryBackend`] with per-key faults, and a hook run once before the
 /// first EXISTS answers.
@@ -964,9 +964,9 @@ fn is_stale(r: &vykar_types::error::Result<()>) -> bool {
     )
 }
 
-/// 04 "Why markers carry weight" and I8: a sound record commits at any age;
-/// an unsound one commits while its packs are young and refuses, with its
-/// own error, once they may be old.
+/// The sound-record rule: a sound record commits at any age; an unsound one
+/// commits while its packs are young and refuses, with its own error, once
+/// they may be old.
 #[test]
 fn commit_marker_check_rules() {
     use crate::repo::ages::{HEAD_LANDING_ALLOWANCE, PACK_AGE_LIMIT};
@@ -1120,8 +1120,8 @@ fn a_gone_key_found_at_the_judgement_refuses_at_the_fence() {
     )));
 }
 
-/// Registration writes `"elapsed_secs":0`; without that key its body is
-/// the one written before 04 step 7.
+/// Registration writes `"elapsed_secs":0`; without that key its body is the
+/// one 0.24 and earlier development builds write.
 #[test]
 fn registration_writes_elapsed_zero() {
     let storage = MemoryBackend::new();
@@ -1280,8 +1280,8 @@ fn a_slow_marker_put_breaks_continuity() {
     assert!(!marker.report(suspend.as_ref()).continuous());
 }
 
-/// 04 "Compact" 3: a live session's horizon is its newest key's mtime minus
-/// `elapsed_secs` minus MARGIN; unknown without either.
+/// The horizon rule: a live session's horizon is its newest key's mtime
+/// minus `elapsed_secs` minus MARGIN; unknown without either.
 #[test]
 fn horizon_is_mtime_minus_elapsed_minus_margin() {
     use crate::repo::ages::MARGIN;
@@ -1314,7 +1314,7 @@ fn horizon_is_mtime_minus_elapsed_minus_margin() {
     );
 }
 
-/// D1: a body without `elapsed_secs` (0.24, and builds before 04 step 7)
+/// A body without `elapsed_secs` (0.24, and earlier development builds)
 /// reads as `None`; a new body still parses as 0.24's four-field marker.
 #[test]
 fn old_and_new_marker_bodies_parse_both_ways() {
@@ -1623,7 +1623,7 @@ fn deregistration_deletes_every_owned_key() {
     assert_eq!(session_keys(storage.as_ref()), Vec::<String>::new());
 }
 
-// --- Same-host rule (04 step 1) ---
+// --- Same-host rule ---
 
 /// A full-identity session entry for `host`, written at `at`.
 fn session_entry(host: &HostIdentity, at: &str) -> SessionEntry {
@@ -2474,10 +2474,9 @@ mod exclusion {
         }
     }
 
-    /// No request under `locks/` by a registration (10-single-protocol step
-    /// 8: it lists `sessions/`, and nothing reads `locks/` since step 9); a
-    /// live exclusive session refuses it `Locked` naming the exclusive
-    /// marker, and its own marker is deleted.
+    /// No request under `locks/` by a registration (it lists `sessions/`,
+    /// and nothing reads `locks/`); a live exclusive session refuses it
+    /// `Locked` naming the exclusive marker, and its own marker is deleted.
     #[test]
     fn register_session_probe_issues_no_lock_put() {
         let store = SimStore::new(SimConfig::default());
@@ -2513,8 +2512,8 @@ mod exclusion {
     }
 }
 
-/// Ages on the store's clock (04 step 5): mtimes decide, the timestamps
-/// inside the entries do not. On a real `LocalBackend`, mtimes set by hand.
+/// Ages on the store's clock: mtimes decide, the timestamps inside the
+/// entries do not. On a real `LocalBackend`, mtimes set by hand.
 mod store_clock {
     use crate::repo::HostEnv;
     use crate::repo::ages::StoreClock;
@@ -2822,7 +2821,7 @@ mod store_clock {
     }
 }
 
-// ── The marker handshake (04 step 9, phase F part 10c) ──────────────────
+// ── The marker handshake ────────────────────────────────────────────────
 
 /// `me()` on another machine: a session no same-host rule reaps.
 fn elsewhere() -> HostEnv {
@@ -3019,7 +3018,7 @@ fn register_exclusive_lists_reaps_and_names_itself() {
     assert!(!storage.exists(&session_marker_key(id)).unwrap());
 }
 
-// ── 10-single-protocol step 7: the record's restart, the single-writer listing ──
+// ── The record's restart, the single-writer listing ─────────────────────
 
 /// The suspend rule's restart: a record with a gap over `MARKER_GAP_LIMIT`
 /// and a miss is continuous again after `restart_record`, and marked

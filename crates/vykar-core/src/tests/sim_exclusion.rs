@@ -1,15 +1,15 @@
-//! Exclusive sessions (10-single-protocol step 8) on the simulator: each
-//! client runs on its own thread, held and resumed at gates (08 step 3).
-//! An exclusive session's registration (marker PUT, then one listing of
-//! `sessions/`) excludes every other session in both orders: two exclusive
-//! registrations never both pass, a live exclusive session refuses every
-//! shared one (`Locked`) and every live session refuses an exclusive one
-//! (`ActiveSessions`); a backup whose marker vanished stops before its head
-//! at its pre-head listing; an exclusive run whose marker is lost writes
-//! nothing more; a crashed exclusive session stops blocking after 45 min, at
-//! once on its own machine, or after `clear-sessions`. The
-//! interleavings of the advisory lock these tests covered before step 8 are
-//! the lock's own, deleted with it in step 9.
+//! Exclusive sessions on the simulator: each client runs on its own thread,
+//! held and resumed at gates. An exclusive session's registration (marker
+//! PUT, then one listing of `sessions/`) excludes every other session in
+//! both orders: two exclusive registrations never both pass, a live
+//! exclusive session refuses every shared one (`Locked`) and every live
+//! session refuses an exclusive one (`ActiveSessions`); a backup whose
+//! marker vanished stops before its head at its pre-head listing; an
+//! exclusive run whose marker is lost writes nothing more; a crashed
+//! exclusive session stops blocking after 45 min, at once on its own
+//! machine, or after `clear-sessions`. The interleavings of the advisory
+//! lock these tests covered before exclusive sessions are the lock's own,
+//! deleted with it.
 
 use crate::config::RetentionConfig;
 use crate::sim::history::{AllowedError, ErrorClass};
@@ -723,7 +723,7 @@ fn a_crashed_exclusive_stops_blocking_after_45_minutes() {
 // `tests::sim::same_machine_reaps_dead_exclusive_holder_at_once`.
 
 /// (f3) `clear-sessions` removes a crashed exclusive session's marker at once
-/// (since 10-single-protocol step 9 it always clears session markers).
+/// (it always clears session markers).
 #[test]
 fn a_crashed_exclusive_stops_blocking_after_clear_sessions() {
     let mut sim = Sim::new();

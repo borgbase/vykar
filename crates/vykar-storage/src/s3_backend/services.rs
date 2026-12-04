@@ -50,7 +50,7 @@ pub const S3_SERVICES: &[S3Service] = &[
         host: is_aws_host,
         hosts: "*.amazonaws.com, *.amazonaws.com.cn",
         status: ServiceStatus::Documented,
-        evidence: "trusted by auto since 04 step 8 on AWS's documented conditional writes; \
+        evidence: "trusted by auto on AWS's documented conditional writes; \
                    no vykar probe run recorded",
     },
     S3Service {

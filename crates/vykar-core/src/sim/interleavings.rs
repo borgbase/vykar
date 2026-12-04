@@ -1,5 +1,4 @@
-//! Hazards that need two clients in flight at once, scripted with gates
-//! (08 step 3).
+//! Hazards that need two clients in flight at once, scripted with gates.
 //!
 //! Each scenario spawns one client, holds it at a gate, runs or spawns the
 //! other, and resumes the first. Only one client is runnable at a time, so
@@ -7,22 +6,22 @@
 //! nth matching operation), never by a key the run invents; the keys a
 //! verdict needs (markers) are read back from the op log.
 //!
-//! H4-segment is a regression since 05 step 8 (index garbage is collected
-//! by age): [`h4_segment_regression`]. H1 and H1-session are regressions
-//! since 04 step 1 (installation ID): [`h1_regression`],
-//! [`h1_session_regression`]. H2-marker is a regression since 04 step 2
-//! (non-resurrecting marker refresh): [`h2_marker_regression`]. 04 step 5
-//! (ages on the store's clock) moved H4's skew route to the regressions and
+//! H4-segment is a regression since index garbage is collected by age:
+//! [`h4_segment_regression`]. H1 and H1-session are regressions since
+//! same-host reaping knows the installation ID: [`h1_regression`],
+//! [`h1_session_regression`]. H2-marker is a regression since the marker
+//! refresh no longer resurrects a reaped key: [`h2_marker_regression`].
+//! Ages on the store's clock moved H4's skew route to the regressions and
 //! kept H4 on a store clock step ([`Hosts::StoreStepped`]).
 //!
-//! Retired by 10-single-protocol step 7: H4 and H4-skew. Their subject was
-//! compact's own lock route after a lost lock (a compact under the
-//! maintenance lock that lost it to an age reap and deleted on); since step
-//! 7 compact runs in a session on every repository and no command reaches
-//! that route (step 9 deleted it). The neutralised H4 and H4-segment
+//! Retired when compact moved into a session: H4 and H4-skew. Their subject
+//! was compact's own lock route after a lost lock (a compact under the
+//! maintenance lock that lost it to an age reap and deleted on); compact
+//! now runs in a session on every repository and the route is gone with
+//! the lock. The neutralised H4 and H4-segment
 //! variants and the no-prerequisite check of H4 went with them. H1 and
 //! H1-late-clone hold exclusive sessions ([`Call::ExclusiveDelete`]); H2 is
-//! retired (10-single-protocol step 9).
+//! retired with the lock.
 
 use std::time::Duration;
 
@@ -42,7 +41,7 @@ use super::runner::{Call, GATE_TIMEOUT, Sim, SourceTree, seeded_bytes};
 pub enum Hosts {
     /// Cloned VMs: hostname "ubuntu" and one installation on both, boot IDs
     /// "boot-a" and "boot-b", both booted long before the scenario. H1's
-    /// condition before 04 step 1.
+    /// condition before same-host reaping knew the installation ID.
     SameHostname,
     /// Two installations that share the hostname "ubuntu" (two machines
     /// left at a distribution's default name).
@@ -53,9 +52,9 @@ pub enum Hosts {
     SharedUts,
     /// Hostnames "host-a" and "host-b".
     Distinct,
-    /// Distinct hosts, b's wall clock 6 h 1 min ahead. Before 04 step 5 b
-    /// reaped a's live lock by age (04 issue 1); since then it reaps nothing
-    /// (ages are on the store's clock).
+    /// Distinct hosts, b's wall clock 6 h 1 min ahead. When ages were read
+    /// on the clients' clocks b reaped a's live lock by age; now it reaps
+    /// nothing (ages are on the store's clock).
     Skewed,
     /// Distinct hosts; the scenario steps the store's clock forward by what
     /// it needs right before the reaper runs (an NTP correction on the
@@ -64,8 +63,8 @@ pub enum Hosts {
     /// As `SameHostname`, but b's machine boots 30 s after the scenario's
     /// clients are placed, and a scenario that uses it lets a minute pass
     /// once a holds its lock: b's uptime is then shorter than the age of
-    /// a's live entry, so b takes it for its own earlier boot (04 step 1's
-    /// residual, H1-late-clone).
+    /// a's live entry, so b takes it for its own earlier boot (the residual
+    /// of same-host reaping's uptime rule, H1-late-clone).
     LateClone,
     /// As `LateClone`, but the two machines are namesakes (installations
     /// "install-a" and "install-b"): only the installation comparison keeps
@@ -227,11 +226,11 @@ fn steps_deleting(sim: &Sim, client: ClientId, run: usize, key: &str) -> Vec<u64
         .collect()
 }
 
-/// `c`'s third listing of `sessions/` (the first is its registration's,
-/// 10-single-protocol step 8, the second the open's), after every pack is
-/// uploaded: on a single-writer repository the listing before its commit
-/// mark (step 7), unflagged; on a multi-writer one the pre-head listing
-/// after its mark.
+/// `c`'s third listing of `sessions/` (the first is its registration's, the
+/// exclusive sessions' check, the second the open's), after every pack is
+/// uploaded: on a single-writer repository the listing before its commit mark
+/// (the single-writer check), unflagged; on a multi-writer one the pre-head
+/// listing after its mark.
 fn before_commit(c: ClientId) -> GateRule {
     GateRule::new(
         c,
@@ -282,9 +281,9 @@ fn controls(report: &Report) -> Result<(), HazardOutcome> {
 
 // ── H1 ──────────────────────────────────────────────────────────────────
 
-/// The host placements that shared a hostname, and so met H1's rule
-/// before 04 step 1. `LateNamesake` is the one that only the installation
-/// comparison keeps clean.
+/// The host placements that shared a hostname, and so met H1's rule before
+/// same-host reaping knew the installation ID. `LateNamesake` is the one
+/// that only the installation comparison keeps clean.
 const ONE_HOSTNAME: &[Hosts] = &[
     Hosts::SameHostname,
     Hosts::Namesakes,
@@ -313,8 +312,8 @@ pub fn h1_session_regression() -> Report {
 
 /// H1-late-clone: a clone of a's installation that booted after a wrote
 /// its exclusive marker takes the live session for one of its own earlier
-/// boot and reaps it; a then writes under b's session. The residual of 04
-/// step 1's uptime rule.
+/// boot and reaps it; a then writes under b's session. The residual of
+/// same-host reaping's uptime rule.
 pub fn h1_late_clone() -> HazardOutcome {
     h1_with(Hosts::LateClone)
 }
@@ -348,17 +347,17 @@ fn not_reproduced_on(id: &str, hosts: &[Hosts], run: fn(Hosts) -> HazardOutcome)
 
 /// H1: a live exclusive session's marker reaped by another client that
 /// shares the holder's hostname, whose holder then writes under the
-/// reaper's session. The clients are placed by `hosts`; since 04 step 1 no
-/// placement reproduces it.
+/// reaper's session. The clients are placed by `hosts`; since same-host
+/// reaping knows the installation ID no placement reproduces it.
 ///
 /// A deletes t0 and is held at its snapshot delete, after its write check.
 /// B deletes t1: its registration's reap removes A's marker when it shares
 /// A's hostname and takes A's process for dead, and B is held at its own
 /// first write check. Then A resumes. Both delete as exclusive sessions
-/// ([`Call::ExclusiveDelete`], 10-single-protocol step 8), as `check
-/// --repair`, upgrade and pack maps run; until step 8 both held the
-/// maintenance lock and the reap was the stale-lock sweep's. A refused B
-/// (`ActiveSessions`, A's marker kept) is the fix.
+/// ([`Call::ExclusiveDelete`]), as `check --repair`, upgrade and pack maps
+/// run; before exclusive sessions both held the maintenance lock and the
+/// reap was the stale-lock sweep's. A refused B (`ActiveSessions`, A's
+/// marker kept) is the fix.
 pub fn h1_with(hosts: Hosts) -> HazardOutcome {
     settle(h1_scenario(hosts))
 }
@@ -410,8 +409,7 @@ fn h1_runs(hosts: Hosts) -> Result<H1End, HazardOutcome> {
         OpMatch::AnyDelete,
         KeyMatch::Prefix("snapshots/".into()),
     ));
-    // b's write check (10-single-protocol step 8: the EXISTS of its
-    // exclusive marker).
+    // b's write check (the EXISTS of its exclusive marker).
     let gb = sim.gate(GateRule::new(
         b,
         OpMatch::Kind(OpKind::Exists),
@@ -464,13 +462,12 @@ fn h1_runs(hosts: Hosts) -> Result<H1End, HazardOutcome> {
 
 /// H1-session: a live backup's session marker reaped by a compact that
 /// shares its hostname; compact deletes the backup's uploaded packs, and
-/// the backup fails. The clients are placed by `hosts`; since 04 step 1 no
-/// placement reproduces it.
+/// the backup fails. The clients are placed by `hosts`; since same-host
+/// reaping knows the installation ID no placement reproduces it.
 ///
 /// A backs up a1 and is held at its single-writer listing before its
 /// commit mark, after phase 1 uploaded its packs. B compacts beside A's live
-/// backup (since 04 step 7 it proceeds, keeping A's uploads). Then A
-/// resumes.
+/// backup (it proceeds, keeping A's uploads). Then A resumes.
 pub fn h1_session_with(hosts: Hosts) -> HazardOutcome {
     settle(h1_session_scenario(hosts))
 }
@@ -542,14 +539,14 @@ pub enum MarkerReap {
     BeforeRefresh,
     /// The refresh PUT of the next key has landed, its presence check of the
     /// old key has not: compact judges a's session by its newest key, which
-    /// is fresh, reaps nothing and runs beside it (04 step 7); the check
-    /// then finds the old key present and a commits.
+    /// is fresh, reaps nothing and runs beside it; the check then finds the
+    /// old key present and a commits.
     AfterPut,
 }
 
-/// H2-marker with the reap placed by `reap`. Before 04 step 2 a refresh
-/// read the marker and wrote it back, so a reap between the two was undone
-/// and the backup was never told.
+/// H2-marker with the reap placed by `reap`. Before markers rotated their
+/// keys a refresh read the marker and wrote it back, so a reap between the
+/// two was undone and the backup was never told.
 ///
 /// A backs up a1 and is held at journal recovery's LIST of `sessions/`, its
 /// first main-thread operation after the heartbeat started. The heartbeat
@@ -584,7 +581,7 @@ fn h2_marker_scenario(reap: MarkerReap) -> Scenario {
     let (a, b) = (sim.client("a"), sim.client("b"));
     let sessions = || KeyMatch::Prefix("sessions/".into());
     // The second listing of `sessions/`: the first is the registration's
-    // (10-single-protocol step 8), before the heartbeat runs.
+    // (the exclusive sessions' check), before the heartbeat runs.
     let g_main =
         sim.gate(GateRule::new(a, OpMatch::AnyList, KeyMatch::Exact("sessions/".into())).nth(2));
     let sa = sim.spawn(
@@ -745,7 +742,7 @@ fn h4_runs(
     ok(&sim.backup(c, "t1", &t1), "setup backup t1")?;
     ok(&sim.delete(c, &["t0"]), "setup delete t0")?;
     // t0's segment is old, so A's sweep takes t0's entries and its repack
-    // has t0's pack to merge (04 step 7 keeps young segments' additions).
+    // has t0's pack to merge (the sweep keeps young segments' additions).
     sim.advance(crate::repo::ages::T_PACK + std::time::Duration::from_secs(60));
     let (a, b) = pair(&mut sim, hosts);
     let head = || KeyMatch::Prefix("index.h/".into());

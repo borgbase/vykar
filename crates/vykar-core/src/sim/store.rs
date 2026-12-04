@@ -29,20 +29,19 @@ use super::log::{OpOutcome, OpRecord, thread_label};
 const OBSERVER: ClientId = ClientId(0);
 const TAMPER: ClientId = ClientId(1);
 
-/// What the store's backend does with heads and conditional writes (04 step
-/// 8). Every kind but `ConditionalOverwrite` keeps an identical re-PUT of
-/// an `index.d/` or `index.h/` key as a no-op with its first mtime
+/// What the store's backend does with heads and conditional writes. Every
+/// kind but `ConditionalOverwrite` keeps an identical re-PUT of an
+/// `index.d/` or `index.h/` key as a no-op with its first mtime
 /// (vykar-server's rule).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StoreKind {
     /// No put-if-absent (`conditional()` is None): a backend that does not
     /// offer it (S3 off AWS with `s3_conditional_writes: auto`, SFTP without
     /// `hardlink@openssh.com`) or whose check failed. Init records a
-    /// single-writer repository: since 10-single-protocol step 7 its clients
-    /// commit in sessions with the single-writer check and the plain head
-    /// write (EXISTS, PUT, read-back), no lock (under the lock before), and a
-    /// late PUT with other bytes replaces the head. Every seed recorded
-    /// before 04 step 8 runs on it.
+    /// single-writer repository: its clients commit in sessions with the
+    /// single-writer check and the plain head write (EXISTS, PUT, read-back),
+    /// and a late PUT with other bytes replaces the head. Every seed recorded
+    /// before put-if-absent heads runs on it.
     #[default]
     Plain,
     /// vykar-server: honest put-if-absent; a plain PUT of an existing head
@@ -85,8 +84,8 @@ impl StoreKind {
         *self == StoreKind::Plain
     }
 
-    /// Whether the store honours put-if-absent, so heads are immutable
-    /// (04 I3) and the checker judges it.
+    /// Whether the store honours put-if-absent, so heads are immutable (I3)
+    /// and the checker judges it.
     pub fn honours_creates(self) -> bool {
         matches!(
             self,
@@ -861,7 +860,7 @@ impl SimStore {
     }
 
     /// Whether run `run` PUT an exclusive session's marker
-    /// (`sessions/x-*.json`, 10-single-protocol step 8).
+    /// (`sessions/x-*.json`).
     pub fn exclusive_in_run(&self, run: usize) -> bool {
         self.state().exclusive_runs.contains(&run)
     }
@@ -1315,7 +1314,7 @@ impl vykar_storage::StorageBackend for SimClient {
             let mut st = self.store.state();
             if let Some(run) = st.runs.get(&self.client).copied() {
                 // An exclusive session's marker is a hold for invariant 13,
-                // not a shared registration (10-single-protocol step 8).
+                // not a shared registration.
                 if crate::repo::sessions::parse_session_marker_key(key)
                     .is_some_and(|(id, _)| crate::repo::sessions::is_exclusive_session(id))
                 {

@@ -1,4 +1,4 @@
-//! Regression seeds of the simulation (08 step 5): driver cases under
+//! Regression seeds of the simulation: driver cases under
 //! `crates/vykar-core/tests/sim-regressions/*.json`, each with the exact
 //! damage signatures it must show and the decisions its choices took when it
 //! was saved. A protocol fix that removes a hazard makes its seeds fail
@@ -7,37 +7,37 @@
 //! seed for a trace (name from `VYKAR_SIM_PROMOTE_NAME`, else the file
 //! stem).
 //!
-//! Every seed runs on the encrypted template (since 10-single-protocol
-//! step 2; the plaintext template went, and with it the `<name>-conditional`
-//! seeds of phase F part 9, which were that template on the conditional
+//! Every seed runs on the encrypted template (the plaintext template went
+//! when every repository became encrypted, and with it the
+//! `<name>-conditional` seeds, which were that template on the conditional
 //! store). A seed without `storage` runs on the fallback store
-//! (`StoreKind::Plain`, every seed recorded before 04 step 8), a
-//! single-writer repository: until 10-single-protocol step 7 its clients
-//! took the lock with the marker handshake, since then they run the
-//! single-writer protocol (the lock decision became the single-writer
-//! listings, the commit mark and the probe of the legacy lock directory; a stepped compact
-//! registers and makes its single-writer check). A `<name>-lockfree` seed is
-//! the same case on the conditional store, where its backups commit
-//! lock-free (phase F part 10c: each lock decision becomes the commit mark
-//! and the probe of the legacy lock directory). Step 7 re-derived every fallback-store seed
-//! from its decisions ([`rederive`]; each note says what it shows since);
-//! the `-lockfree` seeds replay unchanged.
+//! (`StoreKind::Plain`, every seed recorded before put-if-absent heads), a
+//! single-writer repository: its clients once took the lock with the
+//! marker handshake, and now run the single-writer protocol (the lock
+//! decision became the single-writer listings, the commit mark and the
+//! probe of the legacy lock directory; a stepped compact registers and
+//! makes its single-writer check). A `<name>-lockfree` seed is the same
+//! case on the conditional store, where its backups commit lock-free (each
+//! lock decision becomes the commit mark and the probe of the legacy lock
+//! directory). When the lock was removed every fallback-store seed was
+//! re-derived from its decisions ([`rederive`]; each note says what it
+//! shows since); the `-lockfree` seeds replay unchanged.
 //!
-//! Format (10-single-protocol step 10): `Case` and `Seed` refuse unknown
-//! fields, and `case.template` is required. A seed recorded before step 10
-//! does not parse: without `template` ("missing field"), with "Plain", with
-//! a `Lock` fault or with `lock_clients` (unknown variant or field). `runs`
-//! is the class of each run (`Ok`, its allowed error, or disallowed) the
-//! seed must end with. Step 10 re-recorded every seed: the labels
-//! "probe-locks" and "lock (locked)" became [`LABEL_LIST_EXCLUSIVE`] and
-//! [`LABEL_CONTENDED`] ("wait (locked)"), the 3 h 1 min jump went from the
-//! driver's advances (a seed's jump of 3 h 1 min became 46 min), the Lock
-//! faults that no client fired were dropped, and the choices were
-//! re-derived from their decisions ([`rederive`]); each note says so.
+//! Format: `Case` and `Seed` refuse unknown fields, and `case.template` is
+//! required. A seed recorded before the format was re-recorded does not parse:
+//! without `template` ("missing field"), with "Plain", with a `Lock` fault
+//! or with `lock_clients` (unknown variant or field). `runs` is the class
+//! of each run (`Ok`, its allowed error, or disallowed) the seed must end
+//! with. The re-record changed every seed: the labels "probe-locks" and
+//! "lock (locked)" became [`LABEL_LIST_EXCLUSIVE`] and [`LABEL_CONTENDED`]
+//! ("wait (locked)"), the 3 h 1 min jump went from the driver's advances (a
+//! seed's jump of 3 h 1 min became 46 min), the Lock faults that no client
+//! fired were dropped, and the choices were re-derived from their decisions
+//! ([`rederive`]); each note says so.
 //!
-//! Closed by 10-single-protocol step 10 (F1: the pack-age term re-run at
-//! the head step): `marker-gap-suspend-before-head` (single-writer, a
-//! gapped backup's head with packs past the limit) and
+//! Closed by the pack-age term at the head step:
+//! `marker-gap-suspend-before-head` (single-writer, a gapped backup's head
+//! with packs past the limit) and
 //! `marker-gap-suspend-before-head-packs-swept-lockfree` (multi-writer: that
 //! head naming two packs a compact had deleted). Both were `Unknown` before
 //! the fix and now refuse the head with `StaleChunksDuringCommit`; the
@@ -52,7 +52,7 @@
 //! creates a head at that generation before it deletes an orphan pack, and
 //! the release lands refused: no signature.
 //!
-//! Retired by 10-single-protocol step 7: the seven `mixed-…` seeds
+//! Retired when the lock was removed: the seven `mixed-…` seeds
 //! (`mixed-aged-lock-overwrites-lock-free-head`,
 //! `mixed-aged-marker-head-overwritten`, `mixed-aged-marker-late-compact-head`,
 //! `mixed-aged-session-reaped-before-listing`, `mixed-late-create-replaced`,
@@ -110,7 +110,7 @@ fn taken(o: &Outcome, choices: usize) -> Vec<(Action, String)> {
 /// What removes a signature's hazard, or why it stays.
 fn fixed_by(s: Signature) -> &'static str {
     match s {
-        Signature::SessionReaped => "04 step 1",
+        Signature::SessionReaped => "same-host reaping (installation ID)",
         Signature::AgedSessionReaped => {
             "not planned: a reap by age of a stalled run's marker is the marker's documented \
              limit (H-committing-reaped); the session horizon, I8 and young segments narrow it"
@@ -120,10 +120,10 @@ fn fixed_by(s: Signature) -> &'static str {
              narrow it to a segment older than T_pack"
         }
         Signature::LateHeadWrite | Signature::LateHeadSegmentCollected => {
-            "04 step 8 on multi-writer repositories; single-writer ones keep it (H3)"
+            "put-if-absent heads on multi-writer repositories; single-writer ones keep it (H3)"
         }
         Signature::LateHeadThenCompact => {
-            "04 step 8 and the compact orphan fence on multi-writer repositories; \
+            "put-if-absent heads and the compact orphan fence on multi-writer repositories; \
              single-writer ones keep it (H3)"
         }
         Signature::SingleWriterHeadRace => {
@@ -217,10 +217,9 @@ fn regression_seeds_hold() {
     );
 }
 
-/// A case or seed in the format before 10-single-protocol step 10 does not
-/// parse, and the error names what is wrong: no `template`, the "Plain"
-/// template, a `Lock` fault, `lock_clients`; a seed with a field it does
-/// not know.
+/// A case or seed in the format before the re-record does not parse, and
+/// the error names what is wrong: no `template`, the "Plain" template,
+/// a `Lock` fault, `lock_clients`; a seed with a field it does not know.
 #[test]
 fn an_old_format_case_or_seed_does_not_parse() {
     let case = serde_json::json!({
@@ -292,10 +291,10 @@ fn run_classes(o: &Outcome) -> Vec<String> {
         .collect()
 }
 
-/// 04 step 5: no protocol decision reads a client's wall clock, so every
-/// seed gives the same decisions, signatures and run outcomes with its
-/// clients' clocks skewed by hours (cut to the seed's client count). A
-/// difference is a finding, not a reason to relax this.
+/// No protocol decision reads a client's wall clock, so every seed gives
+/// the same decisions, signatures and run outcomes with its clients' clocks
+/// skewed by hours (cut to the seed's client count). A difference is a
+/// finding, not a reason to relax this.
 #[test]
 #[ignore = "slow: runs in CI"]
 fn regression_seeds_are_skew_invariant() {
@@ -373,7 +372,7 @@ fn promote_from_env() {
     );
 }
 
-/// Labels of a backup's commit protection (10-single-protocol step 7).
+/// Labels of a backup's commit protection.
 fn is_protection(label: &str) -> bool {
     label.starts_with("wait")
         || label.starts_with(LABEL_LIST_WRITERS)
@@ -407,16 +406,15 @@ fn ends_intent(old: &str, new: &str) -> bool {
 }
 
 /// Re-derive `seed`'s choices on today's protocol from what its decisions
-/// did (10-single-protocol steps 7 and 10): each old decision's action is
-/// taken again where the driver offers it, and a step of a client is
-/// repeated (up to 12 inserted steps) until its label ends what the old
-/// step did ([`ends_intent`]): a lock attempt became the single-writer
-/// listings, the mark and the pre-head listing; a stepped compact's new
-/// steps (its registration, its single-writer check, the head's EXISTS and
-/// read-back) are taken on the way to the old one's next step. A decision
-/// is mapped by its action, not its index, so a removed advance shifts no
-/// other choice. `Err` names the first old decision
-/// no new decision can stand for.
+/// did (as when the lock was removed): each old decision's action is taken
+/// again where the driver offers it, and a step of a client is repeated (up
+/// to 12 inserted steps) until its label ends what the old step did
+/// ([`ends_intent`]): a lock attempt became the single-writer listings, the
+/// mark and the pre-head listing; a stepped compact's new steps (its
+/// registration, its single-writer check, the head's EXISTS and read-back)
+/// are taken on the way to the old one's next step. A decision is mapped by
+/// its action, not its index, so a removed advance shifts no other choice.
+/// `Err` names the first old decision no new decision can stand for.
 fn rederive(templates: &Templates, seed: &Seed) -> Result<Case, String> {
     let mut case = seed.case.clone();
     case.choices.clear();
@@ -491,11 +489,10 @@ fn rederive(templates: &Templates, seed: &Seed) -> Result<Case, String> {
 /// `VYKAR_SIM_REDERIVE=<dir>`: re-derive every seed ([`rederive`]) and
 /// write each as `<dir>/<name>.json` (its note kept, its choices, `at`,
 /// expect and runs new) with its trace, printing per seed the old and new
-/// signatures and run outcomes, for review before a seed is replaced
-/// (10-single-protocol steps 7 and 10 re-derived the corpus this way). A
-/// seed that replays is written unchanged, with its trace, so the out
-/// directory holds the whole corpus.
-/// `VYKAR_SIM_REDERIVE_ONLY=<a,b>` names the seeds, and
+/// signatures and run outcomes, for review before a seed is replaced (the
+/// corpus was re-derived this way when the lock was removed). A seed that
+/// replays is written unchanged, with its trace, so the out directory holds
+/// the whole corpus. `VYKAR_SIM_REDERIVE_ONLY=<a,b>` names the seeds, and
 /// `VYKAR_SIM_REDERIVE_FROM=<dir>` reads them from another directory (a
 /// seed edited by hand first). A no-op otherwise.
 #[test]

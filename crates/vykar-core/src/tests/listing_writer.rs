@@ -3,7 +3,7 @@
 //! encoding, the cut rule or the writer shows up here. `KNOWN_V1` was
 //! recorded on the writer that preceded `ListingWriter` (append_item_to_stream)
 //! and is now reproduced through the format-1 mirror encoder. `KNOWN_V2` was
-//! recorded on purpose by 06 step 6a (chunk IDs as bin, snapshot format 2).
+//! recorded on purpose with snapshot format 2 (chunk IDs as bin).
 
 use std::sync::Arc;
 

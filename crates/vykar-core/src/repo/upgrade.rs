@@ -3,16 +3,16 @@
 //! repository opened without its index. A v2/v3 repository is upgraded
 //! under the legacy lock key ([`LegacyUpgradeLock`]: 0.24's lock format,
 //! rewritten every few minutes, checked before every write) and as an
-//! exclusive session (10-single-protocol step 8); a v6 one (the resume after
-//! the switch, a mode switch) as an exclusive session.
+//! exclusive session; a v6 one (the resume after the switch, a mode switch)
+//! as an exclusive session.
 //!
 //! 1. Probe the server capabilities and PUT the stored `config` bytes back
 //!    unchanged: a server that refuses overwrites (append-only) fails here,
 //!    with the repository untouched. Then decide the writer mode the switch
-//!    records (10-single-protocol step 5): `--commit-mode single` without a
-//!    check, otherwise the init-time put-if-absent check (`--commit-mode
-//!    multi` refuses unless it passes). Undecided stops here, with nothing
-//!    but the check's probes under `sessions/` written.
+//!    records: `--commit-mode single` without a check, otherwise the
+//!    init-time put-if-absent check (`--commit-mode multi` refuses unless
+//!    it passes). Undecided stops here, with nothing but the check's probes
+//!    under `sessions/` written.
 //! 2. GET `index` and decode the legacy index. While `config` is
 //!    positional, this blob is the repository's index; heads and bases
 //!    already under `index.h/` and `index.d/` are debris of an earlier
@@ -231,10 +231,10 @@ impl Repo {
                  append-only for the upgrade. Nothing was changed."
                 )),
             })?;
-        // The writer mode `switch_version` records (10-single-protocol step
-        // 5), decided before anything else is written. The upgrade's own
-        // head below is a plain PUT: the positional config makes the handle
-        // single-writer, and the legacy lock key is held.
+        // The writer mode `switch_version` records, decided before anything
+        // else is written. The upgrade's own head below is a plain PUT: the
+        // positional config makes the handle single-writer, and the legacy
+        // lock key is held.
         let (mode, single_reason) = match requested {
             Some(WriterMode::Single) => (WriterMode::Single, None),
             Some(WriterMode::Multi) => match init_time_check(self.storage.as_ref()) {
@@ -359,13 +359,13 @@ impl Repo {
         }
     }
 
-    /// Switch a v6 repository's writer mode to `want` (`vykar upgrade
-    /// --commit-mode`, 10-single-protocol step 5). The caller runs in an
-    /// exclusive session, whose write check is `fence`, and so has refused
-    /// live sessions. A no-op (nothing written, no check) when the mode already
-    /// matches. To multi-writer the init-time check must pass on this
-    /// handle; to single-writer no check runs, so a client whose storage
-    /// fails it can switch. Only the one feature of `config` changes.
+    /// Switch a v6 repository's writer mode to `want`
+    /// (`vykar upgrade --commit-mode`). The caller runs in an exclusive
+    /// session, whose write check is `fence`, and so has refused live sessions.
+    /// A no-op (nothing written, no check) when the mode already matches. To
+    /// multi-writer the init-time check must pass on this handle; to
+    /// single-writer no check runs, so a client whose storage fails it can
+    /// switch. Only the one feature of `config` changes.
     ///
     /// # Errors
     ///
@@ -509,7 +509,7 @@ impl Repo {
     }
 }
 
-// ── The legacy lock key (10-single-protocol step 6) ─────────────────────
+// ── The legacy lock key ─────────────────────────────────────────────────
 
 /// 0.24 reaps a lock whose `time` is older than this on its own clock
 /// (v0.24.0 `DEFAULT_STALE_LOCK_SECS`); also the age after which the
@@ -571,8 +571,7 @@ impl LegacyLockEntry {
 /// confirmed rewrite is 5.5 h old.
 ///
 /// Self-contained, apart from the age and same-host judgements it shares
-/// with `sessions`: it outlived this binary's lock (10-single-protocol
-/// step 9).
+/// with `sessions`: it outlived this binary's lock.
 pub(crate) struct LegacyUpgradeLock {
     shared: Arc<LegacyKey>,
 }

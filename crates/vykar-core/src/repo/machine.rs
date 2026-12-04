@@ -1,4 +1,4 @@
-//! Steppable state machines of the commit path (08 step 4, option (c)).
+//! Steppable state machines of the commit path.
 //!
 //! A step does local work plus at most one protocol-key storage operation,
 //! or one of the compounds named on [`StepKind`]. Production runs every
@@ -36,8 +36,8 @@ pub(crate) enum StepKind {
     /// LIST `index.h/` (a fold without a previous head).
     ListHeads,
     /// Compound: LIST_META `index.d/` (the segments' ages) unless this
-    /// run listed it already; then GET the segments a partial fold needs that the
-    /// local cache lacks (04 step 7).
+    /// run listed it already; then GET the segments a partial fold needs that
+    /// the local cache lacks (the foldable prefix).
     FoldPrefix,
     /// PUT the sweep record `index.d/<name>`.
     PutSweepRecord,

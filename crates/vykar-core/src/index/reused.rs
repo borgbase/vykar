@@ -1,6 +1,7 @@
 //! The chunks a write session reused from the index, which its commit
 //! re-checks when the head changed in a way that can have removed entries
-//! (05 "Liveness"; `repo/commit.rs` `needs_recheck`). Presence only: how
+//! (the reuse re-check, architecture.md "Commit Check"; `repo/commit.rs`
+//! `needs_recheck`). Presence only: how
 //! often a chunk was reused is not recorded and nothing reads it.
 //!
 //! Reuse of the session's table is a bit per table position: on an

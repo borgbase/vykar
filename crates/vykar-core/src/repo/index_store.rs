@@ -55,7 +55,7 @@ pub(crate) const HEAD_CONTEXT: &[u8] = b"index.h";
 pub(crate) const SWEEP_RECORD_CONTEXT: &[u8] = b"index.d/sweep";
 
 /// How long an old head (below the kept generations) is kept, by the
-/// storage's clock (04's T_idx).
+/// storage's clock (T_idx, `repo/ages.rs`).
 pub(crate) const INDEX_GC_GRACE: std::time::Duration = super::ages::T_IDX;
 
 /// How long an unreferenced `index.d/` object is kept, by the storage's
@@ -103,8 +103,8 @@ impl IndexGcGrace {
     }
 }
 
-/// Heads kept below the latest regardless of age (04: latest − 16).
-/// Protocol between v6 clients (pinned in `tests::protocol_v6`).
+/// Heads kept below the latest regardless of age (latest − 16). Protocol
+/// between v6 clients (pinned in `tests::protocol_v6`).
 pub(crate) const HEADS_KEPT: u64 = 16;
 
 /// How often a reader retries on a re-read head after a named object
@@ -199,15 +199,14 @@ pub(crate) enum HeadPut {
 /// How [`create_head`] writes: the repository's writer mode.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum HeadWrite<'a> {
-    /// Single-writer: EXISTS, plain PUT, GET-compare (10-single-protocol
-    /// step 7).
+    /// Single-writer: EXISTS, plain PUT, GET-compare (the plain head write).
     Plain,
     /// Multi-writer: put-if-absent, never a plain PUT. `backend` names the
     /// storage in a `MultiWriterUnsupported`.
     IfAbsent { backend: &'a str },
 }
 
-/// Create the head bytes `packed` at `head_key(generation)` (04 step 8).
+/// Create the head bytes `packed` at `head_key(generation)`.
 ///
 /// `Plain` (single-writer: the best-effort single-writer check keeps
 /// other head writers out, this catches what it missed):
@@ -1170,8 +1169,8 @@ fn log_failed_delete(what: &str, key: &str, e: &VykarError) {
     }
 }
 
-/// Delete old heads and old unreferenced `index.d/` objects, by 04's rule
-/// and the storage's clock:
+/// Delete old heads and old unreferenced `index.d/` objects by age, on the
+/// storage's clock (the index garbage collection):
 /// - heads: keep `latest`, every generation >= `latest.generation - HEADS_KEPT`,
 ///   and every head younger than `grace.heads`; delete the others;
 /// - objects: keep every object a kept head names
@@ -1179,36 +1178,35 @@ fn log_failed_delete(what: &str, key: &str, e: &VykarError) {
 ///   `grace.objects`; delete the others.
 ///
 /// "Now" is the listed mtime of `latest`, the head the caller created (the
-/// storage's clock, not the client's: 04 "Constants", the mtime of an object
-/// this client has just written). Not the newest listed mtime: one entry
-/// with a future mtime (a stepped server clock) would move "now" forward
-/// and make every young unnamed object look old. When the heads listing
-/// lacks `latest` (a stale listing) nothing is deleted (`skipped = "own
-/// head not listed"`); when it lists `latest` without an mtime (a store
-/// without mtimes), neither (`skipped = "no mtimes"`). Another entry
-/// without an mtime counts as age 0. A kept head other
-/// than `latest` that cannot be read stops the object part (`skipped =
-/// "unreadable retained head"`); heads already deleted stay deleted. A head
-/// whose delete failed is still treated as not kept, so its objects may go:
-/// it is never read, because readers take the latest. Deletes are
-/// best-effort and logged (at debug when refused, as on an append-only
-/// server). Storage errors on the two listings are returned.
+/// storage's clock, not the client's: the mtime of an object this client
+/// has just written). Not the newest listed mtime: one entry with a future
+/// mtime (a stepped server clock) would move "now" forward and make every
+/// young unnamed object look old. When the heads listing lacks `latest` (a
+/// stale listing) nothing is deleted (`skipped = "own head not listed"`);
+/// when it lists `latest` without an mtime (a store without mtimes),
+/// neither (`skipped = "no mtimes"`). Another entry without an mtime counts
+/// as age 0. A kept head other than `latest` that cannot be read stops the
+/// object part (`skipped = "unreadable retained head"`); heads already
+/// deleted stay deleted. A head whose delete failed is still treated as not
+/// kept, so its objects may go: it is never read, because readers take the
+/// latest. Deletes are best-effort and logged (at debug when refused, as on
+/// an append-only server). Storage errors on the two listings are returned.
 ///
 /// On a server that advertises append-only mode
 /// ([`vykar_storage::ServerOps::append_only`]) nothing is listed or deleted
 /// (`skipped = "append-only server"`): old heads and objects accumulate until
 /// a compact in a maintenance window.
 ///
-/// Precondition: the caller **created** `latest` (04 step 8), so a writer
-/// that read an older head creates a generation at or below `latest` and
-/// finds it taken; it never publishes a head naming what this run deletes.
-/// `index.d/` is listed before `index.h/` (04's order): a writer that read
-/// `latest` or later PUTs its new objects after that read, so an object the
-/// heads listing does not cover was PUT after the object listing (not
-/// listed, not deleted) or is younger than `grace.objects` at "now" (the
-/// heads listing includes `latest`, so "now" is its mtime) — unless the
-/// writer's head lands more than `grace.objects` after its first object
-/// PUT started, which the writer itself refuses ([`INDEX_OBJECT_GRACE`]).
+/// Precondition: the caller **created** `latest`, so a writer that read an
+/// older head creates a generation at or below `latest` and finds it taken;
+/// it never publishes a head naming what this run deletes. `index.d/` is
+/// listed before `index.h/`: a writer that read `latest` or later PUTs its
+/// new objects after that read, so an object the heads listing does not
+/// cover was PUT after the object listing (not listed, not deleted) or is
+/// younger than `grace.objects` at "now" (the heads listing includes
+/// `latest`, so "now" is its mtime) — unless the writer's head lands more
+/// than `grace.objects` after its first object PUT started, which the
+/// writer itself refuses ([`INDEX_OBJECT_GRACE`]).
 pub(crate) fn collect_index_garbage(
     storage: &dyn StorageBackend,
     crypto: &dyn CryptoEngine,
@@ -1221,7 +1219,7 @@ pub(crate) fn collect_index_garbage(
         stats.skipped = Some("append-only server");
         return Ok(stats);
     }
-    // Objects before heads (04 "Compact" 1 and 7): see the doc.
+    // Objects before heads: see the doc.
     let objects: Vec<(ObjectName, Option<std::time::SystemTime>)> = storage
         .list_meta(INDEX_OBJECT_DIR)?
         .into_iter()
@@ -1339,7 +1337,7 @@ fn partition_heads(
 /// The head part of [`collect_index_garbage`] alone: one listing of
 /// `index.h/`, then the deletes of the heads it would delete; no object is
 /// listed, read or deleted. For the head a backup that added no chunk
-/// creates (04 step 9, U9): such heads add no segment and trigger no
+/// creates (the reuse-only head): such heads add no segment and trigger no
 /// fold, so without this `index.h/` would grow by one key per unchanged
 /// backup until the next fold or compact. Same precondition, "now" and
 /// skips as [`collect_index_garbage`]; the objects old heads named are

@@ -268,8 +268,8 @@ fn watchdog(
     }
 }
 
-/// Listing segment root of the command dumps (06 step 4): the path of the
-/// `vykar-dumps` directory item.
+/// Listing segment root of the command dumps: the path of the `vykar-dumps`
+/// directory item.
 pub(crate) const DUMPS_ROOT: &[u8] = b"vykar-dumps";
 
 #[allow(clippy::too_many_arguments)]
@@ -369,8 +369,9 @@ pub(super) fn process_command_dumps(
         )?;
     }
 
-    // Name order within vykar-dumps/ (06 order 1); dumps still run in config
-    // order, since a later dump may depend on an earlier one.
+    // Name order within vykar-dumps/ (the listing's name order); dumps
+    // still run in config order, since a later dump may depend on an
+    // earlier one.
     dump_items.sort_unstable_by(|a, b| a.path_bytes().cmp(b.path_bytes()));
     for item in &dump_items {
         listing.push(repo, ws, item)?;

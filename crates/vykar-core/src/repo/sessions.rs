@@ -4,9 +4,8 @@
 //! exclusive refusal.
 //!
 //! The advisory lock of releases up to 0.24 and of development builds is
-//! gone (10-single-protocol step 9): `locks/` is read only by the v2/v3
-//! upgrade's legacy key (`upgrade::LegacyUpgradeLock`) and cleared by
-//! [`clear_legacy_locks`].
+//! gone: `locks/` is read only by the v2/v3 upgrade's legacy key
+//! (`upgrade::LegacyUpgradeLock`) and cleared by [`clear_legacy_locks`].
 
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -42,7 +41,7 @@ fn session_holder(key: String, entry: Option<&SessionEntry>, env: &HostEnv) -> L
 }
 
 /// Another live session that may write heads on a single-writer
-/// repository (10-single-protocol step 7), from one listing of
+/// repository (the single-writer check), from one listing of
 /// `sessions/`.
 #[derive(Debug)]
 pub(crate) enum HeadWriter {
@@ -61,8 +60,8 @@ impl HeadWriter {
     }
 }
 
-/// The single-writer check's listing (10-single-protocol step 7): one reap
-/// and listing of `sessions/` ([`reap_sessions`] with
+/// The single-writer check's listing (architecture.md, "Commit modes"):
+/// one reap and listing of `sessions/` ([`reap_sessions`] with
 /// [`ReapNow::OwnSession`]`(own)`, orphan journals kept: they are
 /// maintenance's to delete), then the first other live session that may
 /// write heads: `Compact` before `Committing`. A live session whose newest
@@ -72,11 +71,10 @@ impl HeadWriter {
 /// left has deregistered. `Ok(None)`:
 /// no other head writer is live. A failed listing is an error.
 ///
-/// Why it is enough (invariant I1 of the step): every head writer writes
-/// its flag before the listing it decides on (a backup its commit mark, a
-/// compact its registration), so of two writers whose listings both
-/// passed, one listing started after the other's flag was written and, by
-/// the LIST contract, saw it.
+/// Why it is enough: every head writer writes its flag before the listing
+/// it decides on (a backup its commit mark, a compact its registration),
+/// so of two writers whose listings both passed, one listing started
+/// after the other's flag was written and, by the LIST contract, saw it.
 pub(crate) fn single_writer_listing(
     storage: &dyn StorageBackend,
     env: &HostEnv,
@@ -157,8 +155,8 @@ pub(crate) enum EntryAge {
     Store(std::time::Duration),
     /// The listing reported no mtime (test doubles; a vykar-server older
     /// than `?list&sized&mtime`; an S3 `LastModified` that does not
-    /// parse): the entry's own timestamp against `env`'s clock, as before
-    /// 04 step 5.
+    /// parse): the entry's own timestamp against `env`'s clock (the
+    /// fallback for listings without mtimes).
     Timestamp(Option<Duration>),
     /// The listing reported an mtime but "now" could not be read: never
     /// stale by age (fail closed).
@@ -251,11 +249,11 @@ pub(crate) enum SameHost {
 /// same-hostname rules with one widening, for session markers: the old
 /// marker rule needed a dead PID, while `EarlierBoot` reaps a marker of
 /// this installation's earlier boot even when a local process now has that
-/// PID number (04 step 1). With another boot ID the entry is stale only once
-/// it is older than our uptime: a reboot left it behind, while a cloned
-/// machine that shares the installation wrote it after both booted. With
-/// the same boot (or no boot ID on either side, as on macOS) and the same
-/// PID namespace, a dead PID makes it stale.
+/// PID number. With another boot ID the entry is stale only once it is
+/// older than our uptime: a reboot left it behind, while a cloned machine
+/// that shares the installation wrote it after both booted. With the same
+/// boot (or no boot ID on either side, as on macOS) and the same PID
+/// namespace, a dead PID makes it stale.
 ///
 /// Residual: a clone that booted after its sibling's last write reaps the
 /// sibling's live entry (for markers about one refresh interval after the
@@ -374,9 +372,9 @@ pub fn legacy_locks(storage: &dyn StorageBackend) -> LegacyLocks {
 /// generation is the live one.
 pub(crate) const SESSIONS_PREFIX: &str = "sessions/";
 
-/// Prefix of an exclusive session's ID (10-single-protocol step 8): `x-`
-/// followed by 32 hex. A shared session's ID is 32 hex and never starts with
-/// it, so a listing alone tells an exclusive session's markers apart.
+/// Prefix of an exclusive session's ID (exclusive sessions): `x-` followed
+/// by 32 hex. A shared session's ID is 32 hex and never starts with it, so a
+/// listing alone tells an exclusive session's markers apart.
 pub(crate) const EXCLUSIVE_ID_PREFIX: &str = "x-";
 
 /// A fresh exclusive session ID: `x-` + 32 lowercase hex.
@@ -483,13 +481,14 @@ pub struct SessionEntry {
     /// Time since the session's start (t0: its registration, pulled back by
     /// the store age of the oldest journal pack it recovered), suspend
     /// included, rounded up to a second, when this body was built. Compact
-    /// reads it as the horizon mtime − elapsed_secs − M (04 "Compact" 3).
-    /// `None` from writers before 04 step 7: their horizon is unknown (−∞).
+    /// reads it as the horizon mtime − elapsed_secs − M (the horizon rule).
+    /// `None` from 0.24 and from development builds before this field:
+    /// their horizon is unknown (−∞).
     #[serde(default)]
     pub elapsed_secs: Option<u64>,
     /// A backup from its commit mark until deregistration: it may create
-    /// index heads, and its snapshot may not be listed yet (04 step 9).
-    /// Absent when false, so an unflagged marker is what it was before.
+    /// index heads, and its snapshot may not be listed yet. Absent when
+    /// false, so an unflagged marker is what it was before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub committing: bool,
     /// A maintenance session that may create index heads, for its whole run
@@ -523,8 +522,9 @@ impl SessionEntry {
     }
 }
 
-/// The flags a session marker carries (04 step 9): every key the session
-/// writes after a flag is set carries it, the heartbeat's included.
+/// The flags a session marker carries (architecture.md, "Maintenance
+/// sessions"): every key the session writes after a flag is set carries
+/// it, the heartbeat's included.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct MarkerFlags {
     pub committing: bool,
@@ -611,7 +611,7 @@ impl Registration {
 
 /// Register a shared session (a backup). Writes a session marker, then
 /// lists `sessions/` (`exclusive_listing`) for a live exclusive session
-/// (`check --repair`, `upgrade`, pack maps; 10-single-protocol step 8).
+/// (`check --repair`, `upgrade`, pack maps: the exclusive sessions).
 ///
 /// While one is live, retries briefly (3 attempts, jittered backoff). If
 /// still refused after retries, deletes the marker and returns
@@ -627,11 +627,11 @@ pub fn register_session(
     register_session_inner(storage, session_id, 3, 2000, env, MarkerFlags::default())
 }
 
-/// [`register_session`] whose registration key already carries `flags`
-/// (a maintenance session, 04 step 9: a compact that may create index heads
-/// registers with `writes_heads`, so the flag is written before its
-/// registration lists `sessions/`). Every later key of the session carries
-/// the same flags.
+/// [`register_session`] whose registration key already carries `flags` (a
+/// maintenance session: a compact that may create index heads registers
+/// with `writes_heads`, so the flag is written before its registration
+/// lists `sessions/`). Every later key of the session carries the same
+/// flags.
 pub(crate) fn register_session_with(
     storage: &dyn StorageBackend,
     session_id: &str,
@@ -682,23 +682,23 @@ pub(crate) fn register_session_inner(
     }
 }
 
-/// The shared sessions' check for a live exclusive session (10-single-protocol
-/// step 8): one `list_meta` of `sessions/`; "now" on the store's clock is the
-/// mtime of `own_key` (the caller's marker key it has just written, or its
-/// current key) in it. Every other session whose ID is exclusive is judged
-/// as [`reap_sessions`] judges a session ([`judge_session`]); a stale one is
-/// reaped (its marker keys deleted, best effort, a failed delete logged and
-/// the session still not blocking; its journal kept); a live one, including
-/// one whose newest key is unreadable while young or gone since the LIST
-/// (fail closed), fails `Locked` naming its newest key. Shared sessions are
-/// not judged, not reaped and not read. `Ok(now)` when no exclusive session
-/// is live. A failed listing or GET is an error.
+/// The shared sessions' check for a live exclusive session: one `list_meta`
+/// of `sessions/`; "now" on the store's clock is the mtime of `own_key` (the
+/// caller's marker key it has just written, or its current key) in it. Every
+/// other session whose ID is exclusive is judged as [`reap_sessions`] judges
+/// a session ([`judge_session`]); a stale one is reaped (its marker keys
+/// deleted, best effort, a failed delete logged and the session still not
+/// blocking; its journal kept); a live one, including one whose newest key
+/// is unreadable while young or gone since the LIST (fail closed), fails
+/// `Locked` naming its newest key. Shared sessions are not judged, not
+/// reaped and not read. `Ok(now)` when no exclusive session is live. A
+/// failed listing or GET is an error.
 ///
 /// Why it is enough: an exclusive session writes its marker before the
 /// listing it decides on ([`register_exclusive`]), and the caller wrote
 /// `own_key` before this listing; of an exclusive and a shared registration
 /// that both passed, one listing started after the other's PUT completed
-/// and, by the LIST contract, saw it (invariant X1).
+/// and, by the LIST contract, saw it.
 pub(crate) fn exclusive_listing(
     storage: &dyn StorageBackend,
     env: &HostEnv,
@@ -752,8 +752,8 @@ pub(crate) struct ExclusiveRegistration {
     pub(crate) now: Option<StoreNow>,
 }
 
-/// Register an exclusive session (10-single-protocol step 8): PUT
-/// `sessions/x-<hex>.json` (a registration body, no flags; a failed PUT
+/// Register an exclusive session (architecture.md, "Exclusive sessions"):
+/// PUT `sessions/x-<hex>.json` (a registration body, no flags; a failed PUT
 /// deletes it again and returns the error), then one reap and listing of
 /// `sessions/` ([`reap_sessions`] with [`ReapNow::OwnSession`], orphan
 /// journals deleted as maintenance always did). A failed listing deletes the
@@ -831,15 +831,15 @@ fn deregister_keys(storage: &dyn StorageBackend, session_id: &str, keys: &[Strin
     }
 }
 
-/// Longest stretch without a successful marker write that 04's commit rule
-/// tolerates ("not refreshed for more than 30 minutes"): two refresh
-/// intervals, below the 45-minute staleness.
+/// Longest stretch without a successful marker write that the commit
+/// rule tolerates ("not refreshed for more than 30 minutes"): two
+/// refresh intervals, below the 45-minute staleness.
 pub(crate) const MARKER_GAP_LIMIT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 /// How long one EXISTS of an exclusive session's marker vouches for it
-/// (10-single-protocol step 8, `commands::util::exclusive_write_check`): a
-/// repair or an upgrade writes thousands of objects, and an EXISTS per write
-/// would double their requests.
+/// (`commands::util::exclusive_write_check`): a repair or an upgrade writes
+/// thousands of objects, and an EXISTS per write would double their
+/// requests.
 pub(crate) const EXCLUSIVE_CHECK_REUSE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// What a session knows about its marker; shared by the heartbeat and the
@@ -1083,13 +1083,12 @@ impl SessionMarker {
         self.refresh_locked(storage, clock)
     }
 
-    /// Set `flags` and write a new key carrying them (04 step 9, the
-    /// writer's half of the marker handshake): one refresh
-    /// attempt, serialised with the heartbeat. `Ok(key)`: the key whose PUT
-    /// succeeded (it carries the flags); what the attempt found about
-    /// superseded keys (gone, unchecked) and a slow PUT is recorded as a
-    /// heartbeat refresh records it. `Err`: the PUT failed; the flags stay
-    /// set for later refreshes.
+    /// Set `flags` and write a new key carrying them (the writer's half of
+    /// the marker handshake): one refresh attempt, serialised with the
+    /// heartbeat. `Ok(key)`: the key whose PUT succeeded (it carries the
+    /// flags); what the attempt found about superseded keys (gone,
+    /// unchecked) and a slow PUT is recorded as a heartbeat refresh records
+    /// it. `Err`: the PUT failed; the flags stay set for later refreshes.
     pub(crate) fn mark(
         &self,
         storage: &dyn StorageBackend,
@@ -1296,14 +1295,14 @@ impl SessionMarker {
         }
     }
 
-    /// The suspend rule (10-single-protocol step 7, open decision 3): forget
-    /// what the record learned before the commit mark (gaps, a miss, slow
-    /// PUTs, superseded keys whose check failed), so that from here on it
-    /// judges only the time since the mark. Called once, right after a
-    /// successful mark and probe of a backup whose record was not
-    /// continuous, and only after the pack-age term passed at the mark. The
-    /// record stays marked `restarted`, which keeps the pack-age term
-    /// binding at the fences around the head PUT ([`head_landing_check`],
+    /// The suspend rule (architecture.md, "Commit modes"): forget what the
+    /// record learned before the commit mark (gaps, a miss, slow PUTs,
+    /// superseded keys whose check failed), so that from here on it judges
+    /// only the time since the mark. Called once, right after a successful
+    /// mark and probe of a backup whose record was not continuous, and only
+    /// after the pack-age term passed at the mark. The record stays marked
+    /// `restarted`, which keeps the pack-age term binding at the fences
+    /// around the head PUT ([`head_landing_check`],
     /// [`commit_marker_check`]). `elapsed` (time since the session's
     /// start) is not reset.
     pub(crate) fn restart_record(&self) {
@@ -1327,16 +1326,16 @@ impl SessionMarker {
     }
 }
 
-/// 04 "Why markers carry weight" and I8. The marker record is sound when
-/// the probe found the current key and the record is
-/// [continuous](MarkerReport::continuous), or the probe failed and the
-/// record is continuous. A backup whose record is not sound (a marker
-/// recorded missing, a current key found gone, a superseded key unchecked,
-/// a gap over [`MARKER_GAP_LIMIT`] or a slow marker write) commits only
-/// while `elapsed` + [`HEAD_LANDING_ALLOWANCE`] <= [`PACK_AGE_LIMIT`]: none
-/// of its packs (its uploads, and recovered packs through the pull-back)
-/// can be old enough for compact yet, and compact's age guard protects
-/// them where the marker cannot. Otherwise it refuses:
+/// The sound-record rule and the pack-age term (architecture.md, "Session
+/// Markers"). The marker record is sound when the probe found the current
+/// key and the record is [continuous](MarkerReport::continuous), or the
+/// probe failed and the record is continuous. A backup whose record is not
+/// sound (a marker recorded missing, a current key found gone, a superseded
+/// key unchecked, a gap over [`MARKER_GAP_LIMIT`] or a slow marker write)
+/// commits only while `elapsed` + [`HEAD_LANDING_ALLOWANCE`] <=
+/// [`PACK_AGE_LIMIT`]: none of its packs (its uploads, and recovered packs
+/// through the pull-back) can be old enough for compact yet, and compact's
+/// age guard protects them where the marker cannot. Otherwise it refuses:
 /// `StaleChunksDuringCommit` for a missing marker, a current key found gone
 /// or a gap; `Other` for an unchecked superseded key; the probe's error for
 /// a failed probe.
@@ -1726,19 +1725,19 @@ pub(crate) enum ReapNow<'a> {
     /// Read already by the caller (the mtime of a key it wrote; `None`:
     /// unknown).
     Known(Option<StoreNow>),
-    /// The caller's own registered session (a maintenance run, 04 step
-    /// 9): "now" is the mtime of its newest key in this listing,
-    /// written before the listing; the session itself is neither reaped
-    /// nor returned as live.
+    /// The caller's own registered session (a maintenance run): "now"
+    /// is the mtime of its newest key in this listing, written before
+    /// the listing; the session itself is neither reaped nor returned
+    /// as live.
     OwnSession(&'a str),
 }
 
 /// The stale-session reap and live listing of a maintenance run
-/// (04 step 9, compact's sessions #1): [`reap_sessions`]
-/// from one listing of `sessions/`, "now" being the mtime of `own`'s
-/// newest key in it ([`ReapNow::OwnSession`]). Returns the cleaned
-/// sessions, the live ones other than `own`, and that "now" (`None`
-/// when the listing reports no mtime for it).
+/// (compact's sessions #1): [`reap_sessions`] from one listing of
+/// `sessions/`, "now" being the mtime of `own`'s newest key in it
+/// ([`ReapNow::OwnSession`]). Returns the cleaned sessions, the live
+/// ones other than `own`, and that "now" (`None` when the listing
+/// reports no mtime for it).
 pub(crate) fn reap_sessions_registered(
     storage: &dyn StorageBackend,
     env: &HostEnv,
@@ -1983,14 +1982,14 @@ fn reap_sessions_aged(
     Ok((cleaned, kept, now))
 }
 
-/// Sessions #2 of a compact (04 step 9, O3): one listing of
-/// `sessions/` and a GET of each other session's newest key. Returns the
-/// IDs of the sessions that are committing: their newest key carries
-/// `committing`, or is malformed, or is gone on GET twice (fail closed: a
-/// gone newest key can be a rotation the listing half-saw). A key gone on
-/// GET is listed again once; a session with no key left then has
-/// deregistered, which a backup does only after its snapshot PUT. Reaps
-/// nothing. `own` is the caller's session.
+/// Sessions #2 of a compact (architecture.md, "Maintenance sessions"):
+/// one listing of `sessions/` and a GET of each other session's newest
+/// key. Returns the IDs of the sessions that are committing: their newest
+/// key carries `committing`, or is malformed, or is gone on GET twice
+/// (fail closed: a gone newest key can be a rotation the listing
+/// half-saw). A key gone on GET is listed again once; a session with no
+/// key left then has deregistered, which a backup does only after its
+/// snapshot PUT. Reaps nothing. `own` is the caller's session.
 pub(crate) fn committing_sessions(storage: &dyn StorageBackend, own: &str) -> Result<Vec<String>> {
     let keys = storage.list(SESSIONS_PREFIX)?;
     let mut committing = Vec::new();
@@ -2071,7 +2070,7 @@ pub struct LiveSession {
 }
 
 impl LiveSession {
-    /// 04 "Compact" 3: mtime − elapsed_secs − `MARGIN`. `None` (−∞: no
+    /// The horizon: mtime − elapsed_secs − `MARGIN`. `None` (−∞: no
     /// orphan pack may go) when the body, its `elapsed_secs` or the mtime
     /// is unknown, or the subtraction underflows.
     pub(crate) fn horizon(&self) -> Option<std::time::SystemTime> {

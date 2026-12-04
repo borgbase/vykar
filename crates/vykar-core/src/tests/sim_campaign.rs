@@ -1,4 +1,4 @@
-//! The long simulation campaign (08 step 5): the wider bounded searches of
+//! The long simulation campaign: the wider bounded searches of
 //! `sim_exhaustive::campaign_scenarios`, then random cases with seeds from
 //! the clock, until a deadline. Workers take scenarios from one shared
 //! counter, in the list's order, until [`SCENARIO_SHARE`] of the budget has
@@ -196,11 +196,11 @@ fn tally_shape(report: &Mutex<CampaignReport>, o: &Outcome, failed: bool, took: 
 
 /// A scenario's family, for the report: the repository's mode, by the
 /// store it runs on (see `sim_exhaustive::campaign_scenarios`; every
-/// template is encrypted since 10-single-protocol step 2). "single": the
-/// fallback store, a single-writer repository (step 7); "multi": the
+/// template is encrypted). "single": the fallback store, a single-writer
+/// repository; "multi": the
 /// conditional store and the store whose plain PUT replaces heads
 /// (multi-writer; scenarios run on the conditional store, random cases on
-/// both). 10-single-protocol step 10 named them (before: "plain",
+/// both). Named so when the seed format was re-recorded (before: "plain",
 /// "lockfree", "overwrite").
 fn family(case: &Case) -> &'static str {
     match case.storage {
@@ -558,9 +558,8 @@ fn campaign() {
         failure: unknown,
     };
     // Beside the workers: the single-writer check's gate searches at the
-    // campaign's bound (10-single-protocol step 7; they replace the marker
-    // handshake's search of phase F part 10c, whose lock-mode backup no
-    // binary runs any more).
+    // campaign's bound (they replace the marker handshake's search, whose
+    // lock-mode backup no binary runs any more).
     let (report, single_writer) = std::thread::scope(|s| {
         let single_writer = s.spawn(|| {
             [SingleWriterRival::Backup, SingleWriterRival::Compact].map(|rival| {
@@ -649,10 +648,9 @@ fn campaign() {
 }
 
 /// The campaign's random cases narrowed to the shape of its stale-session
-/// unknowns (phase F part 10d fix round 3): time jumps, a gate-stepped
-/// compact (one command made `Compact` when the case has none), a
-/// multi-writer repository (the conditional store or the store whose plain
-/// PUT overwrites), any hosts.
+/// unknowns: time jumps, a gate-stepped compact (one command made `Compact`
+/// when the case has none), a multi-writer repository (the conditional
+/// store or the store whose plain PUT overwrites), any hosts.
 fn stale_session_cases() -> impl proptest::strategy::Strategy<Value = Case> {
     use proptest::prelude::*;
     (super::sim_explore::concurrent(), 0u8..2).prop_map(|(mut c, kind)| {

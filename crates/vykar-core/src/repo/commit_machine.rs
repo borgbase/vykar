@@ -20,11 +20,11 @@
 //!    deleted the packs of a reaped session.
 //!    The publish's fence before the head PUT also runs the commit rule's
 //!    pack-age term ([`HeadCheck`]). A commit that adds no chunk creates a
-//!    head anyway (04 step 9, Q2), the head read's state at generation + 1
-//!    ([`PublishMachine::force_head`]), so a concurrent sweep conflicts with
-//!    it.
-//!    4b. If another writer created the head's generation (04 step 8): back
-//!    off, then repeat from 2 with the additions kept (at most
+//!    head anyway (the reuse-only head, architecture.md "Commit Check"), the
+//!    head read's state at generation + 1 ([`PublishMachine::force_head`]),
+//!    so a concurrent sweep conflicts with it.
+//!    4b. If another writer created the head's generation: back off, then
+//!    repeat from 2 with the additions kept (at most
 //!    [`HEAD_CREATE_ATTEMPTS`] attempts). The sync re-checks reused chunks
 //!    when the head moved, since the session began, in a way that can
 //!    remove entries; only packs not verified yet are verified.
@@ -35,8 +35,8 @@
 //! No lock and no fence: the session marker carries `committing` from
 //! before the flush (`PendingCommit::protect_commit`) until deregistration.
 //! The head is put-if-absent on a multi-writer repository; on a
-//! single-writer one (10-single-protocol step 7) EXISTS, a plain PUT and a
-//! read-back, behind the single-writer check of the protection.
+//! single-writer one EXISTS, a plain PUT and a read-back, behind the
+//! single-writer check of the protection.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -64,7 +64,7 @@ use vykar_types::chunk_id::ChunkId;
 use vykar_types::error::{Result, VykarError};
 use vykar_types::pack_id::PackId;
 
-/// Attempts at creating a backup's head (04 "Backup commit" 7).
+/// Attempts at creating a backup's head (architecture.md, "Commit Check").
 pub(crate) const HEAD_CREATE_ATTEMPTS: u32 = 8;
 
 /// The wait before attempt `attempt` (2..): 200 ms × 2^(attempt − 2), at
@@ -125,8 +125,8 @@ pub(crate) struct BackupCommit {
     delta: Option<IndexDelta>,
     /// Just before the head read that chose this attempt's generation.
     listed_at: Option<MarkerStamp>,
-    /// The suspend rule (10-single-protocol step 7): every attempt
-    /// re-checks the reused chunks, whether or not the head moved.
+    /// The suspend rule: every attempt re-checks the reused chunks,
+    /// whether or not the head moved.
     recheck_always: bool,
     /// This attempt's index write is a head only (no chunk added).
     head_only: bool,
@@ -512,12 +512,13 @@ impl BackupCommit {
         Ok(CommitState::Backoff)
     }
 
-    /// The binding pack-age check (04 I8): once this commit's head PUT has
-    /// returned, a session whose marker record is not sound and whose packs
-    /// may be [`PACK_AGE_LIMIT`](super::ages::PACK_AGE_LIMIT) old by now does not write its snapshot.
-    /// The head stays without its snapshot, the state of a commit whose
-    /// snapshot PUT failed: the error is `StaleChunksDuringCommit`, and a
-    /// retry deduplicates against that head (it indexes this run's chunks).
+    /// The binding pack-age check: once this commit's head PUT has returned, a
+    /// session whose marker record is not sound and whose packs may be
+    /// [`PACK_AGE_LIMIT`](super::ages::PACK_AGE_LIMIT) old by now does not
+    /// write its snapshot. The head stays without its snapshot, the state of a
+    /// commit whose snapshot PUT failed: the error is
+    /// `StaleChunksDuringCommit`, and a retry deduplicates against that head
+    /// (it indexes this run's chunks).
     fn check_landed_head(&self, repo: &Repo) -> Result<()> {
         let (true, Some(m)) = (self.wrote_head, &self.marker) else {
             return Ok(());
@@ -531,17 +532,16 @@ impl BackupCommit {
         )
     }
 
-    /// A commit (04 step 9) writes its snapshot only while its marker was
-    /// never reaped: the exclusive sessions' listing keeps them out of this
-    /// commit, and a compact's mark relies on the marker until
-    /// the snapshot is listed, both only while the marker is visible. A
-    /// present current key and a [continuous](sessions::MarkerReport::continuous)
-    /// record mean no reap. A miss alone is not enough: a reaper deletes
-    /// the keys its listing showed, so one that listed key n aged (the
-    /// record has a gap over `MARKER_GAP_LIMIT`, since a key ages only
-    /// unrefreshed) and deletes it after the heartbeat wrote n + 1 and found
-    /// n present leaves n + 1 present and no miss recorded, while it
-    /// believes the session reaped. Otherwise
+    /// A commit writes its snapshot only while its marker was never reaped: the
+    /// exclusive sessions' listing keeps them out of this commit, and a
+    /// compact's mark relies on the marker until the snapshot is listed, both
+    /// only while the marker is visible. A present current key and a
+    /// [continuous](sessions::MarkerReport::continuous) record mean no reap. A
+    /// miss alone is not enough: a reaper deletes the keys its listing showed,
+    /// so one that listed key n aged (the record has a gap over
+    /// `MARKER_GAP_LIMIT`, since a key ages only unrefreshed) and deletes it
+    /// after the heartbeat wrote n + 1 and found n present leaves n + 1 present
+    /// and no miss recorded, while it believes the session reaped. Otherwise
     /// `MarkerLostDuringCommit`: the head stays without its snapshot. A
     /// retry reads its sources again (the failed run saved no file cache)
     /// but deduplicates against that head, which indexes this run's chunks:
@@ -850,16 +850,16 @@ impl BackupCommit {
             // A missing pack while the session's marker is gone: compact
             // deleted the packs of a reaped session, which is what
             // `StaleChunksDuringCommit` means. So does a record the suspend
-            // rule restarted at the commit mark (10-single-protocol step 7):
-            // the session may have been taken for ended before the mark,
-            // whose key is then present although the session was reaped.
-            // With the marker present and the record never broken it is
-            // storage loss and keeps its own error. On a restarted record a
-            // genuine storage loss of one of this session's packs is typed
-            // `StaleChunksDuringCommit` too: the two cannot be told apart
-            // once the record restarted. The retry that error asks for
-            // uploads this session's chunks again (none of them was indexed),
-            // so the cost is a misnamed error, not lost data.
+            // rule restarted at the commit mark: the session may have been
+            // taken for ended before the mark, whose key is then present
+            // although the session was reaped. With the marker present and
+            // the record never broken it is storage loss and keeps its own
+            // error. On a restarted record a genuine storage loss of one of
+            // this session's packs is typed `StaleChunksDuringCommit` too:
+            // the two cannot be told apart once the record restarted. The
+            // retry that error asks for uploads this session's chunks again
+            // (none of them was indexed), so the cost is a misnamed error,
+            // not lost data.
             if let Some(m) = &self.marker {
                 let report = m.report(repo.host_env().clock.as_ref());
                 let gone =
@@ -899,13 +899,13 @@ impl BackupCommit {
         });
         self.head_only = additions.is_empty();
         if additions.is_empty() {
-            // Q2 (04 step 9), in both modes: a head anyway, the head read's
-            // state at its generation + 1. Without it a reuse-only commit
-            // conflicts with nothing a concurrent sweep writes, and a sweep
-            // whose second session listing preceded this commit's mark could
-            // remove a chunk it reused. On a single-writer repository the
-            // head is what a late reuse-only commit conflicts with, as on a
-            // multi-writer one.
+            // The reuse-only head, in both modes: a head anyway, the head
+            // read's state at its generation + 1. Without it a reuse-only
+            // commit conflicts with nothing a concurrent sweep writes, and a
+            // sweep whose second session listing preceded this commit's mark
+            // could remove a chunk it reused. On a single-writer repository
+            // the head is what a late reuse-only commit conflicts with, as
+            // on a multi-writer one.
             debug!("backup added no chunks; writing a head only");
             return Ok(CommitState::Publish(Box::new(
                 PublishMachine::publish(repo, Some(head), None, true)

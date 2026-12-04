@@ -1,5 +1,5 @@
-//! Path-scoped reads of a snapshot listing (06 step 4): the entries of one
-//! directory ([`ListingView::dir_entries`]) or of one subtree
+//! Path-scoped reads of a snapshot listing: the entries of one directory
+//! ([`ListingView::dir_entries`]) or of one subtree
 //! ([`ListingView::subtree`]), read through the listing's key index (see
 //! [`crate::snapshot::listing`]) instead of the whole listing, on a
 //! repository whose chunk index is loaded.

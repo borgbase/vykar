@@ -1,7 +1,7 @@
-//! End-to-end: snapshot listings come out in name order (06 order 1,
-//! "dfs-name") whatever filesystem the source lives on. On Linux, one source
-//! sits on the system temp dir (often tmpfs) and one under the cargo target
-//! dir (often ext4, where the walker stats in inode order).
+//! End-to-end: snapshot listings come out in name order (the listing's name
+//! order, "dfs-name") whatever filesystem the source lives on. On Linux,
+//! one source sits on the system temp dir (often tmpfs) and one under the
+//! cargo target dir (often ext4, where the walker stats in inode order).
 
 #![allow(clippy::unwrap_used)]
 #![allow(clippy::pedantic)]
@@ -21,7 +21,8 @@ use vykar_core::repo::control::CancelToken;
 
 use crate::common::make_test_config;
 
-/// 06 order 1: (parent components, name), components compared as bytes.
+/// The listing's name order: (parent components, name), components compared
+/// as bytes.
 fn dfs_name_key(p: &[u8]) -> (Vec<&[u8]>, &[u8]) {
     let mut c: Vec<&[u8]> = p.split(|b| *b == b'/').collect();
     let name = c.pop().unwrap();

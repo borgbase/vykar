@@ -1,4 +1,4 @@
-//! The deterministic driver over the steppable commit machines (08 step 4).
+//! The deterministic driver over the steppable commit machines.
 //!
 //! A [`Case`] is a scenario (hosts, one script of commands per client), a
 //! fault plan and a choice sequence. The driver runs it single-threaded in
@@ -18,15 +18,14 @@
 //! [`PROTECTION_ATTEMPTS`] contended steps: on a single-writer repository
 //! the listing of `sessions/` before the mark, the commit mark, the listing
 //! after it and the pre-head listing of `sessions/` for a live exclusive
-//! session (10-single-protocol steps 7 and 8); on a multi-writer one the
-//! mark and the pre-head listing; the suspend rule runs in the pre-head
-//! listing's decision. Then one decision per step of its `BackupCommit`
-//! machine (`Local` steps run right after the step before them), then its
-//! finish.
+//! session; on a multi-writer one the mark and the pre-head listing; the
+//! suspend rule runs in the pre-head listing's decision. Then one decision
+//! per step of its `BackupCommit` machine (`Local` steps run right after the
+//! step before them), then its finish.
 //! Compact is one decision (`Maintenance::Whole`, every seed recorded
-//! before 04 step 7) or one decision per protocol-key operation
-//! (`Stepped`: gate-stepped on its own thread; the commit machines are
-//! steppable, compact is not a machine; see [`is_maintenance_step`]). A
+//! before compact ran in a session) or one decision per protocol-key
+//! operation (`Stepped`: gate-stepped on its own thread; the commit machines
+//! are steppable, compact is not a machine; see [`is_maintenance_step`]). A
 //! stepped compact runs in a session (it registers a session marker, its
 //! heartbeat running beside its gated main thread), so jumps of time are
 //! offered inside it as well as before and after it; crashes are offered
@@ -81,8 +80,7 @@ pub const MAX_DECISIONS: usize = 400;
 /// and COMMIT_MAX_WAIT (2 h): crossing 50 min or 1 h without crossing 6 h
 /// costs two jumps, and a case past T_IDX, under 6 h and past T_pack is out
 /// of one case's reach (scripted tests cover those thresholds). The
-/// 3 h 1 min jump of the lock's refresh went with the lock
-/// (10-single-protocol step 10).
+/// 3 h 1 min jump of the lock's refresh went with the lock.
 pub const ADVANCES: [u64; 4] = [61, 960, 2760, 21660];
 
 /// At most this many jumps of time per case.
@@ -92,7 +90,7 @@ pub const MAX_ADVANCES: usize = 3;
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Session staleness of today's protocol (`SESSION_STALE_SECS`), on the
-/// store's clock since 04 step 5.
+/// store's clock.
 const STALE_SESSION_SECS: i64 = 45 * 60;
 
 /// Size of each file of a backup's tree.
@@ -104,7 +102,7 @@ pub enum HostPlan {
     Distinct,
     /// Every client on hostname "ubuntu" with its own boot ID
     /// (`boot-<name>`) and one installation: cloned machines, H1's
-    /// condition before 04 step 1.
+    /// condition before same-host reaping knew the installation ID.
     SameHostname,
     /// As `SameHostname`, but every client after the first boots
     /// [`LATE_BOOT_SECS`] after it is placed. The driver's time moves only
@@ -216,26 +214,26 @@ pub struct Case {
     #[serde(default)]
     pub policy: Policy,
     /// Wall-clock skew in seconds of each client, by index into `clients`
-    /// (missing: 0). Since 04 step 5 no protocol decision reads a client's
-    /// wall clock, so a case must behave the same under any skews.
+    /// (missing: 0). No protocol decision reads a client's wall clock, so a
+    /// case must behave the same under any skews.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skews: Vec<i64>,
     /// How Compact runs; DeleteControl is always one decision.
     #[serde(default, skip_serializing_if = "Maintenance::is_whole")]
     pub maintenance: Maintenance,
-    /// The store's kind (04 step 8): `Plain` (the fallback, every seed
-    /// recorded before 04 step 8) or one with put-if-absent. On `Conditional`
+    /// The store's kind: `Plain` (the fallback, every seed recorded before
+    /// put-if-absent heads) or one with put-if-absent. On `Conditional`
     /// the checker also judges invariant 12 and every retained head.
     #[serde(default, skip_serializing_if = "StoreKind::is_plain")]
     pub storage: StoreKind,
-    /// The template a case forks. Required since 10-single-protocol step
-    /// 10: a seed or trace without it, or with "Plain", does not parse.
+    /// The template a case forks. Required: a seed or trace without it, or
+    /// with "Plain", does not parse.
     pub template: TemplateKind,
 }
 
 /// The repository a [`Template`] holds. `Plain` (the label of cases
-/// recorded before 10-single-protocol step 2, which ran encrypted since)
-/// went in step 10.
+/// recorded before every repository was encrypted, which ran encrypted
+/// since) went when the seed format was re-recorded.
 ///
 /// It has one variant and stays because committed seeds and traces carry
 /// `"template":"Encrypted"` and [`Case::template`] is required.
@@ -250,17 +248,16 @@ pub enum TemplateKind {
 
 /// How the driver runs a Compact command.
 ///
-/// Since 04 step 7 (phase F part 8b) `Stepped` is drawn in cases with time
-/// jumps and with crashes. A stepped compact runs in a session (every
-/// driver compact since 10-single-protocol step 7), so jumps are offered
-/// inside it; its marker's heartbeat keeps it live across them, and a jump
-/// inside it only makes its "now" (its marker key's mtime, read at its
-/// session listing) older, which errs young. A crash of the compact's
+/// `Stepped` is drawn in cases with time jumps and with crashes. A stepped
+/// compact runs in a session (as every driver compact does), so jumps are
+/// offered inside it; its marker's heartbeat keeps it live across them, and
+/// a jump inside it only makes its "now" (its marker key's mtime, read at
+/// its session listing) older, which errs young. A crash of the compact's
 /// client is offered too (`crash_inside_a_stepped_compact`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Maintenance {
-    /// One decision for the whole command (every seed recorded before 04
-    /// step 7).
+    /// One decision for the whole command (every seed recorded before
+    /// compact ran in a session).
     #[default]
     Whole,
     /// One decision per step operation ([`is_maintenance_step`]), the
@@ -281,11 +278,11 @@ impl Maintenance {
 const HEARTBEAT_THREAD: &str = crate::repo::sessions::HEARTBEAT_THREAD_NAME;
 
 /// Most step operations one stepped compact makes; one more is a harness
-/// bug (at least twice the largest count the determinism test measures:
-/// 47 for a lock-free compact in phase F part 10d, which registers, lists
-/// sessions twice and deregisters; each of its re-marks, at most two more,
-/// adds a session listing with its GETs, a snapshot listing with its GETs
-/// and a head read, so the bound leaves room for both).
+/// bug (at least twice the largest count the determinism test measures: 47
+/// for a lock-free compact, which registers, lists sessions twice and
+/// deregisters; each of its re-marks, at most two more, adds a session
+/// listing with its GETs, a snapshot listing with its GETs and a head read,
+/// so the bound leaves room for both).
 pub const MAX_MAINTENANCE_STEPS: usize = 192;
 
 /// The shard listing `list_packs` issues first on a backend without a
@@ -341,23 +338,22 @@ pub enum Policy {
 /// The label of a backup's protection step that found contention: a
 /// single-writer listing that found another head writer (the backup
 /// waits, unmarked), or a pre-head listing of `sessions/` that found a live
-/// exclusive session (10-single-protocol step 8). "lock (locked)" until
-/// step 10; recorded seeds carry the value, so it stays.
+/// exclusive session. "lock (locked)" before the lock was removed; recorded
+/// seeds carry the value, so it stays.
 pub const LABEL_CONTENDED: &str = "wait (locked)";
 
-/// The label of a backup's commit mark (04 step 9; both modes since
-/// 10-single-protocol step 7).
+/// The label of a backup's commit mark (both modes).
 pub const LABEL_MARK_COMMITTING: &str = "mark-committing";
 
 /// The label of a single-writer backup's listing of `sessions/` before or
-/// after its mark (10-single-protocol step 7) that found no other head
-/// writer (one that did is [`LABEL_CONTENDED`]).
+/// after its mark (the single-writer check) that found no other head writer
+/// (one that did is [`LABEL_CONTENDED`]).
 pub const LABEL_LIST_WRITERS: &str = "list-writers";
 
 /// The label of a backup's pre-head listing of `sessions/` that found no
 /// live exclusive session (one that did is [`LABEL_CONTENDED`]); the suspend
-/// rule runs in the same decision. "probe-locks" until 10-single-protocol
-/// step 10.
+/// rule runs in the same decision. "probe-locks" before the lock was
+/// removed.
 pub const LABEL_LIST_EXCLUSIVE: &str = "list-exclusive";
 
 /// Which of `actions` are free under preemption bounding, given the
@@ -414,8 +410,8 @@ impl Template {
 
     /// The template without the jump after c0's backup: c0's segment is
     /// young in every case, so a sweep keeps its entries and a commit's fold
-    /// keeps it as a segment (the young-entries rule of 04 step 7 under
-    /// search, `tests::sim_exhaustive`).
+    /// keeps it as a segment (the young-segment rule under search,
+    /// `tests::sim_exhaustive`).
     pub fn young() -> Self {
         Self::build(false)
     }
@@ -427,8 +423,8 @@ impl Template {
         if aged {
             // c0 predates every case by more than T_pack, as a real
             // repository's older snapshots do: its segment is foldable and
-            // its entries sweepable (04 step 7), so the fold path and the
-            // reuse of a swept chunk stay reachable without jumps.
+            // its entries sweepable, so the fold path and the reuse of a
+            // swept chunk stay reachable without jumps.
             sim.advance(crate::repo::ages::T_PACK + std::time::Duration::from_secs(60));
         }
         Self { sim }
@@ -516,26 +512,25 @@ pub enum Action {
 /// write), and every skipped evaluation, but never an invariant-13 one
 /// (`ExclusiveSessionReaped` alone claims those). Violations of
 /// invariants 10, 11, 12 and 13 carry a store step; a cascading signature
-/// claims those at or after its hazard step and every step-less one, so
-/// "no `Unknown`" is a weak guard for such cases. Part 7 of clean-design
-/// phase F (04 step 5: ages on the store's clock, young orphan packs kept)
-/// narrowed `AgedSessionReaped` and `LateHeadThenCompact`; part 8c (04
-/// step 7: young backup segments keep their entries from a sweep and stay
-/// out of folds; packs a sweep empties are kept while young) narrowed
-/// `AgedSessionReaped` and `LateSnapshotWrite`; part 9 (04 step 8: heads
-/// created with put-if-absent) closes `LateHeadWrite`,
+/// claims those at or after its hazard step and every step-less one, so "no
+/// `Unknown`" is a weak guard for such cases. Ages on the store's clock
+/// with young orphan packs kept narrowed `AgedSessionReaped` and
+/// `LateHeadThenCompact`; young backup segments (they keep their entries
+/// from a sweep and stay out of folds; packs a sweep empties are kept while
+/// young) narrowed `AgedSessionReaped` and `LateSnapshotWrite`; heads
+/// created with put-if-absent close `LateHeadWrite`,
 /// `LateHeadThenCompact` and `LateHeadSegmentCollected` on multi-writer
 /// repositories, and the compact orphan fence closes
 /// `LateHeadThenCompact`'s skipped-sweep route there; single-writer ones
-/// (`StoreKind::Plain`) keep them.
-/// 10-single-protocol step 10 removed the lock's signatures with the lock
-/// and named the single-writer residual (`SingleWriterHeadRace`) and the
-/// reaped exclusive session (`ExclusiveSessionReaped`).
+/// (`StoreKind::Plain`) keep them. The lock's signatures went with the
+/// lock; the re-recorded seed format named the single-writer residual
+/// (`SingleWriterHeadRace`) and the reaped exclusive session
+/// (`ExclusiveSessionReaped`).
 ///
 /// The driver's time jumps move the store and every client clock together,
 /// so a jump is a genuine stall of every client, and ages on the store's
 /// clock see it like the clients' clocks did; a case's `skews` move only
-/// client wall clocks, which no protocol decision reads since 04 step 5.
+/// client wall clocks, which no protocol decision reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Signature {
     /// H1-session: a live backup's session marker deleted by another client
@@ -544,11 +539,12 @@ pub enum Signature {
     /// fails. Claims the victim run's `DisallowedError` and the violations
     /// of its snapshot; a victim that fails with an allowed error leaves a
     /// clean case and no signature. A young reap of a live marker by
-    /// another client: H1 before 04 step 1 (installation ID); since then
-    /// only [`HostPlan::LateClone`] produces it (H1-late-clone), so a case
-    /// on another host plan that shows it is a regression.
+    /// another client: H1 before same-host reaping knew the installation
+    /// ID; since then only [`HostPlan::LateClone`] produces it
+    /// (H1-late-clone), so a case on another host plan that shows it is a
+    /// regression.
     ///
-    /// Since 04 step 2 (phase F part 6) a victim whose pack check fails
+    /// Since markers rotate their keys, a victim whose pack check fails
     /// while its marker is gone fails with `StaleChunksDuringCommit`
     /// (allowed), so such a case is clean and carries no signature; the
     /// signature claims a victim's disallowed error or its snapshot's
@@ -560,61 +556,58 @@ pub enum Signature {
     /// key is written once by the client, so "young" is judged by the write
     /// time of the key that was deleted.
     ///
-    /// Since 04 step 7 (phase F part 8b) compact runs beside live sessions
-    /// and keeps their orphan uploads inside their marker's horizon as well
-    /// as by age; a reaped marker leaves only the age guard, and a victim
-    /// whose marker record is broken commits only while its packs are
-    /// younger than T_pack − M − 30 min (I8). Since phase F part 8c packs
-    /// the compact's own sweep empties obey the age guard too, and the
-    /// sweep leaves the additions of backup segments younger than T_pack.
+    /// Compact runs beside live sessions and keeps their orphan uploads
+    /// inside their marker's horizon as well as by age; a reaped marker
+    /// leaves only the age guard, and a victim whose marker record is
+    /// broken commits only while its packs are younger than T_pack − M −
+    /// 30 min (I8). Packs the compact's own sweep empties obey the age
+    /// guard too, and the sweep leaves the additions of backup segments
+    /// younger than T_pack.
     SessionReaped,
     /// A live backup's session marker deleted as stale by another client
     /// after a jump of virtual time past the session staleness (a suspended
     /// machine: the heartbeat counts polls, so one long jump is one poll);
-    /// compact then deletes the backup's uploads and its commit fails.
-    /// Claims like `SessionReaped`; since 04 step 2 a victim whose pack
-    /// check fails with its marker gone fails typed and leaves no signature,
-    /// so what remains are the routes `SessionReaped` names (the late
-    /// marker copy is the one campaigns found).
-    /// The documented limit of today's heartbeat. Since 04 step 5 the reap
-    /// is left (46 min without a marker write is stale on any clock) but
-    /// its damage narrows: compact keeps the victim's orphan uploads younger
-    /// than T_pack. Packs the compact's own sweep emptied still go at once:
-    /// a victim that published its head but not yet its snapshot loses them
-    /// (seed `aged-session-reaped-swept-packs`). Since 04 step 7 (phase F
-    /// part 8b) compact runs beside live sessions and keeps their orphan
-    /// uploads inside their marker's horizon as well as by age; a reaped
-    /// marker leaves only the age guard, and a victim whose marker record
-    /// is broken commits only while its packs are younger than T_pack − M
-    /// − 30 min (I8). A commit probes its marker before its snapshot PUT,
-    /// so a reap before that probe ends it `MarkerLostDuringCommit`. Since
-    /// 04 step 7's young segments (phase F part 8c) a
-    /// victim's own segment stays a segment until T_pack old and the sweep
-    /// leaves its additions, and packs a sweep empties are kept while
-    /// young: the swept-packs route needs a stall of T_pack in all between
-    /// the victim's head PUT and the compact (seed
-    /// `aged-session-reaped-swept-packs-old-segment`). Left by part 9 (04
-    /// step 8): the sweep cannot mark a snapshot not yet written; no fix is
-    /// planned (a reap by age of a stalled run's marker is the marker's
-    /// documented limit, H-committing-reaped). Since phase F part 10d's fix
-    /// round also a compact's residual: it checks its marker
-    /// before every head create and batch of deletes, so what remains is a
-    /// reap by age while a head create is in flight after that check. The
-    /// signature claims the compact's repack outputs another client deleted
-    /// after the reap (`IndexNamesAbsentPack`) and the restores that need
-    /// them; nothing else. That claim cannot tell a reap after the
-    /// compact's marker check from a compact that never checked: with the
-    /// fence in place the two look alike, so the scripted tests in which the
-    /// compact stops at its marker check guard the fence, not campaigns.
-    /// Since part 10d's fix rounds 2 and 3 also a backup whose session a
-    /// compact found stale by age at its listing, judged as
-    /// production judges it (the newest key against the compact's own "now"),
-    /// whichever run deleted the stale keys: the victim then wrote its next
-    /// key (its commit mark) and the compact deleted its old uploads as
-    /// orphans while that key was present (invariant 10; seed
-    /// `aged-session-reaped-mark-after-listing-lockfree`). The victim's record has
-    /// a gap and its packs are past `PACK_AGE_LIMIT`, so its commit refuses
-    /// before a head. Claims those pack deletes, of packs past
+    /// compact then deletes the backup's uploads and its commit fails. Claims
+    /// like `SessionReaped`; a victim whose pack check fails with its marker
+    /// gone fails typed and leaves no signature, so what remains are the
+    /// routes `SessionReaped` names (the late marker copy is the one
+    /// campaigns found). The documented limit of today's heartbeat. With ages
+    /// on the store's clock the reap is left (46 min without a marker write
+    /// is stale on any clock) but its damage narrows: compact keeps the
+    /// victim's orphan uploads younger than T_pack. Packs the compact's own
+    /// sweep emptied still go at once: a victim that published its head but
+    /// not yet its snapshot loses them (seed
+    /// `aged-session-reaped-swept-packs`). Compact runs beside live sessions
+    /// and keeps their orphan uploads inside their marker's horizon as well
+    /// as by age; a reaped marker leaves only the age guard, and a victim
+    /// whose marker record is broken commits only while its packs are younger
+    /// than T_pack − M − 30 min (I8). A commit probes its marker before its
+    /// snapshot PUT, so a reap before that probe ends it
+    /// `MarkerLostDuringCommit`. With young segments a victim's own segment
+    /// stays a segment until T_pack old and the sweep leaves its additions,
+    /// and packs a sweep empties are kept while young: the swept-packs route
+    /// needs a stall of T_pack in all between the victim's head PUT and the
+    /// compact (seed `aged-session-reaped-swept-packs-old-segment`). Left by
+    /// put-if-absent heads: the sweep cannot mark a snapshot not yet written;
+    /// no fix is planned (a reap by age of a stalled run's marker is the
+    /// marker's documented limit, H-committing-reaped). Also a compact's
+    /// residual: it checks its marker before every head create and batch of
+    /// deletes, so what remains is a reap by age while a head create is in
+    /// flight after that check. The signature claims the compact's repack
+    /// outputs another client deleted after the reap (`IndexNamesAbsentPack`)
+    /// and the restores that need them; nothing else. That claim cannot tell
+    /// a reap after the compact's marker check from a compact that never
+    /// checked: with the fence in place the two look alike, so the scripted
+    /// tests in which the compact stops at its marker check guard the fence,
+    /// not campaigns. Also a backup whose session a compact found stale by
+    /// age at its listing, judged as production judges it (the newest key
+    /// against the compact's own "now"), whichever run deleted the stale
+    /// keys: the victim then wrote its next key (its commit mark) and the
+    /// compact deleted its old uploads as orphans while that key was present
+    /// (invariant 10; seed
+    /// `aged-session-reaped-mark-after-listing-lockfree`). The victim's
+    /// record has a gap and its packs are past `PACK_AGE_LIMIT`, so its
+    /// commit refuses before a head. Claims those pack deletes, of packs past
     /// `PACK_AGE_LIMIT` at the compact's "now", by the listing run, while
     /// the victim wrote no snapshot and every key of it present was written
     /// after the listing; nothing else. Or, of those present, a late copy of
@@ -630,85 +623,84 @@ pub enum Signature {
     /// its index coverage: one whose backup returned Ok, whose
     /// `snapshots/` PUT applied before the release, or whose backup's own
     /// head the release overwrote before its (not delayed) snapshot PUT.
-    /// Closed on conditional stores by 04 step 8 (phase F part 9): a
-    /// released create finds its generation taken; the fallback (`Plain`)
+    /// Closed on conditional stores by put-if-absent heads: a released create
+    /// finds its generation taken; the fallback (`Plain`)
     /// keeps it. Also the racy store's route (`StoreKind::RacyRelease`, known
     /// hazard H-racy): a released put-if-absent create lands late and
     /// overwrites whatever head is there.
     LateHeadWrite,
     /// H3-compact: a released write of `index.h/`, and the index names an
-    /// absent pack. Since 04 step 5 compact deletes only orphan packs older
-    /// than T_pack (12 h). A jump after the failed commit ages its segment
-    /// past the object grace too (T_idx until phase F part 10b2, T_pack
-    /// since: `index_store::INDEX_OBJECT_GRACE`), so the compact's index GC
-    /// takes it and the case shows `LateHeadSegmentCollected` instead; the packs must age before the
+    /// absent pack. Compact deletes only orphan packs older than T_pack (12 h).
+    /// A jump after the failed commit ages its segment past the object grace
+    /// too (T_idx in development builds, T_pack now:
+    /// `index_store::INDEX_OBJECT_GRACE`), so the compact's index GC takes it
+    /// and the case shows `LateHeadSegmentCollected` instead; the packs must
+    /// age before the
     /// segment is written (jumps between the uploads and the commit protection,
-    /// seed `late-head-then-compact-old-packs`). Since 04 step 7 (phase F
-    /// part 8b) I8 narrows it further: a backup whose marker went
-    /// unrefreshed commits only while its packs are younger than T_pack − M
-    /// − 30 min at its fence, so the packs must age 40 to 60 min after the
-    /// fence while the segment stays younger than the object grace, which
-    /// the driver's jumps could not make while that grace was T_idx (that
-    /// seed shows its commit refusing; with T_pack since part 10b2 the
-    /// window is open again in principle, not re-searched by a seed). A
-    /// backup whose marker is refreshed throughout passes I8 at any age, so
-    /// production still reaches it; the driver never refreshes markers (its
-    /// clock moves only by jumps), and the scripted test
+    /// seed `late-head-then-compact-old-packs`). I8 narrows it further: a
+    /// backup whose marker went unrefreshed commits only while its packs are
+    /// younger than T_pack − M − 30 min at its fence, so the packs must age 40
+    /// to 60 min after the fence while the segment stays younger than the
+    /// object grace, which the driver's jumps could not make while that grace
+    /// was T_idx (that seed shows its commit refusing; with T_pack now the
+    /// window is open again in principle, not re-searched by a seed). A backup
+    /// whose marker is refreshed throughout passes I8 at any age, so production
+    /// still reaches it; the driver never refreshes markers (its clock moves
+    /// only by jumps), and the scripted test
     /// `a_late_head_of_a_refreshed_backup_names_packs_compact_deleted`
-    /// (tests/sim.rs) covers it. Closed on conditional stores by 04 step 8
-    /// (phase F part 9): the late create cannot replace compact's head; and
+    /// (tests/sim.rs) covers it. Closed on conditional stores by put-if-absent
+    /// heads: the late create cannot replace compact's head; and
     /// a compact that skipped its sweep creates its orphan fence before it
     /// deletes an orphan (`H3-compact-conditional-sweep-skipped`, seed
     /// `late-head-then-compact-sweep-skipped-lockfree`); the fallback
     /// (`Plain`) keeps it.
     LateHeadThenCompact,
-    /// H3 meeting index GC (04 "Current issues" 2 and 3): a head PUT that
-    /// timed out names a segment of its failed commit; before the late
-    /// write lands, a later publisher's `collect_index_garbage` (any
-    /// publisher, not only compact) deletes that segment, which no head
-    /// named and which was older than the object grace
-    /// (`INDEX_OBJECT_GRACE`, 12 h since phase F part 10b2) after jumps of
-    /// time. The released head then names an absent segment. Requires a
-    /// released `index.h/` write at step h and a `HeadObjectAbsent` whose
-    /// object had an applied delete before h and after that head PUT was
-    /// issued (while it was in flight), or, when the delete came
-    /// after h (the deleter's GC judged by its own head at the generation
-    /// the release then overwrote), an object written by the released
-    /// head's own run; cascades from h like `LateHeadWrite`. Closed on
-    /// conditional stores by 04 step 8 (phase F part 9): a collector runs
-    /// only right after it created the latest head, so the late create
-    /// finds its generation taken; the fallback (`Plain`) keeps it.
+    /// H3 meeting index GC: a head PUT that timed out names a segment of
+    /// its failed commit; before the late write lands, a later publisher's
+    /// `collect_index_garbage` (any publisher, not only compact) deletes
+    /// that segment, which no head named and which was older than the
+    /// object grace (`INDEX_OBJECT_GRACE`, 12 h) after jumps of time. The
+    /// released head then names an absent segment. Requires a released
+    /// `index.h/` write at step h and a `HeadObjectAbsent` whose object had
+    /// an applied delete before h and after that head PUT was issued (while
+    /// it was in flight), or, when the delete came after h (the deleter's
+    /// GC judged by its own head at the generation the release then
+    /// overwrote), an object written by the released head's own run;
+    /// cascades from h like `LateHeadWrite`. Closed on conditional stores
+    /// by put-if-absent heads: a collector runs only right after it created
+    /// the latest head, so the late create finds its generation taken; the
+    /// fallback (`Plain`) keeps it.
     LateHeadSegmentCollected,
     /// A delayed `snapshots/` write released after a compact swept its
     /// chunks: invariant 1 fails with no invariant-13 violation in the case.
     /// Claims the violations of the snapshot whose PUT was the released
-    /// write. Narrowed by 04 step 7 (phase F part 8c): the late snapshot's
-    /// own new chunks survive while its backup segment is younger than
-    /// T_pack; what remains needs a stall of T_pack between its head and the
-    /// compact (seed `late-snapshot-write-old-segment`), or a chunk it
-    /// reused from a snapshot whose segment is old and that nothing else
-    /// visible references. Left by part 9: a head visible before its
-    /// snapshot; no fix is planned (R3: a snapshot PUT released after its
-    /// writer ended).
+    /// write. Narrowed by young segments: the late snapshot's own new chunks
+    /// survive while its backup segment is younger than T_pack; what remains
+    /// needs a stall of T_pack between its head and the compact (seed
+    /// `late-snapshot-write-old-segment`), or a chunk it reused from a
+    /// snapshot whose segment is old and that nothing else visible
+    /// references. Left by put-if-absent heads: a head visible before its
+    /// snapshot; no fix is planned (a snapshot PUT released after its writer
+    /// ended).
     LateSnapshotWrite,
-    /// The single-writer residual (10-single-protocol step 7's defeated
-    /// check, named by step 10): a run's plain PUT of `index.h/<g>`, issued
-    /// and applied at once (a released late write is `LateHeadWrite`'s
-    /// mechanism), after its own EXISTS of that key found it absent, while
-    /// another run wrote the key between the EXISTS and the PUT: two writers
-    /// of one generation, the second replacing the first. Requires the stall
-    /// and reap that make it the residual: between the EXISTS and the PUT,
-    /// another client's applied delete of a marker key the PUT's run wrote,
-    /// over the session staleness after that run's last marker write. Routes:
-    /// a stall over the session staleness between the EXISTS and the PUT
-    /// whose marker another writer reaped (a compact; a backup; a
-    /// multi-writer backup after `upgrade --commit-mode multi`): known hazard
-    /// H-late-head-single. Not planned to close; closed where a plain PUT
-    /// cannot replace a head (vykar-server answers 409, read as Taken).
-    /// Claims the replacement (`HeadOverwritten` at the PUT), the replaced
-    /// head's snapshot's lost index coverage, the absent packs the replaced
-    /// head's run deleted before the PUT, and a compact's refusal to mark
-    /// that snapshot; never cascades.
+    /// The single-writer residual (the defeated single-writer check): a run's
+    /// plain PUT of `index.h/<g>`, issued and applied at once (a released
+    /// late write is `LateHeadWrite`'s mechanism), after its own EXISTS of
+    /// that key found it absent, while another run wrote the key between the
+    /// EXISTS and the PUT: two writers of one generation, the second
+    /// replacing the first. Requires the stall and reap that make it the
+    /// residual: between the EXISTS and the PUT, another client's applied
+    /// delete of a marker key the PUT's run wrote, over the session staleness
+    /// after that run's last marker write. Routes: a stall over the session
+    /// staleness between the EXISTS and the PUT whose marker another writer
+    /// reaped (a compact; a backup; a multi-writer backup after
+    /// `upgrade --commit-mode multi`): known hazard H-late-head-single. Not
+    /// planned to close; closed where a plain PUT cannot replace a head
+    /// (vykar-server answers 409, read as Taken). Claims the replacement
+    /// (`HeadOverwritten` at the PUT), the replaced head's snapshot's lost
+    /// index coverage, the absent packs the replaced head's run deleted
+    /// before the PUT, and a compact's refusal to mark that snapshot; never
+    /// cascades.
     SingleWriterHeadRace,
     /// An exclusive run writes after another client deleted its live
     /// exclusive marker: young (a late clone misjudging the holder, known
@@ -888,12 +880,12 @@ struct MaintRun {
     spawned: Spawned,
     gates: Vec<GateId>,
     next: usize,
-    /// The compact's session (04 step 9), from its registration key's PUT
-    /// (its first step op).
+    /// The compact's session, from its registration key's PUT (its first
+    /// step op).
     session: Option<String>,
     /// Its heartbeat thread runs: registered and adopted, not yet ended.
     /// Adopted is known from the first step op after the registration's
-    /// listing of `sessions/` (10-single-protocol step 8: the first one
+    /// listing of `sessions/` (the exclusive sessions' check: the first one
     /// held after the registration key's PUT; a retry of it, made only
     /// while an exclusive session's key is listed, is one too) that is not
     /// a delete of its own key: any other step op after the registration
@@ -1717,8 +1709,7 @@ impl<'c> Driver<'c> {
 
     fn verdict(self) -> Outcome {
         // Invariant 12 is asked for by the repository's mode: heads are
-        // put-if-absent on a multi-writer repository (10-single-protocol
-        // step 7; before it, by the store's honouring of creates).
+        // put-if-absent on a multi-writer repository.
         let set = Invariant::judged(self.case.storage.records_multi_writer());
         let report = self.sim.check_invariants(&set);
         let signatures = classify(&self.sim, &report);
@@ -1867,14 +1858,14 @@ pub(crate) fn classify_evidence(ev: &Evidence, report: &Report) -> BTreeSet<Sign
     let is_marker = |k: &str| k.starts_with("sessions/") && k.ends_with(".json");
     let mut claims = Claims::new(report);
 
-    // F1's residual (phase F part 10d): a compact checks its marker before
-    // each head create and each batch of deletes, so what is left is a stall
-    // over the session staleness between that check and the head create it
-    // guards, the marker reaped meanwhile. The late create lands and names
-    // the compact's own repack outputs another client deleted as old orphans
-    // after the reap. Claimed: absent outputs and the restores that need
-    // them; nothing else. On a multi-writer repository the deleting compact
-    // now creates its orphan fence first, which refuses the late create
+    // A compact's residual: it checks its marker before each head create and
+    // each batch of deletes, so what is left is a stall over the session
+    // staleness between that check and the head create it guards, the marker
+    // reaped meanwhile. The late create lands and names the compact's own
+    // repack outputs another client deleted as old orphans after the reap.
+    // Claimed: absent outputs and the restores that need them; nothing else.
+    // On a multi-writer repository the deleting compact now creates its
+    // orphan fence first, which refuses the late create
     // (`a_compact_stalled_after_its_marker_check_is_fenced_out`), so no
     // scripted test reaches this claim there any more; it is kept, and a
     // regression of the fence would be filed under it instead of `Unknown`.
@@ -1988,32 +1979,30 @@ pub(crate) fn classify_evidence(ev: &Evidence, report: &Report) -> BTreeSet<Sign
     }
 
     // A backup's pack deleted by a run that found the backup's session stale
-    // by age (phase F part 10d, fix rounds 2 and 3). The deleting run R
-    // judged sessions as production does: at its last `sessions/` listing
-    // with mtimes L before the delete (a plain listing, such as the sweep's
-    // look for committing sessions, judges no age), the victim's newest
-    // marker key was older than the session staleness at R's "now"
-    // (`sessions::reap_sessions` judges a session by its newest key, against
-    // the mtime of R's own newest marker key, written before L), so no
-    // horizon held the
-    // victim's packs, and they were orphans past `PACK_AGE_LIMIT`. Who deleted the victim's stale keys does not matter:
-    // R itself (seed `aged-session-reaped-mark-after-listing-lockfree`), or
-    // an earlier run. The victim then wrote a
-    // key after L (its commit mark, or a refresh after a stall), present at
-    // the delete: invariant 10's `LiveSessionPackDeleted`. Its record has a
-    // gap over `MARKER_GAP_LIMIT` and its elapsed time is past
-    // `PACK_AGE_LIMIT`, so every commit check refuses it (I8) before a head.
-    // Claimed: those deletes, by any run, of a backup run that
-    // wrote no snapshot, while every marker key of the victim present at the
-    // delete was written after L; nothing else.
-    // Also when the victim's key present at L was a late copy of an earlier
-    // PUT (delayed or duplicated by the transport): L judged the session
-    // live by the copy's mtime, and its horizon (landing - elapsed - M) did
-    // not cover the victim's old uploads; claimed for a copy of the
-    // registration write only (elapsed 0). A late copy's write is dated by
-    // when its body was built (its parked original's `at`), so the same gap
-    // and I8 refusal hold (seed
-    // `aged-session-reaped-late-marker-copy-lockfree`).
+    // by age. The deleting run R judged sessions as production does: at its
+    // last `sessions/` listing with mtimes L before the delete (a plain
+    // listing, such as the sweep's look for committing sessions, judges no
+    // age), the victim's newest marker key was older than the session
+    // staleness at R's "now" (`sessions::reap_sessions` judges a session by
+    // its newest key, against the mtime of R's own newest marker key,
+    // written before L), so no horizon held the victim's packs, and they
+    // were orphans past `PACK_AGE_LIMIT`. Who deleted the victim's stale
+    // keys does not matter: R itself (seed
+    // `aged-session-reaped-mark-after-listing-lockfree`), or an earlier run.
+    // The victim then wrote a key after L (its commit mark, or a refresh
+    // after a stall), present at the delete: invariant 10's
+    // `LiveSessionPackDeleted`. Its record has a gap over `MARKER_GAP_LIMIT`
+    // and its elapsed time is past `PACK_AGE_LIMIT`, so every commit check
+    // refuses it (I8) before a head. Claimed: those deletes, by any run, of
+    // a backup run that wrote no snapshot, while every marker key of the
+    // victim present at the delete was written after L; nothing else. Also
+    // when the victim's key present at L was a late copy of an earlier PUT
+    // (delayed or duplicated by the transport): L judged the session live by
+    // the copy's mtime, and its horizon (landing - elapsed - M) did not
+    // cover the victim's old uploads; claimed for a copy of the registration
+    // write only (elapsed 0). A late copy's write is dated by when its body
+    // was built (its parked original's `at`), so the same gap and I8 refusal
+    // hold (seed `aged-session-reaped-late-marker-copy-lockfree`).
     let pack_age_limit = chrono::Duration::from_std(crate::repo::ages::PACK_AGE_LIMIT)
         .expect("PACK_AGE_LIMIT fits a chrono duration");
     let margin = chrono::Duration::from_std(crate::repo::ages::MARGIN)

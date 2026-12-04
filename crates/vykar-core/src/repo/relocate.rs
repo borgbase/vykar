@@ -1,4 +1,5 @@
-//! Re-resolving chunks whose pack is gone (04-commit-protocol.md "Reader").
+//! Re-resolving chunks whose pack is gone (architecture.md, "Segmented Index
+//! (v6)", Read).
 //!
 //! Readers take no lock and register no marker, so a compact can repack or
 //! delete a pack between a reader's planning and its range read. A 404 on

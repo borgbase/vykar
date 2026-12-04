@@ -147,9 +147,9 @@ impl Drop for WriteSession {
 }
 
 /// The index state a write session dedups against, captured at its begin
-/// (R3 of 05 step 9): the view, the objects it was built from and the
-/// head's `sweep.gen` then. The commit compares them with the latest head
-/// to decide whether reused chunks must be checked again.
+/// (for the reuse re-check): the view, the objects it was built from and
+/// the head's `sweep.gen` then. The commit compares them with the latest
+/// head to decide whether reused chunks must be checked again.
 pub(crate) struct SessionView {
     pub(crate) view: IndexView,
     pub(crate) state: IndexState,

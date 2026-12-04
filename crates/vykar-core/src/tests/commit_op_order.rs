@@ -1,22 +1,21 @@
 //! The storage operations of the backup commit and the index write, in
-//! order, pinned before they were split into steppable machines (08 step 4).
-//! Each scenario projects one run's op log to (op, key class, outcome);
-//! between two mutations, reads form a multiset (sorted), since some of them
-//! run concurrently. `VYKAR_PRINT_OP_ORDER=1` prints the projections.
-//! Since 10-single-protocol step 2 the scenarios run on an encrypted
-//! repository on the fallback store; since step 7 that is the single-writer
-//! protocol, no lock: the backup's single-writer listings of `sessions/`
-//! around its commit mark and its pre-head listing, compact in a session
-//! with its single-writer check, heads as EXISTS, PUT and read-back. The
-//! `multi_writer_*` scenarios pin the conditional store's multi-writer
-//! protocol, fixed through step 7 (invariant I6) but for the one `config`
-//! GET a maintenance session makes after its registration. Step 8 breaks I6
-//! by design: every registration lists `sessions/` instead of `locks/` (a
-//! compact's extra `ListMeta sessions/`), a backup's commit lists
-//! `sessions/` only before its head (no `ListMeta locks/`), and the
-//! `Sim::custom` scenarios run as exclusive sessions (their marker PUT, one
-//! EXISTS per reuse interval, the re-read of `config` and the marker's
-//! delete instead of the lock's keys).
+//! order, pinned before they were split into steppable machines. Each
+//! scenario projects one run's op log to (op, key class, outcome); between
+//! two mutations, reads form a multiset (sorted), since some of them run
+//! concurrently. `VYKAR_PRINT_OP_ORDER=1` prints the projections. The
+//! scenarios run on an encrypted repository on the fallback store, with the
+//! single-writer protocol, no lock: the backup's single-writer listings of
+//! `sessions/` around its commit mark and its pre-head listing, compact in a
+//! session with its single-writer check, heads as EXISTS, PUT and read-back.
+//! The `multi_writer_*` scenarios pin the conditional store's multi-writer
+//! protocol, whose op order stayed fixed when the lock left single-writer
+//! commits, but for the one `config` GET a maintenance session makes after
+//! its registration. Exclusive sessions changed the op order by design: every
+//! registration lists `sessions/` instead of `locks/` (a compact's extra
+//! `ListMeta sessions/`), a backup's commit lists `sessions/` only before
+//! its head (no `ListMeta locks/`), and the `Sim::custom` scenarios run as
+//! exclusive sessions (their marker PUT, one EXISTS per reuse interval, the
+//! re-read of `config` and the marker's delete instead of the lock's keys).
 
 // Printing is the point of the env-driven helpers here (projections,
 // replays, the measurement); every other path asserts.
@@ -96,11 +95,10 @@ pub(crate) fn run_records(sim: &Sim, run: &RunRecord, backup: bool) -> Vec<OpRec
         })
         .collect();
     // Phase 1 ends with the last pack upload; a backup that uploads no
-    // pack is past its open once the open's listing of `sessions/` ran
-    // (its second: the registration lists first, 10-single-protocol step
-    // 8). The commit starts at the first session-marker op (not `.index`)
-    // after both: the commit mark or the single-writer listing, whichever
-    // the protocol runs first.
+    // pack is past its open once the open's listing of `sessions/` ran (its
+    // second: the registration lists first). The commit starts at the first
+    // session-marker op (not `.index`) after both: the commit mark or the
+    // single-writer listing, whichever the protocol runs first.
     let last_pack = mine.iter().rposition(|r| r.op == OpKind::PutPack);
     let open_listing = mine
         .iter()
@@ -200,12 +198,11 @@ fn second_backup_of_the_same_tree_writes_a_segment() {
 }
 
 /// A8: a commit whose delta's additions are all in the index already
-/// (another session committed the same chunk first) writes no index
-/// object, only a head (Q2, on a single-writer repository too since
-/// 10-single-protocol step 7, R2): it goes from the pack check to the head
-/// write, the fence and the snapshot PUT. At repository level, since two
-/// `Sim` backups never share a tree chunk (each backs up its own source
-/// directory).
+/// (another session committed the same chunk first) writes no index object,
+/// only a head (the reuse-only head, on a single-writer repository too): it
+/// goes from the pack check to the head write, the fence and the snapshot
+/// PUT. At repository level, since two `Sim` backups never share a tree
+/// chunk (each backs up its own source directory).
 #[test]
 fn commit_with_no_new_additions_writes_a_head_only() {
     let mut sim = Sim::new();
@@ -305,8 +302,7 @@ fn compact_after_delete_writes_a_record_and_a_segment() {
     sim.backup(c, "t0", &tree("t0")).expect_ok();
     sim.backup(c, "t1", &tree("t1")).expect_ok();
     sim.delete(c, &["t0"]).expect_ok();
-    // t0's segment and packs are old: its entries are swept, its packs go
-    // (04 step 7).
+    // t0's segment and packs are old: its entries are swept, its packs go.
     sim.advance(T_PACK + Duration::from_secs(60));
     let r = sim.compact(c);
     r.expect_ok();
@@ -316,7 +312,7 @@ fn compact_after_delete_writes_a_record_and_a_segment() {
         &[
             "Get config ok",
             "Get index.h/ ok",
-            // The key copies, read at open (encrypted since 10-single-protocol step 2).
+            // The key copies, read at open (every repository is encrypted).
             "Get keys/ ok x2",
             "List index.h/ ok",
             "List snapshots/ ok",
@@ -367,7 +363,7 @@ fn compact_with_nothing_to_remove_writes_a_head_only() {
         &[
             "Get config ok",
             "Get index.h/ ok",
-            // The key copies, read at open (encrypted since 10-single-protocol step 2).
+            // The key copies, read at open (every repository is encrypted).
             "Get keys/ ok x2",
             "List index.h/ ok",
             "List snapshots/ ok",
@@ -401,8 +397,8 @@ fn requested_fold_writes_a_base_and_collects_garbage() {
     let mut sim = Sim::new();
     let c = sim.client("c");
     sim.backup(c, "t0", &tree("t0")).expect_ok();
-    // t0's segment is old, so the fold folds it (04 step 7); the
-    // fold-prefix step lists index.d/ for its age.
+    // t0's segment is old, so the fold folds it; the fold-prefix step lists
+    // index.d/ for its age.
     sim.advance(T_PACK + Duration::from_secs(60));
     let r = sim.custom(c, "fold", |repo: &mut RepoWriter<'_>| {
         repo.load_latest_chunk_index()?;
@@ -417,7 +413,7 @@ fn requested_fold_writes_a_base_and_collects_garbage() {
         &[
             "Get config ok",
             "Get index.h/ ok",
-            // The key copies, read at open (encrypted since 10-single-protocol step 2).
+            // The key copies, read at open (every repository is encrypted).
             "Get keys/ ok x2",
             "List index.h/ ok",
             "List snapshots/ ok",
@@ -438,9 +434,10 @@ fn requested_fold_writes_a_base_and_collects_garbage() {
         ],
     );
 }
-// ── Multi-writer (10-single-protocol step 7, invariant I6) ──
+// ── Multi-writer (the op order) ─────────────────────────────
 //
-// Pinned on the conditional store before step 7 and kept fixed through it:
+// Pinned on the conditional store before the lock left single-writer
+// commits and kept fixed through that change:
 // a multi-writer run whose marker record is continuous makes the same
 // requests in the same order.
 

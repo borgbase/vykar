@@ -1,9 +1,9 @@
-//! Relocation on a pack 404 (04 step 7, "Reader"), against a real delete
-//! and compact: a handle that planned its reads before another handle
-//! deleted a snapshot and compacted reads the chunks where the latest head
-//! stores them, or fails typed when they are gone; a pack lost under an
-//! unmoved head keeps today's error. Also `check`'s passes under a head
-//! that keeps moving.
+//! Relocation on a pack 404 (re-resolution of moved packs), against a real
+//! delete and compact: a handle that planned its reads before another
+//! handle deleted a snapshot and compacted reads the chunks where the
+//! latest head stores them, or fails typed when they are gone; a pack lost
+//! under an unmoved head keeps today's error. Also `check`'s passes under a
+//! head that keeps moving.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -163,7 +163,7 @@ fn located(repo: &Repo, ids: &[ChunkId]) -> Vec<(ChunkId, PackId, u64, u32)> {
 }
 
 /// Delete `name` and compact, the repository's objects aged past T_pack
-/// first so the sweep takes the deleted snapshot's entries (04 step 7).
+/// first so the sweep takes the deleted snapshot's entries.
 fn delete_and_compact(config: &crate::config::VykarConfig, pass: Option<&str>, name: &str) {
     commands::delete::run(config, pass, &[name], false, &CancelToken::new()).unwrap();
     super::helpers::age_repo_objects(

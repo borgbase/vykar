@@ -53,9 +53,9 @@ impl Repo {
 
     /// Load the chunk index as storage holds it now. For maintenance
     /// operations: in an exclusive session nothing else changes it until the
-    /// session ends; in a maintenance session (04 step 9) other writers may
-    /// move the head, and every write of the session checks for that (`RepoWriter::persist_maintenance`). Replaces any
-    /// index loaded at open.
+    /// session ends; in a maintenance session other writers may move the head,
+    /// and every write of the session checks for that
+    /// (`RepoWriter::persist_maintenance`). Replaces any index loaded at open.
     pub(crate) fn load_latest_chunk_index(&mut self) -> Result<()> {
         debug_assert!(!self.index_dirty);
         let start = std::time::Instant::now();
@@ -320,10 +320,10 @@ impl Repo {
     }
 
     /// Bring a handle that ran a command back to the state an open leaves,
-    /// for the next command on the same handle (the cycle's session, 07
-    /// step 6): index edits discarded and the index unloaded, the per-run
-    /// write state reset, the snapshot list re-read resiliently (as an open:
-    /// an unreadable snapshot is skipped into `skipped_snapshots`), then the
+    /// for the next command on the same handle (the cycle's session): index
+    /// edits discarded and the index unloaded, the per-run write state
+    /// reset, the snapshot list re-read resiliently (as an open: an
+    /// unreadable snapshot is skipped into `skipped_snapshots`), then the
     /// head read again (after the listing, as an open) for `index_head` and
     /// `index_generation`. Not for a handle opened for an upgrade.
     ///

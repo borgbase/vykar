@@ -236,7 +236,8 @@ mod tests {
         assert_status(&resp, StatusCode::FORBIDDEN);
         assert!(tmp.path().join(&obj).exists());
 
-        // Alone: refused as well (03 step 1a), the object survives.
+        // Alone: refused as well (index objects are not deletable in
+        // append-only mode), the object survives.
         let keys = serde_json::to_vec(&serde_json::json!([obj])).unwrap();
         let resp = authed_post(router, "/?batch-delete", keys).await;
         assert_status(&resp, StatusCode::FORBIDDEN);

@@ -6,38 +6,37 @@
 //!
 //! A hazard's test asserts that it still reproduces. When a fix lands, the
 //! scenario reports `NotReproduced` and the entry moves from `KNOWN_HAZARDS`
-//! to `REGRESSIONS`, where the same scenario must then hold. 05 step 8 moved
-//! H5 (the mark refuses) and H4-segment (index garbage is collected by age)
-//! there; 04 step 1 moved H1 and H1-session (installation ID); 04 step 2
-//! moved H2-marker (non-resurrecting marker refresh). 04 step 5 (ages on
-//! the store's clock) moved H4's skew route there (H4-skew) and kept H4 on
-//! a store clock step; H3-compact-young is a regression, and H3-compact and
-//! H5-repair now need orphans older than T_pack. 10-single-protocol step 1
-//! (repair re-indexes the chunks the index lost) moved H5-repair there.
+//! to `REGRESSIONS`, where the same scenario must then hold. Development
+//! builds moved H5 (the mark refuses) and H4-segment (index garbage is
+//! collected by age) there; same-host reaping by installation ID moved H1
+//! and H1-session; the non-resurrecting marker refresh moved H2-marker.
+//! Ages on the store's clock moved H4's skew route there (H4-skew) and kept
+//! H4 on a store clock step; H3-compact-young is a regression, and
+//! H3-compact and H5-repair now need orphans older than T_pack. Repair's
+//! re-index of the chunks the index lost moved H5-repair there.
 //!
-//! 04 step 8 (put-if-absent heads) closes H3, H3-compact and H4 on stores
-//! that honour put-if-absent: each hazard states what it does on the
-//! conditional store ([`OnConditional`]); the scenarios run there under
-//! [`with_store_kind`], and their conditional twins are regressions
-//! (H3-conditional, H3-compact-conditional, and H3-compact-conditional-sweep-skipped,
-//! where the compact's sweep is skipped and its orphan fence closes the
-//! route). Every regression names the
-//! store kinds it holds on. Since 10-single-protocol step 2 every scenario
-//! runs on an encrypted repository. Since step 7 the fallback store means a
-//! single-writer repository: the session protocol with the single-writer
-//! check and the plain head arm (EXISTS, PUT, read-back); the conditional
-//! store means multi-writer clients. H-racy is a known hazard of a store
-//! that passes the sequential check yet lets a late create win.
+//! Put-if-absent heads close H3, H3-compact and H4 on stores that honour
+//! put-if-absent: each hazard states what it does on the conditional store
+//! ([`OnConditional`]); the scenarios run there under [`with_store_kind`],
+//! and their conditional twins are regressions (H3-conditional,
+//! H3-compact-conditional, and H3-compact-conditional-sweep-skipped, where
+//! the compact's sweep is skipped and its orphan fence closes the route).
+//! Every regression names the store kinds it holds on. Every scenario runs
+//! on an encrypted repository. The fallback store means a single-writer
+//! repository: the session protocol with the single-writer check and the
+//! plain head arm (EXISTS, PUT, read-back); the conditional store means
+//! multi-writer clients. H-racy is a known hazard of a store that passes
+//! the sequential check yet lets a late create win.
 //!
-//! Retired by 10-single-protocol step 9: H2 (the lock refresh recreating a
-//! reaped key; no binary that opens a v6 repository takes the lock). Its
-//! shape on the v2/v3 upgrade's legacy key (a rewrite recreating a key a
-//! 0.24 client reaped) is caught by the LIST after each rewrite:
+//! Retired with the lock: H2 (the lock refresh recreating a reaped key; no
+//! binary that opens a v6 repository takes the lock). Its shape on the
+//! v2/v3 upgrade's legacy key (a rewrite recreating a key a 0.24 client
+//! reaped) is caught by the LIST after each rewrite:
 //! `tests::legacy_lock::a_rewrite_after_a_0_24_reap_stops_the_upgrade`.
 //!
-//! Retired by 10-single-protocol step 7: H4 and H4-skew (compact's own lock
-//! route after a lost lock, which no command reaches since compact runs in a
-//! session; see [`interleavings`]), H-mixed-aged-lock and
+//! Retired when compact moved into a session: H4 and H4-skew (compact's own
+//! lock route after a lost lock, which no command reaches since compact runs
+//! in a session; see [`interleavings`]), H-mixed-aged-lock and
 //! H-mixed-late-create (a lock-mode backup beside lock-free ones; lock-mode
 //! commits exist in no binary). The re-read of `config` closes a stale mode
 //! at the commit mark and at a maintenance run's registration; it does not
@@ -46,14 +45,14 @@
 //! H-late-head-single, the single-writer residual, whose first is the same
 //! stall against a compact on a single-writer repository.
 //!
-//! Folded by 10-single-protocol step 10: H-switch-late-head into
+//! Folded when the seed format was re-recorded: H-switch-late-head into
 //! H-late-head-single (its route B), H-committing-reaped-single into
 //! H-committing-reaped (run on both store kinds). Each known hazard names
 //! the signature its end state classifies to (`KnownHazard::signature`).
 //!
 //! The driver (`sim::driver`) finds these hazards, and more of today's
 //! protocol, under random schedules; the shapes of damage it recognises are
-//! documented on `driver::Signature`, each with the plan that removes it.
+//! documented on `driver::Signature`, each with what narrowed or closed it.
 
 use std::collections::BTreeSet;
 
@@ -130,8 +129,8 @@ pub const KNOWN_HAZARDS: &[KnownHazard] = &[
         id: "H3",
         summary: "a head PUT times out and lands after the next commit; \
                   B's committed entries are dropped",
-        fixed_by: "closed on multi-writer repositories (04 step 8: the late create finds \
-                   its generation taken); single-writer repositories keep it",
+        fixed_by: "closed on multi-writer repositories (the late create finds its \
+                   generation taken); single-writer repositories keep it",
         run: h3_late_head_put,
         conditional: OnConditional::Closed("H3-conditional"),
         signature: Signature::LateHeadWrite,
@@ -140,9 +139,9 @@ pub const KNOWN_HAZARDS: &[KnownHazard] = &[
         id: "H3-compact",
         summary: "head PUT times out, a compact runs, then the stale head lands \
                   over compact's head and names the packs compact deleted as orphans",
-        fixed_by: "04-commit-protocol.md step 8 on multi-writer repositories; single-writer \
-                   ones keep it; step 5 narrowed it to orphans older than T_pack; on \
-                   multi-writer repositories the compact orphan fence closes its \
+        fixed_by: "put-if-absent heads close it on multi-writer repositories; single-writer \
+                   ones keep it; the orphan grace narrowed it to orphans older than T_pack; \
+                   on multi-writer repositories the compact orphan fence closes its \
                    skipped-sweep route (H3-compact-conditional-sweep-skipped)",
         run: h3_compact_then_late_head,
         conditional: OnConditional::Closed("H3-compact-conditional"),
@@ -157,12 +156,12 @@ pub const KNOWN_HAZARDS: &[KnownHazard] = &[
                   every write within the 5 s reuse interval passes, plus the one in \
                   flight: RX1); its next check refuses",
         fixed_by: "not planned: a history of this installation's own boot IDs; \
-                   04 step 5 narrows it for markers; 10-single-protocol step 8 narrows it \
-                   from writes under the reaper's lock to the writes past their check",
+                   ages on the storage's clock narrow it for markers; exclusive sessions \
+                   narrow it from writes under the reaper's lock to the writes past their \
+                   check",
         run: interleavings::h1_late_clone,
-        // Its holders delete as exclusive sessions (`Call::ExclusiveDelete`,
-        // since 10-single-protocol step 8), which clients register on every
-        // store.
+        // Its holders delete as exclusive sessions
+        // (`Call::ExclusiveDelete`), which clients register on every store.
         conditional: OnConditional::Reproduces,
         signature: Signature::ExclusiveSessionReaped,
     },
@@ -172,7 +171,7 @@ pub const KNOWN_HAZARDS: &[KnownHazard] = &[
                   create overwrite (IDrive e2): two writers both believe they created \
                   the generation; a head is replaced (invariant 12)",
         fixed_by: "IDrive e2 is refused put-if-absent whatever s3_conditional_writes says \
-                   (10-single-protocol step 4); on another such store on stays the user's \
+                   (the known-bad service list); on another such store on stays the user's \
                    assertion",
         run: h_racy,
         conditional: OnConditional::OwnKind,
@@ -186,10 +185,9 @@ pub const KNOWN_HAZARDS: &[KnownHazard] = &[
                   session listing on a multi-writer repository), sweeps the reused chunks \
                   and deletes their packs; the late snapshot PUT commits a snapshot that \
                   does not restore (invariant 1), and repair cannot restore a deleted pack",
-        fixed_by: "not planned: the marker's documented limit (R1 of phase F part 10, \
-                   AgedSessionReaped; on a single-writer repository the defeated \
-                   single-writer check of 10-single-protocol step 7); the post-head marker \
-                   probe narrows it to a stall after that probe",
+        fixed_by: "not planned: the marker's documented limit (AgedSessionReaped; on a \
+                   single-writer repository the defeated single-writer check); the \
+                   post-head marker probe narrows it to a stall after that probe",
         run: h_committing_reaped,
         // Run on the store kind `with_store_kind` names: single-writer from
         // `assert_reproduces`, multi-writer from `assert_conditional_expectation`.
@@ -204,8 +202,8 @@ pub const KNOWN_HAZARDS: &[KnownHazard] = &[
                   upgrade --commit-mode multi); the late PUT replaces that head (the index \
                   names deleted packs, or a committed snapshot is unindexed) until \
                   check --repair; the stalled backup refuses its snapshot",
-        fixed_by: "not planned: the single-writer check is best effort (10-single-protocol \
-                   step 7, the defeated check), and the re-read of config closes a stale \
+        fixed_by: "not planned: the single-writer check is best effort (the defeated \
+                   check), and the re-read of config closes a stale \
                    mode at the commit mark and at a maintenance run's registration, not a \
                    head PUT already past its EXISTS; closed where a plain head PUT cannot \
                    replace a head (vykar-server answers 409)",
@@ -236,12 +234,12 @@ pub const REGRESSIONS: &[Regression] = &[
     Regression {
         id: "H1",
         summary: "same hostname: a live exclusive session's marker (a lock before \
-                  10-single-protocol step 8) is kept by cloned machines, namesakes (also \
+                  exclusive sessions) is kept by cloned machines, namesakes (also \
                   one booted after the holder's write) and containers (installation ID, \
                   boot ID and uptime, PID namespace)",
         run: interleavings::h1_regression,
-        // Its subject is an exclusive session (a lock until
-        // 10-single-protocol step 8), which every store's clients register.
+        // Its subject is an exclusive session (a lock before exclusive
+        // sessions), which every store's clients register.
         kinds: BOTH_KINDS,
     },
     Regression {
@@ -264,9 +262,9 @@ pub const REGRESSIONS: &[Regression] = &[
         summary: "compact upkeep no longer deletes a concurrent writer's fresh segment \
                   (age-gated GC)",
         run: interleavings::h4_segment_regression,
-        // On a single-writer repository (10-single-protocol step 7) the
-        // backup waits while the compact is flagged, so the concurrent
-        // writer whose segment the upkeep could delete does not exist there.
+        // On a single-writer repository (the single-writer check) the backup
+        // waits while the compact is flagged, so the concurrent writer whose
+        // segment the upkeep could delete does not exist there.
         kinds: &[StoreKind::Conditional],
     },
     Regression {
@@ -718,20 +716,19 @@ pub fn h_racy() -> HazardOutcome {
     }
 }
 
-/// H-committing-reaped (phase F part 10d, R1), on the store kind
-/// `with_store_kind` names: snapshot "old" is deleted and its segment ages
-/// past T_pack; backup b of the same source again adds no chunk (it reuses
-/// all of "old"'s), creates its head and is held after its marker probe, at
-/// its snapshot PUT. Its heartbeat's next refresh fails and 46 min pass, so
-/// its committing marker is stale on the store's clock: a compact reaps it
-/// (on a multi-writer repository its second session listing finds no
-/// session committing; on a single-writer one, folded in from
-/// H-committing-reaped-single by 10-single-protocol step 10, its
-/// single-writer listing finds no other head writer, the residual of a
-/// defeated check), its mark (of "keep" only) finds "old"'s chunks
-/// unreferenced, and it sweeps them and deletes their packs. b's snapshot
-/// PUT then commits a snapshot that does not restore; `check --repair`
-/// cannot bring back a deleted pack.
+/// H-committing-reaped, on the store kind `with_store_kind` names: snapshot
+/// "old" is deleted and its segment ages past T_pack; backup b of the same
+/// source again adds no chunk (it reuses all of "old"'s), creates its head
+/// and is held after its marker probe, at its snapshot PUT. Its heartbeat's
+/// next refresh fails and 46 min pass, so its committing marker is stale on
+/// the store's clock: a compact reaps it (on a multi-writer repository its
+/// second session listing finds no session committing; on a single-writer
+/// one, folded in from H-committing-reaped-single when the seed format was
+/// re-recorded, its single-writer listing finds no other head writer, the
+/// residual of a defeated check), its mark (of "keep" only) finds "old"'s
+/// chunks unreferenced, and it sweeps them and deletes their packs. b's
+/// snapshot PUT then commits a snapshot that does not restore;
+/// `check --repair` cannot bring back a deleted pack.
 pub fn h_committing_reaped() -> HazardOutcome {
     h_committing_reaped_on(runner::default_store_kind())
 }
@@ -1027,11 +1024,10 @@ pub fn h5_repair_regression() -> Report {
 /// `check --repair` between H3 and the compact of H5, on an H3 setup whose
 /// landing is set by `late`.
 ///
-/// Since 04 step 5 the compact runs T_pack + 1 min after the repair: the
-/// packs the repair left without entries are true orphans, kept while
-/// younger than T_pack.
+/// The compact runs T_pack + 1 min after the repair: the packs the repair
+/// left without entries are true orphans, kept while younger than T_pack.
 ///
-/// Observed before 10-single-protocol step 1, on `f7181ea` plus this
+/// Observed before repair re-indexed lost chunks, on `f7181ea` plus this
 /// harness, three runs, all the same: repair applied
 /// `RemoveDanglingSnapshot { "b1", missing_chunks: 1 }` and
 /// `RemoveUnreferencedEntries`, so b1 was gone after the repair; the compact
@@ -1110,25 +1106,25 @@ pub fn h5_repair_with(late: LateHead) -> HazardOutcome {
 
 /// A's head PUT is parked, a compact runs alone, then the PUT lands.
 ///
-/// Since 05 step 8 compact writes a head of its own (the sweep record's)
-/// at the generation a's parked head names, and its index garbage
-/// collection is age-gated, so a's segment survives. The compact deletes
-/// a's packs as orphans; a's late head then overwrites compact's head and
-/// names those packs. Before 05 step 8 the landed head named a's segment,
-/// which compact had deleted: loud (every command refused until repair).
-/// Now the head is valid and names deleted packs: silent until `check` or
-/// a restore, and later backups can dedup against those entries. It needs
-/// a late PUT on a single-writer repository; 04 step 8 (create-if-absent
-/// heads) fixes it on a multi-writer one.
+/// Compact writes a head of its own (the sweep record's) at the generation
+/// a's parked head names, and its index garbage collection is age-gated, so
+/// a's segment survives. The compact deletes a's packs as orphans; a's late
+/// head then overwrites compact's head and names those packs. In earlier
+/// development builds the landed head named a's segment, which compact had
+/// deleted: loud (every command refused until repair). Now the head is
+/// valid and names deleted packs: silent until `check` or a restore, and
+/// later backups can dedup against those entries. It needs a late PUT on a
+/// single-writer repository; put-if-absent heads fix it on a multi-writer
+/// one.
 ///
-/// Since 04 step 5 the compact keeps orphan packs younger than T_pack. A
-/// plain wait of T_pack would also age a's segment past the object grace
-/// (T_idx then; T_pack, the same 12 h, since phase F part 10b2), and the
-/// compact's index GC would collect it (the loud shape again). The route
-/// is a store clock step of T_pack + 1 min between a's pack uploads and
-/// its segment PUT (an NTP correction on the server, as for the retired H2 and H4):
-/// the packs are old orphans, the segment is new. Without the step it is
-/// the regression H3-compact-young.
+/// The compact keeps orphan packs younger than T_pack. A plain wait of
+/// T_pack would also age a's segment past the object grace (T_idx in
+/// development builds; T_pack, the same 12 h, now), and the compact's index
+/// GC would collect it (the loud shape again). The route is a store clock
+/// step of T_pack + 1 min between a's pack uploads and its segment PUT (an
+/// NTP correction on the server, as for the retired H2 and H4): the packs
+/// are old orphans, the segment is new. Without the step it is the
+/// regression H3-compact-young.
 pub fn h3_compact_then_late_head() -> HazardOutcome {
     h3_compact_with(LateHead::AfterB)
 }
@@ -1420,15 +1416,15 @@ fn stall_at_head_put(
 /// STEP8 on a multi-writer one).
 pub type LateHeadEnd = (Sim, ClientId, ClientId, super::history::RunRecord, Report);
 
-/// H-late-head-single (10-single-protocol step 7): on a single-writer
-/// repository of a store of `kind` (switched to single-writer first unless
-/// init recorded it), "old" is deleted and ages past T_pack; backup a1
-/// stalls between its head EXISTS and its plain PUT for 46 min, its marker
-/// stale. c's compact's single-writer listing reaps the marker, so the
-/// compact finds no other head writer, sweeps "old"'s chunks, deletes their
-/// packs and writes the next head, the generation a's EXISTS found absent.
-/// a's late PUT then replaces that head and reads back its own bytes
-/// (`Created`); its marker gone, a refuses its snapshot
+/// H-late-head-single (the defeated single-writer check): on a
+/// single-writer repository of a store of `kind` (switched to single-writer
+/// first unless init recorded it), "old" is deleted and ages past T_pack;
+/// backup a1 stalls between its head EXISTS and its plain PUT for 46 min,
+/// its marker stale. c's compact's single-writer listing reaps the marker,
+/// so the compact finds no other head writer, sweeps "old"'s chunks,
+/// deletes their packs and writes the next head, the generation a's EXISTS
+/// found absent. a's late PUT then replaces that head and reads back its
+/// own bytes (`Created`); its marker gone, a refuses its snapshot
 /// (`MarkerLostDuringCommit`), but the index is a's: built before the
 /// compact, it names the packs the compact deleted.
 pub fn h_late_head_single_runs(kind: StoreKind) -> Result<LateHeadEnd, HazardOutcome> {
@@ -1476,8 +1472,8 @@ pub fn h_late_head_single_runs(kind: StoreKind) -> Result<LateHeadEnd, HazardOut
 /// H-late-head-single, the single-writer residual, by both its routes:
 /// A, against a compact on the fallback store ([`h_late_head_single_runs`]);
 /// B, across a switch to multi-writer on `StoreKind::ConditionalOverwrite`
-/// ([`h_switch_late_head`], known hazard H-switch-late-head until
-/// 10-single-protocol step 10 folded it here). Reproduced only when both
+/// ([`h_switch_late_head`], a known hazard of its own until it was folded
+/// here). Reproduced only when both
 /// are.
 pub fn h_late_head_single() -> HazardOutcome {
     let route_a = match h_late_head_single_runs(StoreKind::Plain) {
@@ -1542,7 +1538,7 @@ fn late_head_verdict(
     }
 }
 
-/// H-switch-late-head (10-single-protocol step 7): a stale-mode head
+/// H-switch-late-head (the defeated single-writer check): a stale-mode head
 /// writer the re-read of `config` cannot stop. On a store of `kind` switched
 /// to single-writer, backup a1 stalls between its head EXISTS and its plain
 /// PUT for 46 min, its marker stale; `vykar upgrade --commit-mode multi`
@@ -1597,8 +1593,8 @@ pub fn h_switch_late_head_runs(kind: StoreKind) -> Result<LateHeadEnd, HazardOut
     Ok((sim, a, c, ra, report))
 }
 
-/// H-late-head-single's route B (H-switch-late-head until 10-single-protocol
-/// step 10) on `StoreKind::ConditionalOverwrite` (local, SFTP, S3): see
+/// H-late-head-single's route B (formerly H-switch-late-head) on
+/// `StoreKind::ConditionalOverwrite` (local, SFTP, S3): see
 /// [`h_switch_late_head_runs`]. Reproduced when a refused
 /// (`MarkerLostDuringCommit`), its head replaced b1's (invariant 12) and
 /// b1 is unindexed.

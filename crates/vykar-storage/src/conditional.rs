@@ -259,18 +259,18 @@ impl Verifier {
         answer
     }
 
-    /// The check init and the commit-mode switch run (10-single-protocol
-    /// step 5): the sequential check (cached, as [`Self::verify`]), then
-    /// [`INIT_RACE_ROUNDS`] rounds of [`INIT_RACE_WRITERS`] concurrent raw
-    /// creates of one fresh key under [`PROBE_DIR`], each round's key deleted
-    /// after it. `Verified` only when every round had exactly one winner
-    /// whose bytes are stored. Two creates that both succeeded give
-    /// `Unsupported` (reason starting with [`IGNORES_CONDITION`]), cached
-    /// and final for this instance as a sequential `Unsupported` is, even
-    /// if an earlier [`Self::verify`] had cached `Verified`; callers run it
-    /// before any create on the instance. A pass is cached too. `Err` is
-    /// undecided and caches nothing about the race. Runs under the state
-    /// mutex, so concurrent `verify` callers wait for it.
+    /// The check init and the commit-mode switch run: the sequential check
+    /// (cached, as [`Self::verify`]), then [`INIT_RACE_ROUNDS`] rounds of
+    /// [`INIT_RACE_WRITERS`] concurrent raw creates of one fresh key under
+    /// [`PROBE_DIR`], each round's key deleted after it. `Verified` only when
+    /// every round had exactly one winner whose bytes are stored. Two creates
+    /// that both succeeded give `Unsupported` (reason starting with
+    /// [`IGNORES_CONDITION`]), cached and final for this instance as a
+    /// sequential `Unsupported` is, even if an earlier [`Self::verify`] had
+    /// cached `Verified`; callers run it before any create on the instance. A
+    /// pass is cached too. `Err` is undecided and caches nothing about the
+    /// race. Runs under the state mutex, so concurrent `verify` callers wait
+    /// for it.
     ///
     /// # Errors
     ///

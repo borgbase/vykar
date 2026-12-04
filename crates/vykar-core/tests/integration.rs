@@ -3161,8 +3161,8 @@ fn verbose_file_processed_events_classify_new_modified_unchanged() {
 
 // ---------------------------------------------------------------------------
 // Bug 2: an exclusive session (`check --repair`, upgrade, pack maps) refuses
-// beside a live SessionGuard (10-single-protocol step 8; maintenance under
-// the lock ran beside it since 04 step 7)
+// beside a live SessionGuard (before exclusive sessions, maintenance under
+// the lock ran beside it)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -3237,8 +3237,8 @@ fn maintenance_reaps_session_older_than_45_minutes() {
 
     // Fabricate a session marker last written 50 min ago — no live process
     // owns it, so maintenance must reap it and proceed. Its age is its
-    // mtime on the storage's clock (04 step 5), so the file is backdated
-    // too, not only the timestamps inside it.
+    // mtime on the storage's clock, so the file is backdated too, not only
+    // the timestamps inside it.
     let fifty_min_ago = (chrono::Utc::now() - chrono::Duration::minutes(50)).to_rfc3339();
     let marker = format!(
         r#"{{"hostname":"ghost","pid":12345,"registered_at":"{fifty_min_ago}","last_refresh":"{fifty_min_ago}"}}"#
@@ -3273,7 +3273,7 @@ fn maintenance_reaps_session_older_than_45_minutes() {
 /// An exclusive registration counts a young malformed marker as a live
 /// session (fail closed): it refuses with `ActiveSessions` listing it as
 /// malformed, and the marker stays (the lock holder yielded `Locked` before
-/// 10-single-protocol step 8).
+/// exclusive sessions).
 #[test]
 fn maintenance_refuses_beside_a_young_malformed_session_marker() {
     use vykar_core::commands::util::with_exclusive_session;

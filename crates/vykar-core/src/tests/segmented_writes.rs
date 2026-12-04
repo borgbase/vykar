@@ -432,8 +432,8 @@ fn delete_and_compact_sweep_fold_and_collect_garbage() {
 
 /// Compact with the soft limit at `segments` segments and no grace for
 /// index garbage, every object aged past T_pack first: the segments are
-/// foldable and the deleted snapshots' entries sweepable (04 step 7 is not
-/// these tests' subject).
+/// foldable and the deleted snapshots' entries sweepable (the young-segment
+/// rule is not these tests' subject).
 fn compact(fx: &Fixture, segments: usize) {
     age_repo_objects(&fx.repo_dir, &["index.d", "packs"], PAST_T_PACK);
     let mut repo = fx.open(&fx.cache(), false).unwrap();
@@ -535,7 +535,7 @@ fn maintenance_writes_fold_at_the_hard_limit() {
     fx.write("a", "alpha");
     fx.write("b", "bravo");
     fx.backup(&fx.config, "s1");
-    // s1's segment is old, so the chain is foldable (04 step 7).
+    // s1's segment is old, so the chain is foldable.
     age_repo_objects(&fx.repo_dir, &["index.d"], PAST_T_PACK);
     let mut repo = fx.open(&fx.cache(), false).unwrap();
     set_store_now(&mut repo);
@@ -2143,7 +2143,7 @@ fn repair_refuses_a_newer_index() {
     }
 }
 
-// ── Young segments and the partial fold (04 step 7) ─────────────────────
+// ── Young segments and the partial fold ─────────────────────────────────
 
 /// Move segment `name`'s mtime back past T_pack: it is old on the store's
 /// clock.
@@ -2204,7 +2204,7 @@ fn backup_with(
 
 /// `begin_commit` runs every commit under `Fence::backup_commit` (which
 /// passes: the commit machine checks its marker itself), on a single-writer
-/// repository too since 10-single-protocol step 7.
+/// repository too.
 #[test]
 fn begin_commit_runs_under_the_backups_fence() {
     let fx = fixture(RepoFormat::CURRENT);

@@ -1,9 +1,8 @@
-//! Readers against storage that refuses every write (04 step 7's done
-//! criterion "restore succeeds against storage that refuses every write",
-//! extended): readers register no session marker and take no lock, so a
-//! restore, an item listing, find, diff and check open and run with
-//! read-only storage access and attempt no write at all; dry runs of prune
-//! and delete likewise.
+//! Readers against storage that refuses every write ("restore succeeds
+//! against storage that refuses every write", extended): readers register
+//! no session marker and take no lock, so a restore, an item listing, find,
+//! diff and check open and run with read-only storage access and attempt no
+//! write at all; dry runs of prune and delete likewise.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

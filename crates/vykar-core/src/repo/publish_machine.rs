@@ -10,25 +10,25 @@
 //! - segment: [record] → segment → fence → head;
 //! - fold: [list heads] → [base] → [record] → fence → head → garbage
 //!   collection;
-//! - partial fold (04 step 7): [fold-prefix] → [base] → [record] →
-//!   [segment] → fence → head → garbage collection. The base holds the
-//!   longest foldable prefix of the chain; the young backup segments after
-//!   it stay named by the head, followed by the write's own segment when it
-//!   is not foldable.
+//! - partial fold (the young-segment rule): [fold-prefix] → [base] →
+//!   [record] → [segment] → fence → head → garbage collection. The base
+//!   holds the longest foldable prefix of the chain; the young backup
+//!   segments after it stay named by the head, followed by the write's own
+//!   segment when it is not foldable.
 //!
 //! A backup's write also runs the commit rule's pack-age term at its fence
 //! ([`HeadCheck`]), the last step before the head PUT on every path, and
 //! again at the head step before its first request.
 //!
-//! The head step creates the head (04 step 8, [`index_store::create_head`]):
-//! put-if-absent on a multi-writer repository (its check runs at the fence,
-//! before the fence's marker check and the pack-age term); on a single-writer one EXISTS,
-//! a plain PUT and a read-back (10-single-protocol step 7), where other
-//! bytes read back fail the write (`ConcurrentHeadWrite`). When another writer holds the generation the
-//! write ends there: nothing local changes (the error cleanup runs), the
-//! objects it PUT are unreferenced garbage, no garbage collection runs, and
-//! the output is [`Published::Taken`]. A backup commit rebases and tries
-//! again; every other writer stops with "index changed".
+//! The head step creates the head ([`index_store::create_head`]): put-if-absent
+//! on a multi-writer repository (its check runs at the fence, before the
+//! fence's marker check and the pack-age term); on a single-writer one EXISTS,
+//! a plain PUT and a read-back (the plain head write), where other bytes read
+//! back fail the write (`ConcurrentHeadWrite`). When another writer holds the
+//! generation the write ends there: nothing local changes (the error cleanup
+//! runs), the objects it PUT are unreferenced garbage, no garbage collection
+//! runs, and the output is [`Published::Taken`]. A backup commit rebases and
+//! tries again; every other writer stops with "index changed".
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -169,10 +169,10 @@ enum FoldMode {
     /// Every segment and the write's own change: the base is the index's
     /// full state (a backup's additions added as edits first).
     Full,
-    /// The first `k` segments of `prev` (04 step 7). The others stay
-    /// segments, followed by `appended` (the write's own segment) when
-    /// given. With `k` = the chain's length the base is the index's loaded
-    /// state; otherwise the table plus the first `k` segments.
+    /// The first `k` segments of `prev` (the foldable prefix). The others
+    /// stay segments, followed by `appended` (the write's own segment)
+    /// when given. With `k` = the chain's length the base is the index's
+    /// loaded state; otherwise the table plus the first `k` segments.
     Partial {
         k: usize,
         /// Per segment of `prev`: its bytes when the local cache lacks
@@ -316,8 +316,8 @@ impl PublishMachine {
     /// Write a head when there is nothing else to write: the predecessor's
     /// state (base, segments, sweep) at generation + 1, created with
     /// put-if-absent, then the head part of the garbage collection
-    /// ([`index_store::collect_old_heads`]). A backup that added
-    /// no chunk but reused some (04 step 9, Q2): without a head of its own
+    /// ([`index_store::collect_old_heads`]). A backup that added no chunk
+    /// but reused some (the reuse-only head): without a head of its own
     /// nothing would conflict with a concurrent sweep that removes a chunk
     /// it reused, since compact's second session listing alone does not
     /// cover a backup whose head read followed compact's. Also compact's
@@ -351,7 +351,7 @@ impl PublishMachine {
 
     /// When the head listing that chose this write's generation started
     /// (the backup's head read, `current_head_for_write`'s fetch). A slow
-    /// create is checked against it (04 step 8 D10).
+    /// create is checked against it (`HEAD_FRESHNESS_LIMIT`).
     pub(crate) fn listed_at(mut self, t: Option<MarkerStamp>) -> Self {
         self.listed_at = t;
         self
@@ -487,15 +487,15 @@ impl PublishMachine {
         if repo.needs_segment_ages(&prep.prev.segments)
             && let Err(e) = repo.load_segment_ages()
         {
-            // 04 step 7, fail closed: no age is known, so no backup segment
-            // is folded; a write never fails on it.
+            // Fail closed (the young-segment rule): no age is known, so
+            // no backup segment is folded; a write never fails on it.
             warn!("cannot list index.d/ for the segments' ages ({e}); keeping them as segments");
         }
         // A backup segment the head names and the listing lacks: a stale
         // listing (the segment is there; its age is unknown, so young) or a
         // lost object. A garbage collection deletes objects only after its
-        // caller created the latest head (04 step 8), so a named one is
-        // never collected; one absent is damage, and a write over it would
+        // caller created the latest head, so a named one is never
+        // collected; one absent is damage, and a write over it would
         // publish a chain no cold client can load: refused. Re-checked with
         // an EXISTS each, only when the listing lacks one.
         if let Some(ages) = repo.segment_ages() {
@@ -1129,15 +1129,15 @@ fn fold_head(repo: &mut super::Repo, base: FoldBase, generation: u64) -> Result<
 }
 
 /// After a create that returned more than [`HEAD_FRESHNESS_LIMIT`] after the
-/// listing that chose `generation` (04 step 8 D10): one listing of
-/// `index.h/`. A generation more than `HEADS_KEPT` below the latest is one
-/// another writer created after that listing and the garbage collection
-/// deleted before this create re-made it: readers take the latest, so the
-/// write counts as taken. The re-made head is deleted again, best effort,
-/// and only when the key still holds `packed`, the bytes this write created
-/// (a GET and a comparison first): other bytes, or a failed GET, mean the
-/// key may be another writer's, which is left alone. No reader takes a head
-/// that far below the latest, and no writer builds on it.
+/// listing that chose `generation`: one listing of `index.h/`. A generation
+/// more than `HEADS_KEPT` below the latest is one another writer created
+/// after that listing and the garbage collection deleted before this create
+/// re-made it: readers take the latest, so the write counts as taken. The
+/// re-made head is deleted again, best effort, and only when the key still
+/// holds `packed`, the bytes this write created (a GET and a comparison
+/// first): other bytes, or a failed GET, mean the key may be another
+/// writer's, which is left alone. No reader takes a head that far below the
+/// latest, and no writer builds on it.
 fn fresh_generation(
     storage: &dyn vykar_storage::StorageBackend,
     generation: u64,
@@ -1319,9 +1319,9 @@ fn write_step(
         }
         StepKind::CollectGarbage => {
             // The fence is checked before the garbage collection. A
-            // maintenance session's marker check (04 step 9) guards its
-            // deletes: when it fails the collection is skipped (the head has
-            // landed; the run's next check ends it). A backup's fence passes.
+            // maintenance session's marker check guards its deletes: when it
+            // fails the collection is skipped (the head has landed; the run's
+            // next check ends it). A backup's fence passes.
             if let Err(e) = fence.check() {
                 warn!("index garbage collection skipped: {e}");
                 return Ok(());
@@ -1403,10 +1403,11 @@ impl Machine for PublishMachine {
 mod tests {
     use super::*;
 
-    /// D10's clean-up of a re-made old head compares bytes first: the key
-    /// holding this write's bytes is deleted, one holding other bytes (another
-    /// writer's) is left alone; both count as taken. A generation within
-    /// `HEADS_KEPT` of the latest is created and nothing is read.
+    /// The clean-up of a re-made old head (`HEAD_FRESHNESS_LIMIT`) compares
+    /// bytes first: the key holding this write's bytes is deleted, one holding
+    /// other bytes (another writer's) is left alone; both count as taken. A
+    /// generation within `HEADS_KEPT` of the latest is created and nothing is
+    /// read.
     #[test]
     fn a_remade_old_head_is_deleted_only_when_it_is_ours() {
         use vykar_storage::StorageBackend;
@@ -1434,11 +1435,11 @@ mod tests {
         assert!(s.get(&index_store::head_key(3)).unwrap().is_some());
     }
 
-    /// Step 10 F1: a backup's index write runs the pack-age term again at
-    /// its head step. A record that is not continuous passes it at the fence
-    /// with time to spare; a suspend past the limit between the fence and
-    /// the head step refuses the head (`StaleChunksDuringCommit`, the
-    /// fence's refusal) before any request of `index.h/`, on both head
+    /// The pack-age term at the head step: a backup's index write runs it
+    /// again at its head step. A record that is not continuous passes it at
+    /// the fence with time to spare; a suspend past the limit between the
+    /// fence and the head step refuses the head (`StaleChunksDuringCommit`,
+    /// the fence's refusal) before any request of `index.h/`, on both head
     /// writes (single-writer EXISTS + PUT, multi-writer put-if-absent). No
     /// suspend there: the head is created.
     #[test]

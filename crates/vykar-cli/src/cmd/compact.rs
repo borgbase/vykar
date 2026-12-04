@@ -123,8 +123,8 @@ pub(crate) fn print_compact_summary(stats: &commands::compact::CompactStats) {
     print_compact_warnings(stats);
 }
 
-/// Packs a compact did not repack under its source rule (04 step
-/// 9), on stdout: a later compact repacks them.
+/// Packs a compact did not repack under its source rule, on stdout: a later
+/// compact repacks them.
 fn print_repack_held(stats: &commands::compact::CompactStats) {
     if stats.packs_repack_held > 0 {
         println!(
@@ -137,8 +137,8 @@ fn print_repack_held(stats: &commands::compact::CompactStats) {
     }
 }
 
-/// Why a compact that ran beside committing backups removed no index
-/// entry (04 step 9), on stdout: the next compact sweeps.
+/// Why a compact that ran beside committing backups removed no index entry,
+/// on stdout: the next compact sweeps.
 fn print_sweep_skipped(stats: &commands::compact::CompactStats) {
     use commands::compact::SweepSkipped;
     match stats.sweep_skipped {
@@ -156,7 +156,7 @@ fn print_sweep_skipped(stats: &commands::compact::CompactStats) {
 }
 
 /// Unreferenced chunks the sweep kept because recent backups added them
-/// (04 step 7), on stdout.
+/// (the young-segment rule), on stdout.
 fn print_young_unreferenced(stats: &commands::compact::CompactStats) {
     if stats.chunks_unreferenced_young > 0 {
         println!(

@@ -35,9 +35,9 @@ pub fn run_with_mode(
 
 /// Upgrade (or switch the mode of) a repository opened with
 /// [`OpenOptions::legacy_format`]: a v2/v3 one under the legacy lock key
-/// (10-single-protocol step 6) and an exclusive session, a v6 one as an
-/// exclusive session (step 8). Both refuse while any other session is live
-/// (the exclusive registration). Public for the interrupted-upgrade tests.
+/// and an exclusive session, a v6 one as an exclusive session. Both refuse
+/// while any other session is live (the exclusive registration). Public for
+/// the interrupted-upgrade tests.
 #[doc(hidden)]
 pub fn upgrade_repo(repo: &mut Repo, mode: Option<WriterMode>) -> Result<UpgradeOutcome> {
     let action = |w: &mut RepoWriter<'_>, _: &ExclusiveSession| w.upgrade_index_layout_with(mode);

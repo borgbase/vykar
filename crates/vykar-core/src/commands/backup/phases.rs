@@ -146,9 +146,9 @@ pub(super) fn phase1_upload(
                     "recovered pending index from interrupted session"
                 );
             }
-            // The recovered packs are as old as the session's start must
-            // be for compact's horizon and the commit rule (04 "Backup
-            // commit" 1).
+            // The recovered packs are as old as the session's start must be
+            // for compact's horizon and the commit rule (the pack-age
+            // term).
             if let (Some(age), Some(m)) = (recovery.oldest_pack_age, &marker) {
                 m.pull_back(age);
                 info!(
@@ -472,8 +472,7 @@ pub(super) struct RunReport {
 /// background write on drop), as the locals of the upload did. One protocol
 /// protects its commit in both modes ([`Self::protect_commit`]): the
 /// commit mark and the pre-head listing of `sessions/`, and on a single-writer
-/// repository the single-writer check around the mark
-/// (10-single-protocol step 7).
+/// repository the single-writer check around the mark.
 pub(crate) struct PendingCommit {
     pub(super) session: BackupSession,
     pub(super) repo: Repo,
@@ -690,8 +689,8 @@ impl PendingCommit {
         Ok(())
     }
 
-    /// The suspend rule (10-single-protocol step 7, open decision 3), after
-    /// a successful pre-head listing. `Proceed` for a session whose marker record is
+    /// The suspend rule (architecture.md, "Commit modes"), after a successful
+    /// pre-head listing. `Proceed` for a session whose marker record is
     /// [continuous](sessions::MarkerReport::continuous) (no request). A record
     /// that is not (a machine suspended over `MARKER_GAP_LIMIT`, marker
     /// writes failing that long, a slow marker write, a miss) means another

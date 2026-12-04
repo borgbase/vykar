@@ -115,8 +115,8 @@ fn delete_removes_the_snapshot_and_compact_its_chunks() {
     assert!(after.manifest().find_snapshot("snap-delete-live").is_none());
     assert_eq!(after.chunk_index().len(), chunks_before);
     drop(after);
-    // The deleted snapshot's backup segment is old: its entries go (04
-    // step 7 keeps those of segments younger than T_pack).
+    // The deleted snapshot's backup segment is old: its entries go (the
+    // sweep keeps those of segments younger than T_pack).
     age_repo_objects(&repo_dir, &["index.d", "packs"], PAST_T_PACK);
     let swept = compact(&config);
     assert_eq!(

@@ -1,6 +1,6 @@
-//! The listing key index end to end (06 step 4): backup writes it, the read
-//! API answers through it exactly as a scan does, a wrong index falls back,
-//! `check` validates it, and the repair rewriter replaces it.
+//! The listing key index end to end: backup writes it, the read API answers
+//! through it exactly as a scan does, a wrong index falls back, `check`
+//! validates it, and the repair rewriter replaces it.
 
 use std::path::Path;
 

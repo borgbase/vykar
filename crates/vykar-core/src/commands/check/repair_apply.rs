@@ -32,10 +32,10 @@ pub(super) fn probe_deletes_allowed(storage: &dyn StorageBackend) -> bool {
     }
 }
 
-/// The exclusion this run writes under is gone: stop, do not record it as
-/// a repair error (10-single-protocol step 8). `MarkerLostDuringCommit`
-/// from the exclusive session's check, `LockExpired` from a v2/v3
-/// upgrade's legacy key check.
+/// The exclusion this run writes under is gone: stop, do not record it as a
+/// repair error (exclusive sessions). `MarkerLostDuringCommit` from the
+/// exclusive session's check, `LockExpired` from a v2/v3 upgrade's legacy
+/// key check.
 fn exclusion_lost(e: &VykarError) -> bool {
     matches!(
         e,

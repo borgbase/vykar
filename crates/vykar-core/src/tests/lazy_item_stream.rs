@@ -273,10 +273,10 @@ fn move_pack(w: &mut Repo, dir: &std::path::Path, from: PackId, to: PackId) {
     std::fs::remove_file(dir.join(from.storage_key())).unwrap();
 }
 
-/// A1 (04 step 7): one stream meets two packs that a compact moved at two
-/// different heads, the second after the stream had relocated the first.
-/// Each 404 is re-resolved against the latest head (the once-only retry is
-/// off here), and the stream completes.
+/// One stream meets two packs that a compact moved at two different heads,
+/// the second after the stream had relocated the first. Each 404 is
+/// re-resolved against the latest head (the once-only retry is off here),
+/// and the stream completes.
 #[test]
 fn lazy_stream_follows_two_packs_moved_at_two_heads() {
     init_test_environment();

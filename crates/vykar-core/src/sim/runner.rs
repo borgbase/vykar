@@ -189,14 +189,14 @@ pub enum Call {
     /// (`sessions::clear_all_sessions`).
     ClearSessions,
     /// Opens like delete and runs `f` as an exclusive session
-    /// (`util::with_exclusive_session`, 10-single-protocol step 8): a
+    /// (`util::with_exclusive_session`): a
     /// maintenance writer.
     Custom {
         label: String,
         f: CustomFn,
     },
     /// [`Call::Delete`]'s delete as an exclusive session
-    /// (`util::with_exclusive_session`, 10-single-protocol step 8): an
+    /// (`util::with_exclusive_session`): an
     /// exclusive writer that deletes, standing in for `check --repair`,
     /// upgrade and pack maps in the hazards and tests whose exclusive holder
     /// was a delete. History op: `ClientOp::Delete` (`RunRecord::exclusive`).
@@ -205,8 +205,7 @@ pub enum Call {
     },
     /// Tests: [`Call::Backup`] that records in `rechecks` whether its commit
     /// machine re-checks reused chunks on every attempt (the suspend rule's
-    /// `recheck_reuse_always`, 10-single-protocol step 7), as
-    /// `PendingCommit::begin_commit` built it.
+    /// `recheck_reuse_always`), as `PendingCommit::begin_commit` built it.
     #[cfg(test)]
     BackupRecordingRecheck {
         snapshot: String,
@@ -434,7 +433,7 @@ impl Sim {
     /// the same installation, so two clients with the same pair share a
     /// machine; the same hostname with another boot ID is a **clone** of that
     /// installation (cloned VMs copy the config directory), H1's hardest case
-    /// before 04 step 1.
+    /// before same-host reaping knew the installation ID.
     pub fn client_on(&mut self, name: &str, hostname: &str, boot_id: Option<&str>) -> ClientId {
         self.client_at(name, SimMachine::new(hostname, boot_id))
     }
@@ -873,9 +872,9 @@ impl Sim {
     /// backup and a compact from a new client succeed. Runs on a fork, so the
     /// store and the history are not touched.
     ///
-    /// Malformed markers age out like the others since 04 step 5 (ages are
-    /// mtimes on the store's clock, so client skew does not matter either).
-    /// On an append-only `SimConfig` the probe compact fails.
+    /// Malformed markers age out like the others (ages are mtimes on the
+    /// store's clock, so client skew does not matter either). On an
+    /// append-only `SimConfig` the probe compact fails.
     fn check_no_wedge(&self) -> Report {
         let mut report = Report::default();
         let mut probe = Sim::from_store(self.store.fork());
@@ -1435,8 +1434,8 @@ impl Sim {
     fn record(&mut self, index: usize, c: ClientId, op: ClientOp, f: Finished) -> RunRecord {
         // A shared run: a backup once it marked its session `committing`,
         // maintenance (compact, prune, delete, a shared custom run) by its
-        // registered session marker. An exclusive session's marker (`x-`,
-        // step 8: repair, a mode switch, a custom run) is not counted;
+        // registered session marker. An exclusive session's marker (`x-`:
+        // repair, a mode switch, a custom run) is not counted;
         // invariant 13 judges such a run against it.
         let shared = match op {
             ClientOp::Backup { .. } => self.store.marked_committing_in_run(index),

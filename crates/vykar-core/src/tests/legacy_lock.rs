@@ -1,7 +1,6 @@
-//! The v2/v3 upgrade's legacy lock key (`repo::LegacyUpgradeLock`,
-//! 10-single-protocol step 6): a lock vykar 0.24 reads as its own,
-//! rewritten every few minutes and listed after, failing once gone, beside
-//! another lock or unrewritten for 5.5 h.
+//! The v2/v3 upgrade's legacy lock key (`repo::LegacyUpgradeLock`): a lock
+//! vykar 0.24 reads as its own, rewritten every few minutes and listed
+//! after, failing once gone, beside another lock or unrewritten for 5.5 h.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -389,13 +388,13 @@ fn check_refuses_on_a_clock_anomaly() {
 }
 
 /// A vykar 0.24 client on the upgrader's hostname that takes the key for
-/// stale (it sees the PID dead there: the documented same-hostname residual
-/// of step 6) reaps it between the check's EXISTS and its rewrite PUT and
-/// takes its own lock; the PUT then recreates the upgrade's key beside it
-/// (H2's shape on the legacy key; 10-single-protocol step 9 retired H2 with
-/// this binary's lock). The LIST of `locks/` after the rewrite sees the
-/// other lock: the check deletes the upgrade's key and fails, and every
-/// later check fails without a request.
+/// stale (it sees the PID dead there: the legacy lock key's documented
+/// same-hostname residual) reaps it between the check's EXISTS and its
+/// rewrite PUT and takes its own lock; the PUT then recreates the upgrade's
+/// key beside it (H2's shape on the legacy key; H2 was retired with this
+/// binary's lock). The LIST of `locks/` after the rewrite sees the other
+/// lock: the check deletes the upgrade's key and fails, and every later
+/// check fails without a request.
 #[test]
 fn a_rewrite_after_a_0_24_reap_stops_the_upgrade() {
     let storage = Counted::new();

@@ -96,8 +96,8 @@ use vykar_types::snapshot_id::SnapshotId;
 /// v2 and v3 kept the positional seven-element config of 0.19-0.24 and imply
 /// their hash (BLAKE2b and BLAKE3); they are upgrade-only (see
 /// [`RepoFormat::is_upgrade_only`]). v4 and v5 (a segmented index under a
-/// mutable `index` head) and a positional 6 or 7 (05 step 8) were
-/// development formats and are refused.
+/// mutable `index` head) and a positional 6 or 7 were development formats
+/// and are refused.
 ///
 /// Only chunk IDs and pack IDs follow the hash. Every other digest in the
 /// workspace is BLAKE3 for all versions — see the "Repository Versions"
@@ -199,9 +199,9 @@ pub struct RepoConfig {
     pub features: Vec<String>,
 }
 
-/// The config feature of a multi-writer repository (10-single-protocol
-/// step 5): clients commit side by side, with put-if-absent index heads.
-/// Absent: single-writer.
+/// The config feature of a multi-writer repository (the recorded commit mode,
+/// architecture.md "Commit modes"): clients commit side by side, with
+/// put-if-absent index heads. Absent: single-writer.
 pub const MULTI_WRITER_FEATURE: &str = "multi_writer";
 
 /// Config features this binary understands. A config naming another is
@@ -211,8 +211,8 @@ pub const KNOWN_CONFIG_FEATURES: &[&str] = &[MULTI_WRITER_FEATURE];
 /// A repository's commit mode as its config records it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriterMode {
-    /// No `multi_writer`: one writer at a time, kept apart by a
-    /// best-effort check of the session markers (10-single-protocol step 7).
+    /// No `multi_writer`: one writer at a time, kept apart by a best-effort
+    /// check of the session markers (the single-writer check).
     Single,
     /// `multi_writer`: commits side by side, with put-if-absent heads.
     Multi,
@@ -704,15 +704,15 @@ pub struct Repo {
     fold_policy: index_write::FoldPolicy,
     /// What fold the next index write was asked for.
     fold_requested: index_write::FoldRequest,
-    /// The last head generation this handle created (04 step 8): the index
-    /// garbage collection runs only right after its caller created the
-    /// latest head (`index_store::collect_index_garbage`'s precondition).
+    /// The last head generation this handle created: the index garbage
+    /// collection runs only right after its caller created the latest head
+    /// (`index_store::collect_index_garbage`'s precondition).
     created_head: Option<u64>,
     /// The repository URL the open or init was given
     /// (`OpenOptions::repo_url`, `InitOptions::url`); only for messages.
     repo_url: Option<String>,
     /// Set by init when it recorded single-writer: the init-time check's
-    /// verdict (10-single-protocol step 5).
+    /// verdict.
     single_writer_reason: Option<String>,
     /// The mode this handle commits in, decided once (`Self::commit_mode`);
     /// `None` until a writer asked, or after the mode changed.
@@ -1125,7 +1125,7 @@ impl Repo {
         self.segment_grace = grace;
     }
 
-    /// The age below which backup segments are young (04 step 7).
+    /// The age below which backup segments are young (the young-segment rule).
     pub(crate) fn segment_grace(&self) -> std::time::Duration {
         self.segment_grace
     }

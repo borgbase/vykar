@@ -519,9 +519,9 @@ fn backup_fails_while_an_exclusive_session_is_live() {
     let config = make_test_config(&repo_dir);
     common::init_repo(&config);
 
-    // A live exclusive session (`check --repair`, upgrade, pack maps;
-    // 10-single-protocol step 8; a held lock before): its marker, written
-    // now by another machine.
+    // A live exclusive session (`check --repair`, upgrade, pack maps; a
+    // held lock before exclusive sessions): its marker, written now by
+    // another machine.
     let storage = LocalBackend::new(repo_dir.to_str().unwrap()).unwrap();
     let now = chrono::Utc::now();
     let entry = sessions::SessionEntry {

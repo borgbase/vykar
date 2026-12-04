@@ -1,8 +1,8 @@
 //! A storage wrapper that runs a check before every write it forwards: the
 //! storage of every exclusive session (`check --repair`, `vykar upgrade`,
-//! pack maps; 10-single-protocol step 8, `commands::util::with_exclusive_session`),
-//! whose check on a v2/v3 upgrade also runs the legacy lock key's
-//! (`upgrade::LegacyUpgradeLock`, step 6).
+//! pack maps; `commands::util::with_exclusive_session`), whose check on a
+//! v2/v3 upgrade also runs the legacy lock key's
+//! (`upgrade::LegacyUpgradeLock`).
 //!
 //! Checked: `put`, `delete`, `create_dir`, `put_owned`, `put_pack`,
 //! `remove_stale_temp_files`, a staged put's `commit`,

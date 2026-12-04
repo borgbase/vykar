@@ -105,8 +105,8 @@ pub(crate) fn refuse_on_append_only_server(
     Ok(())
 }
 
-/// The registered session of a maintenance run (04 step 9): its
-/// heartbeat runs until the run ends, then it deregisters.
+/// The registered session of a maintenance run: its heartbeat runs until
+/// the run ends, then it deregisters.
 pub(crate) struct MaintenanceSession {
     guard: sessions::SessionGuard,
 }
@@ -122,16 +122,16 @@ impl MaintenanceSession {
     }
 }
 
-/// The fence of a maintenance run in a session (04 step 9), installed as the
-/// handle's fence for the whole run: the run's marker exists now and
-/// its record is [continuous](sessions::MarkerReport::continuous), the
-/// predicate a backup checks before its snapshot PUT. It runs
-/// before every head create of the run (the publish machine's fence step:
-/// the sweep head, each repack batch's create and each create after a
-/// rebase, the fold), before each batch of pack deletes, before the index
-/// garbage collection and before each snapshot delete. A failed check ends
-/// the run with `MarkerLostDuringCommit`; what it wrote so far is
-/// unreferenced debris (repack outputs are orphans for a later compact).
+/// The fence of a maintenance run in a session, installed as the handle's
+/// fence for the whole run: the run's marker exists now and its record is
+/// [continuous](sessions::MarkerReport::continuous), the predicate a backup
+/// checks before its snapshot PUT. It runs before every head create of the
+/// run (the publish machine's fence step: the sweep head, each repack
+/// batch's create and each create after a rebase, the fold), before each
+/// batch of pack deletes, before the index garbage collection and before
+/// each snapshot delete. A failed check ends the run with
+/// `MarkerLostDuringCommit`; what it wrote so far is unreferenced debris
+/// (repack outputs are orphans for a later compact).
 ///
 /// Why: once its marker is reaped (a stall over the session staleness, a
 /// suspended laptop) nothing protects what the run decided before. Another
@@ -261,8 +261,8 @@ fn both(first: FenceFn, second: FenceFn) -> FenceFn {
     })
 }
 
-/// The registered session of an exclusive run (10-single-protocol step 8):
-/// its heartbeat runs until the run ends, then it deregisters.
+/// The registered session of an exclusive run (exclusive sessions): its
+/// heartbeat runs until the run ends, then it deregisters.
 pub(crate) struct ExclusiveSession {
     guard: sessions::SessionGuard,
 }
@@ -274,7 +274,8 @@ impl ExclusiveSession {
 }
 
 /// Run `action` as an exclusive session: `check --repair`, `vykar upgrade`
-/// (`--commit-mode` included) and pack maps (10-single-protocol step 8).
+/// (`--commit-mode` included) and pack maps (architecture.md, "Exclusive
+/// sessions").
 ///
 /// Registers `sessions/x-<32 hex>.json` and lists `sessions/` once
 /// (`sessions::register_exclusive`: stale sessions reaped, orphan journals
@@ -367,19 +368,17 @@ pub(crate) fn with_exclusive_session_as<T>(
     result
 }
 
-/// Maintenance in a session (04 step 9; compact, prune and delete in both
-/// modes since 10-single-protocol step 7): register a session marker
-/// carrying `flags`, adopt it with a heartbeat, read `config` again and
-/// take the repository's mode from that read
-/// ([`Repo::reread_writer_mode`], then [`Repo::commit_mode`]), run
+/// Maintenance in a session (compact, prune and delete, on both kinds of
+/// repository): register a session marker carrying `flags`, adopt it with a
+/// heartbeat, read `config` again and take the repository's mode from that
+/// read ([`Repo::reread_writer_mode`], then [`Repo::commit_mode`]), run
 /// `action`, deregister. The action's writer is fenced by
 /// the marker check ([`maintenance_marker_fence`]) for the whole run.
 ///
-/// The registration keeps the exclusive sessions out (10-single-protocol
-/// step 8): the marker is written before the registration lists
-/// `sessions/` (a live exclusive session fails `Locked` after the
-/// registration's retries, as a backup's registration does), and every
-/// exclusive session lists `sessions/` after its own marker PUT, so
+/// The registration keeps the exclusive sessions out: the marker is written
+/// before the registration lists `sessions/` (a live exclusive session fails
+/// `Locked` after the registration's retries, as a backup's registration does),
+/// and every exclusive session lists `sessions/` after its own marker PUT, so
 /// `check --repair`, `upgrade` and pack maps refuse beside this session
 /// (`ActiveSessions`). The re-read after the registration closes the window
 /// between open and registration: a mode switch (an exclusive session,
@@ -446,14 +445,14 @@ pub(crate) fn with_snapshot_removal_session<T>(
     })
 }
 
-/// Sessions #1 of a maintenance run in a session (04 step 9): one listing of
+/// Sessions #1 of a maintenance run in a session: one listing of
 /// `sessions/`; "now" on the store's clock is the mtime of `own`'s newest
 /// key in it (written after registration and before this listing, so it
-/// precedes compact's head read, as 8b's I8 argument needs); stale sessions
-/// are reaped with that "now"; `Repo::live_sessions` are the others
-/// and `Repo::store_time` is that "now". Fails closed: without the listing
-/// compact would not know whose uploads to keep, so a failed listing
-/// refuses the maintenance.
+/// precedes compact's head read, as the pack-age term's argument needs);
+/// stale sessions are reaped with that "now"; `Repo::live_sessions` are the
+/// others and `Repo::store_time` is that "now". Fails closed: without the
+/// listing compact would not know whose uploads to keep, so a failed
+/// listing refuses the maintenance.
 pub(crate) fn list_live_sessions_registered(
     repo: &mut Repo,
     own: &MaintenanceSession,

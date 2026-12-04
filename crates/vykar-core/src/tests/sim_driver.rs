@@ -1,12 +1,12 @@
-//! The deterministic driver over the steppable commit machines (08 step 4):
-//! its storage operations stay inside the machine steps they declare, its
+//! The deterministic driver over the steppable commit machines: its
+//! storage operations stay inside the machine steps they declare, its
 //! default schedule is production's, it reproduces the scripted hazard H3,
-//! H1's schedules stay clean since 04 step 1, a late-booted clone reaps a
-//! live marker, whose victim fails typed since 04 step 2, and its traces
-//! replay.
+//! H1's schedules stay clean (same-host reaping knows the installation ID),
+//! a late-booted clone reaps a live marker, whose victim fails typed, and
+//! its traces replay.
 //!
-//! Retired by 10-single-protocol step 7 (no backup or driver compact takes
-//! a lock, and lock clients' lock-mode commits exist in no binary):
+//! Retired when the lock was removed (no backup or driver compact takes a
+//! lock, and lock clients' lock-mode commits exist in no binary):
 //! `a_late_fence_refreshes_the_lock_inside_its_step` (a lock-mode backup's
 //! lock fence), `late_clone_reaps_live_lock` (`TwoLockHolders` through a
 //! backup's commit lock; the marker half stays in
@@ -144,9 +144,9 @@ fn check_guard(name: &str, o: &Outcome) {
                 .unwrap_or_else(|| panic!("unlabelled op {r:?}: {}", context()));
             match label {
                 "upload" | "crash" => {}
-                // The commit protection (10-single-protocol step 7): the
-                // single-writer listings, the mark, the pre-head listing of
-                // `sessions/`, and the suspend rule's re-read of `config`.
+                // The commit protection: the single-writer listings, the
+                // mark, the pre-head listing of `sessions/`, and the
+                // suspend rule's re-read of `config`.
                 LABEL_LIST_WRITERS | LABEL_MARK_COMMITTING | LABEL_LIST_EXCLUSIVE => assert!(
                     r.key.starts_with("sessions/") || r.key == "config",
                     "protection step {label} touched {}: {}",
@@ -184,8 +184,8 @@ fn check_guard(name: &str, o: &Outcome) {
         for ((_, step), ops) in &steps {
             match *step {
                 "local" => panic!("a local step issued {} ops: {}", ops.len(), context()),
-                // A single-writer head write is EXISTS, PUT, read-back
-                // (10-single-protocol step 7): one write either way.
+                // A single-writer head write is EXISTS, PUT, read-back (the
+                // plain head write): one write either way.
                 "put-head" => assert!(
                     ops.iter().filter(|r| r.op.is_write()).count() == 1
                         && ops.iter().all(|r| r.key.starts_with("index.h/")),
@@ -353,14 +353,14 @@ fn assert_locked(o: &Outcome, r: &RunRecord) {
 }
 
 /// H1's schedule through the driver: B uploads while A is at its head PUT.
-/// Before 04 step 1 B's registration on the same hostname (another boot ID)
-/// reaped A's live lock and A wrote its head with no lock
-/// (`interleavings::h1_with`). Until 10-single-protocol step 7 the same
-/// choices left B `Locked` at its registration (A held its commit lock).
-/// Now A holds no lock: B registers and uploads, its single-writer listing
-/// finds A committing, and B commits after A, on cloned machines as on
-/// distinct hosts; the case is clean and no head generation is written
-/// twice.
+/// Before same-host reaping knew the installation ID, B's registration on
+/// the same hostname (another boot ID) reaped A's live lock and A wrote its
+/// head with no lock (`interleavings::h1_with`). When backups took a commit
+/// lock (development builds), the same choices left B `Locked` at its
+/// registration (A held its commit lock). Now A holds no lock: B registers
+/// and uploads, its single-writer listing finds A committing, and B commits
+/// after A, on cloned machines as on distinct hosts; the case is clean and
+/// no head generation is written twice.
 #[test]
 fn driver_h1_schedule_is_clean() {
     let t = Template::new();
@@ -402,9 +402,10 @@ fn driver_h1_schedule_is_clean() {
 }
 
 /// H1-session's schedule through the driver: compact runs at A's
-/// "fetch-head". Before 04 step 1 compact on the same hostname reaped A's
-/// live marker and lock there. Until 10-single-protocol step 7 compact found
-/// A's commit lock held; now its single-writer check finds A's session
+/// "fetch-head". Before same-host reaping knew the installation ID, compact
+/// on the same hostname reaped A's live marker and lock there. When backups
+/// took a commit lock (development builds), compact found A's commit lock
+/// held; now its single-writer check finds A's session
 /// marked `committing` (it checks before it looks at packs), it ends
 /// `Locked`, and A commits.
 #[test]
@@ -442,11 +443,11 @@ fn driver_session_reap_schedule_is_clean() {
     assert_locked(&o, &rb);
 }
 
-/// The victim of a marker reap whose packs compact deleted fails typed:
-/// a's run is `Allowed(StaleChunksDuringCommit)` (04 step 2: the pack check
-/// fails, the re-probe finds the marker gone), the report is clean and no
-/// signature is left. On that report, a `DisallowedError` of a's run is
-/// claimed by exactly `sig`.
+/// The victim of a marker reap whose packs compact deleted fails typed: a's
+/// run is `Allowed(StaleChunksDuringCommit)` (the pack check fails, the
+/// re-probe finds the marker gone), the report is clean and no signature is
+/// left. On that report, a `DisallowedError` of a's run is claimed by
+/// exactly `sig`.
 fn assert_victim_fails_typed(o: &Outcome, sig: Signature) -> Report {
     let render = || o.trace.render();
     let ra = driven_backups(o)
@@ -513,12 +514,12 @@ fn jumps_then_compact(t: &Template, c: &Case, jumps: usize) -> Case {
 }
 
 /// A marker reaped by age (`AgedSessionReaped`): compact runs after two
-/// jumps past both stale ages at A's "fetch-head" (12 h 2 min, so A's
-/// packs are older than T_pack: 04 step 5 keeps younger orphans), reaps
-/// A's aged marker and deletes its packs, and A's commit fails
-/// typed (D9 of 04 step 2). The signature claims an injected disallowed
-/// error of A's run and nothing else: an unrelated violation, or a skipped
-/// evaluation, added to the report is left to `Unknown`.
+/// jumps past both stale ages at A's "fetch-head" (12 h 2 min, so A's packs
+/// are older than T_pack: compact keeps younger orphans), reaps A's aged
+/// marker and deletes its packs, and A's commit fails typed. The signature
+/// claims an injected disallowed error of A's run and nothing else: an
+/// unrelated violation, or a skipped evaluation, added to the report is
+/// left to `Unknown`.
 #[test]
 fn aged_reap_fails_typed_and_claims_only_its_victim() {
     let t = Template::new();
@@ -564,11 +565,12 @@ fn aged_reap_fails_typed_and_claims_only_its_victim() {
 }
 
 /// The schedule above with one jump: A's packs are 6 h old at the compact,
-/// orphans younger than T_pack, so compact keeps them (04 step 5). Until
-/// 10-single-protocol step 7 A's commit lock was reaped by age too and its
-/// late writes were `AgedLockReaped`. Now A holds no lock: its marker is
-/// reaped by age, A writes its segment and head and then fails at its
-/// snapshot fence (an allowed error), and nothing is damaged: no signature.
+/// orphans younger than T_pack, so compact keeps them. When backups took a
+/// commit lock (development builds), A's commit lock was reaped by age too
+/// and its late writes were `AgedLockReaped`. Now A holds no lock: its
+/// marker is reaped by age, A writes its segment and head and then fails at
+/// its snapshot fence (an allowed error), and nothing is damaged: no
+/// signature.
 #[test]
 fn one_jump_keeps_the_victims_packs() {
     let t = Template::new();
@@ -654,13 +656,13 @@ fn jump_then_b(t: &Template, c: &Case, label: &str) -> Case {
 
 /// H1-late-clone for markers: a late-booted clone compacts at a's
 /// "fetch-head" a minute after its boot and reaps a's young marker as its
-/// own earlier boot's. Until 04 step 5 it also deleted a's packs and a's
-/// commit failed typed (04 step 2). Since then a's packs, a minute old,
-/// are orphans younger than T_pack and stay. Until 10-single-protocol step
-/// 7 a held a commit lock the clone reaped too, and a failed at its lock
-/// fence (`LockExpired`, `TwoLockHolders`). Now a holds no lock: it
-/// writes its segment and head and fails at its snapshot fence, its marker
-/// gone (`MarkerLostDuringCommit`), and nothing is damaged.
+/// own earlier boot's. Before compact kept young orphans it also deleted
+/// a's packs and a's commit failed typed. Now a's packs, a minute old, are
+/// orphans younger than T_pack and stay. When backups took a commit lock
+/// (development builds), a held a commit lock the clone reaped too, and a
+/// failed at its lock fence (`LockExpired`, `TwoLockHolders`). Now a holds
+/// no lock: it writes its segment and head and fails at its snapshot fence,
+/// its marker gone (`MarkerLostDuringCommit`), and nothing is damaged.
 #[test]
 fn late_clone_reaps_live_marker() {
     let t = Template::new();
@@ -736,7 +738,7 @@ fn replay_from_env() {
     eprintln!("{}", o.trace.render());
 }
 
-// --- Gate-stepped compact (04 step 7) ---
+// --- Gate-stepped compact ---
 
 /// `c` with its compact gate-stepped.
 fn stepped(c: &Case) -> Case {
@@ -782,8 +784,8 @@ fn on(kind: TemplateKind, c: &Case) -> Case {
     }
 }
 
-/// The template the determinism tests run on: the encrypted one (since
-/// 10-single-protocol step 2 every template is). Encrypted objects get
+/// The template the determinism tests run on: the encrypted one (every
+/// template is). Encrypted objects get
 /// random nonces, so pack and index object names differ between runs; a
 /// driver decision that read one would show.
 fn templates() -> [(TemplateKind, Template); 1] {
@@ -946,9 +948,9 @@ fn stepped_compact_replays_identically() {
             StoreKind::Plain,
         ));
     }
-    // Multi-writer (phase F part 10d): the encrypted template on the
-    // conditional store; its compact registers, lists sessions twice and
-    // deregisters, so it makes more step ops.
+    // Multi-writer: the encrypted template on the conditional store; its
+    // compact registers, lists sessions twice and deregisters, so it makes
+    // more step ops.
     most = most.max(stepped_compact_replays_identically_on(
         TemplateKind::Encrypted,
         &Template::new(),
@@ -1041,8 +1043,8 @@ fn stepped_compact_steps_in_this_order_on(t: &Template, c: &Case) {
     assert_eq!(labels, STEPPED_COMPACT_LABELS, "{}", o.trace.render());
 }
 
-/// Stepped-compact cases with time jumps and crashes (since 04 step 7),
-/// on pseudo-random schedules.
+/// Stepped-compact cases with time jumps and crashes, on pseudo-random
+/// schedules.
 fn stepped_cases_with_jumps_and_crashes() -> Vec<(String, Case)> {
     let base = Case {
         advances: true,
@@ -1073,8 +1075,8 @@ fn stepped_cases_with_jumps_and_crashes() -> Vec<(String, Case)> {
         .collect()
 }
 
-/// A4 lifted (04 step 7): a stepped compact in cases with time jumps and
-/// crashes replays identically.
+/// A stepped compact in cases with time jumps and crashes replays
+/// identically.
 #[test]
 fn stepped_compact_with_jumps_and_crashes_is_deterministic() {
     for (kind, t) in templates() {
@@ -1149,18 +1151,17 @@ const STEPPED_COMPACT_LABELS: &[&str] = &[
     "compact List index.h/",
     "compact Get index.h/",
     // the registration (flagged `writes_heads`) and its listing of
-    // `sessions/` for a live exclusive session (10-single-protocol step 8),
-    // the re-read of `config` (no step), then the single-writer check
-    // (step 7)
+    // `sessions/` for a live exclusive session, the re-read of `config` (no
+    // step), then the single-writer check
     "compact Put sessions/",
     "compact ListMeta sessions/",
     "compact ListMeta sessions/",
-    // the pack listing first (04 "Compact" 1; the first shard, the rest in
-    // the same decision), then sessions #1, whose listing also gives the
-    // live sessions
+    // the pack listing first (compact's listing order; the first shard, the
+    // rest in the same decision), then sessions #1, whose listing also
+    // gives the live sessions
     "compact ListMeta packs/",
     "compact ListMeta sessions/",
-    // index load; the segments' ages (04 step 7); sessions #2; marks
+    // index load; the segments' ages; sessions #2; marks
     "compact List index.h/",
     "compact Get index.h/",
     "compact ListMeta index.d/",
@@ -1192,8 +1193,8 @@ const STEPPED_COMPACT_LABELS: &[&str] = &[
     "compact Exists sessions/",
     "compact Delete packs/",
     "compact Delete packs/",
-    // index upkeep (objects listed before heads, 04 step 8; the fence
-    // before the garbage collection), pack maps
+    // index upkeep (objects listed before heads; the fence before the
+    // garbage collection), pack maps
     "compact List index.h/",
     "compact Get index.h/",
     "compact Exists sessions/",

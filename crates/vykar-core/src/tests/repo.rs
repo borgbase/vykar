@@ -1321,7 +1321,7 @@ fn initial_session_seed_includes_tree_packs() {
 }
 
 // ---------------------------------------------------------------------------
-// The repository's table as the index (05 step 3)
+// The repository's table as the index
 // ---------------------------------------------------------------------------
 
 /// Writing an index that was never loaded over a head with entries would

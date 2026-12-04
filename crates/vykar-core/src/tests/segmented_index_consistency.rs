@@ -33,7 +33,7 @@ enum Op {
     /// A backup commit storing `payload(b)` for each b: a backup segment.
     Backup(Vec<u8>),
     /// Move the k-th segment of the head (mod its count) past T_pack on the
-    /// store's clock, so folds take it (04 step 7).
+    /// store's clock, so folds take it (the young-segment rule).
     Age(usize),
 }
 

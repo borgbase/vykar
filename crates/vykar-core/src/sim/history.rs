@@ -46,7 +46,7 @@ pub enum AllowedError {
     SlowIndexWrite,
     /// A single-writer head write that found another writer's bytes after
     /// its PUT (`ConcurrentHeadWrite`): the correct reaction to a defeated
-    /// single-writer check (10-single-protocol step 7, decision D4).
+    /// single-writer check.
     ConcurrentHeadWrite,
 }
 
@@ -145,8 +145,8 @@ pub struct RunRecord {
     /// shared custom run that registered its marker. Invariant 13's
     /// `WriteWithoutSession` reads it. Never true together with `exclusive`.
     pub shared: bool,
-    /// The run registered an exclusive session (10-single-protocol step 8):
-    /// judged by invariant 13 against its `x-` marker.
+    /// The run registered an exclusive session: judged by invariant 13
+    /// against its `x-` marker.
     pub exclusive: bool,
 }
 

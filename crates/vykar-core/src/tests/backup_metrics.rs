@@ -96,9 +96,9 @@ fn pack_counters_match_storage() {
     }
 }
 
-/// Issue 1 of plan 02: at threads = 1 the old sequential path force-sealed a
-/// pack per new file above `min_size`. The pipeline seals the same packs at
-/// every thread count.
+/// At threads = 1 the old sequential path force-sealed a pack per new file
+/// above `min_size`. The pipeline seals the same packs at every thread
+/// count.
 #[test]
 fn pack_layout_does_not_depend_on_threads() {
     let mut tree_packs = Vec::new();

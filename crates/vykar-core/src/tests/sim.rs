@@ -47,7 +47,7 @@ fn baseline_clean() {
     assert_eq!(del.removed(), ["t0".to_string()]);
     sim.check_invariants(Invariant::STEP1).assert_clean();
 
-    // t0's segment is seconds old: the sweep keeps its entries (04 step 7);
+    // t0's segment is seconds old: the sweep keeps its entries;
     // check --repair then removes them (it runs without live sessions).
     let compact = sim.compact(c);
     compact.expect_ok();
@@ -75,8 +75,8 @@ fn baseline_clean() {
     }
 }
 
-/// Readers register no marker and take no lock (04 step 7): a restore and a
-/// check make no request under `sessions/` or `locks/`.
+/// Readers register no marker and take no lock: a restore and a check make
+/// no request under `sessions/` or `locks/`.
 #[test]
 fn readers_register_no_marker() {
     let mut sim = Sim::new();
@@ -382,7 +382,7 @@ fn crash_then_clear_sessions_then_backup() {
         )
         .client(a),
     );
-    // An exclusive holder (a lock holder until 10-single-protocol step 9).
+    // An exclusive holder (a lock holder before exclusive sessions).
     let r = sim.call(
         a,
         Call::ExclusiveDelete {
@@ -402,7 +402,7 @@ fn crash_then_clear_sessions_then_backup() {
 
     // A planted exclusive session marker that is not refreshed: the
     // backup's registration listing retries on virtual time and gives up
-    // with Locked (10-single-protocol step 8; a planted lock before).
+    // with Locked (a planted lock before exclusive sessions).
     plant_exclusive_marker(&mut sim, "hostp", 4242, None);
     let (virt, real) = (sim.time().elapsed(), Instant::now());
     let r = sim.backup(b, "t1", &tree("t1"));
@@ -470,11 +470,11 @@ fn exclusive_keys(sim: &Sim) -> Vec<String> {
         .collect()
 }
 
-/// `c` runs an exclusive session (`Sim::custom`, 10-single-protocol step
-/// 8: what `check --repair`, upgrade and pack maps run as) and crashes
-/// deregistering it, so its marker stays. Before step 8 `c` took the lock
-/// and crashed releasing it; the backups these tests block no longer look
-/// at the legacy lock directory.
+/// `c` runs an exclusive session (`Sim::custom`: what `check --repair`,
+/// upgrade and pack maps run as) and crashes deregistering it, so its
+/// marker stays. Before exclusive sessions `c` took the lock and crashed
+/// releasing it; the backups these tests block no longer look at the legacy
+/// lock directory.
 fn hold_exclusive_and_crash(sim: &mut Sim, c: ClientId) {
     sim.fault(
         FaultRule::new(
@@ -603,7 +603,7 @@ fn containers_sharing_a_hostname_reap_by_age_only() {
     sim.backup(c, "t0", &tree("t0")).expect_ok();
     let marker = crash_backup_leaving_marker(&mut sim, a);
 
-    // Since 04 step 7 compact runs beside the young marker and keeps it.
+    // Compact runs beside the young marker and keeps it.
     sim.compact(c).expect_ok();
     assert!(sim.store().object(&marker).is_some());
     sim.advance(Duration::from_secs(46 * 60));
@@ -614,8 +614,8 @@ fn containers_sharing_a_hostname_reap_by_age_only() {
 
 /// An exclusive marker in the format of a writer before installation IDs
 /// from c's own hostname and boot, with a dead PID, is judged by age only
-/// (a 0.24-format lock before 10-single-protocol step 8: a backup no longer
-/// looks at the legacy lock directory).
+/// (a 0.24-format lock before exclusive sessions: a backup no longer looks
+/// at the legacy lock directory).
 #[test]
 fn old_format_marker_from_same_hostname_waits_for_age() {
     let mut sim = Sim::new();
@@ -665,8 +665,8 @@ fn crash_backup_leaving_marker(sim: &mut Sim, a: ClientId) -> String {
 
 /// `a`'s backup crashes at its single-writer listing before its commit
 /// mark ([`before_mark`], its third listing of `sessions/`; its commit
-/// lock's PUT until 10-single-protocol step 7), after every pack is uploaded, leaving its unflagged marker
-/// behind. Returns the marker key and a's packs.
+/// lock's PUT before), after every pack is uploaded, leaving its unflagged
+/// marker behind. Returns the marker key and a's packs.
 fn crash_backup_after_upload(
     sim: &mut Sim,
     a: ClientId,
@@ -706,10 +706,10 @@ fn compact_stat(detail: &str, name: &str) -> u64 {
         .unwrap_or_else(|| panic!("no {name} in {detail:?}"))
 }
 
-/// 04 step 7's done criterion: a crashed backup no longer blocks compact.
-/// Compact runs at once and keeps the crashed backup's uploads (young, and
-/// inside its live marker's horizon); 46 min later the marker is reaped
-/// and the uploads are still kept (young); T_pack later they go.
+/// A crashed backup no longer blocks compact. Compact runs at once and
+/// keeps the crashed backup's uploads (young, and inside its live marker's
+/// horizon); 46 min later the marker is reaped and the uploads are still
+/// kept (young); T_pack later they go.
 #[test]
 fn a_crashed_backup_no_longer_blocks_compact() {
     let mut sim = Sim::new();
@@ -989,31 +989,30 @@ fn regressions_hold() {
     }
 }
 
-/// H-racy (04 step 8): a store that passes the sequential check but lets a
-/// late create win replaces a head.
+/// H-racy: a store that passes the sequential check but lets a late create
+/// win replaces a head.
 #[test]
 fn known_hazard_h_racy() {
     hazards::assert_reproduces("H-racy");
 }
 
-/// H-committing-reaped (phase F part 10d, R1): a backup whose committing
-/// marker is reaped by age after its marker probe, before its snapshot PUT,
-/// commits a snapshot a compact swept meanwhile; on a single-writer
-/// repository (here) the compact's single-writer listing reaps it
-/// (H-committing-reaped-single until 10-single-protocol step 10), on a
-/// multi-writer one its second session listing
+/// H-committing-reaped: a backup whose committing marker is reaped by age
+/// after its marker probe, before its snapshot PUT, commits a snapshot a
+/// compact swept meanwhile; on a single-writer repository (here) the
+/// compact's single-writer listing reaps it (H-committing-reaped-single in
+/// development builds), on a multi-writer one its second session listing
 /// (`known_hazards_on_a_conditional_store`).
 #[test]
 fn known_hazard_h_committing_reaped() {
     hazards::assert_reproduces("H-committing-reaped");
 }
 
-/// H-late-head-single (10-single-protocol step 7), the single-writer
-/// residual: a single-writer backup stalled between its head EXISTS and its
-/// plain PUT, its marker reaped, replaces the head another writer wrote at
-/// that generation: a compact's (route A), or a multi-writer backup's after
-/// a switch on `ConditionalOverwrite` (route B, H-switch-late-head until
-/// step 10).
+/// H-late-head-single, the single-writer residual: a single-writer backup
+/// stalled between its head EXISTS and its plain PUT, its marker reaped,
+/// replaces the head another writer wrote at that generation: a compact's
+/// (route A), or a multi-writer backup's after a switch on
+/// `ConditionalOverwrite` (route B, H-switch-late-head in development
+/// builds).
 #[test]
 fn known_hazard_h_late_head_single() {
     hazards::assert_reproduces("H-late-head-single");
@@ -1085,8 +1084,8 @@ fn a_late_single_writer_head_over_a_compact_is_repaired() {
     report.assert_clean();
 }
 
-/// H-late-head-single's route B (H-switch-late-head until 10-single-protocol
-/// step 10) on each store kind. ConditionalOverwrite: a refuses
+/// H-late-head-single's route B (H-switch-late-head in development builds)
+/// on each store kind. ConditionalOverwrite: a refuses
 /// (`MarkerLostDuringCommit`), its plain PUT replaced b1's put-if-absent
 /// head (invariant 12) and b1's entries are unindexed (invariant 1; a
 /// compact refuses its mark, so invariant 9 too); `check --repair`
@@ -1149,10 +1148,10 @@ fn known_hazards_on_a_conditional_store() {
     }
 }
 
-// ── Scripted pause points (08 step 3) ───────────────────────────────────
+// ── Scripted pause points ───────────────────────────────────────────────
 
 /// `c`'s second listing of `sessions/`: a backup's journal recovery at its
-/// open (the first is its registration's, 10-single-protocol step 8).
+/// open (the first is its registration's).
 fn sessions_list(c: ClientId) -> GateRule {
     GateRule::new(c, OpMatch::AnyList, KeyMatch::Exact("sessions/".into())).nth(2)
 }
@@ -1325,7 +1324,7 @@ fn step3_clean_on_sequential_flows() {
     )
     .expect_ok();
     // The deleted and pruned snapshots' segments are young: their entries
-    // stay (04 step 7) until check --repair removes them.
+    // stay until check --repair removes them.
     let compact = sim.compact(c);
     compact.expect_ok();
     assert!(
@@ -1339,8 +1338,8 @@ fn step3_clean_on_sequential_flows() {
 }
 
 /// `c` backs up t0; `a` deletes it as an exclusive session
-/// ([`Call::ExclusiveDelete`]; a lock holder until 10-single-protocol step
-/// 9) and is held at its snapshot delete, after its write check passed
+/// ([`Call::ExclusiveDelete`]; a lock holder before exclusive sessions) and
+/// is held at its snapshot delete, after its write check passed
 /// (`WriteChecked` checks before it forwards the delete to the store's
 /// gate). Returns `a`'s exclusive marker key.
 fn held_delete() -> (
@@ -1435,8 +1434,8 @@ fn exclusive_sessions_other_and_several() {
 }
 
 /// A lock key whose body and key carry no time blocks nothing: nothing
-/// reads `locks/` on a v6 repository (10-single-protocol step 9). The
-/// check runs on a fork: the store is untouched.
+/// reads `locks/` on a v6 repository. The check runs on a fork: the store
+/// is untouched.
 #[test]
 fn a_leftover_lock_key_blocks_nothing() {
     let mut sim = Sim::new();
@@ -1493,7 +1492,7 @@ fn h2_marker_placements_not_reproduced() {
     }
 }
 
-// ── Mark and sweep (05 step 8) ──────────────────────────────────────────
+// ── Mark and sweep ──────────────────────────────────────────────────────
 
 /// Mutations by `client` during run `run` under `prefixes`.
 fn mutations_under(sim: &Sim, client: ClientId, run: usize, prefixes: &[&str]) -> Vec<String> {
@@ -1515,16 +1514,16 @@ fn allowed_as(run: &crate::sim::history::RunRecord, e: AllowedError) -> bool {
     run.error_class() == Some(&ErrorClass::Allowed(e))
 }
 
-/// A live marker written before 04 step 7 (no `elapsed_secs`) gives compact
-/// no horizon: it deletes no orphan pack, not even a crashed backup's 12 h
-/// old ones, nor the old packs its own sweep emptied (since phase F part 8c
-/// those obey I1 like any orphan). Until 10-single-protocol step 7 repack
-/// went on under the lock; compact runs in a session since, and a session
-/// compact repacks no pack that is not before every live backup's horizon
-/// (04 step 9's source rule), so with a horizon of −∞ it holds the repack
-/// for a later run: `repacked` is 0 and `held` counts the held packs, where
-/// this test asserted `repacked > 0` before step 7 (a behaviour change of
-/// compact leaving the lock, not of the horizon).
+/// A live marker without `elapsed_secs` (0.24, and earlier development
+/// builds) gives compact no horizon: it deletes no orphan pack, not even a
+/// crashed backup's 12 h old ones, nor the old packs its own sweep emptied
+/// (those obey the orphan rule like any orphan). Repack once went on under
+/// the lock; compact runs in a session now, and a session compact repacks
+/// no pack that is not before every live backup's horizon (the horizon
+/// rule), so with a horizon of −∞ it holds the repack for a later run:
+/// `repacked` is 0 and `held` counts the held packs, where this test
+/// asserted `repacked > 0` before (a behaviour change of compact leaving the
+/// lock, not of the horizon).
 #[test]
 fn an_unknown_horizon_keeps_every_orphan() {
     let mut sim = Sim::new();
@@ -1562,8 +1561,8 @@ fn an_unknown_horizon_keeps_every_orphan() {
 }
 
 /// SIM-1: a compact while a backup is between its uploads and its commit
-/// runs beside it (04 step 7) and deletes none of its packs; the backup
-/// then commits and restores.
+/// runs beside it and deletes none of its packs; the backup then commits
+/// and restores.
 #[test]
 fn a_sweep_beside_a_live_backup_keeps_its_uploads() {
     let mut sim = Sim::new();
@@ -1605,17 +1604,17 @@ fn sweepable(sim: &mut Sim, c: ClientId) {
     );
     sim.backup(c, "t1", &t1).expect_ok();
     sim.delete(c, &["t0"]).expect_ok();
-    // t0's segment is old: the sweep takes its entries (04 step 7).
+    // t0's segment is old: the sweep takes its entries.
     sim.advance(crate::repo::ages::T_PACK + Duration::from_secs(60));
 }
 
 /// SIM-2: a backup that finishes uploading while a compact is between its
-/// sweep's first index write and its head waits (10-single-protocol step 7:
-/// the compact's marker carries `writes_heads`; until then the compact's
-/// lock refused the backup at its registration): its listing before its
-/// commit mark finds the compact, it writes no `committing` key and no
-/// index object, and it commits once the compact ended. The compact
-/// completes and the repository is consistent.
+/// sweep's first index write and its head waits (the compact's marker
+/// carries `writes_heads`; before, the compact's lock refused the backup at
+/// its registration): its listing before its commit mark finds the compact,
+/// it writes no `committing` key and no index object, and it commits once
+/// the compact ended. The compact completes and the repository is
+/// consistent.
 #[test]
 fn backup_during_a_sweep_is_locked_out() {
     for prefix in ["index.h/", "index.d/"] {
@@ -1742,8 +1741,7 @@ fn a_crash_at_every_write_of_the_sweep_is_recoverable() {
 /// the sweep removed t0's entries it reused, and its commit fails as stale
 /// and no snapshot is written (contrast
 /// `a_dedup_hit_on_a_fresh_chunk_survives_a_concurrent_sweep`). Its own packs,
-/// seconds old, are orphans younger than T_pack: compact keeps them (04
-/// step 5).
+/// seconds old, are orphans younger than T_pack: compact keeps them.
 #[test]
 fn a_reaped_session_that_commits_afterwards_fails_as_stale() {
     let mut sim = Sim::new();
@@ -1752,8 +1750,8 @@ fn a_reaped_session_that_commits_afterwards_fails_as_stale() {
     let x = SourceTree::seeded("x", 3, 64 * KIB);
     sim.backup(c, "t0", &x).expect_ok();
     sim.delete(c, &["t0"]).expect_ok();
-    // t0's segment is old, so the sweep takes the entries a reuses (04
-    // step 7 keeps those of segments younger than T_pack).
+    // t0's segment is old, so the sweep takes the entries a reuses (the
+    // young-segment rule keeps those of segments younger than T_pack).
     sim.advance(crate::repo::ages::T_PACK + Duration::from_secs(60));
 
     let ga = sim.gate(before_mark(a));
@@ -1859,12 +1857,12 @@ fn missing_pack_with_a_live_marker_stays_untyped() {
 
 /// A reaped session whose packs compact deleted, with nothing reused that
 /// the sweep removed (a tree of its own), so the reuse re-check passes and
-/// the pack check fails: typed as stale (D9). The store's clock steps
-/// T_pack forward before the compact, so a's packs are old orphans (04
-/// step 5 keeps younger ones) while no client's time moves. The commit's first marker
-/// probe is made inconclusive (an injected EXISTS error, with a continuous
-/// record it falls through), else it would refuse first; the re-probe after
-/// the failed pack check finds the marker gone.
+/// the pack check fails: typed as stale. The store's clock steps T_pack
+/// forward before the compact, so a's packs are old orphans (the orphan
+/// grace keeps younger ones) while no client's time moves. The commit's
+/// first marker probe is made inconclusive (an injected EXISTS error, with
+/// a continuous record it falls through), else it would refuse first; the
+/// re-probe after the failed pack check finds the marker gone.
 #[test]
 fn reaped_marker_and_deleted_packs_fail_typed() {
     let mut sim = Sim::new();
@@ -1929,7 +1927,7 @@ fn reaped_marker_and_deleted_packs_fail_typed() {
     sim.check_invariants(interleavings::CHECKED).assert_clean();
 }
 
-/// 04 step 2, A1, with 04 step 7's pack-age term: the registration key's
+/// Rotated marker keys, with the pack-age term: the registration key's
 /// presence check fails at the heartbeat's refresh and again at the
 /// commit's probe. Whether a reaper deleted the key after the refresh's
 /// PUT or not, the record is not sound; the backup's uploads are minutes
@@ -2053,16 +2051,16 @@ fn a_head_that_drops_live_entries_makes_compact_refuse() {
     }
 }
 
-// ── Store-clock ages (04 step 5) ────────────────────────────────────────
+// ── Store-clock ages ────────────────────────────────────────────────────
 
 fn hours(h: i64) -> chrono::Duration {
     chrono::Duration::hours(h)
 }
 
-/// a's delete as an exclusive session ([`Call::ExclusiveDelete`]; under
-/// the maintenance lock until 10-single-protocol step 8) is held at its
-/// snapshot delete, its marker live; b backs up with its wall clock skewed
-/// by `b_skew`, a's by `a_skew`.
+/// a's delete as an exclusive session ([`Call::ExclusiveDelete`]; under the
+/// maintenance lock before exclusive sessions) is held at its snapshot
+/// delete, its marker live; b backs up with its wall clock skewed by
+/// `b_skew`, a's by `a_skew`.
 fn exclusive_reap_attempt(a_skew: chrono::Duration, b_skew: chrono::Duration) {
     let mut sim = Sim::new();
     let (a, b, c) = (sim.client("a"), sim.client("b"), sim.client("c"));
@@ -2118,7 +2116,7 @@ fn marker_reap_attempt(a_skew: chrono::Duration, b_skew: chrono::Duration) {
 
 /// A client 1 h ahead does not reap a live exclusive session's marker (it
 /// is older than 45 min by that client's clock; a live lock 7 h ahead
-/// before 10-single-protocol step 8).
+/// before exclusive sessions).
 #[test]
 fn client_ahead_does_not_reap_a_live_exclusive_marker() {
     exclusive_reap_attempt(chrono::Duration::zero(), hours(1));
@@ -2174,7 +2172,7 @@ fn young_orphans_survive_a_compact_hours_ahead() {
     sim.check_invariants(interleavings::CHECKED).assert_clean();
 }
 
-// ── Young entries (04 step 7) ──────────────────────────────────────────
+// ── Young entries ──────────────────────────────────────────────────────
 
 /// The packs `c` wrote for its backup of `name` (`tree`).
 fn backup_packs(sim: &mut Sim, c: ClientId, name: &str, tree: &SourceTree) -> Vec<String> {
@@ -2223,12 +2221,12 @@ fn young_backup_entries_survive_a_sweep() {
     sim.check_invariants(Invariant::STEP7).assert_clean();
 }
 
-/// 04's motivating case: a backup that reuses chunks of a snapshot deleted
-/// minutes after its backup survives a compact beside it. The sweep keeps
-/// t0's entries (its segment is young), so a's reuse holds, no pack of a or
-/// t0 goes, and a commits and restores. Contrast SIM-4
-/// (`a_reaped_session_that_commits_afterwards_fails_as_stale`), where t0's
-/// segment is old.
+/// The young-segment rule's motivating case: a backup that reuses chunks of
+/// a snapshot deleted minutes after its backup survives a compact beside
+/// it. The sweep keeps t0's entries (its segment is young), so a's reuse
+/// holds, no pack of a or t0 goes, and a commits and restores. Contrast
+/// SIM-4 (`a_reaped_session_that_commits_afterwards_fails_as_stale`), where
+/// t0's segment is old.
 #[test]
 fn a_dedup_hit_on_a_fresh_chunk_survives_a_concurrent_sweep() {
     let mut sim = Sim::new();
@@ -2271,10 +2269,10 @@ fn a_dedup_hit_on_a_fresh_chunk_survives_a_concurrent_sweep() {
     sim.check_invariants(interleavings::CHECKED).assert_clean();
 }
 
-/// Packs a sweep empties obey I1 in full (phase F part 8c): a compact with
-/// no segment grace sweeps t0's fresh entries at once, and keeps t0's
-/// packs, now without entries, because they are younger than T_pack.
-/// T_pack later a normal compact deletes them.
+/// Packs a sweep empties obey the orphan rule in full: a compact with no
+/// segment grace sweeps t0's fresh entries at once, and keeps t0's packs,
+/// now without entries, because they are younger than T_pack. T_pack later
+/// a normal compact deletes them.
 #[test]
 fn a_pack_the_sweep_empties_is_kept_while_young() {
     let mut sim = Sim::new();
@@ -2406,14 +2404,14 @@ fn a_segment_that_repeats_an_old_object_reads_old() {
 
 /// D17: a forward step of the store's clock ages every object at once, a
 /// live exclusive session's marker too: b's backup reaps a's marker after a
-/// 46 min step (a's lock after a 6 h 1 min step before 10-single-protocol
-/// step 8). The route H2 and H4 take; not a hazard of its own.
+/// 46 min step (a's lock after a 6 h 1 min step before exclusive sessions).
+/// The route H2 and H4 take; not a hazard of its own.
 #[test]
 fn a_store_clock_step_ages_every_object() {
     let mut sim = Sim::new();
     let (a, b, c) = (sim.client("a"), sim.client("b"), sim.client("c"));
     sim.backup(c, "t0", &tree("t0")).expect_ok();
-    // An exclusive holder (a lock holder until 10-single-protocol step 8).
+    // An exclusive holder (a lock holder before exclusive sessions).
     let ga = sim.gate(GateRule::new(
         a,
         OpMatch::AnyDelete,
@@ -2476,7 +2474,7 @@ fn malformed_marker_ages_out() {
     report.assert_clean();
 }
 
-// --- Readers without markers (04 step 7) ---
+// --- Readers without markers ---
 
 /// `x` holds files A and B, `y` only A (the same bytes): deleting `x`
 /// leaves A's pack half dead, so a compact repacks it.
@@ -2529,18 +2527,18 @@ fn packs_deleted_by(sim: &Sim, c: ClientId) -> BTreeSet<String> {
         .collect()
 }
 
-/// "Compact runs during a restore" (04 step 7): a restore of `y` held at
-/// its first pack read; meanwhile `x` is deleted and compacted, which
-/// repacks the pack holding `y`'s data (no `ActiveSessions`: the restore
-/// registered no marker). The restore reads the moved chunks where the
-/// latest head stores them and restores `y` exactly.
+/// "Compact runs during a restore": a restore of `y` held at its first pack
+/// read; meanwhile `x` is deleted and compacted, which repacks the pack
+/// holding `y`'s data (no `ActiveSessions`: the restore registered no
+/// marker). The restore reads the moved chunks where the latest head stores
+/// them and restores `y` exactly.
 #[test]
 fn restore_during_compact_reads_relocated_chunks() {
     let mut sim = Sim::new();
     let (c, r, b) = (sim.client("c"), sim.client("r"), sim.client("b"));
     sim.backup(c, "x", &two_file_tree()).expect_ok();
     sim.backup(c, "y", &one_file_tree()).expect_ok();
-    // x's segment is old: the compact sweeps it and repacks (04 step 7).
+    // x's segment is old: the compact sweeps it and repacks.
     sim.advance(crate::repo::ages::T_PACK + Duration::from_secs(60));
     let planned: BTreeSet<String> = sim.store().keys("packs/").into_iter().collect();
 
@@ -2588,7 +2586,7 @@ fn restore_of_a_snapshot_deleted_during_the_read_is_allowed() {
     let (c, r, b) = (sim.client("c"), sim.client("r"), sim.client("b"));
     sim.backup(c, "x", &two_file_tree()).expect_ok();
     sim.backup(c, "y", &one_file_tree()).expect_ok();
-    // x's segment is old: the compact sweeps it (04 step 7).
+    // x's segment is old: the compact sweeps it.
     sim.advance(crate::repo::ages::T_PACK + Duration::from_secs(60));
 
     let gate = sim.gate(first_pack_read(r));
@@ -2624,7 +2622,7 @@ fn check_during_compact_reports_no_damage() {
     let (c, r, b) = (sim.client("c"), sim.client("r"), sim.client("b"));
     sim.backup(c, "x", &two_file_tree()).expect_ok();
     sim.backup(c, "y", &one_file_tree()).expect_ok();
-    // x's segment is old: the compact sweeps it (04 step 7).
+    // x's segment is old: the compact sweeps it.
     sim.advance(crate::repo::ages::T_PACK + Duration::from_secs(60));
 
     let gate = sim.gate(GateRule::new(
@@ -2725,7 +2723,7 @@ fn check_skips_a_snapshot_deleted_during_the_check() {
     sim.check_invariants(Invariant::STEP1).assert_clean();
 }
 
-// ── Maintenance beside backups (04 step 7) ──────────────────────────────
+// ── Maintenance beside backups ──────────────────────────────────────────
 
 /// a's session marker key (generation 0).
 fn marker_of(sim: &Sim, a: ClientId) -> String {
@@ -2736,12 +2734,12 @@ fn marker_of(sim: &Sim, a: ClientId) -> String {
         .expect("a's marker")
 }
 
-/// `c`'s single-writer listing of `sessions/` before its commit mark
-/// (10-single-protocol step 7), after every pack is uploaded: its third
-/// listing, the first being its registration's (step 8), the second the
-/// open's. The scripted tests held a backup at its commit lock's stale-lock
-/// sweep (its second listing of the legacy lock directory) before; both are
-/// the first op of its commit, unflagged, its marker live.
+/// `c`'s single-writer listing of `sessions/` before its commit mark, after
+/// every pack is uploaded: its third listing, the first being its
+/// registration's, the second the open's. The scripted tests held a backup
+/// at its commit lock's stale-lock sweep (its second listing of the legacy
+/// lock directory) before; both are the first op of its commit, unflagged,
+/// its marker live.
 fn before_mark(c: ClientId) -> GateRule {
     GateRule::new(
         c,
@@ -2764,17 +2762,17 @@ fn hold_after_upload(
     (ga, sa)
 }
 
-/// 04 step 7's done criterion: compact runs during a backup. b deletes c0
-/// (a's tree shares nothing with it) and compacts while a is between its
-/// uploads and its commit: compact sweeps c0's chunks, keeps a's packs and
-/// leaves a's marker; a commits and restores.
+/// Compact runs during a backup. b deletes c0 (a's tree shares nothing with
+/// it) and compacts while a is between its uploads and its commit: compact
+/// sweeps c0's chunks, keeps a's packs and leaves a's marker; a commits and
+/// restores.
 #[test]
 fn compact_runs_during_a_backup() {
     let mut sim = Sim::new();
     let (a, b) = (sim.client("a"), sim.client("b"));
     sim.backup(b, "c0", &tree("c0")).expect_ok();
     sim.backup(b, "t0", &tree("t0")).expect_ok();
-    // c0's segment is old, so the sweep takes its chunks (04 step 7).
+    // c0's segment is old, so the sweep takes its chunks.
     sim.advance(crate::repo::ages::T_PACK + Duration::from_secs(60));
     let (ga, sa) = hold_after_upload(&mut sim, a);
     let a_packs = sim.store().keys_written_by(a, "packs/");

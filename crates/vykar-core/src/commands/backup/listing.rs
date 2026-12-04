@@ -11,7 +11,7 @@
 //! The mark and `check` decode each distinct tree chunk once and rely
 //! on this; they reject a chunk that ends inside an entry.
 //!
-//! The writer also builds the listing's key index (06 step 4, see
+//! The writer also builds the listing's key index (see
 //! [`crate::snapshot::listing`]) from the paths it appends.
 //! [`ListingWriter::begin_segment`] starts a listing segment (a source root,
 //! or the command dumps) at a tree-chunk boundary, closing the open chunk
@@ -46,7 +46,7 @@ pub(crate) struct FinishedListing {
     pub(crate) item_ptrs: Vec<ChunkId>,
     /// The snapshot format the tree chunks are encoded in.
     pub(crate) format_version: u32,
-    /// `SnapshotMeta.ext`: the encoded key index (06 step 4). Always `Some`.
+    /// `SnapshotMeta.ext`: the encoded key index. Always `Some`.
     pub(crate) ext: Option<Vec<u8>>,
 }
 

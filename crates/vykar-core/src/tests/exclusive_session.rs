@@ -1,8 +1,7 @@
-//! `with_exclusive_session`'s epilogue (10-single-protocol step 8; the
-//! lock's epilogue before): the action's result survives a failed
-//! deregistration, a write session the action began is flushed before the
-//! session ends, the handle's storage and session state are restored, and a
-//! refused registration runs nothing.
+//! `with_exclusive_session`'s epilogue (the lock's epilogue before): the
+//! action's result survives a failed deregistration, a write session the
+//! action began is flushed before the session ends, the handle's storage
+//! and session state are restored, and a refused registration runs nothing.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -325,8 +324,8 @@ fn a_refused_registration_runs_nothing_and_leaves_no_marker() {
 }
 
 /// The exclusive check guards the index write (`fence_blocks_persist_index`
-/// of the lock's fence before 10-single-protocol step 8): with its marker
-/// removed and no reuse of an earlier EXISTS, `save_state` fails
+/// of the lock's fence before exclusive sessions): with its marker removed
+/// and no reuse of an earlier EXISTS, `save_state` fails
 /// `MarkerLostDuringCommit` and no head is written.
 #[test]
 fn a_removed_marker_blocks_the_index_write() {

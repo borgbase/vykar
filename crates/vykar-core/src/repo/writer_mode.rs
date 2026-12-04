@@ -1,6 +1,7 @@
-//! The repository's writer mode (10-single-protocol step 5): the init-time
-//! check whose verdict init and `vykar upgrade` record in `config`, and the
-//! per-handle requirement a multi-writer repository puts on its clients.
+//! The repository's writer mode (architecture.md, "Commit modes"): the
+//! init-time check whose verdict init and `vykar upgrade` record in
+//! `config`, and the per-handle requirement a multi-writer repository puts
+//! on its clients.
 
 use vykar_storage::{ConditionalSupport, StorageBackend};
 use vykar_types::error::{Result, VykarError};
@@ -92,21 +93,20 @@ impl Repo {
         self.repo_url.as_deref().unwrap_or("the storage backend")
     }
 
-    /// Read `config` again (10-single-protocol step 7) and take the
-    /// repository's mode from it: GET `config`, decode and validate it as
-    /// open does (`RepoConfig::decode`, `DecodedConfig::validate`), and
-    /// refuse unless it is this handle's config but for the mode: the same
-    /// `id`, format (version and chunk hash), encryption, chunker
-    /// parameters and pack sizes, compared field by field so the rule fails
-    /// closed. A mode that differs from this handle's is adopted:
-    /// `self.config`'s features are set to it (`set_writer_mode`) and the
-    /// cached commit mode is dropped, so the next [`Self::commit_mode`]
-    /// decides again (a multi-writer one runs this handle's put-if-absent
-    /// check). Returns the mode now in force. Callers: a backup whose
-    /// marker record was not continuous at its commit mark (the suspend
-    /// rule), and every head-writing maintenance session right after its
-    /// registration (a mode switch between its open and its registration
-    /// is seen by neither side otherwise).
+    /// Read `config` again and take the repository's mode from it: GET
+    /// `config`, decode and validate it as open does (`RepoConfig::decode`,
+    /// `DecodedConfig::validate`), and refuse unless it is this handle's
+    /// config but for the mode: the same `id`, format (version and chunk
+    /// hash), encryption, chunker parameters and pack sizes, compared field
+    /// by field so the rule fails closed. A mode that differs from this
+    /// handle's is adopted: `self.config`'s features are set to it
+    /// (`set_writer_mode`) and the cached commit mode is dropped, so the
+    /// next [`Self::commit_mode`] decides again (a multi-writer one runs
+    /// this handle's put-if-absent check). Returns the mode now in force.
+    /// Callers: a backup whose marker record was not continuous at its
+    /// commit mark (the suspend rule), and every head-writing maintenance
+    /// session right after its registration (a mode switch between its open
+    /// and its registration is seen by neither side otherwise).
     ///
     /// # Errors
     ///

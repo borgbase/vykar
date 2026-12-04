@@ -1,10 +1,10 @@
 //! Backup Phase 1 must leave every pack durable before Phase 2 marks its
 //! commit, so no commit is protected across pack uploads.
 //!
-//! Until 10-single-protocol step 7 single-writer backups took the commit
-//! lock (every `locks/` PUT was it); since then they protect their commit
-//! as multi-writer ones do, so the commit's start is the commit mark: the
-//! first marker PUT carrying `committing`.
+//! Single-writer backups once took the commit lock (every `locks/` PUT was
+//! it); now they protect their commit as multi-writer ones do, so the
+//! commit's start is the commit mark: the first marker PUT carrying
+//! `committing`.
 
 use std::fs;
 use std::path::Path;
@@ -626,8 +626,8 @@ fn many_pack_backup_commits() {
 
 /// After the commit point the session is deregistered and its journal
 /// deleted (on a helper thread, alongside the local post-commit work).
-/// Nothing is left behind, and no lock was taken (10-single-protocol step
-/// 7; the commit lock was released last before).
+/// Nothing is left behind, and no lock was taken (the commit lock was
+/// released last before).
 #[test]
 fn commit_cleans_up_its_session_after_the_snapshot() {
     let (_dir, config, src) = setup();
@@ -697,7 +697,7 @@ fn session_keys(config: &crate::config::VykarConfig) -> (bool, bool) {
 
 /// A commit that fails after its mark deregisters the session and keeps
 /// the journal so the next run can recover the uploaded packs (it held the
-/// commit lock throughout until 10-single-protocol step 7).
+/// commit lock throughout before).
 #[test]
 fn a_failed_commit_deregisters_and_keeps_its_journal() {
     let (_dir, config, src) = setup();
@@ -727,9 +727,8 @@ fn a_failed_commit_deregisters_and_keeps_its_journal() {
     assert!(repo_keys(&config, "snapshots/").is_empty());
 }
 
-/// A backup whose commit mark fails (its commit lock until
-/// 10-single-protocol step 7) deregisters its session and keeps the
-/// journal.
+/// A backup whose commit mark fails (its commit lock before) deregisters
+/// its session and keeps the journal.
 #[test]
 fn a_failed_commit_mark_deregisters_and_keeps_journal() {
     let (_dir, config, src) = setup();
@@ -821,8 +820,8 @@ fn open_failure_deregisters_backup_session() {
     assert!(session_markers(&config).is_empty());
 }
 
-/// A reader's open (every read command opens this way since 04 step 7)
-/// that fails writes no session marker: readers register none.
+/// A reader's open (every read command opens this way) that fails writes no
+/// session marker: readers register none.
 #[test]
 fn reader_open_failure_writes_no_session_marker() {
     let (_dir, config, _src) = setup_encrypted();
@@ -838,7 +837,7 @@ fn reader_open_failure_writes_no_session_marker() {
 
 /// A v6 commit writes one segment, then the head, then the snapshot, all
 /// after its commit mark and before its deregistration (under the commit
-/// lock until 10-single-protocol step 7), and never `index.gen`.
+/// lock before), and never `index.gen`.
 #[test]
 fn segmented_commit_puts_segment_then_head_then_snapshot() {
     let (_dir, config, src) = setup();
@@ -1132,8 +1131,8 @@ fn cold_repo(config: &crate::config::VykarConfig, cache: &Path) -> crate::repo::
 /// commit catches up on the moved head and writes nothing for them (the
 /// existing entries stay; reuse is not counted). Here every chunk of the
 /// session was committed first, so the commit writes no index object, only
-/// a head with the state it read (Q2; a single-writer commit wrote none
-/// until 10-single-protocol step 7), and both snapshots restore.
+/// a head with the state it read (the reuse-only head; a single-writer
+/// commit wrote none before), and both snapshots restore.
 #[test]
 fn concurrent_commit_of_the_same_chunks_writes_nothing_for_them() {
     use crate::index::head::IndexHead;
@@ -1251,7 +1250,7 @@ fn chunks_deleted_during_the_session_fail_the_commit_as_stale() {
                 storage
                     .put(key, &serde_json::to_vec(&entry).unwrap())
                     .unwrap();
-                // Its age is its mtime on the storage's clock (04 step 5).
+                // Its age is its mtime on the storage's clock.
                 fs::File::options()
                     .write(true)
                     .open(repo_dir.join(key))
@@ -1267,8 +1266,9 @@ fn chunks_deleted_during_the_session_fail_the_commit_as_stale() {
                     &CancelToken::new(),
                 )
                 .unwrap();
-                // s1's segment is old, so the sweep takes its chunks (04
-                // step 7 keeps those of segments younger than T_pack).
+                // s1's segment is old, so the sweep takes its chunks (the
+                // young-segment rule keeps those of segments younger than
+                // T_pack).
                 crate::tests::helpers::age_repo_objects(
                     &repo_dir,
                     &["index.d"],

@@ -1,8 +1,8 @@
-//! Index heads created with put-if-absent (04 step 8, phase F part 9): the
-//! create, a lost reply, a taken generation and the backup's retry, the
-//! mode init records on a backend that ignores the condition, the index garbage
-//! collection's claim, and invariant 12 of the simulator's checker. On the
-//! simulator's conditional store (`StoreKind::Conditional`) unless named.
+//! Index heads created with put-if-absent: the create, a lost reply, a taken
+//! generation and the backup's retry, the mode init records on a backend that
+//! ignores the condition, the index garbage collection's claim, and invariant
+//! 12 of the simulator's checker. On the simulator's conditional store
+//! (`StoreKind::Conditional`) unless named.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -188,8 +188,7 @@ fn unknown_outcome_fails_and_a_late_create_is_harmless() {
 
 /// A backend that ignores the condition (Garage) fails init's check: the
 /// repository is single-writer, its heads are plain PUTs (EXISTS, PUT,
-/// read-back),
-/// and no backup run checks again (10-single-protocol step 5).
+/// read-back), and no backup run checks again (the recorded commit mode).
 #[test]
 fn init_records_single_writer_on_an_ignoring_backend() {
     let mut sim = sim_of(StoreKind::Ignoring);
@@ -237,7 +236,7 @@ fn init_records_single_writer_on_an_ignoring_backend() {
 
 /// On a local repository (LocalBackend: no-clobber rename) a backup creates
 /// its head and its check leaves no probe under `sessions/`; init creates
-/// no `locks/` (10-single-protocol step 9), where the probe lived before.
+/// no `locks/`, where the probe lived before.
 #[test]
 fn local_backup_leaves_no_probe() {
     let tmp = tempfile::tempdir().unwrap();
@@ -656,7 +655,7 @@ fn recreated_old_generation_counts_as_taken() {
 
 /// A fold whose listing of `index.d/` lacks a backup segment the head names
 /// re-checks it: absent, the write is refused (`IndexObjectMissing`) rather
-/// than publishing a chain no cold client can load (forward note 8 of 8c).
+/// than publishing a chain no cold client can load.
 #[test]
 fn a_named_segment_the_store_lacks_refuses_the_fold() {
     let mut sim = sim_of(StoreKind::Conditional);
@@ -679,10 +678,10 @@ fn a_named_segment_the_store_lacks_refuses_the_fold() {
     assert_eq!(latest_head(&sim).generation, head.generation);
 }
 
-/// Phase F part 10b2: an index write whose first object PUT started more
-/// than `INDEX_WRITE_LIMIT` − `HEAD_LANDING_ALLOWANCE` (11 h 20 min) before
-/// its head create refuses the create (its objects may be collected before
-/// the head lands); a minute less still commits. A retry with fresh objects
+/// An index write whose first object PUT started more than
+/// `INDEX_WRITE_LIMIT` − `HEAD_LANDING_ALLOWANCE` (11 h 20 min) before its
+/// head create refuses the create (its objects may be collected before the
+/// head lands); a minute less still commits. A retry with fresh objects
 /// commits.
 #[test]
 fn an_index_write_older_than_the_object_grace_is_refused() {
@@ -727,10 +726,10 @@ fn an_index_write_older_than_the_object_grace_is_refused() {
     }
 }
 
-/// Phase F part 10b2: a head create that returns more than
-/// `INDEX_WRITE_LIMIT` (11 h 50 min) after the write's first object PUT
-/// started fails the backup before its snapshot: the head is created, but
-/// a collector may have judged its objects old before it landed.
+/// A head create that returns more than `INDEX_WRITE_LIMIT` (11 h 50 min)
+/// after the write's first object PUT started fails the backup before its
+/// snapshot: the head is created, but a collector may have judged its
+/// objects old before it landed.
 #[test]
 fn a_head_created_after_the_object_grace_fails_the_backup() {
     let mut sim = sim_of(StoreKind::Conditional);
@@ -1069,7 +1068,7 @@ fn checker_exempts_a_repair_head() {
     );
 }
 
-// ── A multi-writer repository never falls back (10-single-protocol step 5) ──
+// ── A multi-writer repository never falls back ──────────────────────────
 
 /// A backend whose put-if-absent check passes and whose later creates are
 /// refused as "unsupported", reaching `create_head`'s refusal branch

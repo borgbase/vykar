@@ -1,8 +1,8 @@
-//! The exclusive write check (10-single-protocol step 8,
-//! `commands::util::exclusive_write_check`), at unit level on a memory
-//! backend and virtual time: the check before every write of `check
-//! --repair`, `vykar upgrade` and pack maps. It replaced the lock's fence,
-//! which these tests covered before (10-single-protocol step 9 deleted it).
+//! The exclusive write check (`commands::util::exclusive_write_check`), at
+//! unit level on a memory backend and virtual time: the check before every
+//! write of `check --repair`, `vykar upgrade` and pack maps. It replaced
+//! the lock's fence, which these tests covered before (it went with the
+//! lock).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

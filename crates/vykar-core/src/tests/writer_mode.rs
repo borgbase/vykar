@@ -1,7 +1,7 @@
-//! The repository's writer mode (10-single-protocol step 5): a
-//! multi-writer repository refuses every write of a client whose storage
-//! offers no put-if-absent, with nothing written; the mode switch; init's
-//! check deciding the mode.
+//! The repository's writer mode (the recorded commit mode): a multi-writer
+//! repository refuses every write of a client whose storage offers no
+//! put-if-absent, with nothing written; the mode switch; init's check
+//! deciding the mode.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -123,8 +123,8 @@ fn a_client_without_put_if_absent_refuses_every_write_on_a_multi_writer_reposito
 }
 
 /// `compact --report-unreferenced` and `compact --dry-run` write nothing,
-/// but they ask the commit mode first, so they refuse too (accepted in
-/// step 5).
+/// but they ask the commit mode first, so they refuse too (accepted before
+/// the commit mode was recorded).
 #[test]
 fn compact_report_and_dry_run_refuse_on_a_multi_writer_repository() {
     let (sim, _ctl, u) = multi_writer_sim();
@@ -184,11 +184,10 @@ fn switch(
 }
 
 /// The client whose storage lost put-if-absent switches the repository to
-/// single-writer, then backs up as the single writer (no lock since
-/// 10-single-protocol step 7) with a plain head PUT; its switch back to
-/// multi-writer refuses. A client whose storage passes the
-/// check switches back, after which the first client refuses again and the
-/// other commits multi-writer.
+/// single-writer, then backs up as the single writer with a plain head PUT;
+/// its switch back to multi-writer refuses. A client whose storage passes
+/// the check switches back, after which the first client refuses again and
+/// the other commits multi-writer.
 #[test]
 fn switch_to_single_and_back() {
     let (mut sim, ctl, u) = multi_writer_sim();
@@ -256,8 +255,7 @@ fn switch_to_single_and_back() {
 }
 
 /// A switch to the mode the repository already has writes nothing but its
-/// exclusive session's own marker keys (10-single-protocol step 8; the
-/// lock's keys before).
+/// exclusive session's own marker keys.
 #[test]
 fn a_noop_switch_writes_nothing() {
     let (mut sim, ctl, _) = multi_writer_sim();
@@ -441,7 +439,7 @@ fn a_failed_init_race_records_single_writer() {
     assert!(config.features.is_empty(), "{:?}", config.features);
 }
 
-// ── The re-read of config (10-single-protocol step 7) ───────────────────
+// ── The re-read of config ───────────────────────────────────────────────
 
 /// `c`'s handle on `sim`'s store, opened as a writer opens it.
 fn open_handle(sim: &Sim, c: ClientId) -> Repo {

@@ -109,8 +109,7 @@ fn compact_is_idempotent_after_repack() {
     repo.unchecked_writer().chunk_index_mut().remove(&id_a);
     repo.unchecked_writer().save_state().unwrap();
     // The subject is repack mechanics: a zero pack grace (and no live
-    // session) passes every source the age gate compact applies since
-    // 10-single-protocol step 9.
+    // session) passes every source the age gate compact applies.
     repo.set_pack_grace(std::time::Duration::ZERO);
     let first = compact_repo_without_mark(
         &mut repo.unchecked_writer(),
@@ -146,8 +145,7 @@ fn client_repack_writes_a_trailer() {
     repo.unchecked_writer().chunk_index_mut().remove(&id_a);
     repo.unchecked_writer().save_state().unwrap();
     // The subject is repack mechanics: a zero pack grace (and no live
-    // session) passes every source the age gate compact applies since
-    // 10-single-protocol step 9.
+    // session) passes every source the age gate compact applies.
     repo.set_pack_grace(std::time::Duration::ZERO);
     compact_repo_without_mark(
         &mut repo.unchecked_writer(),
@@ -236,8 +234,7 @@ fn client_repack_records_the_output_trailer_length() {
     repo.unchecked_writer().chunk_index_mut().remove(&id_a);
     repo.unchecked_writer().save_state().unwrap();
     // The subject is repack mechanics: a zero pack grace (and no live
-    // session) passes every source the age gate compact applies since
-    // 10-single-protocol step 9.
+    // session) passes every source the age gate compact applies.
     repo.set_pack_grace(std::time::Duration::ZERO);
     compact_repo_without_mark(
         &mut repo.unchecked_writer(),
@@ -278,8 +275,7 @@ fn compact_after_delete_repacks() {
 
     // Compact should detect the dead blob and repack
     // The subject is repack mechanics: a zero pack grace (and no live
-    // session) passes every source the age gate compact applies since
-    // 10-single-protocol step 9.
+    // session) passes every source the age gate compact applies.
     repo.set_pack_grace(std::time::Duration::ZERO);
     let stats = compact_repo_without_mark(
         &mut repo.unchecked_writer(),
@@ -349,8 +345,7 @@ fn compact_dry_run_does_not_modify() {
     let packs_before = count_all_packs(&repo);
 
     // The subject is repack mechanics: a zero pack grace (and no live
-    // session) passes every source the age gate compact applies since
-    // 10-single-protocol step 9.
+    // session) passes every source the age gate compact applies.
     repo.set_pack_grace(std::time::Duration::ZERO);
     let stats = compact_repo_without_mark(
         &mut repo.unchecked_writer(),
@@ -1616,9 +1611,9 @@ fn compact_honours_shutdown_during_analysis() {
     assert_eq!(count_all_packs(&repo), packs_before);
 }
 
-/// 04 step 5: orphan packs (no index entry names them) go only once they are
-/// T_pack old on the store's clock, read against the session's reading of
-/// "now"; of unknown age they stay.
+/// The orphan rule: orphan packs (no index entry names them) go only once
+/// they are T_pack old on the store's clock, read against the session's
+/// reading of "now"; of unknown age they stay.
 mod store_clock_ages {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -1870,7 +1865,7 @@ fn repo_with_mtimes() -> (
     (repo, ws, mem)
 }
 
-/// 04 "Compact" 3: an orphan pack goes only before every live session's
+/// The horizon rule: an orphan pack goes only before every live session's
 /// horizon (its marker's mtime − elapsed − M), at zero grace too. An hour
 /// old orphan is inside the horizon of a session that has run for 2 h, and
 /// outside that of one that just started.
@@ -1936,12 +1931,11 @@ fn orphans_inside_a_live_horizon_are_kept() {
     }
 }
 
-/// 04 "Compact" 1: compact lists the packs first, then the sessions, then
-/// reads the head, then lists the snapshots (the mark). Since
-/// 10-single-protocol step 7 compact runs in a session on a single-writer
-/// repository too: the order is counted from its single-writer check (a
-/// separate, earlier listing of `sessions/`, after the registration's
-/// own listing of `sessions/`, step 8).
+/// Compact's listing order: compact lists the packs first, then the
+/// sessions, then reads the head, then lists the snapshots (the mark).
+/// Compact runs in a session on a single-writer repository too: the order
+/// is counted from its single-writer check (a separate, earlier listing of
+/// `sessions/`, after the registration's own listing of `sessions/`).
 #[test]
 fn compact_lists_packs_before_sessions_and_head() {
     use crate::sim::Sim;

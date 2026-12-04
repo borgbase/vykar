@@ -314,7 +314,8 @@ impl Item {
 }
 
 /// Items as snapshot format 1 encoded them (chunk IDs as arrays of 32
-/// integers): the derived encoding before 06 step 6a. Tests and fuzz only.
+/// integers): the derived encoding of format versions 0 and 1. Tests and
+/// fuzz only.
 #[cfg(any(test, feature = "fuzzing"))]
 pub mod v1_wire {
     use super::*;
@@ -795,7 +796,8 @@ mod tests {
         assert_eq!(decoded.path, "a.txt");
     }
 
-    /// The layout before 06 step 6a, all derived: `ChunkId` as an int array.
+    /// The layout of format versions 0 and 1, all derived: `ChunkId` as an int
+    /// array.
     #[derive(Debug, PartialEq, Serialize, Deserialize)]
     struct PreV2ChunkRef {
         id: ChunkId,

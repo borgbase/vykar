@@ -1,4 +1,4 @@
-//! The listing readers of 06 step 2 against today's whole-stream decode:
+//! The path-scoped listing readers against today's whole-stream decode:
 //! `list` reading a batch of tree chunks at a time, the chunk-aware diff and
 //! find decoding each distinct tree chunk once.
 
@@ -42,8 +42,8 @@ fn entry(repo: &Repo, name: &str) -> SnapshotEntry {
     repo.manifest().find_snapshot(name).unwrap().clone()
 }
 
-/// The diff before 06 step 2, verbatim: regular files keyed by display
-/// path, the last one winning.
+/// The diff before the path-scoped listing readers, verbatim: regular files
+/// keyed by display path, the last one winning.
 fn oracle_diff(base: Vec<Item>, target: Vec<Item>) -> Vec<DiffEntry> {
     let map = |items: Vec<Item>| -> BTreeMap<String, (u64, Vec<ChunkId>)> {
         let mut map = BTreeMap::new();
@@ -136,7 +136,8 @@ fn found(timelines: Vec<PathTimeline>) -> Found {
         .collect()
 }
 
-/// The find before 06 step 2: each snapshot's whole stream in order.
+/// The find before the path-scoped listing readers: each snapshot's whole
+/// stream in order.
 fn oracle_find(fx: &Fx, names: &[&str], filter: &FindFilter) -> Found {
     let repo = fx.open();
     let mut hits_by_path: BTreeMap<String, Vec<FindHit>> = BTreeMap::new();

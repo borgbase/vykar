@@ -1191,12 +1191,12 @@ fn cli_delete_repo_with_flag() {
     assert!(!fx.repo_dir.exists());
 }
 
-/// `clear-sessions` (10-single-protocol step 9): on a fresh repository it
-/// finds nothing; with leftover lock files and session markers it removes
-/// everything under `locks/` without asking, lists every marker on stderr
-/// (the exclusive one labelled), and without a terminal refuses to remove
-/// them, naming the lock files it removed; run again, it refuses the same
-/// way and has no lock file left to remove.
+/// `clear-sessions`: on a fresh repository it finds nothing; with leftover
+/// lock files and session markers it removes everything under `locks/`
+/// without asking, lists every marker on stderr (the exclusive one
+/// labelled), and without a terminal refuses to remove them, naming the
+/// lock files it removed; run again, it refuses the same way and has no
+/// lock file left to remove.
 #[test]
 fn cli_clear_sessions_lists_sessions_and_refuses_without_a_terminal() {
     let fx = CliFixture::new();

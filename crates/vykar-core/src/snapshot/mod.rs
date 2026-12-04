@@ -15,7 +15,8 @@ use vykar_types::error::{Result, VykarError};
 /// Evolution section of `architecture.md`.
 ///
 /// 2: chunk IDs in `Item.chunks` and `item_ptrs` are 32-byte msgpack bin
-/// (06 step 6a). 1 (0.17 to this change) and 0 decode with the same reader.
+/// (snapshot format version 2). 1 (0.17 to 0.24) and 0 decode with the same
+/// reader.
 pub const CURRENT_FORMAT_VERSION: u32 = 2;
 
 /// Number of fields in the frozen [`SnapshotMeta`] envelope, pinned by
@@ -56,10 +57,10 @@ pub struct SnapshotMeta {
     #[serde(default)]
     pub label: String,
     /// Snapshot extension blob, versioned on its own
-    /// ([`listing::EXT_VERSION`]): the listing key index of 06 step 4.
-    /// Advisory: a reader that ignores it, or cannot decode it, scans the
-    /// listing. Older binaries never read it. See the Format Evolution
-    /// section of `architecture.md`.
+    /// ([`listing::EXT_VERSION`]): the listing key index. Advisory: a
+    /// reader that ignores it, or cannot decode it, scans the listing.
+    /// Older binaries never read it. See the Format Evolution section of
+    /// `architecture.md`.
     #[serde(default, with = "serde_bytes")]
     pub ext: Option<Vec<u8>>,
     /// Snapshot format version. **Must remain the last field** — the envelope
@@ -392,8 +393,8 @@ mod tests {
         assert!(decoded.supported().is_err());
     }
 
-    /// The envelope before 06 step 6a, all derived: `item_ptrs` as plain
-    /// `Vec<ChunkId>` (int arrays).
+    /// The envelope of format versions 0 and 1, all derived: `item_ptrs` as
+    /// plain `Vec<ChunkId>` (int arrays).
     #[derive(Serialize, Deserialize)]
     struct PreV2Meta {
         name: String,

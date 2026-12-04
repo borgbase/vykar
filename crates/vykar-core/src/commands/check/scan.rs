@@ -107,9 +107,9 @@ pub(super) struct ScanResult {
     pub(super) key_source: Option<String>,
     pub(super) key_copies_to_restore: Vec<String>,
     /// `(snapshot name, reason)` of every snapshot whose listing key index
-    /// does not match its listing (06 step 4). A warning, not an issue:
-    /// readers then scan, and nothing is repaired. Only the unit tests read
-    /// this list; each is logged where it is found.
+    /// does not match its listing. A warning, not an issue: readers then
+    /// scan, and nothing is repaired. Only the unit tests read this list;
+    /// each is logged where it is found.
     #[cfg(test)]
     pub(super) listing_index_warnings: Vec<(String, String)>,
 }
@@ -638,9 +638,8 @@ pub(super) fn integrity_scan(
             Err(e @ VykarError::Interrupted) => return Err(e),
             // Listed when the repository was opened, its object gone now:
             // a prune or delete removed it during the check (readers
-            // register no marker since 04 step 7). Skipped, as the orphan
-            // pass skips one; an object that exists and does not decode
-            // stays corrupt.
+            // register no marker). Skipped, as the orphan pass skips one;
+            // an object that exists and does not decode stays corrupt.
             Err(VykarError::SnapshotNotFound(_)) => {
                 tracing::warn!(
                     "snapshot {} was deleted during the check, skipping",

@@ -82,7 +82,7 @@ delegate_storage_backend! {
 
     // The exclusion's own keys pass uncounted: the legacy lock key and the
     // exclusive session's marker, refreshes and deregistration
-    // (`sessions/x-*.json`, 10-single-protocol step 8).
+    // (`sessions/x-*.json`).
     fn put(&self, key: &str, data: &[u8]) -> Result<()> {
         if key.starts_with("locks/") || is_marker(key) {
             return self.inner.put(key, data);
@@ -220,8 +220,7 @@ fn interrupted_at_every_write(prefix: &str, mode: &str, version: u64, hash: &str
                 // Only the best-effort deletes after the switch may fail
                 // without failing the upgrade (UPG-3), and a head PUT that
                 // landed although the call failed: the single-writer head
-                // write reads it back and finds its own bytes
-                // (10-single-protocol step 7).
+                // write reads it back and finds its own bytes.
                 Ok(()) => assert!(
                     op.starts_with("delete ") || (applied && op.starts_with("put index.h/")),
                     "{label}: the upgrade succeeded"

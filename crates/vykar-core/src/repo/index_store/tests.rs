@@ -1599,8 +1599,9 @@ fn gc_keeps_unnamed_objects_for_twelve_hours_and_heads_for_one() {
     assert_eq!(remaining(&storage), remaining_after_gc());
 }
 
-/// 04's order (step 8): the objects are listed before the heads, so an
-/// object the heads listing does not cover is younger than the listing.
+/// The garbage collection's order: the objects are listed before the heads,
+/// so an object the heads listing does not cover is younger than the
+/// listing.
 #[test]
 fn collect_index_garbage_lists_objects_before_heads() {
     let storage = Aged::new();
@@ -2224,7 +2225,7 @@ fn classify_head_tells_damage_from_newer_heads() {
             classify_head(1, &layout3, c),
             StoredHead::UnknownLayout(4)
         ));
-        // HEAD-8: a layout-2 head of 05 step 8 (v1 chain fields).
+        // HEAD-8: a layout-2 head of development builds (v1 chain fields).
         #[derive(serde::Serialize)]
         struct Layout2 {
             layout: u32,
@@ -2686,8 +2687,8 @@ delegate_storage_backend! {
     }
 }
 
-/// The single-writer head write (10-single-protocol step 7): EXISTS, plain
-/// PUT, GET-compare, and every answer of each.
+/// The single-writer head write (the plain head write): EXISTS, plain PUT,
+/// GET-compare, and every answer of each.
 #[test]
 fn plain_head_write_classifies_every_answer() {
     let mine: &[u8] = b"mine";

@@ -2,7 +2,8 @@
 //! their steppable machines (`repo/commit_machine.rs`,
 //! `repo/publish_machine.rs`), not by `repo/commit.rs` or
 //! `repo/index_write.rs` around them, so every write of the commit window
-//! is a machine step the simulator's driver can schedule (08 step 4). A
+//! is a machine step the simulator's driver can schedule (the steppable
+//! machines, `repo/machine.rs`). A
 //! text scan: a tripwire, not a proof.
 
 const SCANNED: &[(&str, &str)] = &[

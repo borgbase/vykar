@@ -1,5 +1,6 @@
 //! Two openers of one repository sharing one cache directory: the rules of
-//! the write-once base tables and cached segments (05 "One chunk table").
+//! the write-once base tables and cached segments (architecture.md, "Local
+//! Optimization Caches (Client Machine)").
 //! Both handles live in this process, which is what a daemon running a
 //! scheduler beside CLI-like operations does.
 
@@ -279,7 +280,7 @@ fn concurrent_installs_of_one_state_succeed() {
 }
 
 // ---------------------------------------------------------------------------
-// The file cache: two openers merge their sections (04 step 9 "Local caches")
+// The file cache: two openers merge their sections
 // ---------------------------------------------------------------------------
 
 fn anchor(b: u8) -> SnapshotId {

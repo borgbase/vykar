@@ -503,8 +503,8 @@ fn report_on_a_healthy_repository_is_clean() {
     )
     .unwrap();
     assert_eq!(stats.pruned, 2);
-    // Their backup segments are old, so the sweep takes their entries
-    // (04 step 7 keeps those of segments younger than T_pack).
+    // Their backup segments are old, so the sweep takes their entries (it
+    // keeps those of segments younger than T_pack).
     age_repo_objects(&fx.repo_dir, &["index.d", "packs"], PAST_T_PACK);
 
     // Prune leaves the pruned snapshots' entries for compact to sweep.
@@ -942,8 +942,8 @@ fn report_is_cancellable() {
     assert!(matches!(err, VykarError::Interrupted), "got {err:?}");
 }
 
-/// Since 04 step 7 the report runs beside a live session, and the session
-/// changes nothing in it.
+/// The report runs beside a live session, and the session changes nothing
+/// in it.
 #[test]
 fn report_runs_beside_a_live_session() {
     let fx = two_snapshots();
@@ -1534,7 +1534,7 @@ fn repair_sweep_matches_a_sequential_walk() {
 }
 
 // ---------------------------------------------------------------------------
-// Mark and sweep (05 step 8)
+// Mark and sweep
 // ---------------------------------------------------------------------------
 
 /// Every file of the repository by its relative path, without lock and

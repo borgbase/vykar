@@ -1,11 +1,11 @@
-//! Random exploration of the driver's cases (08 step 4). A general family
-//! must show no damage of an unknown shape; a narrow family must find H3
-//! under random schedules and shrink it to a short case, and the
-//! one-hostname family (H1's before 04 step 1) must stay clean. The
-//! seed is `VYKAR_SIM_SEED` (else fixed), the case count of the general
-//! family `VYKAR_SIM_CASES`; `VYKAR_SIM_MEASURE=1` runs the measurement.
-//! The exploring tests are `#[ignore = "slow: runs in CI"]`; `make
-//! pre-commit` runs `random_cases_replay_identically`.
+//! Random exploration of the driver's cases. A general family must show no
+//! damage of an unknown shape; a narrow family must find H3 under random
+//! schedules and shrink it to a short case, and the one-hostname family
+//! (H1's before same-host reaping knew the installation ID) must stay
+//! clean. The seed is `VYKAR_SIM_SEED` (else fixed), the case count of the
+//! general family `VYKAR_SIM_CASES`; `VYKAR_SIM_MEASURE=1` runs the
+//! measurement. The exploring tests are `#[ignore = "slow: runs in CI"]`;
+//! `make pre-commit` runs `random_cases_replay_identically`.
 
 // Printing is the point of the env-driven helpers here (projections,
 // replays, the measurement); every other path asserts.
@@ -163,7 +163,7 @@ fn one_delete(mut clients: Vec<Vec<Command>>) -> Vec<Vec<Command>> {
 }
 
 /// The store kinds a random case is drawn on: the fallback and the
-/// conditional store (04 step 8); shrinking prefers the fallback.
+/// conditional store; shrinking prefers the fallback.
 fn storage() -> impl Strategy<Value = StoreKind> {
     prop_oneof![Just(StoreKind::Plain), Just(StoreKind::Conditional)]
 }
@@ -262,7 +262,8 @@ fn two_backups() -> Vec<Vec<Command>> {
     vec![vec![b.clone()], vec![b]]
 }
 
-/// The one-hostname family (H1's before 04 step 1): two backups on cloned
+/// The one-hostname family (H1's before same-host reaping knew the
+/// installation ID): two backups on cloned
 /// machines, no faults, no crash, no time jumps (an aged marker is reaped
 /// by design).
 fn one_hostname_family() -> impl Strategy<Value = Case> {
@@ -400,8 +401,8 @@ fn finds(
     }
 }
 
-/// Since 04 step 1 (installation ID) no schedule of the one-hostname
-/// family shows any signature.
+/// Since same-host reaping knows the installation ID no schedule of the
+/// one-hostname family shows any signature.
 #[test]
 #[ignore = "slow: runs in CI"]
 fn one_hostname_exploration_is_clean() {
@@ -425,14 +426,13 @@ fn random_exploration_finds_h3() {
         h3_family(),
         512,
         Signature::LateHeadWrite,
-        "04 step 8 (create-if-absent heads)",
+        "put-if-absent heads",
     );
 }
 
-/// H3's family on a conditional store (04 step 8): a delayed head create
-/// that lands later finds its generation taken or extends the head it was
-/// built on, so no case shows a late head write's damage, or anything
-/// unexplained.
+/// H3's family on a conditional store: a delayed head create that lands
+/// later finds its generation taken or extends the head it was built on, so
+/// no case shows a late head write's damage, or anything unexplained.
 #[test]
 #[ignore = "slow: runs in CI"]
 fn random_exploration_on_conditional_finds_no_late_head() {

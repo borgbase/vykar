@@ -1,14 +1,12 @@
-//! Multi-writer backups (04 step 9, phase F part 10c) on the simulator: two
-//! backups commit side by side; a backup waits for a live exclusive
-//! session at its pre-head listing and an exclusive session refuses beside a
-//! committing backup. Exclusive sessions list `sessions/` only after their
-//! marker PUT; a marker reaped by age beside its refresh, an undecided put-if-absent check and a
-//! cancel during the wait each fail the backup as they should. A backup
-//! whose marker record has a gap before its commit commits after the
-//! suspend rule.
+//! Multi-writer backups on the simulator: two backups commit side by side; a
+//! backup waits for a live exclusive session at its pre-head listing and an
+//! exclusive session refuses beside a committing backup. Exclusive sessions
+//! list `sessions/` only after their marker PUT; a marker reaped by age
+//! beside its refresh, an undecided put-if-absent check and a cancel during
+//! the wait each fail the backup as they should. A backup whose marker
+//! record has a gap before its commit commits after the suspend rule.
 //!
-//! Since 10-single-protocol step 7 no backup or compact takes the lock, and
-//! since step 8 no command does: the holders here are exclusive sessions
+//! No command takes the lock: the holders here are exclusive sessions
 //! (`Call::Custom`, `Call::ExclusiveDelete`), as `check --repair`,
 //! upgrade and pack maps run. `a_locked_compact_fails_locked_beside_a_committing_backup`
 //! moved to `tests::single_writer` (a single-writer compact), and
@@ -89,9 +87,8 @@ fn sessions_listing(c: ClientId, n: u32) -> GateRule {
 }
 
 /// An exclusive session that writes a head: a fold
-/// ([`Call::Custom`]), as `check --repair`, upgrade and pack maps
-/// run since 10-single-protocol step 8 (a fold under the maintenance lock
-/// before).
+/// ([`Call::Custom`]), as `check --repair`, upgrade and pack maps run (a
+/// fold under the maintenance lock before exclusive sessions).
 pub(super) fn exclusive_fold() -> Call {
     Call::Custom {
         label: "exclusive fold".into(),
@@ -202,15 +199,15 @@ fn two_multi_writer_backups_commit_side_by_side() {
     sim.check_invariants(Invariant::STEP8).assert_clean();
 }
 
-/// The pre-head listing (10-single-protocol step 8; the handshake's
-/// session side before): a backup whose marker was reaped (a misjudging
+/// The pre-head listing (the handshake's session side before exclusive
+/// sessions): a backup whose marker was reaped (a misjudging
 /// reaper, I3) while it was at its commit mark lets an exclusive session
 /// register; at its pre-head listing it finds that session live
 /// (`Locked`), waits with its mark kept and creates no head while the
 /// exclusive marker exists; once the session ended it goes on (the suspend
 /// rule: its record shows the miss) and ends Ok or with an allowed error.
-/// The exclusive session deletes (a delete under the maintenance lock
-/// before step 8, a lock-mode backup before step 7).
+/// The exclusive session deletes (a delete under the maintenance lock, or a
+/// lock-mode backup, before exclusive sessions).
 #[test]
 fn a_commit_waits_for_a_live_exclusive_session() {
     // The retry of the pre-head listing: multi-writer, the listings are the
@@ -261,9 +258,9 @@ fn a_commit_waits_for_a_live_exclusive_session() {
 /// backup is between its head create and its snapshot PUT refuses
 /// (`ActiveSessions`) and writes nothing; run again after the backup ended
 /// it writes its head. No head is replaced on a store whose plain PUT
-/// overwrites (invariant 12 clean on the multi-writer one). Until
-/// 10-single-protocol step 8 the holder took the lock and yielded with
-/// `Locked` (a lock-mode backup that waited before step 7).
+/// overwrites (invariant 12 clean on the multi-writer one). Before
+/// exclusive sessions the holder took the lock and yielded with `Locked` (a
+/// lock-mode backup that waited).
 #[test]
 fn an_exclusive_session_refuses_beside_a_committing_backup() {
     for kind in [StoreKind::ConditionalOverwrite, StoreKind::Plain] {
@@ -284,8 +281,7 @@ fn an_exclusive_session_refuses_beside_a_committing_backup() {
         let rf = sim.join(rf);
         rf.expect_ok();
         assert!(rf.shared);
-        // The segments old enough to fold (04 step 7), so the fold writes a
-        // head.
+        // The segments old enough to fold, so the fold writes a head.
         sim.advance(crate::repo::ages::T_PACK + std::time::Duration::from_secs(60));
         let rl = sim.call(l, exclusive_fold());
         rl.expect_ok();
@@ -307,12 +303,11 @@ fn an_exclusive_session_refuses_beside_a_committing_backup() {
     }
 }
 
-/// The exclusive registration's order (10-single-protocol step 8, X1): its
-/// listing of `sessions/` (the first op of the run on `sessions/` after
-/// its marker PUT) comes after that PUT, before the marker's delete, and
-/// before any protected write. `released`: the step at which the marker
-/// was deleted (`None`: not deleted in the run). Returns the step of the
-/// listing.
+/// The exclusive registration's order: its listing of `sessions/` (the
+/// first op of the run on `sessions/` after its marker PUT) comes after
+/// that PUT, before the marker's delete, and before any protected write.
+/// `released`: the step at which the marker was deleted (`None`: not
+/// deleted in the run). Returns the step of the listing.
 fn assert_lists_sessions_after_its_marker(
     sim: &Sim,
     c: ClientId,
@@ -354,7 +349,7 @@ fn assert_lists_sessions_after_its_marker(
 /// its marker deleted, nothing protected written). With the order swapped
 /// (`sessions/` listed before the PUT) it would list before the backup's
 /// registration, run and this test fails. The holder took the lock before
-/// 10-single-protocol step 8.
+/// exclusive sessions.
 #[test]
 fn an_exclusive_session_lists_sessions_after_its_marker_put() {
     for kind in [StoreKind::ConditionalOverwrite, StoreKind::Plain] {
@@ -396,8 +391,8 @@ fn an_exclusive_session_lists_sessions_after_its_marker_put() {
 
 /// The same order for the exclusive commands: a delete as an exclusive
 /// session ([`exclusive_delete`]) and `check --repair` list `sessions/`
-/// only after their marker PUT, and before any protected write (after
-/// their lock was confirmed before 10-single-protocol step 8).
+/// only after their marker PUT, and before any protected write (after their
+/// lock was confirmed before exclusive sessions).
 #[test]
 fn exclusive_runs_list_sessions_after_their_marker_put() {
     let mut sim = encrypted(StoreKind::Conditional);
@@ -520,10 +515,10 @@ fn a_marker_reaped_by_age_beside_its_refresh_refuses_the_snapshot() {
 }
 
 /// An undecided put-if-absent check (its probe create fails) fails the
-/// backup right after open, before the upload (10-single-protocol step 5):
-/// no guess either way (no fallback to single-writer), no pack, head or
-/// snapshot written; what the run wrote is its session marker and the
-/// check's probe. The next backup checks again and commits.
+/// backup right after open, before the upload: no guess either way (no
+/// fallback to single-writer), no pack, head or snapshot written; what the
+/// run wrote is its session marker and the check's probe. The next backup
+/// checks again and commits.
 #[test]
 fn an_undecided_put_if_absent_check_fails_the_backup() {
     let mut sim = encrypted(StoreKind::Conditional);
@@ -593,7 +588,7 @@ fn a_cancel_during_the_commit_wait_returns_within_a_slice() {
     sim.expect_paused(f_mark, "f's commit mark");
     reap_markers_of(&mut sim, f);
     // The holder: a delete as an exclusive session (under the maintenance
-    // lock until 10-single-protocol step 8, a lock-mode backup until step 7).
+    // lock, or a lock-mode backup, before exclusive sessions).
     let l_head = sim.gate(snapshot_delete(l));
     let rl = sim.spawn(l, exclusive_delete("l0"));
     sim.expect_paused(l_head, "l's snapshot delete in its exclusive session");
@@ -684,8 +679,8 @@ fn suspend_mid_upload(sim: &mut Sim, c: ClientId, name: &str) -> (GateId, Spawne
 /// A backup whose marker record already has a gap over
 /// `MARKER_GAP_LIMIT` when it is about to commit (its machine suspended
 /// for 35 min mid-upload) commits, on an encrypted repository on the
-/// conditional store (10-single-protocol step 7, the suspend rule; it
-/// committed under the lock before): no legacy lock key written, a GET of
+/// conditional store (the suspend rule; it committed under the lock
+/// before): no legacy lock key written, a GET of
 /// `config` after its commit mark (the rule's re-read), put-if-absent
 /// heads, the snapshot committed and restorable. The next backup's record
 /// is continuous: no `config` GET in its commit.

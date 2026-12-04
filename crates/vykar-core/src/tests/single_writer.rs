@@ -1,13 +1,13 @@
-//! Single-writer commits without the lock (10-single-protocol step 7), on
-//! the simulator: the single-writer head write (EXISTS, plain PUT,
-//! read-back) at the commit machine's level and through full backups, the
-//! single-writer check (a backup waits, unflagged, while another head
-//! writer is live; a compact refuses beside one), the suspend rule (a
-//! backup whose marker record is not continuous at its commit mark reads
-//! `config` again, applies the pack-age term, restarts its record and
-//! re-checks its reuse on every attempt), maintenance's re-read of
-//! `config` after its registration, and a crashed committing marker that
-//! blocks an exclusive session and a compact until it is stale. Searched schedules are in
+//! Single-writer commits without the lock, on the simulator: the
+//! single-writer head write (EXISTS, plain PUT, read-back) at the commit
+//! machine's level and through full backups, the single-writer check (a
+//! backup waits, unflagged, while another head writer is live; a compact
+//! refuses beside one), the suspend rule (a backup whose marker record is
+//! not continuous at its commit mark reads `config` again, applies the
+//! pack-age term, restarts its record and re-checks its reuse on every
+//! attempt), maintenance's re-read of `config` after its registration, and
+//! a crashed committing marker that blocks an exclusive session and a
+//! compact until it is stale. Searched schedules are in
 //! `tests::sim_exhaustive` (`single_writer_checks_race`,
 //! `single_writer_compact_race`, `gapped_backup_against_*`).
 
@@ -264,12 +264,12 @@ fn two_head_writes(
     })
 }
 
-/// 6.3 (a): two plain head writes of one generation whose EXISTS both found
-/// it absent (a defeated single-writer check): a's PUT and read-back, then
-/// b's: both read back their own bytes and commit, and b's head replaced
-/// a's, so a's chunk is no longer indexed (a lost update, H3's shape on a
-/// single-writer repository). The full-backup version, with the compact's
-/// refusal and the repair, is
+/// Two plain head writes of one generation whose EXISTS both found it absent
+/// (a defeated single-writer check): a's PUT and read-back, then b's: both
+/// read back their own bytes and commit, and b's head replaced a's, so a's
+/// chunk is no longer indexed (a lost update, H3's shape on a single-writer
+/// repository). The full-backup version, with the compact's refusal and the
+/// repair, is
 /// [`a_lost_update_of_two_full_backups_is_refused_by_compact_and_repaired`].
 #[test]
 fn two_plain_head_writes_of_one_generation_lose_an_update() {
@@ -288,7 +288,7 @@ fn two_plain_head_writes_of_one_generation_lose_an_update() {
     assert!(indexed(&sim, c, b"chunk of b"));
 }
 
-/// 6.3 (a'): a's PUT, then b's, then a's read-back finds b's bytes: a fails
+/// A's PUT, then b's, then a's read-back finds b's bytes: a fails
 /// `ConcurrentHeadWrite` and writes no snapshot; b reads back its own bytes
 /// and commits. No damage: b's head stands and a's segment is debris.
 #[test]
@@ -323,9 +323,9 @@ fn a_head_overwritten_before_the_read_back_fails_concurrent_head_write() {
     assert!(indexed(&sim, c, b"chunk of b"));
 }
 
-/// 6.3 (c): b's base went stale (a committed the next generation after b's
-/// head read): b's EXISTS finds the generation, b rebases and writes the
-/// one after it, with no PUT at the taken one; both chunks are indexed.
+/// B's base went stale (a committed the next generation after b's head
+/// read): b's EXISTS finds the generation, b rebases and writes the one
+/// after it, with no PUT at the taken one; both chunks are indexed.
 #[test]
 fn a_stale_base_rebases_on_the_exists() {
     let mut sim = sim_of(StoreKind::Plain);
@@ -365,19 +365,19 @@ fn a_stale_base_rebases_on_the_exists() {
 
 // ── Full backups ────────────────────────────────────────────────────────
 
-/// The Done-when's lost update with two full backups, through the
-/// documented defeat of the single-writer check (an age reap): a is held
-/// at its head PUT (after its EXISTS found the generation absent) while
-/// 46 min pass (a suspended machine); b's listing reaps a's stale marker, b
-/// commits that generation; a's PUT then replaces b's head, a reads back
-/// its own bytes, and its snapshot fence finds its marker gone: a ends
-/// `MarkerLostDuringCommit` with no snapshot, and b1 lost its index
-/// coverage. Compact refuses (`MarkRefused`) and deletes none of b's packs;
-/// `check --repair` re-indexes b1; T_pack later compact runs, and b1 and
-/// c0 restore. Departure from the Done-when's text: only b's snapshot and
-/// the control's restore, since a never commits. The stale-base case has no
-/// full-backup form: the check keeps the second writer out (I1), so it is
-/// shown at the machine's level ([`a_stale_base_rebases_on_the_exists`]).
+/// The lost update with two full backups, through the documented defeat of
+/// the single-writer check (an age reap): a is held at its head PUT (after
+/// its EXISTS found the generation absent) while 46 min pass (a suspended
+/// machine); b's listing reaps a's stale marker, b commits that generation;
+/// a's PUT then replaces b's head, a reads back its own bytes, and its
+/// snapshot fence finds its marker gone: a ends `MarkerLostDuringCommit`
+/// with no snapshot, and b1 lost its index coverage. Compact refuses
+/// (`MarkRefused`) and deletes none of b's packs; `check --repair`
+/// re-indexes b1; T_pack later compact runs, and b1 and c0 restore. Only
+/// b's snapshot and the control's restore are checked, since a never
+/// commits. The stale-base case has no full-backup form: the check keeps
+/// the second writer out, so it is shown at the machine's level
+/// ([`a_stale_base_rebases_on_the_exists`]).
 #[test]
 fn a_lost_update_of_two_full_backups_is_refused_by_compact_and_repaired() {
     let mut sim = sim_of(StoreKind::Plain);
@@ -424,10 +424,10 @@ fn a_lost_update_of_two_full_backups_is_refused_by_compact_and_repaired() {
     sim.check_invariants(Invariant::STEP1).assert_clean();
 }
 
-/// 6.3 (b): a is held after its mark, before its listing after the mark;
-/// b's listing before its mark finds a committing and b waits (unmarked).
-/// a's listing finds b unflagged and a commits; then b commits, its head
-/// write after a's snapshot. No generation is written twice.
+/// A is held after its mark, before its listing after the mark; b's listing
+/// before its mark finds a committing and b waits (unmarked). a's listing
+/// finds b unflagged and a commits; then b commits, its head write after
+/// a's snapshot. No generation is written twice.
 #[test]
 fn two_single_writer_backups_never_both_pass_the_post_mark_listing() {
     let mut sim = sim_of(StoreKind::Plain);
@@ -479,8 +479,8 @@ fn two_single_writer_backups_never_both_pass_the_post_mark_listing() {
     sim.check_invariants(Invariant::STEP7).assert_clean();
 }
 
-/// 6.3 (f): a compact beside a committing backup refuses (`Locked`, naming
-/// the backup's host) after its listings, having written nothing but its
+/// A compact beside a committing backup refuses (`Locked`, naming the
+/// backup's host) after its listings, having written nothing but its
 /// marker; the backup commits; a second compact runs.
 #[test]
 fn a_compact_beside_a_committing_backup_refuses_and_the_backup_commits() {
@@ -515,8 +515,8 @@ fn a_compact_beside_a_committing_backup_refuses_and_the_backup_commits() {
 /// (`Locked`, its single-writer check); then they reap it and proceed.
 /// Nothing is wedged. On a single-writer repository (the fallback store),
 /// so here rather than in `tests::multi_writer`, where it was until the
-/// lock-name sweep; the first holder took the maintenance lock and yielded `Locked` before
-/// 10-single-protocol step 8.
+/// lock-name sweep; the first holder took the maintenance lock and yielded
+/// `Locked` before exclusive sessions.
 #[test]
 fn a_crashed_committing_marker_stops_blocking_after_45_minutes() {
     let mut sim = sim_of(StoreKind::Plain);
@@ -556,13 +556,13 @@ fn a_crashed_committing_marker_stops_blocking_after_45_minutes() {
 
 // ── The suspend rule ────────────────────────────────────────────────────
 
-/// 6.3 (h), closing step 5's window: a backup opened on a single-writer
-/// repository is suspended 46 min at its commit, its marker stale; the
-/// repository is switched to multi-writer meanwhile (the switch reaps the
-/// stale marker). Resumed, the backup re-reads `config` after its mark and
-/// probe, takes the multi-writer mode (its put-if-absent check passes),
-/// unmarks and runs the protection again: its heads are put-if-absent,
-/// never a plain PUT, and its snapshot restores.
+/// Closing the window between open and the recorded mode: a backup opened
+/// on a single-writer repository is suspended 46 min at its commit, its
+/// marker stale; the repository is switched to multi-writer meanwhile (the
+/// switch reaps the stale marker). Resumed, the backup re-reads `config`
+/// after its mark and probe, takes the multi-writer mode (its put-if-absent
+/// check passes), unmarks and runs the protection again: its heads are
+/// put-if-absent, never a plain PUT, and its snapshot restores.
 #[test]
 fn a_suspended_backup_takes_the_multi_writer_mode_the_repository_switched_to() {
     let mut sim = sim_of(StoreKind::Conditional);
@@ -608,11 +608,11 @@ fn a_suspended_backup_takes_the_multi_writer_mode_the_repository_switched_to() {
     sim.check_invariants(Invariant::STEP8).assert_clean();
 }
 
-/// 6.3 (i): the other direction. A backup opened on a multi-writer
-/// repository is suspended, the repository switched to single-writer; the
-/// re-read restarts its protection in the single-writer mode: its listing
-/// before the mark after the re-read, its head written with EXISTS, plain
-/// PUT and read-back.
+/// The other direction. A backup opened on a multi-writer repository is
+/// suspended, the repository switched to single-writer; the re-read
+/// restarts its protection in the single-writer mode: its listing before
+/// the mark after the re-read, its head written with EXISTS, plain PUT and
+/// read-back.
 #[test]
 fn a_suspended_backup_takes_the_single_writer_mode_the_repository_switched_to() {
     let mut sim = sim_of(StoreKind::Conditional);
@@ -657,10 +657,10 @@ fn a_suspended_backup_takes_the_single_writer_mode_the_repository_switched_to() 
     sim.check_invariants(Invariant::STEP7).assert_clean();
 }
 
-/// 6.3 (j): a suspended backup that reused chunks of `old` (a backup of the
-/// same untouched source) while `old` was deleted and a compact, which
-/// reaped its stale marker, swept those chunks: resumed, the suspend rule
-/// restarts its record and its re-check of reused chunks fails it
+/// A suspended backup that reused chunks of `old` (a backup of the same
+/// untouched source) while `old` was deleted and a compact, which reaped
+/// its stale marker, swept those chunks: resumed, the suspend rule restarts
+/// its record and its re-check of reused chunks fails it
 /// `StaleChunksDuringCommit`. No snapshot; `old` is gone as asked.
 #[test]
 fn a_suspended_backup_refuses_when_a_sweep_removed_a_chunk_it_reused() {
@@ -689,9 +689,9 @@ fn a_suspended_backup_refuses_when_a_sweep_removed_a_chunk_it_reused() {
     sim.check_invariants(Invariant::STEP7).assert_clean();
 }
 
-/// 6.3 (k): a backup suspended past `PACK_AGE_LIMIT` at its commit (its
-/// packs may be old enough for compact) refuses `StaleChunksDuringCommit`
-/// at its mark, before any index write. Invariant 11 (this case) holds.
+/// A backup suspended past `PACK_AGE_LIMIT` at its commit (its packs may be
+/// old enough for compact) refuses `StaleChunksDuringCommit` at its mark,
+/// before any index write. Invariant 11 (this case) holds.
 #[test]
 fn a_suspended_backup_with_old_packs_refuses_before_any_head() {
     let mut sim = sim_of(StoreKind::Plain);
@@ -715,9 +715,9 @@ fn a_suspended_backup_with_old_packs_refuses_before_any_head() {
     sim.check_invariants(Invariant::STEP7).assert_clean();
 }
 
-/// 6.3 (l): a backup whose repository's `config` names another repository
-/// after its suspension (replaced meanwhile) refuses at its re-read with
-/// nothing committed: no head, no snapshot.
+/// A backup whose repository's `config` names another repository after its
+/// suspension (replaced meanwhile) refuses at its re-read with nothing
+/// committed: no head, no snapshot.
 #[test]
 fn a_suspended_backup_whose_repository_changed_refuses() {
     let mut sim = sim_of(StoreKind::Plain);
@@ -744,13 +744,12 @@ fn a_suspended_backup_whose_repository_changed_refuses() {
     assert!(sim.store().keys_written_by(a, "snapshots/").is_empty());
 }
 
-/// 6.3 (m), replacing `a_backup_with_a_gap_yields_to_a_committing_backup`
-/// (then in `lock_free`, now `tests::multi_writer`):
-/// a backup with a gap in its record before its commit, beside a backup
-/// that is committing. On a multi-writer repository both commit (one head
-/// create is taken and rebased); on a single-writer one the gap backup's
-/// listing before its mark finds the other committing and it waits, then
-/// commits after it.
+/// Replacing `a_backup_with_a_gap_yields_to_a_committing_backup` (then in
+/// `lock_free`, now `tests::multi_writer`): a backup with a gap in its
+/// record before its commit, beside a backup that is committing. On a
+/// multi-writer repository both commit (one head create is taken and
+/// rebased); on a single-writer one the gap backup's listing before its
+/// mark finds the other committing and it waits, then commits after it.
 #[test]
 fn a_gap_backup_commits_beside_a_committing_backup() {
     for kind in [StoreKind::Conditional, StoreKind::Plain] {

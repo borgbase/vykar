@@ -1,5 +1,5 @@
-//! A pack upload an append-only vykar-server refused because the key
-//! exists already (04 "Crash-recovery journals").
+//! A pack upload an append-only vykar-server refused because the key exists
+//! already (architecture.md, "Crash Recovery").
 //!
 //! A pack's key is the hash of its bytes, so an object stored under it is
 //! the same pack. A pack PUT whose reply was lost (the server stored it) is
@@ -13,9 +13,9 @@
 //! It is an old object the session now depends on, so it is treated like an
 //! adopted journal pack: its store age pulls the session's start back
 //! (`SessionMarker::pull_back`), which the marker's horizon and the commit's
-//! pack-age term (I8) both read. An unknown age counts as the oldest
-//! possible ([`UNKNOWN_PACK_AGE`]): compact then gets no horizon from the
-//! session, and the commit refuses if the marker record is not sound.
+//! pack-age term both read. An unknown age counts as the oldest possible
+//! ([`UNKNOWN_PACK_AGE`]): compact then gets no horizon from the session,
+//! and the commit refuses if the marker record is not sound.
 //!
 //! What carries the safety is the advertised mode, the key class and the
 //! equal size under a key that is the hash of the bytes; the server writes

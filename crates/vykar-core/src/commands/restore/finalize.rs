@@ -132,7 +132,7 @@ fn finalize_one_file(
     Ok(())
 }
 
-/// Deepest-first directory metadata pass (F1/F2). Sorts in place so a parent's
+/// Deepest-first directory metadata pass. Sorts in place so a parent's
 /// mode/mtime is the last write to that inode after all its children land.
 /// Each dir is still at staging mode `item.mode | 0o700` (owner-writable)
 /// during the xattr step; the captured mode is applied after. Infallible —
@@ -176,9 +176,9 @@ pub(super) fn apply_dir_metadata(
     }
 }
 
-/// Symlink metadata pass (F1/F5). No chmod — symlink permission bits are
-/// ignored on Linux. Order: lchown → xattrs → mtime. Individual metadata
-/// failures are non-fatal (warnings); the only `Err` is a cancellation.
+/// Symlink metadata pass. No chmod — symlink permission bits are ignored on
+/// Linux. Order: lchown → xattrs → mtime. Individual metadata failures are
+/// non-fatal (warnings); the only `Err` is a cancellation.
 pub(super) fn apply_symlink_metadata(
     symlinks: &[PlannedNode],
     restore_as_root: bool,

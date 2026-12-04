@@ -122,8 +122,8 @@ impl ResolvedSource {
         })
     }
 
-    /// Root of this source's listing segment (06 step 4): the snapshot path
-    /// that every entry of this root equals or starts with + "/". Empty for
+    /// Root of this source's listing segment: the snapshot path that every
+    /// entry of this root equals or starts with + "/". Empty for
     /// `SkipRoot`.
     pub(crate) fn segment_root(&self) -> Vec<u8> {
         match &self.policy {

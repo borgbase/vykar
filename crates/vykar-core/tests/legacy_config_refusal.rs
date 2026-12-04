@@ -62,10 +62,10 @@ fn repo_config_reencodes_every_fixture_config_byte_for_byte() {
     }
 }
 
-/// FMT-4: the positional 7-field `config` that development builds of 05
-/// step 8 wrote for formats 6 and 7 is refused by version by both old
-/// releases; today's gate refuses it as a development build, and the
-/// development versions 4 and 5 like any unknown version.
+/// FMT-4: the positional 7-field `config` that development builds wrote for
+/// formats 6 and 7 is refused by version by both old releases; today's gate
+/// refuses it as a development build, and the development versions 4 and 5
+/// like any unknown version.
 #[test]
 fn old_releases_refuse_positional_v6_and_v7_by_version() {
     let config = |version: u32| LegacyRepoConfig {

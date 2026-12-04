@@ -1,7 +1,7 @@
 //! The advisory lock and session registration of vykar v0.24.0 (commit
 //! cd6782db29bff6638581758af72efcfda1267985), the last release that writes
 //! format v3: what a 0.24 client does beside the v2/v3 upgrade's legacy lock
-//! key (10-single-protocol step 6).
+//! key.
 //!
 //! Copied verbatim; do not edit. Each `BEGIN`/`END` block must diff against
 //! `git show v0.24.0:crates/vykar-core/src/repo/lock.rs | sed -n '<range>p'`

@@ -91,10 +91,10 @@ pub const PROTOCOL_VERSION: u32 = 3;
 pub const REPACK_TRAILER_PROTOCOL_VERSION: u32 = 3;
 
 /// Largest trailer one repack operation may carry. A trailer holds 41 bytes
-/// per chunk plus a fixed overhead (05-index-gc-format.md), so 16 MiB covers
-/// the server's [`MAX_KEEP_BLOBS_PER_OP`] kept blobs per operation with room
-/// to spare; the hex encoding doubles it on the wire, which keeps one maximal
-/// trailer well inside [`MAX_ADMIN_BODY_BYTES`].
+/// per chunk plus a fixed overhead (architecture.md, "Pack File Format"), so
+/// 16 MiB covers the server's [`MAX_KEEP_BLOBS_PER_OP`] kept blobs per
+/// operation with room to spare; the hex encoding doubles it on the wire,
+/// which keeps one maximal trailer well inside [`MAX_ADMIN_BODY_BYTES`].
 ///
 /// A caller that sends trailers must also bound each plan's JSON size: many
 /// trailers can exceed the body limit before the output cap
@@ -323,9 +323,9 @@ pub struct RepackOperationRequest {
     /// Bytes the server appends to this operation's output pack as one more
     /// length-prefixed blob (`[u32 LE len][trailer]`) after the last kept blob.
     /// The server treats them as opaque; their format is the client's (the pack
-    /// trailer, 05-index-gc-format.md). The pack ID covers them. Requires
-    /// protocol version [`REPACK_TRAILER_PROTOCOL_VERSION`]; send only to a
-    /// server that advertises `repack_trailer`. Non-empty, at most
+    /// trailer, architecture.md, "Pack File Format"). The pack ID covers them.
+    /// Requires protocol version [`REPACK_TRAILER_PROTOCOL_VERSION`]; send only
+    /// to a server that advertises `repack_trailer`. Non-empty, at most
     /// [`MAX_REPACK_TRAILER_BYTES`], and only on an operation that keeps blobs.
     /// JSON: a lowercase hex string; omitted when `None`, so a plan without
     /// trailers serializes exactly as before the field existed.
@@ -870,7 +870,7 @@ pub fn append_only_allows(key: &str, verb: Verb) -> bool {
 }
 
 /// What a server checks on a PUT of a key in every mode, beyond the
-/// append-only table (03 step 1a).
+/// append-only table (server-internals.md, "Append-Only Enforcement").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PutRule {
     /// No rule of its own: a PUT creates or replaces (subject to append-only).
@@ -1406,9 +1406,9 @@ mod tests {
         assert!(is_known_repo_key(&format!("index.d/{}", "ab".repeat(32))));
     }
 
-    /// A rotated session marker (`sessions/<id>.<n>.json`, 04 step 2) is an
-    /// ephemeral key that an append-only server lets a client create,
-    /// overwrite and delete.
+    /// A rotated session marker (`sessions/<id>.<n>.json`) is an ephemeral
+    /// key that an append-only server lets a client create, overwrite and
+    /// delete.
     #[test]
     fn rotated_session_marker_is_ephemeral() {
         let key = format!("sessions/{}.7.json", "0123456789abcdef".repeat(2));
@@ -1420,7 +1420,7 @@ mod tests {
     }
 
     /// An exclusive session's marker, its refresh keys and its journal
-    /// (`sessions/x-<32 hex>…`, vykar-core 10-single-protocol step 8) are
+    /// (`sessions/x-<32 hex>…`, vykar-core's exclusive sessions) are
     /// ephemeral keys an append-only server lets a client create, overwrite
     /// and delete; so does a server without append-only.
     #[test]
@@ -1737,8 +1737,8 @@ mod tests {
                 );
             }
             if is_valid_storage_key(k) || is_temp_file(k) {
-                // 03 step 1a: index objects are no longer deletable in
-                // append-only mode, which the old allowlists allowed.
+                // Index objects are not deletable in append-only mode,
+                // which the old allowlists allowed.
                 assert_eq!(
                     append_only_allows(k, Verb::Delete),
                     legacy_delete_allowed(k) && !is_index_object_key(k),

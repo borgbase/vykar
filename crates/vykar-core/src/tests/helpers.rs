@@ -44,8 +44,8 @@ pub fn init_repo(repo_dir: &Path) -> VykarConfig {
 }
 
 /// Record single-writer in the `config` of the local repository at
-/// `repo_dir` (10-single-protocol step 5). For tests whose storage wrapper
-/// offers no put-if-absent: before step 5 such a handle committed in lock
+/// `repo_dir`. For tests whose storage wrapper offers no put-if-absent:
+/// before the commit mode was recorded such a handle committed in lock
 /// mode with plain head PUTs, which a single-writer repository still does;
 /// on a multi-writer one it would refuse.
 pub(crate) fn make_single_writer(repo_dir: &Path) {
@@ -628,8 +628,8 @@ vykar_storage::delegate_storage_backend! {
 /// Move the mtime of every file under `<repo_dir>/<prefix>` back by `by`,
 /// so ages on the store's clock see those objects as that much older: a
 /// backup segment T_pack old is foldable and its additions sweepable, a
-/// pack T_pack old a deletable orphan (04 steps 5 and 7). For a
-/// LocalBackend repository or a vykar-server's data dir.
+/// pack T_pack old a deletable orphan. For a LocalBackend repository or a
+/// vykar-server's data dir.
 pub(crate) fn age_repo_objects(repo_dir: &Path, prefixes: &[&str], by: std::time::Duration) {
     fn walk(dir: &Path, by: std::time::Duration) {
         let Ok(entries) = std::fs::read_dir(dir) else {

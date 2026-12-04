@@ -601,7 +601,7 @@ pub struct ListedObject {
 
 /// A reading of the storage's clock: the mtime the storage gave an object
 /// the caller has just written. Ages measured against it use the storage's
-/// clock alone, so no client clock enters (04 "Constants").
+/// clock alone, so no client clock enters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StoreNow(std::time::SystemTime);
 

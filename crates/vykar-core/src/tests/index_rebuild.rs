@@ -327,7 +327,7 @@ fn three_backups_and_a_compact() -> Fx {
     let p = pass(&fx.config);
     commands::delete::run(&fx.config, p, &["s1"], false, &CancelToken::new()).unwrap();
     fx.trees.remove("s1");
-    // s1's segment and packs are old: its entries are swept (04 step 7).
+    // s1's segment and packs are old: its entries are swept.
     super::helpers::age_repo_objects(
         &fx.repo_dir,
         &["index.d", "packs"],

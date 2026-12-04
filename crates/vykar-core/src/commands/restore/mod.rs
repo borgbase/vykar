@@ -810,8 +810,9 @@ where
             // Phase 3: create every file of the batch exclusively.
             plan::stage_batch_files(&batch_files, &temp_root, verified_dirs, cancel)?;
 
-            // Phase 4: Parallel restore — download ranges, decrypt, decompress, write.
-            // A pack a concurrent compact removed is re-resolved (04 step 7).
+            // Phase 4: Parallel restore — download ranges, decrypt, decompress,
+            // write. A pack a concurrent compact removed is re-resolved
+            // (`repo::relocate`).
             let relocator = ro.relocator();
             let progress = events.map(|sink| parallel::BatchProgress {
                 sink,
@@ -902,8 +903,8 @@ where
     };
     repo.clear_chunk_index();
 
-    // Symlink metadata (F1/F5: lchown → xattrs → mtime) is applied while the
-    // links still live in `temp_root` — the no-reopen property holds for the
+    // Symlink metadata (lchown → xattrs → mtime) is applied while the links
+    // still live in `temp_root` — the no-reopen property holds for the
     // security-sensitive lchown, and a `rename` never disturbs a symlink's own
     // metadata.
     finalize::apply_symlink_metadata(&plan_out.symlinks, restore_as_root, &mut stats, cancel)
@@ -958,10 +959,10 @@ where
     cancel.check().map_err(cleanup)?;
     finalize::move_temp_to_dest(&temp_root, &dest_root)?;
 
-    // Directory metadata (F1/F2: chown → xattrs → mode → mtime, deepest-first)
-    // is applied *after* the move, for two reasons: the captured restrictive
-    // mode must follow the cross-parent rename above, and a parent's mtime/mode
-    // must be the last write to its inode (after every child, including file
+    // Directory metadata (chown → xattrs → mode → mtime, deepest-first) is
+    // applied *after* the move, for two reasons: the captured restrictive mode
+    // must follow the cross-parent rename above, and a parent's mtime/mode must
+    // be the last write to its inode (after every child, including file
     // batches, has landed).  Rebase the staged temp paths onto `dest_root`; the
     // single-process, validated-empty-dest model (see Phase 3) makes the
     // path-based application safe.

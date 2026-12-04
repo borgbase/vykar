@@ -8,9 +8,9 @@ pub use crate::repo::{count_repo_opens, with_cheap_kdf};
 pub const TEST_PASSPHRASE: &str = "vykar-test-passphrase";
 
 /// One configuration that every frontend's backup cycle runs, with the
-/// outcome they must all report (07's conformance check): `present`, an
-/// initialized local repository, and `missing`, a local repository on a
-/// volume that is not there.
+/// outcome they must all report (the storage conformance suite's check):
+/// `present`, an initialized local repository, and `missing`, a local
+/// repository on a volume that is not there.
 pub mod conformance {
     #![allow(clippy::expect_used)]
 

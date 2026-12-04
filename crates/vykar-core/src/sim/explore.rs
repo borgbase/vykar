@@ -1,7 +1,7 @@
-//! Bounded exhaustive search (08 step 5): depth-first over the decisions
-//! of a schedule, with at most K preemptions (CHESS-style context
-//! bounding). Every branch reruns the schedule from the start (stateless
-//! search); each run must replay its prefix exactly.
+//! Bounded exhaustive search: depth-first over the decisions of a schedule,
+//! with at most K preemptions (CHESS-style context bounding). Every branch
+//! reruns the schedule from the start (stateless search); each run must
+//! replay its prefix exactly.
 //!
 //! [`dfs`] is the generic core: it knows decisions, options and their
 //! costs, nothing of the driver. [`explore`] runs it over the driver's

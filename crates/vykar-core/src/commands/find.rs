@@ -212,8 +212,8 @@ pub(crate) fn find_on_repo(
         return Ok((Vec::new(), stats));
     }
     // A snapshot listed at open whose object is gone now was removed by a
-    // prune or delete during the find (readers register no marker since 04
-    // step 7): skipped, as check skips one.
+    // prune or delete during the find (readers register no marker):
+    // skipped, as check skips one.
     let mut found: Vec<&SnapshotEntry> = Vec::with_capacity(entries.len());
     let mut ptrs: Vec<Vec<ChunkId>> = Vec::with_capacity(entries.len());
     for e in entries {

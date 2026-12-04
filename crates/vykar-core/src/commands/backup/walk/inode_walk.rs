@@ -608,9 +608,10 @@ impl InodeSortedWalk {
             }));
         }
 
-        // Phase 5: name order for emission (06 order 1). On inode-sorted
-        // filesystems this re-sorts the stat order; elsewhere the events are
-        // already in this order and the sort is a linear pass.
+        // Phase 5: name order for emission (the listing's name order). On
+        // inode-sorted filesystems this re-sorts the stat order; elsewhere
+        // the events are already in this order and the sort is a linear
+        // pass.
         events.make_contiguous().sort_unstable_by(emit_cmp);
 
         // Subdirectories are descended in the order their entries are emitted,
@@ -1366,7 +1367,8 @@ mod tests {
         }
     }
 
-    /// 06 order 1: (parent components, name), components compared as bytes.
+    /// The listing's name order: (parent components, name), components
+    /// compared as bytes.
     fn dfs_name_key(p: &[u8]) -> (Vec<&[u8]>, &[u8]) {
         let mut c: Vec<&[u8]> = p.split(|b| *b == b'/').collect();
         let name = c.pop().unwrap();

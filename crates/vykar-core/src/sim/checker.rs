@@ -5,20 +5,20 @@
 //! handle, but takes object presence and sizes from the store map and
 //! compares restore output with the harness's own record of each source.
 //!
-//! What it covers of the commit protocol's invariants (04 "Invariants")
-//! today, by this checker's numbers; later parts extend it:
+//! What it covers of the commit protocol's invariants (I1-I8, the numbers
+//! other sim and test comments cite), by this checker's numbers:
 //!
-//! | 04 | Here |
+//! | Invariant | Here |
 //! |---|---|
 //! | I1 (no pack deleted while referenced, young or in a marker's horizon) | 1 (a committed snapshot's packs exist), plus 10: no pack deleted younger than T_pack or while its own session's marker was live, repack sources excepted |
 //! | I2 (every retained head names only objects that exist) | 4, for every retained head (latest − 16 and newer) on stores that honour put-if-absent; the latest head elsewhere |
-//! | I3 (heads immutable, one per generation) | 12 on a multi-writer repository; a single-writer one replaces heads by design (10-single-protocol: I3 is multi-writer only) |
+//! | I3 (heads immutable, one per generation) | 12 on a multi-writer repository; a single-writer repository replaces heads by design |
 //! | I4 (every listed snapshot covered by some retained head) | 1, against the latest head |
 //! | I5 (no removal without a completed mark) | not yet (the H5 regression is scripted) |
 //! | I6 (no snapshot references a chunk missing from its commit head) | 1 approximates it against the latest head |
 //! | I7 (a reader returns correct data or a typed error) | 1 (restore against the source), 8 |
 //! | I8 (a marker gap with an old pack does not commit) | 11 |
-//! | exclusive sessions keep every other writer out (10-single-protocol step 8) | 13 |
+//! | exclusive sessions keep every other writer out | 13 |
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -45,9 +45,9 @@ pub enum Invariant {
     AcknowledgedCommitsDurable = 2,
     NoSilentRemoval = 3,
     IndexIntegrity = 4,
-    // 5 (no reference-count deflation) is retired: no counts are stored
-    // since 05 step 8; 7 (lock exclusion) is retired with the lock,
-    // 10-single-protocol step 10. The numbers of the others stay.
+    // 5 (no reference-count deflation) is retired: no counts are stored;
+    // 7 (lock exclusion) is retired with the lock. The numbers of the
+    // others stay.
     AllowedErrors = 8,
     /// Once every marker has aged out, a new client can back up
     /// and compact. Needs [`Sim::check_invariants`](super::runner::Sim::check_invariants).
@@ -62,18 +62,18 @@ pub enum Invariant {
     /// whose oldest own pack was older than PACK_AGE_LIMIT −
     /// HEAD_LANDING_ALLOWANCE when it issued that PUT, publishes no head.
     MarkerGapCommit = 11,
-    /// I3 (04 step 8): no stored head is replaced by other bytes, and each
-    /// retained head names every live object of its predecessor (it was
-    /// written over it). Asked for (`STEP8`) on stores that honour
+    /// I3 (the head create): no stored head is replaced by other bytes, and
+    /// each retained head names every live object of its predecessor (it
+    /// was written over it). Asked for (`STEP8`) on stores that honour
     /// put-if-absent; with it, invariant 4 judges every retained head.
     HeadsImmutable = 12,
-    /// Exclusive sessions keep every other writer out (10-single-protocol
-    /// steps 8 and 10; in place of invariant 7). See `exclusive_sessions`.
+    /// Exclusive sessions keep every other writer out (in place of
+    /// invariant 7). See `exclusive_sessions`.
     ExclusiveSessions = 13,
 }
 
 impl Invariant {
-    /// Invariants of today's protocol that step 1 implements.
+    /// The invariants every scripted scenario is checked against.
     pub const STEP1: &'static [Invariant] = &[
         Invariant::CommittedSnapshotsRestore,
         Invariant::AcknowledgedCommitsDurable,
@@ -93,7 +93,8 @@ impl Invariant {
         Invariant::NoPermanentWedge,
     ];
 
-    /// STEP3 plus invariants 10 and 11 (04 step 7).
+    /// STEP3 plus invariants 10 and 11 (the orphan grace and the pack-age
+    /// term).
     pub const STEP7: &'static [Invariant] = &[
         Invariant::CommittedSnapshotsRestore,
         Invariant::AcknowledgedCommitsDurable,
@@ -106,7 +107,7 @@ impl Invariant {
         Invariant::MarkerGapCommit,
     ];
 
-    /// STEP7 plus invariant 12 (04 step 8), for stores that honour
+    /// STEP7 plus invariant 12 (heads immutable), for stores that honour
     /// put-if-absent; there invariant 4 also judges every retained head.
     pub const STEP8: &'static [Invariant] = &[
         Invariant::CommittedSnapshotsRestore,
@@ -551,7 +552,7 @@ fn retained_heads(store: &SimStore, repo: &Repo) -> BTreeMap<u64, crate::index::
         .collect()
 }
 
-/// Invariant 4 for the retained heads other than the latest (04 I2): each
+/// Invariant 4 for the retained heads other than the latest (I2): each
 /// names only objects that exist.
 fn check_retained_heads(store: &SimStore, repo: &Repo, report: &mut Report) {
     let heads = retained_heads(store, repo);
@@ -573,11 +574,10 @@ fn check_retained_heads(store: &SimStore, repo: &Repo, report: &mut Report) {
     }
 }
 
-/// Invariant 12 (04 I3): no head replaced by other bytes, and every
-/// retained head names (live or retired) each live object of the retained
-/// head one generation below it. A head written by `check --repair`, the
-/// upgrade or init (a write without a previous head) is exempt from the
-/// second part.
+/// Invariant 12 (I3): no head replaced by other bytes, and every retained
+/// head names (live or retired) each live object of the retained head one
+/// generation below it. A head written by `check --repair`, the upgrade or
+/// init (a write without a previous head) is exempt from the second part.
 fn check_heads_immutable(store: &SimStore, history: &History, repo: &Repo, report: &mut Report) {
     for (key, step, writer) in store.head_overwrites() {
         report.add_at(
@@ -847,8 +847,8 @@ pub(crate) fn run_subject(run: &RunRecord) -> String {
 const PROTECTED_DELETE_PREFIXES: &[&str] =
     &["snapshots/", "packs/", "index.d/", "index.h/", "packmaps/"];
 
-/// An exclusive session's marker key (`sessions/x-*.json`, 10-single-protocol
-/// step 8): a hold for invariant 13.
+/// An exclusive session's marker key (`sessions/x-*.json`): a hold for
+/// invariant 13.
 fn is_exclusive_marker_key(key: &str) -> bool {
     crate::repo::sessions::parse_session_marker_key(key)
         .is_some_and(|(id, _)| crate::repo::sessions::is_exclusive_session(id))
@@ -1053,17 +1053,16 @@ fn between(a: DateTime<Utc>, b: DateTime<Utc>) -> std::time::Duration {
 /// applied write of the key before it: the pack must have been at least
 /// `T_PACK` old, and its writer's run must not have been in flight with
 /// one of its marker keys present. Whether a head ever named the pack does
-/// not matter (04 I1 in full since phase F part 8c: a pack a sweep empties
-/// obeys the same rule as one never committed).
+/// not matter (I1 in full: a pack a sweep empties obeys the same rule as
+/// one never committed).
 ///
 /// A repack source is not judged: the deleting run read the pack (`Get`
 /// or `GetRange` with outcome `Ok`) before the delete, as a client-side
 /// repack does with its sources and an orphan delete never does (the
 /// simulator's store offers no server-side repack). Its live entries were
-/// relocated by chunk ID before the delete (04 step 7 D9). Only the
-/// writer's own session is checked for the horizon: the driver never
-/// refreshes markers, so no other session's horizon reaches further back
-/// than its own registration.
+/// relocated by chunk ID before the delete. Only the writer's own session
+/// is checked for the horizon: the driver never refreshes markers, so no
+/// other session's horizon reaches further back than its own registration.
 pub(crate) fn orphan_grace(log: &[OpRecord], runs: &[RunRecord]) -> Vec<Violation> {
     let t_pack = crate::repo::ages::T_PACK;
     let mut out = Vec::new();
@@ -1853,8 +1852,8 @@ mod tests {
     /// Invariant 11 reads the clock at the head write's own issue: a
     /// multi-writer head write issues nothing between its segment PUT and
     /// its put-if-absent, so a suspend there is seen only at the create
-    /// itself (step 10 F1). The last op before it would be the segment PUT,
-    /// 6 h 1 min in, and the commit would pass.
+    /// itself (the pack-age term at the head step). The last op before it
+    /// would be the segment PUT, 6 h 1 min in, and the commit would pass.
     #[test]
     fn checker_flags_an_old_pack_commit_suspended_before_its_head_create() {
         let suspended = |head_at| {

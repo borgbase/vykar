@@ -29,9 +29,9 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 use vykar_types::error::{Result, VykarError};
 
-/// The only head layout this binary reads and writes. 2 was the
-/// development layout of 05 step 8 (with the v1 chain fields); 1 the
-/// positional head of v4/v5.
+/// The only head layout this binary reads and writes. 2 was the layout of
+/// development builds (with the v1 chain fields); 1 the positional head of
+/// v4/v5.
 pub const HEAD_LAYOUT_VERSION: u32 = 3;
 
 /// Head features this binary understands. A head that names any other is
@@ -664,7 +664,7 @@ mod tests {
         );
     }
 
-    /// A layout-2 head as 05 step 8 wrote it (map, v1 chain fields).
+    /// A layout-2 head as development builds wrote it (map, v1 chain fields).
     #[derive(Serialize)]
     pub(crate) struct Layout2Head {
         pub layout: u32,

@@ -14,9 +14,10 @@
 //! - `hazards`: scenarios of known protocol hazards and their regressions;
 //!   `interleavings` holds the ones that need two clients in flight at once.
 //! - `driver`: the deterministic driver over the steppable commit machines
-//!   (08 step 4): cases, choice sequences, traces and damage signatures.
+//!   (`repo/machine.rs`): cases, choice sequences, traces and damage
+//!   signatures.
 //! - `explore`: bounded exhaustive search over the driver's decisions, with
-//!   at most K preemptions (08 step 5).
+//!   at most K preemptions.
 //!
 //! Test support, not API: a panic is a test failure. Compiled only for this
 //! crate's unit tests.

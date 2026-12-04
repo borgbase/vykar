@@ -431,7 +431,7 @@ fn compact_leaves_the_table_at_the_new_state() {
             &CancelToken::new(),
         )
         .unwrap();
-        // s1's segment is old, so its entries are swept (04 step 7).
+        // s1's segment is old, so its entries are swept.
         age_repo_objects(&env.repo_dir, &["index.d", "packs"], PAST_T_PACK);
         let before = env.open_fresh().index_generation();
 
@@ -938,8 +938,8 @@ fn prune_with_nothing_to_prune_does_not_read_index() {
     }
 }
 
-/// Since 04 step 7 prune runs beside a live backup session: it deletes
-/// the policy's snapshots and still reads no index.
+/// Prune runs beside a live backup session: it deletes the policy's
+/// snapshots and still reads no index.
 #[test]
 fn prune_runs_beside_a_live_session() {
     for format in FORMATS {

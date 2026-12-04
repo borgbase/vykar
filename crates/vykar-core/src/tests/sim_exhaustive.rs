@@ -1,18 +1,19 @@
-//! Bounded exhaustive search over the driver (08 step 5): every schedule of
-//! a small scenario with at most K preemptions, a gate-stepped search over
-//! two exclusive registrations, and gate-stepped searches of the
-//! single-writer check (10-single-protocol step 7). The expectations are
-//! exact: a clean scenario must stay clean, and so must the one-hostname
-//! pair since 04 step 1 (installation ID) removed H1. The scenario builders
-//! and the campaign's list are shared with `tests::sim_campaign`.
+//! Bounded exhaustive search over the driver: every schedule of a small
+//! scenario with at most K preemptions, a gate-stepped search over two
+//! exclusive registrations, and gate-stepped searches of the single-writer
+//! check. The expectations are exact: a clean scenario must stay clean, and
+//! so must the one-hostname pair since same-host reaping (the installation
+//! ID) removed H1. The scenario builders and the campaign's list are shared
+//! with `tests::sim_campaign`.
 //!
-//! Retired by 10-single-protocol step 7 (lock clients' lock-mode commits
-//! exist in no binary): `lock_free_backup_against_a_locked_compact_is_clean`
-//! (its "locked compact" was a lock client's), `mixed_lock_and_lock_free_backups_are_clean`
-//! and `the_marker_handshake_keeps_heads_immutable` with its
-//! `handshake_search` (a lock-mode backup beside a lock-free one; the
-//! handshake itself still guards the exclusive commands, searched by
-//! `tests::multi_writer` and `tests::sim_exclusion`).
+//! Retired when the lock was removed (lock clients' lock-mode commits exist
+//! in no binary): `lock_free_backup_against_a_locked_compact_is_clean` (its
+//! "locked compact" was a lock client's),
+//! `mixed_lock_and_lock_free_backups_are_clean` and
+//! `the_marker_handshake_keeps_heads_immutable` with its `handshake_search`
+//! (a lock-mode backup beside a lock-free one; the handshake itself still
+//! guards the exclusive commands, searched by `tests::multi_writer` and
+//! `tests::sim_exclusion`).
 //!
 //! Most searches here are `#[ignore = "slow: runs in CI"]` (tens of seconds
 //! to minutes each): CI and `make pre-commit-full` run them; `make
@@ -79,7 +80,7 @@ pub(super) fn stepped(c: Case) -> Case {
     }
 }
 
-/// `c` on the conditional store (04 step 8).
+/// `c` on the conditional store.
 pub(super) fn conditional(c: Case) -> Case {
     Case {
         storage: StoreKind::Conditional,
@@ -103,8 +104,8 @@ pub(super) fn commit_vs_compact(hosts: HostPlan) -> Case {
     )
 }
 
-/// a: a backup, then delete c0; b: compact. Distinct hosts (phase F part
-/// 10d: a delete that lands during a compact's mark).
+/// a: a backup, then delete c0; b: compact. Distinct hosts (a delete that
+/// lands during a compact's mark).
 pub(super) fn delete_during_compact() -> Case {
     base(
         HostPlan::Distinct,
@@ -116,7 +117,7 @@ pub(super) fn delete_during_compact() -> Case {
 }
 
 /// a: a backup sharing c0's file, then a compact; b: a compact. Distinct
-/// hosts (phase F part 10d: two compacts at once).
+/// hosts (two compacts at once).
 pub(super) fn two_compacts() -> Case {
     base(
         HostPlan::Distinct,
@@ -163,11 +164,10 @@ pub(super) fn three_clients() -> Case {
     )
 }
 
-/// One fault on one operation (08's "fault placement"): client a or b, any
-/// protocol key class but the lock (since 10-single-protocol step 7 no
-/// backup or maintenance run of the driver writes a lock key, so a lock
-/// fault repeats its no-fault twin), any kind, on its first write of that
-/// class.
+/// One fault on one operation: client a or b, any protocol key class but
+/// the lock (no backup or maintenance run of the driver writes a lock key,
+/// so a lock fault repeats its no-fault twin), any kind, on its first write
+/// of that class.
 pub(super) fn fault_plans() -> Vec<FaultSpec> {
     let mut out = Vec::new();
     for client in 0..2u8 {
@@ -239,7 +239,7 @@ pub(super) fn campaign_scenarios_from(
     // second preemption only picks among commit picks unless a fault, a
     // crash or a jump adds decisions; they get K = 2 only with those, below.
     let one_machine = |n: &str| matches!(n, "solo" | "restart");
-    // Every concurrent base at K = 2 (08's default, wider than
+    // Every concurrent base at K = 2 (the search's default, wider than
     // `PRECOMMIT_K`), and the distinct pair, the cheapest, at K = 3.
     let mut out: Vec<(String, Case, u32)> = bases
         .iter()
@@ -251,7 +251,7 @@ pub(super) fn campaign_scenarios_from(
     // gate-stepped, at K = 2 (the concurrent ones), and at K = 1 with time
     // jumps (none inside the stepped compact, see `Maintenance`) and with
     // crashes: the cases that exercise compact beside live backups, I8 and
-    // the journal rule (04 step 7).
+    // the journal rule.
     for (name, c) in bases.iter().filter(|(n, _)| !n.starts_with("pair")) {
         if !one_machine(name) {
             out.push((format!("{name}-stepped-k2"), stepped(c.clone()), 2));
@@ -322,8 +322,8 @@ pub(super) fn campaign_scenarios_from(
         c.faults = vec![f];
         out.push((label, c, 1));
     }
-    // Phase F part 10d's maintenance bases, on the multi family only (in
-    // the single family they add nothing the compact bases above do not): a
+    // The maintenance-session bases, on the multi family only (in the
+    // single family they add nothing the compact bases above do not): a
     // delete during a stepped compact, and two compacts, each at K = 1 with
     // time jumps (inside the stepped compact too) and at K = 2.
     let mut multi_only: Vec<(String, Case, u32)> = Vec::new();
@@ -339,8 +339,8 @@ pub(super) fn campaign_scenarios_from(
     }
     // Every scenario on a multi-writer repository too (the conditional
     // store; local, OpenSSH SFTP, AWS S3 and vykar-server all offer
-    // put-if-absent, 04 step 8, N6). Families: 0 single (the fallback store:
-    // a single-writer repository, 10-single-protocol step 7), 1 multi.
+    // put-if-absent). Families: 0 single (the fallback store: a
+    // single-writer repository), 1 multi.
     let mut all: Vec<(u32, usize, (String, Case, u32))> = Vec::new();
     for (name, c, k) in out {
         all.push((k, 1, (format!("{name}-multi"), conditional(c.clone()), k)));
@@ -618,10 +618,11 @@ fn assert_clean_shared_on(t: &Template, name: &str, c: &Case) {
     assert!(shared > 0, "{name}: no schedule committed in a session");
 }
 
-/// Two multi-writer backups (phase F part 10c: the encrypted template on
-/// the conditional store), on distinct hosts and on one hostname: every
-/// schedule is clean (their head creates meet as part 9's do), and the search completes within [`PRECOMMIT_MAX_RUNS`] although
-/// object names are random per run.
+/// Two multi-writer backups (the encrypted template on the conditional
+/// store), on distinct hosts and on one hostname: every schedule is clean
+/// (their head creates meet as in `tests::conditional_heads`), and the
+/// search completes within [`PRECOMMIT_MAX_RUNS`] although object names are
+/// random per run.
 #[test]
 #[ignore = "slow: runs in CI"]
 fn multi_writer_pair_is_clean() {
@@ -635,13 +636,14 @@ fn multi_writer_pair_is_clean() {
     );
 }
 
-/// A multi-writer backup against a delete + compact in sessions (phase F
-/// part 10d: both clients' handles pass the put-if-absent check), whole and
-/// gate-stepped, on the aged and the young template: every schedule is
-/// clean. The compact registers a `writes_heads` marker; its second session listing skips the sweep beside a committing
-/// backup; a backup that commits during its mark moves the head, and the
-/// compact marks again or its sweep head's create is taken; the backup's
-/// reuse re-check fails it `StaleChunksDuringCommit` when it read the sweep.
+/// A multi-writer backup against a delete + compact in sessions (both
+/// clients' handles pass the put-if-absent check), whole and gate-stepped,
+/// on the aged and the young template: every schedule is clean. The compact
+/// registers a `writes_heads` marker; its second session listing skips the
+/// sweep beside a committing backup; a backup that commits during its mark
+/// moves the head, and the compact marks again or its sweep head's create is
+/// taken; the backup's reuse re-check fails it `StaleChunksDuringCommit`
+/// when it read the sweep.
 #[test]
 #[ignore = "slow: runs in CI"]
 fn multi_writer_backup_against_compact_is_clean() {
@@ -664,8 +666,8 @@ fn multi_writer_backup_against_compact_young_is_clean() {
     );
 }
 
-/// The stepped compact with time jumps offered inside it (phase F part
-/// 10d), on the aged template: every schedule is clean (a jump past a marker's staleness
+/// The stepped compact with time jumps offered inside it, on the aged
+/// template: every schedule is clean (a jump past a marker's staleness
 /// inside the compact reaps nothing live: the driver's backups refresh).
 #[test]
 #[ignore = "slow: runs in CI"]
@@ -724,10 +726,10 @@ fn two_multi_writer_compacts_are_clean() {
 }
 
 /// On one hostname (cloned machines: one installation, other boot IDs) the
-/// second backup's registration no longer reaps the first one's live
-/// marker (H1 before 04 step 1): every schedule is clean. Named
-/// `lock_pair_on_one_hostname_is_clean` until the lock-name sweep (the name
-/// seed h1-bounded's note gives).
+/// second backup's registration no longer reaps the first one's live marker
+/// (H1 before same-host reaping knew the installation ID): every schedule
+/// is clean. Named `lock_pair_on_one_hostname_is_clean` until the lock-name
+/// sweep (the name seed h1-bounded's note gives).
 #[test]
 #[ignore = "slow: runs in CI"]
 fn backup_pair_on_one_hostname_is_clean() {
@@ -738,15 +740,14 @@ fn backup_pair_on_one_hostname_is_clean() {
 /// a time (`Maintenance::Stepped`) against every boundary of the backup:
 /// before its registration (compact removes c0's chunks, the backup
 /// uploads the shared file anew); between upload and commit mark compact
-/// proceeds (04 step 7): it keeps the backup's uploads (young, and inside
-/// its horizon) and, when the delete of c0 came first, sweeps c0's
-/// chunks, so the backup fails its reuse re-check as
-/// `StaleChunksDuringCommit` (allowed), or commits when nothing it reused
-/// was swept; a backup whose single-writer listing meets compact's
-/// `writes_heads` marker waits (`Locked` once its attempts run out);
-/// inside the commit window compact's single-writer check fails `Locked`;
-/// after the finish. The driver never refreshes markers, so a search exercises the
-/// age guard and I8, not the horizon
+/// proceeds: it keeps the backup's uploads (young, and inside its horizon)
+/// and, when the delete of c0 came first, sweeps c0's chunks, so the backup
+/// fails its reuse re-check as `StaleChunksDuringCommit` (allowed), or
+/// commits when nothing it reused was swept; a backup whose single-writer
+/// listing meets compact's `writes_heads` marker waits (`Locked` once its
+/// attempts run out); inside the commit window compact's single-writer
+/// check fails `Locked`; after the finish. The driver never refreshes
+/// markers, so a search exercises the age guard and I8, not the horizon
 /// (`tests::sim::a_refreshed_marker_keeps_uploads_older_than_t_pack` does).
 /// The same search with time jumps (none inside the stepped compact) is
 /// campaign-only (`compact-distinct-stepped-advances-k1`): 297 runs, all
@@ -760,9 +761,9 @@ fn backup_against_compact_is_clean() {
 }
 
 /// The same pair over the young template (c0's segment younger than
-/// T_pack, 04 step 7), whole and stepped: compact's sweep keeps c0's
-/// entries, so the backup's reuse of the shared file holds and it never
-/// ends `StaleChunksDuringCommit`; every schedule is clean and the search
+/// T_pack), whole and stepped: compact's sweep keeps c0's entries, so the
+/// backup's reuse of the shared file holds and it never ends
+/// `StaleChunksDuringCommit`; every schedule is clean and the search
 /// completes.
 #[test]
 #[ignore = "slow: runs in CI"]
@@ -864,14 +865,14 @@ impl Contender {
     }
 }
 
-/// Two clients register exclusive sessions (`Call::Custom`,
-/// 10-single-protocol step 8) and each runs a no-op in it, on `template`.
-/// Every op of both on `sessions/` (the main threads only: their PUT,
-/// LIST, GETs, EXISTS and DELETE) is held at a gate; the search picks which
-/// held op proceeds next. Continuing the client resumed last is free while
-/// it is held; when it is done (or at the start) every held client is
-/// free; anything else is a preemption. A refusal is `ActiveSessions`, and
-/// a hold lasts from the body's entry to the delete of the session's marker.
+/// Two clients register exclusive sessions (`Call::Custom`) and each runs a
+/// no-op in it, on `template`. Every op of both on `sessions/` (the main
+/// threads only: their PUT, LIST, GETs, EXISTS and DELETE) is held at a
+/// gate; the search picks which held op proceeds next. Continuing the client
+/// resumed last is free while it is held; when it is done (or at the start)
+/// every held client is free; anything else is a preemption. A refusal is
+/// `ActiveSessions`, and a hold lasts from the body's entry to the delete of
+/// the session's marker.
 fn exclusive_registrations(
     template: &Template,
     hosts: HostPlan,
@@ -1010,11 +1011,11 @@ fn exclusive_registrations(
     (search, tally)
 }
 
-/// 10-single-protocol step 8's successor of 08's "lock acquire vs lock
-/// acquire" (the lock's own race went with the lock in step 9): two
-/// exclusive registrations, every op of both on `sessions/` held at a gate.
-/// No schedule puts both inside their sessions at once (X1); every run
-/// ends Ok or `ActiveSessions`; at K ≥ 3 both refusing is reached.
+/// The successor of the lock acquisitions race (the lock's own race went
+/// with the lock): two exclusive registrations, every op of both on
+/// `sessions/` held at a gate. No schedule puts both inside their sessions
+/// at once; every run ends Ok or `ActiveSessions`; at K ≥ 3 both refusing
+/// is reached.
 #[test]
 fn exclusive_registrations_race() {
     let bound = Bound {
@@ -1272,15 +1273,15 @@ fn exclusive_against_backup_search(
     (search, tally)
 }
 
-/// 10-single-protocol step 8: an exclusive session against a backup, every
-/// `sessions/` op of both and the backup's head and snapshot writes one at
-/// a time, at [`GATE_K`], on both store kinds (exclusive sessions exist in
-/// both modes). In every schedule the exclusive run refuses
-/// `ActiveSessions`, or the backup refuses `Locked` (or ran after it):
-/// no shared write lands under a live exclusive hold but the backup's own
-/// marker keys (the residual of racing registrations, see
-/// [`exclusive_against_backup_search`]); invariant 13 holds as well. One
-/// test per kind, so the two run in parallel (about 20 s and 60 s, debug build).
+/// An exclusive session against a backup, every `sessions/` op of both and
+/// the backup's head and snapshot writes one at a time, at [`GATE_K`], on
+/// both store kinds (exclusive sessions exist in both modes). In every
+/// schedule the exclusive run refuses `ActiveSessions`, or the backup
+/// refuses `Locked` (or ran after it): no shared write lands under a live
+/// exclusive hold but the backup's own marker keys (the residual of racing
+/// registrations, see [`exclusive_against_backup_search`]); invariant 13
+/// holds as well. One test per kind, so the two run in parallel (about 20 s
+/// and 60 s, debug build).
 fn assert_exclusive_against_backup(kind: StoreKind) {
     let bound = Bound {
         preemptions: GATE_K,
@@ -1350,21 +1351,20 @@ pub(super) struct SingleWriterTally {
     pub(super) first_damage: Option<(Vec<usize>, String)>,
 }
 
-/// The single-writer check's ops (10-single-protocol step 7): every
-/// listing of `sessions/`, every marker PUT, and the head write's EXISTS
-/// and PUT.
+/// The single-writer check's ops: every listing of `sessions/`, every
+/// marker PUT, and the head write's EXISTS and PUT.
 fn single_writer_gated(op: OpKind, key: &str) -> bool {
     (OpMatch::AnyList.matches(op) && key == "sessions/")
         || (op == OpKind::Put && key.starts_with("sessions/") && key.ends_with(".json"))
         || (matches!(op, OpKind::Exists | OpKind::Put) && key.starts_with("index.h/"))
 }
 
-/// The single-writer check (10-single-protocol step 7, invariant I1),
-/// operation by operation: on a single-writer repository (the fallback
-/// store) client a backs up and client b backs up or compacts. Every op of
-/// both in [`single_writer_gated`] (the main threads only) is held at a
-/// gate; the search picks which held op proceeds next. A client held again
-/// at a listing of `sessions/` right after one (it backed off) gives way:
+/// The single-writer check (invariant I1), operation by operation: on a
+/// single-writer repository (the fallback store) client a backs up and
+/// client b backs up or compacts. Every op of both in
+/// [`single_writer_gated`] (the main threads only) is held at a gate; the
+/// search picks which held op proceeds next. A client held again at a
+/// listing of `sessions/` right after one (it backed off) gives way:
 /// continuing it costs a preemption, so a wait loop is bounded by K.
 pub(super) fn single_writer_search(
     template: &Template,
@@ -1444,9 +1444,8 @@ pub(super) fn single_writer_search(
             // Held again at a listing of `sessions/` right after one, or
             // after the unmark that follows one: it backed off. Not after
             // the first two gated ops, the registration's PUT and its
-            // listing of `sessions/` (10-single-protocol step 8), which the
-            // open's listing (a backup) or the single-writer check (a
-            // compact) follows at once.
+            // listing of `sessions/`, which the open's listing (a backup)
+            // or the single-writer check (a compact) follows at once.
             let backed_off = cs[i].held
                 && cs[i].next > 2
                 && held_at(&cs[i]).is_some_and(|at| {
@@ -1547,11 +1546,10 @@ fn assert_single_writer_race(name: &str, rival: SingleWriterRival) {
     assert!(t.both_ok > 0, "{name}: {t:?}");
 }
 
-/// Two single-writer backups (10-single-protocol step 7), their
-/// `sessions/` listings, marker PUTs and head EXISTS and PUT one at a time
-/// (replaces the lock acquisitions race's role for backups, whose commits
-/// no longer take the lock): each flags its marker before the listing it
-/// decides on, so no two pass it (I1).
+/// Two single-writer backups, their `sessions/` listings, marker PUTs and
+/// head EXISTS and PUT one at a time (replaces the lock acquisitions race's
+/// role for backups, whose commits no longer take the lock): each flags its
+/// marker before the listing it decides on, so no two pass it (I1).
 #[test]
 #[ignore = "slow: runs in CI"]
 fn single_writer_checks_race() {
@@ -1570,8 +1568,8 @@ fn single_writer_compact_race() {
     );
 }
 
-/// What [`gapped_backup_search`] runs against a suspended backup
-/// (10-single-protocol step 7, the suspend rule; review A5).
+/// What [`gapped_backup_search`] runs against a suspended backup (the
+/// suspend rule).
 #[derive(Clone, Copy, Debug)]
 pub(super) enum GappedRival {
     /// `vykar upgrade --commit-mode multi` of a single-writer repository
@@ -1612,8 +1610,8 @@ const GAPPED_INVARIANTS: &[Invariant] = &[
 
 /// The ops [`gapped_backup_search`] holds: every listing of `sessions/`,
 /// every marker PUT, the EXISTS and DELETE of an exclusive session's marker
-/// (its write check and its deregistration, 10-single-protocol step 8),
-/// every op on `config`, and the head writes (EXISTS, PUT, put-if-absent).
+/// (its write check and its deregistration), every op on `config`, and the
+/// head writes (EXISTS, PUT, put-if-absent).
 fn gapped_gated(op: OpKind, key: &str) -> bool {
     (OpMatch::AnyList.matches(op) && key == "sessions/")
         || (op == OpKind::Put && key.starts_with("sessions/") && key.ends_with(".json"))
@@ -1788,9 +1786,8 @@ pub(super) fn gapped_backup_search(
 }
 
 /// Preemption bound of the gapped searches here: K = 2 (34 to 88 runs
-/// each); K = 3 was run when they were added (see the
-/// step's report) and again with exclusive rivals (10-single-protocol step
-/// 8): switch to single 110 runs, `check --repair` 198, switch to multi
+/// each); K = 3 was run when they were added and again with exclusive
+/// rivals: switch to single 110 runs, `check --repair` 198, switch to multi
 /// 198, compact 380, all clean, each committing and re-reading `config`
 /// in every schedule (20 s to 85 s each, debug build).
 const GAPPED_K: u32 = 2;
@@ -1912,11 +1909,10 @@ fn measure_bounds() {
     }
 }
 
-/// `VYKAR_SIM_MEASURE=1`: the searches phase F parts 10c and 10d name, on
-/// the encrypted template (runs and wall time, against
+/// `VYKAR_SIM_MEASURE=1`: the multi-writer and maintenance-session
+/// searches, on the encrypted template (runs and wall time, against
 /// `PRECOMMIT_MAX_RUNS`). Their mixed-mode searches (a lock client beside
-/// lock-free ones) went with 10-single-protocol step 7: no binary is such a
-/// client.
+/// lock-free ones) went with the lock: no binary is such a client.
 #[test]
 fn measure_part_10_searches() {
     if std::env::var("VYKAR_SIM_MEASURE").ok().as_deref() != Some("1") {
@@ -1943,7 +1939,7 @@ fn measure_part_10_searches() {
         (name.to_string(), t, c, 1)
     }
     let searches: Vec<(String, &Template, Case, u32)> = vec![
-        // 10c.
+        // Multi-writer backups.
         k1(
             "multi_writer_pair_is_clean: pair-distinct",
             &enc,
@@ -1964,7 +1960,7 @@ fn measure_part_10_searches() {
             &enc,
             conditional(stepped(cvc())),
         ),
-        // 10d.
+        // Maintenance sessions.
         k1(
             "multi_writer_backup_against_compact: stepped advances",
             &enc,

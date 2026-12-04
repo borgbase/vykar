@@ -1,21 +1,19 @@
-//! Maintenance sessions (04 step 9, phase F part 10d) on the simulator:
-//! compact, prune and delete run in registered sessions on an encrypted
-//! repository whose storage passed the put-if-absent check, beside
-//! multi-writer backups and beside each other. A compact skips its sweep beside
-//! a committing backup, marks again when a backup committed during its mark
-//! (incrementally) and gives the sweep up after three moved heads; a repack
-//! batch rebases onto a backup's head, and drops a relocation another
-//! compact made; the mark skips a snapshot deleted after its listing; a
-//! backup that adds no chunk creates a head (Q2), also after a taken
-//! generation, and that head conflicts with a concurrent sweep. Repair
-//! stays apart from maintenance as an exclusive session (10-single-protocol
-//! step 8; by the marker handshake before). Since
-//! 10-single-protocol step 7 the tests whose second writer was a lock
-//! client (a lock-mode backup or compact) run on a single-writer repository
-//! instead: compacts refuse each other, a backup waits for a compact, and
-//! the stalled-compact residuals with a single-writer backup. Each
-//! invariant that judges a shared run's deletes (invariant 13 judges one
-//! only under an exclusive hold) flags a wrong delete (V3).
+//! Maintenance sessions on the simulator: compact, prune and delete run in
+//! registered sessions on an encrypted repository whose storage passed the
+//! put-if-absent check, beside multi-writer backups and beside each other. A
+//! compact skips its sweep beside a committing backup, marks again when a
+//! backup committed during its mark (incrementally) and gives the sweep up
+//! after three moved heads; a repack batch rebases onto a backup's head, and
+//! drops a relocation another compact made; the mark skips a snapshot deleted
+//! after its listing; a backup that adds no chunk creates a head (Q2), also
+//! after a taken generation, and that head conflicts with a concurrent sweep.
+//! Repair stays apart from maintenance as an exclusive session (by the marker
+//! handshake before). The tests whose second writer was a lock client (a
+//! lock-mode backup or compact) run on a single-writer repository instead:
+//! compacts refuse each other, a backup waits for a compact, and the
+//! stalled-compact residuals with a single-writer backup. Each invariant that
+//! judges a shared run's deletes (invariant 13 judges one only under an
+//! exclusive hold) flags a wrong delete (V3).
 
 use crate::repo::sessions::MarkerFlags;
 use crate::sim::history::{AllowedError, ErrorClass};
@@ -109,8 +107,8 @@ fn snapshot_put(c: ClientId) -> GateRule {
     )
 }
 
-/// `c`'s `n`th single-writer head write (10-single-protocol step 7): its
-/// EXISTS of the generation, the first op of the head step.
+/// `c`'s `n`th single-writer head write (the plain head write): its EXISTS
+/// of the generation, the first op of the head step.
 fn plain_head_write(c: ClientId, n: u32) -> GateRule {
     GateRule::new(
         c,
@@ -122,8 +120,7 @@ fn plain_head_write(c: ClientId, n: u32) -> GateRule {
 }
 
 /// `c`'s single-writer listing of `sessions/` before its commit mark, its
-/// `n`th attempt (the registration and the open list first,
-/// 10-single-protocol step 8).
+/// `n`th attempt (the registration and the open list first).
 fn before_mark(c: ClientId, n: u32) -> GateRule {
     GateRule::new(
         c,
@@ -134,8 +131,8 @@ fn before_mark(c: ClientId, n: u32) -> GateRule {
 }
 
 /// `c`'s `n`th listing of `sessions/` with mtimes: for a compact the first
-/// is its registration's (10-single-protocol step 8); then, on a
-/// single-writer repository, its single-writer check; then its sessions #1.
+/// is its registration's; then, on a single-writer repository, its
+/// single-writer check; then its sessions #1.
 fn sessions_listing(c: ClientId, n: u32) -> GateRule {
     GateRule::new(
         c,
@@ -211,10 +208,10 @@ fn maintenance_runs_in_shared_sessions() {
     sim.check_invariants(Invariant::STEP8).assert_clean();
 }
 
-/// 3.4's step 4: a compact whose second session listing finds a
-/// backup committing (gated between its head create and its snapshot PUT)
-/// removes nothing this run (`sweep_skipped: Committing`) and goes on; the
-/// backup commits and every snapshot restores.
+/// Sessions #2: a compact whose second session listing finds a backup
+/// committing (gated between its head create and its snapshot PUT) removes
+/// nothing this run (`sweep_skipped: Committing`) and goes on; the backup
+/// commits and every snapshot restores.
 #[test]
 fn compact_skips_the_sweep_beside_a_committing_backup() {
     let mut sim = encrypted(StoreKind::Conditional);
@@ -361,7 +358,7 @@ fn a_repack_batch_rebases_onto_a_backup_head() {
 /// it). The first's create is then taken, its rebase finds the chunks in
 /// the second's pack, not in its source, and drops every relocation; it
 /// deletes nothing a head names, counts no pack repacked and reports its
-/// output abandoned (D3 of 10d's measurement). Nothing is damaged.
+/// output abandoned. Nothing is damaged.
 #[test]
 fn a_rebase_drops_a_relocation_another_compact_made() {
     let mut sim = encrypted(StoreKind::Conditional);
@@ -554,7 +551,7 @@ fn a_taken_reuse_only_commit_retries_and_commits() {
     sim.check_invariants(Invariant::STEP8).assert_clean();
 }
 
-/// 3.4's counterexample, the reason for Q2: compact's second session
+/// The counterexample behind the reuse-only head: compact's second session
 /// listing precedes the reuse-only backup's commit mark, and compact's
 /// sweep head create follows the backup's head read; the backup reuses
 /// chunks of a deleted snapshot that compact's mark found unreferenced.
@@ -596,12 +593,13 @@ fn a_reuse_only_commit_conflicts_with_a_concurrent_sweep() {
     sim.check_invariants(Invariant::STEP8).assert_clean();
 }
 
-/// Repair runs as an exclusive session (10-single-protocol step 8; under
-/// the lock before) and refuses live sessions: beside a compact (registered
-/// with `writes_heads`, held) and beside a delete (an unflagged marker) it
-/// refuses with `ActiveSessions` (beside the compact it yielded `Locked`
-/// before step 8); a compact whose registration listing meets repair's live
-/// exclusive session fails `Locked`. Each proceeds once the other is done.
+/// Repair runs as an exclusive session (under the lock before) and refuses
+/// live sessions: beside a compact (registered with `writes_heads`, held)
+/// and beside a delete (an unflagged marker) it refuses with
+/// `ActiveSessions` (beside the compact it yielded `Locked` before
+/// exclusive sessions); a compact whose registration listing meets repair's
+/// live exclusive session fails `Locked`. Each proceeds once the other is
+/// done.
 #[test]
 fn repair_and_a_compact_exclude_each_other() {
     let mut sim = encrypted(StoreKind::Conditional);
@@ -659,9 +657,9 @@ fn repair_and_a_compact_exclude_each_other() {
     sim.check_invariants(Invariant::STEP8).assert_clean();
 }
 
-/// 04 "Current issues" 4-6 gone: a backup registers, uploads and commits
-/// while a compact is in flight (held after its pack
-/// listing); the compact then completes and every snapshot restores.
+/// A backup registers, uploads and commits while a compact is in flight
+/// (held after its pack listing); the compact then completes and every
+/// snapshot restores.
 #[test]
 fn a_backup_starts_and_commits_during_a_compact() {
     let mut sim = encrypted(StoreKind::Conditional);
@@ -681,11 +679,10 @@ fn a_backup_starts_and_commits_during_a_compact() {
     sim.check_invariants(Invariant::STEP8).assert_clean();
 }
 
-/// Two compacts on a single-writer repository (10-single-protocol step 7;
-/// a lock-mode compact beside a lock-free one before): each registers with
-/// `writes_heads` before its single-writer check, so the one that checks
-/// second finds the other and refuses `Locked` before any write, in either
-/// order.
+/// Two compacts on a single-writer repository (a lock-mode compact beside a
+/// lock-free one before): each registers with `writes_heads` before its
+/// single-writer check, so the one that checks second finds the other and
+/// refuses `Locked` before any write, in either order.
 #[test]
 fn single_writer_compacts_refuse_each_other() {
     let mut sim = encrypted(StoreKind::Plain);
@@ -711,7 +708,7 @@ fn single_writer_compacts_refuse_each_other() {
     sim.check_invariants(Invariant::STEP7).assert_clean();
 }
 
-// ── 10d review, F1 and F2: a stalled compact, a recovered journal pack ──
+// ── F1 and F2: a stalled compact, a recovered journal pack ──────────────
 
 /// `c`'s marker writes (`sessions/*.json`): with its main thread held at
 /// a gate, its heartbeat's refresh.
@@ -1038,8 +1035,8 @@ fn a_single_writer_compact_deletes_orphans_without_a_fence() {
     sim.check_invariants(Invariant::STEP7).assert_clean();
 }
 
-/// The residual of F1 (b), re-derived on a single-writer repository by
-/// 10-single-protocol step 7 (its victim was a lock-path backup, which
+/// The residual of F1 (b), re-derived on a single-writer repository when
+/// the lock was removed (its victim was a lock-path backup, which
 /// committed a reuse-only snapshot without a head): the compact stalls
 /// 46 min between its marker check and its sweep head write (its EXISTS of
 /// the generation). The backup's single-writer listing reaps the stale
@@ -1094,10 +1091,9 @@ fn a_sweep_stalled_after_its_marker_check_is_aged_session_reaped() {
 /// source. Resumed, the compact's marker check fails before the sweep head
 /// (`MarkerLostDuringCommit`), so the sweep planned from the older mark
 /// removes nothing; `again` restores. Without the check the sweep removed
-/// `again`'s chunks and deleted their packs. Since 10-single-protocol step
-/// 7 on a single-writer repository, the backup single-writer (a lock
-/// client's lock-path backup before, whose reuse-only commit wrote no
-/// head; it writes one now).
+/// `again`'s chunks and deleted their packs. On a single-writer repository,
+/// the backup single-writer (a lock client's lock-path backup before, whose
+/// reuse-only commit wrote no head; it writes one now).
 #[test]
 fn a_compact_stalled_before_its_sweep_stops_beside_a_single_writer_backup() {
     let mut sim = encrypted(StoreKind::Plain);
@@ -1142,8 +1138,8 @@ fn a_compact_stalled_before_its_sweep_stops_beside_a_single_writer_backup() {
 }
 
 /// F1 (b) without a stall: a backup cannot commit between a compact's mark
-/// and its sweep head. On a single-writer repository (10-single-protocol
-/// step 7; a lock client's lock-path backup before) its listing before its
+/// and its sweep head. On a single-writer repository (a lock client's
+/// lock-path backup before) its listing before its
 /// mark finds the compact's `writes_heads` marker (kept for the compact's
 /// whole run) and it waits, unmarked, until the compact is done; then its
 /// reuse of the swept chunks fails it typed (`StaleChunksDuringCommit`) or

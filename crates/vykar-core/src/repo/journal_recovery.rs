@@ -111,8 +111,8 @@ pub(crate) struct RecoveryTarget<'a> {
 /// markers are skipped.
 ///
 /// A journal pack is adopted only while it is at most
-/// `RECOVERY_MAX_PACK_AGE` (T_pack/2) old on the same clock (04
-/// "Crash-recovery journals"); one older, or of unknown age (no mtime, or
+/// `RECOVERY_MAX_PACK_AGE` (T_pack/2) old on the same clock (the journal
+/// rule); one older, or of unknown age (no mtime, or
 /// this session's own marker not listed), stays an orphan for compact and
 /// its chunks are uploaded again. The oldest adopted pack's age is returned
 /// so the caller pulls the session's start back by it.
@@ -504,8 +504,8 @@ fn packs_young_enough(
     width: usize,
     cancel: &CancelToken,
 ) -> (StdHashMap<PackId, std::time::Duration>, usize) {
-    // 04 "Crash-recovery journals": only packs at most T_pack/2 old on the
-    // store's clock; unknown age is too old (fail closed).
+    // The journal rule: only packs at most T_pack/2 old on the store's
+    // clock; unknown age is too old (fail closed).
     let mtimes = pack_mtimes(storage, ids, width, cancel);
     let mut young = StdHashMap::with_capacity(ids.len());
     let mut too_old = 0usize;
@@ -2011,7 +2011,7 @@ mod tests {
 
     /// A trailerless pack recovered from a v2 journal is re-journaled as v3
     /// with the length of a pack with a trailer, so the next recovery
-    /// rejects it by length: lossy, never a failure (plan D9).
+    /// rejects it by length: lossy, never a failure.
     #[test]
     fn trailerless_pack_from_v2_is_rejected_after_a_v3_round() {
         init_test_environment();
@@ -2113,7 +2113,7 @@ mod tests {
         assert_eq!(marker_state(None, None, None, local), MarkerState::Unknown);
     }
 
-    // ── The journal rule (04 "Crash-recovery journals") ──────────────────
+    // ── The journal rule ─────────────────────────────────────────────────
 
     /// A journal pack older than T_pack/2 on the store's clock is not
     /// adopted (counted, its chunks uploaded again); a younger one is, and

@@ -1,7 +1,7 @@
-//! Ages on the storage's clock (04-commit-protocol.md "Constants"): every
-//! age a protocol decision uses is (store now − object mtime), where "now"
-//! is the mtime of an object this client has just written; client durations
-//! use the local monotonic clock; no step compares two machines' clocks.
+//! Ages on the storage's clock: every age a protocol decision uses is
+//! (store now − object mtime), where "now" is the mtime of an object this
+//! client has just written; client durations use the local monotonic clock;
+//! no step compares two machines' clocks.
 //!
 //! Who reads which constant: compact keeps an orphan pack younger than
 //! [`T_PACK`] and one inside a live backup's marker horizon (its marker's
@@ -11,22 +11,21 @@
 //! before the head PUT, none after it); journal recovery adopts packs
 //! younger than [`RECOVERY_MAX_PACK_AGE`]; an index write whose head
 //! create returns more than [`HEAD_FRESHNESS_LIMIT`] after the listing that
-//! chose its generation checks that generation again (04 step 8); index
-//! garbage collection deletes old heads older than [`T_IDX`] and
-//! unreferenced `index.d/` objects older than [`T_PACK`]
+//! chose its generation checks that generation again; index garbage
+//! collection deletes old heads older than [`T_IDX`] and unreferenced
+//! `index.d/` objects older than [`T_PACK`]
 //! (`index_store::INDEX_OBJECT_GRACE`), and an index write slower than
 //! [`INDEX_WRITE_LIMIT`] from its first object PUT is refused.
 //!
-//! Segment age (04 step 7): a backup segment's age is the store's "now"
-//! minus the mtime of its `index.d/` key in one LIST_META ([`SegmentAges`]).
-//! "Now" is the mtime of a key this client wrote: a session's own marker
-//! key for a backup's or a compact's index write (since 10-single-protocol
-//! step 7 on every repository). While a
-//! backup segment is younger than [`T_PACK`], compact's sweep leaves the
-//! entries it adds and no fold writes it into a base. Unknown is young: an
-//! object the listing lacks, one listed without an mtime, or no "now".
-//! Every segment gets a fresh nonce, so a new segment always has a new name
-//! and a new mtime.
+//! Segment age (the young-segment rule): a backup segment's age is the
+//! store's "now" minus the mtime of its `index.d/` key in one LIST_META
+//! ([`SegmentAges`]). "Now" is the mtime of a key this client wrote: a
+//! session's own marker key for a backup's or a compact's index write (on
+//! every repository). While a backup segment is younger than [`T_PACK`],
+//! compact's sweep leaves the entries it adds and no fold writes it into a
+//! base. Unknown is young: an object the listing lacks, one listed without
+//! an mtime, or no "now". Every segment gets a fresh nonce, so a new segment
+//! always has a new name and a new mtime.
 //!
 //! These values are protocol between v6 clients (pinned in
 //! `tests::protocol_v6`): changing one is a format change and needs a new
@@ -55,7 +54,7 @@ pub(crate) const MARGIN: Duration = Duration::from_secs(10 * 60);
 
 /// Time this client allows from the pack-age check before a commit's head
 /// PUT (at the fence immediately before it) to the head landing: the early
-/// refusal (04 "Backup commit" 6). It does not bound a head PUT: at the
+/// refusal (the pack-age term). It does not bound a head PUT: at the
 /// default retry policy one PUT can take 6 attempts × 300 s response wait
 /// plus back-off, about 31.5 min, and longer when every phase stalls (about
 /// 100 min). The binding check is the one after the head PUT returned,
@@ -63,8 +62,8 @@ pub(crate) const MARGIN: Duration = Duration::from_secs(10 * 60);
 /// by then does not write its snapshot.
 pub(crate) const HEAD_LANDING_ALLOWANCE: Duration = Duration::from_secs(30 * 60);
 
-/// Oldest journal pack a backup recovers, on the store's clock (04
-/// "Crash-recovery journals": T_pack/2).
+/// Oldest journal pack a backup recovers, on the store's clock (the journal
+/// rule, architecture.md "Crash Recovery": T_pack/2).
 pub(crate) const RECOVERY_MAX_PACK_AGE: Duration = Duration::from_secs(T_PACK.as_secs() / 2);
 
 /// What the commit rule lets a backup with a broken marker record publish:
@@ -72,9 +71,10 @@ pub(crate) const RECOVERY_MAX_PACK_AGE: Duration = Duration::from_secs(T_PACK.as
 pub(crate) const PACK_AGE_LIMIT: Duration =
     Duration::from_secs(T_PACK.as_secs() - MARGIN.as_secs());
 
-// 04's relations: T_pack − M (the commit refusal, I8) and T_idx − M (the
-// head create's re-listing of index.h/) are positive and leave room; the journal window T_pack/2 outlasts
-// a marker's staleness by more than M.
+// The relations: T_pack − M (the commit refusal, the pack-age term) and
+// T_idx − M (the head create's re-listing of index.h/) are positive and leave
+// room; the journal window T_pack/2 outlasts a marker's staleness by more
+// than M.
 const _: () = assert!(T_PACK.as_secs() > 2 * MARGIN.as_secs());
 const _: () = assert!(T_IDX.as_secs() > MARGIN.as_secs());
 const _: () = assert!(T_PACK.as_secs() / 2 > SESSION_STALE_SECS as u64 + MARGIN.as_secs());
@@ -98,7 +98,7 @@ const _: () = assert!(
 
 /// Longest time from the head listing that chose a write's generation to
 /// the return of its head create after which the generation is checked
-/// against a fresh listing (04 step 8). Old heads are collected only below
+/// against a fresh listing. Old heads are collected only below
 /// `latest − HEADS_KEPT` and once older than [`T_IDX`], so within
 /// `T_IDX − MARGIN` of the listing no generation created after it can have
 /// been collected and re-made by this create (`MARGIN` absorbs the rate
@@ -239,8 +239,8 @@ impl StoreClock {
 
 /// Ages of `index.d/` objects on the store's clock: one listing and one
 /// reading of "now" (the run's session store time, `Repo::store_time`). An
-/// object not listed, listed without an mtime, or judged without a "now"
-/// is young (04 step 7: fail closed means keep).
+/// object not listed, listed without an mtime, or judged without a "now" is
+/// young (fail closed means keep).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SegmentAges {
     now: Option<StoreNow>,

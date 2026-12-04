@@ -1,5 +1,5 @@
 //! Pause points: a gate stops one client operation before it takes effect,
-//! until the test resumes it (08 step 3, "scripted pause points").
+//! until the test resumes it (scripted pause points).
 
 use super::fault::{ClientId, KeyMatch, OpKind, OpMatch};
 

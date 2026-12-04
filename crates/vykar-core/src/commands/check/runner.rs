@@ -382,13 +382,13 @@ pub fn run_on_repo(
         return Ok(skipped_result());
     }
 
-    // 04 step 7: readers register no marker, so a compact may move or
-    // remove what a pass loaded. Findings against a head that can have lost
-    // entries or packs since (the test the backup commit's reuse re-check
-    // uses) are checked again on the latest head; a compact publishes per
-    // batch, so this repeats, at most MAX_CHECK_PASSES passes in all. A
-    // sampled check draws its sample once: every pass checks the same packs
-    // and snapshots, so a finding is not lost to a new draw.
+    // Readers register no marker, so a compact may move or remove what a
+    // pass loaded. Findings against a head that can have lost entries or
+    // packs since (the test the backup commit's reuse re-check uses) are
+    // checked again on the latest head; a compact publishes per batch, so
+    // this repeats, at most MAX_CHECK_PASSES passes in all. A sampled check
+    // draws its sample once: every pass checks the same packs and
+    // snapshots, so a finding is not lost to a new draw.
     let mut sample = None;
     let mut passes = 1;
     let mut result = check_pass(repo, config, *req, events, effective, &mut sample, cancel)?;

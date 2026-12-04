@@ -72,8 +72,8 @@ pub(crate) const BASE_PREFIX: &str = "index_base.";
 /// File name prefix of a cached segment object.
 pub(crate) const SEGMENT_PREFIX: &str = "index_segment.";
 
-/// File name prefix of the 80-byte tables of 05 steps 3-8, which no code
-/// reads any more; [`prune_local_index_files`] deletes them by age.
+/// File name prefix of the 80-byte tables of development builds, which no
+/// code reads any more; [`prune_local_index_files`] deletes them by age.
 pub(crate) const LEGACY_TABLE_PREFIX: &str = "chunk_table.";
 
 /// Target name temp files of a table are created beside
@@ -631,10 +631,10 @@ impl ChunkTable {
 /// Best-effort, debug-logged. Deletes from `dir`, when older than
 /// `keep_age` and not mapped by this process: every `index_base.*` other
 /// than `keep_base`; every `index_segment.*` not in `keep_segments`; every
-/// `chunk_table.*` (the 80-byte tables of 05 steps 3-8). Errors (a sharing
-/// violation on a file another process maps on Windows, a race with another
-/// pruner) are skipped; the next prune retries. Returns how many were
-/// deleted.
+/// `chunk_table.*` (the 80-byte tables of development builds). Errors (a
+/// sharing violation on a file another process maps on Windows, a race with
+/// another pruner) are skipped; the next prune retries. Returns how many
+/// were deleted.
 pub(crate) fn prune_local_index_files(
     dir: &Path,
     keep_base: Option<&ObjectName>,

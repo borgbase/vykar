@@ -8,11 +8,10 @@
 //! ([`LiveIndex::pending_segment`], a walk over the overlay only), then PUT
 //! the segment (and a sweep record, when a sweep is pending), check the
 //! fence and create the head of the next generation at `index.h/<gen>`
-//! (put-if-absent on a multi-writer repository, else a plain PUT guarded
-//! by the single-writer check: 04 step 8, 10-single-protocol step 7). A generation
-//! another writer took ends a maintenance write with "index changed …
-//! retry"; a backup commit rebases and tries again. The segment is then
-//! applied in memory; nothing local is
+//! (put-if-absent on a multi-writer repository, else a plain PUT guarded by
+//! the single-writer check). A generation another writer took ends a
+//! maintenance write with "index changed … retry"; a backup commit rebases
+//! and tries again. The segment is then applied in memory; nothing local is
 //! rewritten. A chain past the hard limit, a write without a head (repair,
 //! upgrade) or an explicit request (compact, repair) writes a base instead:
 //! a *fold*, which also becomes the repository's local table file.
@@ -20,18 +19,18 @@
 //! Fold: PUT the new state as a base (none for the empty index), then the
 //! head naming it and the previous objects it folded as `retired`. A fold
 //! writes into the base only the longest prefix of the chain that is
-//! *foldable* (04 step 7): maintenance segments, and backup segments at
-//! least T_pack old on the store's clock ([`super::ages::foldable`]). The
-//! segments after that prefix stay listed after the new base, followed by
-//! the write's own segment when it is not foldable (a backup's own segment
-//! never is at the production grace); the fold limits count only the
-//! prefix, and a fold with nothing to fold writes a plain segment. A write
-//! without a head and `check --repair`'s fold fold every segment (a *full*
-//! fold). Nothing is deleted before the head PUT.
-//! After it, old heads and unreferenced `index.d/` objects are deleted by
-//! age ([`index_store::collect_index_garbage`]), so a reader still on a
-//! recent head can finish and a concurrent writer's fresh object survives;
-//! only right after this handle created the latest head.
+//! *foldable*: maintenance segments, and backup segments at least T_pack
+//! old on the store's clock ([`super::ages::foldable`]). The segments after
+//! that prefix stay listed after the new base, followed by the write's own
+//! segment when it is not foldable (a backup's own segment never is at the
+//! production grace); the fold limits count only the prefix, and a fold
+//! with nothing to fold writes a plain segment. A write without a head and
+//! `check --repair`'s fold fold every segment (a *full* fold). Nothing is
+//! deleted before the head PUT. After it, old heads and unreferenced
+//! `index.d/` objects are deleted by age
+//! ([`index_store::collect_index_garbage`]), so a reader still on a recent
+//! head can finish and a concurrent writer's fresh object survives; only
+//! right after this handle created the latest head.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -110,8 +109,8 @@ impl RepairIndexLoad {
 pub(crate) enum FoldRequest {
     #[default]
     None,
-    /// Fold the foldable prefix (04 step 7): compact's soft-limit fold, and
-    /// the hard limit's stand-in in the simulator and tests.
+    /// Fold the foldable prefix: compact's soft-limit fold, and the hard
+    /// limit's stand-in in the simulator and tests.
     Eligible,
     /// Fold every segment, young ones too: `check --repair`, which runs only
     /// without live sessions and must name only objects it uploads, and the
@@ -132,8 +131,8 @@ pub(crate) struct FoldLimits {
 impl FoldLimits {
     /// Whether a chain of `segments` over `base`, plus one more segment of
     /// `extra` bytes when given, reaches these limits. An empty chain never
-    /// does. Callers pass the foldable prefix (04 step 7): young backup
-    /// segments do not count.
+    /// does. Callers pass the foldable prefix (the young-segment rule):
+    /// young backup segments do not count.
     pub(crate) fn reached(
         &self,
         base: Option<&BaseRef>,
@@ -355,13 +354,13 @@ impl Repo {
         }
     }
 
-    /// [`Self::persist_segmented_index`] for maintenance in a session (04
-    /// step 9): a head that moved since the index was loaded, or a generation
-    /// another writer created, is [`MaintenanceWrite::Moved`] instead of the
-    /// "index changed" error. Nothing on storage names a moved write (its
-    /// objects are unreferenced garbage); the index edits are kept and the
-    /// pending sweep is consumed, as on any failure. Not dirty: nothing is
-    /// written. Saves the file cache after a write, as `save_state` does.
+    /// [`Self::persist_segmented_index`] for maintenance in a session: a
+    /// head that moved since the index was loaded, or a generation another
+    /// writer created, is [`MaintenanceWrite::Moved`] instead of the "index
+    /// changed" error. Nothing on storage names a moved write (its objects
+    /// are unreferenced garbage); the index edits are kept and the pending
+    /// sweep is consumed, as on any failure. Not dirty: nothing is written.
+    /// Saves the file cache after a write, as `save_state` does.
     /// `RepoWriter::persist_maintenance` calls it with its fence.
     pub(super) fn persist_maintenance_under(&mut self, fence: &Fence) -> Result<MaintenanceWrite> {
         if !self.index_dirty {
@@ -378,9 +377,9 @@ impl Repo {
     }
 
     /// A head of the loaded state at the loaded generation + 1 and nothing
-    /// else (compact's orphan fence, 04 "Compact"): the latest head must be
-    /// the one the index was loaded from, with no edits and no pending sweep.
-    /// Built as a reuse-only backup's forced head
+    /// else (compact's orphan fence, architecture.md "Compact"): the latest
+    /// head must be the one the index was loaded from, with no edits and no
+    /// pending sweep. Built as a reuse-only backup's forced head
     /// ([`PublishMachine::force_head`]): fence (the writer's marker check),
     /// head create (put-if-absent on a multi-writer repository, else EXISTS,
     /// plain PUT, read-back), then the head part of the garbage collection.
@@ -438,8 +437,8 @@ impl Repo {
         }
     }
 
-    /// Rebase a repack batch's pending relocations onto the latest head (04
-    /// step 9, compact): take the pending segment (relocations and
+    /// Rebase a repack batch's pending relocations onto the latest head
+    /// (compact's repack rebase): take the pending segment (relocations and
     /// their packs' trailers only; anything else is a BUG error), discard
     /// the edits, load the index at the latest head, and re-apply each
     /// relocation whose chunk that index still holds in one of `sources`
@@ -535,12 +534,11 @@ impl Repo {
 
     /// Publish `seg` as the successor of `prev`: as a segment, or with a
     /// fold. A full fold (every segment into the base) when there is no
-    /// `prev` or a full fold was requested (`check --repair`); a fold
-    /// of the foldable prefix (04 step 7) when a fold was requested or the
-    /// prefix reaches the hard limit and something is foldable, keeping the
-    /// young backup segments after the new base and `seg` after them when it
-    /// is not foldable (a backup's own segment never is at the production
-    /// grace).
+    /// `prev` or a full fold was requested (`check --repair`); a fold of the
+    /// foldable prefix when a fold was requested or the prefix reaches the
+    /// hard limit and something is foldable, keeping the young backup
+    /// segments after the new base and `seg` after them when it is not
+    /// foldable (a backup's own segment never is at the production grace).
     ///
     /// `seg` is the index's pending edits, which become its applied state.
     ///
@@ -549,9 +547,9 @@ impl Repo {
     /// sweep is pending. On error nothing
     /// local changes (a requested fold stays requested) and at most an
     /// unreferenced object is left on storage. A generation another writer
-    /// created is [`MaintenanceWrite::Moved`] (a maintenance write stops:
-    /// 04 "Compact" 4). `listed_at`: when the head listing that chose the
-    /// generation started (`PublishMachine::listed_at`).
+    /// created is [`MaintenanceWrite::Moved`] (a maintenance write stops).
+    /// `listed_at`: when the head listing that chose the generation started
+    /// (`PublishMachine::listed_at`).
     fn publish_index_state(
         &mut self,
         prev: Option<IndexHead>,
@@ -577,16 +575,15 @@ impl Repo {
     /// Fold: write the index's current state as a base (no object for the
     /// empty index) and the head naming it, with `prev`'s folded objects as
     /// retired. `request` `Full` folds every segment; `Eligible` only the
-    /// foldable prefix of `prev`'s chain (04 step 7), keeping the young
-    /// backup segments after the new base, and writes nothing when no
-    /// segment is foldable (the output is then `prev`). Nothing is deleted
-    /// before the head PUT; after it, the age-gated garbage collection runs,
-    /// best-effort. The base's body becomes the repository's table
-    /// (`index_base.<name>`), with the kept segments applied over it and no
-    /// edits. `removes`: the new state lacks entries `prev`'s has (for the
-    /// sweep bookkeeping). A generation another writer created is the
-    /// "index changed" error. `listed_at` as for
-    /// [`Self::publish_index_state`].
+    /// foldable prefix of `prev`'s chain, keeping the young backup segments
+    /// after the new base, and writes nothing when no segment is foldable
+    /// (the output is then `prev`). Nothing is deleted before the head PUT;
+    /// after it, the age-gated garbage collection runs, best-effort. The
+    /// base's body becomes the repository's table (`index_base.<name>`),
+    /// with the kept segments applied over it and no edits. `removes`: the
+    /// new state lacks entries `prev`'s has (for the sweep bookkeeping). A
+    /// generation another writer created is the "index changed" error.
+    /// `listed_at` as for [`Self::publish_index_state`].
     pub(super) fn put_base(
         &mut self,
         prev: Option<&IndexHead>,
@@ -614,14 +611,14 @@ impl Repo {
     /// the soft limit, then delete old heads and unreferenced `index.d/`
     /// objects. The deletion is age-gated, so it never deletes a concurrent
     /// writer's fresh segment (H4-segment). The soft limit counts only the
-    /// foldable prefix; young backup segments stay in the head (04 step 7).
-    /// The deletion runs only when this handle created the latest head (the
-    /// fold's, or the run's last index write): a writer that read an older
-    /// head then finds its generation taken (04 step 8). A head that moved
-    /// since the index was loaded, or a fold whose generation another writer
-    /// created, does nothing more this run (04 step 9: the fold and the
-    /// collection run in a later compact or a backup's fold). `RepoWriter::maintain_segmented_index`
-    /// saves a dirty index first, then calls it with its fence.
+    /// foldable prefix; young backup segments stay in the head. The deletion
+    /// runs only when this handle created the latest head (the fold's, or the
+    /// run's last index write): a writer that read an older head then finds
+    /// its generation taken. A head that moved since the index was loaded, or
+    /// a fold whose generation another writer created, does nothing more this
+    /// run (the fold and the collection run in a later compact or a backup's
+    /// fold). `RepoWriter::maintain_segmented_index` saves a dirty index
+    /// first, then calls it with its fence.
     pub(super) fn maintain_segmented_index_under(&mut self, fence: &Fence) -> Result<()> {
         let skip = |e: VykarError| {
             if is_stale_index_error(&e) {
@@ -670,9 +667,8 @@ impl Repo {
             debug!("no index head written by this run; index garbage collection skipped");
             return Ok(());
         }
-        // The fence is checked before the garbage collection: a
-        // maintenance session's marker check (04 step 9) guards its deletes
-        // too.
+        // The fence is checked before the garbage collection: a maintenance
+        // session's marker check guards its deletes too.
         fence.check()?;
         let gc = index_store::collect_index_garbage(
             self.storage.as_ref(),
@@ -943,7 +939,7 @@ fn is_stale_index_error(e: &VykarError) -> bool {
     matches!(e, VykarError::IndexChanged)
 }
 
-/// What a maintenance write found (04 step 9, phase F part 10d).
+/// What a maintenance write found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MaintenanceWrite {
     /// The write is published (or there was nothing to write).
@@ -954,7 +950,7 @@ pub(crate) enum MaintenanceWrite {
 }
 
 /// The error of a backup commit whose head generation another writer took
-/// on each of its `attempts` (04 "Backup commit" 7).
+/// on each of its `attempts` (architecture.md, "Commit Check").
 pub(crate) fn head_contention_error(generation: u64, attempts: u32) -> VykarError {
     VykarError::IndexHeadContention {
         detail: format!(

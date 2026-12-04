@@ -260,7 +260,7 @@ fn v6_backup_sweep_fold_and_compact_through_the_server() {
         })
     };
     // The backups' segments and packs are old: s1's entries are swept and
-    // every segment is foldable (04 step 7).
+    // every segment is foldable.
     age_repo_objects(server.data.path(), &["index.d", "packs"], PAST_T_PACK);
     compact();
     let folded = head(&c.config);
@@ -319,7 +319,7 @@ fn v6_folds_at_the_hard_limit_on_an_append_only_server() {
     c.write("a", "alpha");
     c.write("b", "bravo");
     c.backup("s1");
-    // s1's segment is old, so the chain is foldable (04 step 7).
+    // s1's segment is old, so the chain is foldable.
     age_repo_objects(server.data.path(), &["index.d"], PAST_T_PACK);
 
     let mut repo = open(&c.config);
@@ -450,10 +450,10 @@ fn refused_deletes(reqs: &[Request]) -> Vec<String> {
         .collect()
 }
 
-/// The 03 step 7 done criterion: a backup whose commit folds, against an
-/// append-only server, sends no delete the server refuses and gets no 403;
-/// its garbage collection is skipped. The normal-mode run shows the same
-/// backup does collect the debris there.
+/// A backup whose commit folds, against an append-only server, sends no
+/// delete the server refuses and gets no 403; its garbage collection is
+/// skipped. The normal-mode run shows the same backup does collect the
+/// debris there.
 #[test]
 fn a_backup_against_an_append_only_server_issues_no_refused_delete() {
     for append_only in [false, true] {
@@ -461,7 +461,7 @@ fn a_backup_against_an_append_only_server_issues_no_refused_delete() {
         let c = Client::init(&server);
         c.write("a", "alpha");
         c.backup("s1");
-        // s1's segment is old, so s2's commit folds it (04 step 7).
+        // s1's segment is old, so s2's commit folds it.
         age_repo_objects(server.data.path(), &["index.d"], PAST_T_PACK);
         let debris = plant_old_debris(&server);
         c.write("b", "bravo");
@@ -501,13 +501,12 @@ fn a_backup_against_an_append_only_server_issues_no_refused_delete() {
     }
 }
 
-/// 04 step 8: a backup through vykar-server creates its head with
-/// `If-None-Match: *`, in normal and in append-only mode (`sessions/*` is
-/// ephemeral there: the probe may be created and deleted). The in-process
-/// harness logs no request headers; what shows the conditional path is the
-/// check's second create of its probe answered 412, its DELETE answered
-/// with success, the head's create answered 201, and `sessions/` holding no
-/// probe afterwards.
+/// A backup through vykar-server creates its head with `If-None-Match: *`,
+/// in normal and in append-only mode (`sessions/*` is ephemeral there: the
+/// probe may be created and deleted). The in-process harness logs no
+/// request headers; what shows the conditional path is the check's second
+/// create of its probe answered 412, its DELETE answered with success, the
+/// head's create answered 201, and `sessions/` holding no probe afterwards.
 #[test]
 fn backup_creates_heads_with_if_none_match() {
     for append_only in [false, true] {
@@ -1224,11 +1223,11 @@ fn repair_rebuilds_a_deleted_index_from_the_packs_through_the_server() {
     backup_single_source(&cold, &c.source, "src", "s4");
 }
 
-/// A pack PUT whose reply is lost on an append-only server (04
-/// "Crash-recovery journals"): the server stored the pack, the backend
-/// retries the PUT, and the server refuses the retry (403, the key exists)
-/// before reading its body. The stored pack has the sealed size, so the
-/// backup uses it and commits, and the snapshot restores.
+/// A pack PUT whose reply is lost on an append-only server: the server
+/// stored the pack, the backend retries the PUT, and the server refuses the
+/// retry (403, the key exists) before reading its body. The stored pack has
+/// the sealed size, so the backup uses it and commits, and the snapshot
+/// restores.
 #[test]
 fn a_lost_pack_reply_on_an_append_only_server_is_recognised() {
     let server = Server::start(true);

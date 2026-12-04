@@ -407,7 +407,7 @@ pub enum VykarError {
     )]
     MultiWriterUnsupported { backend: String, reason: String },
 
-    /// A single-writer repository's head write (10-single-protocol step 7)
+    /// A single-writer repository's head write (the plain head write)
     /// found, right after its plain PUT, other bytes at the generation it
     /// wrote: another writer wrote the same generation at the same time
     /// (the best-effort single-writer check did not keep it out). This run

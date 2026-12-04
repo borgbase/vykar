@@ -1,6 +1,5 @@
-//! Backup commits by additions (05 step 9): what a backup segment holds,
-//! dedup against the head's applied segments, and the trailer lengths of
-//! its pack table.
+//! Backup commits by additions: what a backup segment holds, dedup against
+//! the head's applied segments, and the trailer lengths of its pack table.
 
 use std::sync::Arc;
 
@@ -143,8 +142,7 @@ fn a_chunk_in_an_applied_segment_is_deduplicated() {
         "no new pack"
     );
     // Nothing new, so no segment: a head only, the same state at the next
-    // generation (Q2, on a single-writer repository too since
-    // 10-single-protocol step 7).
+    // generation (the reuse-only head, on a single-writer repository too).
     let after = repo.index_head().unwrap();
     assert_eq!(after.generation, head.generation + 1, "{after:?}");
     assert_eq!(after.base, head.base, "nothing new, nothing written");

@@ -1,4 +1,4 @@
-//! Key index of a snapshot listing (06 step 4), stored in
+//! Key index of a snapshot listing, stored in
 //! [`SnapshotMeta::ext`](super::SnapshotMeta::ext).
 //!
 //! The listing (the item stream) is written in **order 1** ("dfs-name"): the

@@ -77,16 +77,16 @@ pub struct CompactStats {
     pub packs_orphan_unfenced: u64,
     /// Stale `.tmp.*` upload debris removed by the sweep.
     pub temp_files_removed: u64,
-    /// 04 step 9: repack outputs this run wrote that no index
-    /// entry names at its end, because a rebase dropped every relocation
-    /// into them (another compact had moved those chunks first). Young
-    /// orphans, which a compact deletes once they are 12 h old; their
-    /// sources are not counted in `packs_repacked` or `space_freed`.
+    /// Repack outputs this run wrote that no index entry names at its end,
+    /// because a rebase dropped every relocation into them (another compact
+    /// had moved those chunks first). Young orphans, which a compact
+    /// deletes once they are 12 h old; their sources are not counted in
+    /// `packs_repacked` or `space_freed`.
     pub packs_abandoned: u64,
-    /// 04 step 9: packs with unused space over the threshold
-    /// that this run did not repack because the source rule held them back:
-    /// younger than [`ORPHAN_PACK_GRACE`] on the store's clock, of unknown
-    /// age, or inside a live backup's horizon. A later compact repacks them.
+    /// Packs with unused space over the threshold that this run did not
+    /// repack because the source rule held them back: younger than
+    /// [`ORPHAN_PACK_GRACE`] on the store's clock, of unknown age, or inside
+    /// a live backup's horizon. A later compact repacks them.
     pub packs_repack_held: u64,
     /// Snapshots the mark covered.
     pub snapshots_marked: u64,
@@ -95,17 +95,17 @@ pub struct CompactStats {
     pub chunks_unreferenced: u64,
     pub bytes_unreferenced: u64,
     /// Unmarked index entries the sweep kept because a backup segment
-    /// younger than T_pack added them (04 step 7), and their stored bytes;
-    /// a compact once those segments are T_pack old removes them.
+    /// younger than T_pack added them (the young-segment rule), and their
+    /// stored bytes; a compact once those segments are T_pack old removes
+    /// them.
     pub chunks_unreferenced_young: u64,
     pub bytes_unreferenced_young: u64,
-    /// A compact (04 step 9) that removed no index entry this
-    /// run, and why; `None` when the sweep ran (or nothing was
-    /// unreferenced).
+    /// A compact that removed no index entry this run, and why; `None` when
+    /// the sweep ran (or nothing was unreferenced).
     pub sweep_skipped: Option<SweepSkipped>,
 }
 
-/// Why a compact removed no index entry (04 step 9).
+/// Why a compact removed no index entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SweepSkipped {
@@ -118,15 +118,15 @@ pub enum SweepSkipped {
     Contention,
 }
 
-/// Marks a compact makes before it gives up on its sweep for
-/// this run (04 step 9): each further one marks only the snapshots listed
-/// since the one before (an incremental re-mark).
+/// Marks a compact makes before it gives up on its sweep for this run: each
+/// further one marks only the snapshots listed since the one before (an
+/// incremental re-mark).
 pub const COMPACT_MARK_ATTEMPTS: u32 = 3;
 
 const STALE_TEMP_FILE_AGE: std::time::Duration = std::time::Duration::from_secs(3600);
 
 /// How old on the store's clock a pack no index entry names must be before
-/// compact deletes it (T_pack, 04-commit-protocol.md "Constants").
+/// compact deletes it (T_pack, `repo/ages.rs`).
 pub const ORPHAN_PACK_GRACE: std::time::Duration = crate::repo::ages::T_PACK;
 
 /// Whether an orphan with mtime `mtime` may go: always at zero grace;
@@ -147,7 +147,7 @@ fn old_enough(
 }
 
 /// Whether an orphan with mtime `mtime` lies before every live session's
-/// horizon (04 "Compact" 3): always with no live session; never when a
+/// horizon (the horizon rule): always with no live session; never when a
 /// horizon is unknown (`None`) or the pack has no mtime.
 fn before_horizons(
     mtime: Option<std::time::SystemTime>,
@@ -250,8 +250,7 @@ pub struct UnreferencedReport {
     pub entries: usize,
     pub referenced: usize,
     /// Index entries no live snapshot references, sorted by chunk ID. The
-    /// next compact keeps those a backup segment younger than T_pack added
-    /// (04 step 7).
+    /// next compact keeps those a backup segment younger than T_pack added.
     pub unreferenced: Vec<ChunkId>,
     pub unreferenced_bytes: u64,
     /// Packs holding at least one unreferenced entry / only unreferenced ones.
@@ -278,11 +277,11 @@ pub fn report_unreferenced(
 /// drops cached tree chunks no live snapshot uses.
 ///
 /// Read-only for the repository's data: no index, pack or snapshot object is
-/// written. It registers no session and reaps nothing (04
-/// step 9; on single-writer repositories too since 10-single-protocol step
-/// 7): it writes nothing a writer depends on. A mark that fails because a backup
-/// committed between the head read and the snapshot listing (a moved head)
-/// is retried on the latest head, at most [`COMPACT_MARK_ATTEMPTS`] times.
+/// written. It registers no session and reaps nothing, on either kind of
+/// repository: it writes nothing a writer depends on. A mark that fails
+/// because a backup committed between the head read and the snapshot listing
+/// (a moved head) is retried on the latest head, at most
+/// [`COMPACT_MARK_ATTEMPTS`] times.
 pub fn report_unreferenced_on_repo(
     repo: &mut Repo,
     cancel: &CancelToken,
@@ -316,7 +315,7 @@ pub fn report_unreferenced_on_repo(
 }
 
 /// Whether the latest head on storage is not the one the index was loaded
-/// at (a compact's or report's mark, 04 step 9).
+/// at (a compact's or report's mark).
 fn head_moved(repo: &Repo) -> Result<bool> {
     let latest = index_store::fetch_head(repo.storage().as_ref(), repo.crypto().as_ref())?;
     Ok(repo.index_head() != Some(&latest))
@@ -394,22 +393,21 @@ fn report_marked(repo: &mut Repo, cancel: &CancelToken) -> Result<UnreferencedRe
 /// open is replaced. On an append-only server a non-dry run is refused
 /// before the registration.
 ///
-/// The run registers a session marker (`writes_heads` unless a dry run)
-/// and lists in 04's order ("Compact" 1): the packs first, then the
-/// sessions (reap and live listing, the horizons; "now" is its own marker
-/// key's mtime in that listing), then the head (and, in the mark, the ages
-/// of `index.d/` objects). Why this order is correct: let P be a pack the
-/// listing shows as an old orphan that a head H' compact's head read does
-/// not see will name. If P's session S is in the session listing, P lies
-/// after S's horizon (or is a recovered journal pack S's pull-back covers)
-/// and is kept. If S is not in it, either S registered after the session
-/// listing, so it PUT P after the pack listing, which then does not show P
-/// (a recovered journal pack adopted after the listing is younger than
-/// T_pack/2 in it and kept by age); or S deregistered before it. S
-/// deregisters after its snapshot PUT, after H', which then precedes the
-/// head read: a contradiction; or after a failed commit whose head create
-/// H' may still be in flight. That create was built on a head S read
-/// before it deregistered, so its generation is at most the loaded
+/// The run registers a session marker (`writes_heads` unless a dry run) and
+/// lists in compact's listing order: the packs first, then the sessions (reap
+/// and live listing, the horizons; "now" is its own marker key's mtime in that
+/// listing), then the head (and, in the mark, the ages of `index.d/` objects).
+/// Why this order is correct: let P be a pack the listing shows as an old
+/// orphan that a head H' compact's head read does not see will name. If P's
+/// session S is in the session listing, P lies after S's horizon (or is a
+/// recovered journal pack S's pull-back covers) and is kept. If S is not in it,
+/// either S registered after the session listing, so it PUT P after the pack
+/// listing, which then does not show P (a recovered journal pack adopted after
+/// the listing is younger than T_pack/2 in it and kept by age); or S
+/// deregistered before it. S deregisters after its snapshot PUT, after H',
+/// which then precedes the head read: a contradiction; or after a failed commit
+/// whose head create H' may still be in flight. That create was built on a head
+/// S read before it deregistered, so its generation is at most the loaded
 /// generation + 1. On a multi-writer repository the run's first head since
 /// its head read, the sweep head or else the orphan fence
 /// (`compact_packs`), is created put-if-absent at or above that
@@ -423,17 +421,16 @@ fn report_marked(repo: &mut Repo, cancel: &CancelToken) -> Result<UnreferencedRe
 /// (`StaleChunksDuringCommit`). The argument needs object names a writer
 /// cannot re-create after the listing saw them (random nonces); listings
 /// that show every object PUT before them (the storage contract); and a
-/// session whose marker was reaped while it still commits left to the
-/// post-PUT pack-age check (I8) and to the commit's marker probe before its
-/// snapshot PUT. Other writers may move the head while compact works:
-/// `mark_and_sweep` (the second session listing, the re-read head, the
-/// incremental re-mark) and `persist_batch` (the relocation rebase)
-/// handle that.
+/// session whose marker was reaped while it still commits left to the post-PUT
+/// pack-age check and to the commit's marker probe before its snapshot PUT.
+/// Other writers may move the head while compact works: `mark_and_sweep` (the
+/// second session listing, the re-read head, the incremental re-mark) and
+/// `persist_batch` (the relocation rebase) handle that.
 ///
-/// On a single-writer repository (10-single-protocol step 7) it first
-/// makes the single-writer check (`single_writer_compact_check`): it
-/// never waits, and refuses beside a committing backup or another compact,
-/// so that only one writer writes heads at a time.
+/// On a single-writer repository it first makes the single-writer check
+/// (`single_writer_compact_check`): it never waits, and refuses beside a
+/// committing backup or another compact, so that only one writer writes
+/// heads at a time.
 ///
 /// A mark refused because a live snapshot needs a chunk the index lacks
 /// ([`VykarError::MarkRefused`] of [`VykarError::LiveChunkNotInIndex`]) is
@@ -498,7 +495,7 @@ fn run_on_repo_inner(
     })
 }
 
-/// A single-writer compact (10-single-protocol step 7): registered with
+/// A single-writer compact (the single-writer check): registered with
 /// `writes_heads` (its flag is written before this listing), it refuses
 /// beside a live committing backup or another flagged compact, after
 /// three listings with jittered backoff (`retry_while_contended(3, 2000)`, as
@@ -526,9 +523,9 @@ struct CompactOpts {
 }
 
 /// What compact's pack listing returned, taken before the session listing
-/// and the head read (04 "Compact" 1). The analysis, the repack and the
-/// orphan decisions use it; a pack PUT after it is not considered by this
-/// run.
+/// and the head read (architecture.md, "Compact", Listing order). The
+/// analysis, the repack and the orphan decisions use it; a pack PUT after
+/// it is not considered by this run.
 pub(crate) struct PackListing {
     discovered: Vec<ListedPack>,
     temp_files_removed: u64,
@@ -759,11 +756,12 @@ fn check_sweep_listing(repo: &Repo, snaps: &[mark::LiveSnapshot]) -> Result<()> 
 }
 
 /// Drop from `unreferenced` (sorted by chunk ID) every chunk a young backup
-/// segment of the loaded head adds (04 step 7: a backup segment not yet
-/// [`ages::foldable`]); returns the count and stored bytes dropped. A
-/// segment is read from the local cache, else GET; one decoded segment is
-/// held at a time; its additions and `unreferenced` are both sorted, so
-/// each is one merge pass. Nothing is read when `unreferenced` is empty.
+/// segment of the loaded head adds (the young-segment rule: a backup
+/// segment not yet [`ages::foldable`]); returns the count and stored bytes
+/// dropped. A segment is read from the local cache, else GET; one decoded
+/// segment is held at a time; its additions and `unreferenced` are both
+/// sorted, so each is one merge pass. Nothing is read when `unreferenced`
+/// is empty.
 ///
 /// [`ages::foldable`]: crate::repo::ages::foldable
 fn keep_young_additions(repo: &Repo, unreferenced: &mut Vec<(ChunkId, u32)>) -> Result<(u64, u64)> {
@@ -901,8 +899,8 @@ fn trim_tree_cache(repo: &Repo, plan: &SweepPlan) {
     }
 }
 
-/// What a mark carries from one attempt to the next (04 step 9:
-/// the incremental re-mark after a moved head).
+/// What a mark carries from one attempt to the next (the incremental
+/// re-mark after a moved head).
 struct MarkSoFar {
     /// The snapshots marked so far, by ID.
     marked: HashSet<[u8; 32]>,
@@ -923,19 +921,19 @@ fn reload_index(repo: &mut Repo) -> Result<()> {
     repo.load_latest_chunk_index().map_err(mark_refused)
 }
 
-/// Mark and sweep (04 step 9, 3.4 of the plan), after the pack listing,
-/// sessions #1 and the head read, as session `own`. A dry run removes the
-/// unreferenced entries from the in-memory index only, so that the
-/// analysis after it shows what a real run would free; the caller discards
-/// those edits. Each attempt:
+/// Mark and sweep (architecture.md, "Maintenance sessions"), after the pack
+/// listing, sessions #1 and the head read, as session `own`. A dry run
+/// removes the unreferenced entries from the in-memory index only, so that
+/// the analysis after it shows what a real run would free; the caller
+/// discards those edits. Each attempt:
 ///
-/// 4. **sessions #2** ([`sessions::committing_sessions`]): another session
+/// 1. **sessions #2** ([`sessions::committing_sessions`]): another session
 ///    that is committing (or whose marker cannot be read) → this run
 ///    removes nothing (`SweepSkipped::Committing`): that backup's snapshot
 ///    may not be listed yet, and it may have reused a chunk the mark would
 ///    find unreferenced. A backup that deregistered before this listing had
 ///    PUT its snapshot, so the listing below shows it.
-/// 5. the strict snapshot listing, then the head again: a head that moved
+/// 2. the strict snapshot listing, then the head again: a head that moved
 ///    since the index was loaded (a backup committed in between) reloads
 ///    the index and starts the attempt again, so every listed snapshot's
 ///    head is in the index the mark runs on. The mark marks only the
@@ -944,9 +942,9 @@ fn reload_index(repo: &mut Repo) -> Result<()> {
 ///    index and unmarked by this one; entries added since are never
 ///    candidates (and are young backup additions anyway). A mark that fails
 ///    on a moved head (a chunk not in the index) is a moved head too.
-/// 6. the sweep head, created with put-if-absent at the loaded head's
-///    generation + 1 ([`RepoWriter::persist_maintenance`]): a moved head
-///    or a taken generation discards the edits and goes to 4 again.
+/// 3. the sweep head, created with put-if-absent at the loaded head's
+///    generation + 1 ([`RepoWriter::persist_maintenance`]): a moved head or
+///    a taken generation discards the edits and goes to 1 again.
 ///
 /// After [`COMPACT_MARK_ATTEMPTS`] the run removes nothing
 /// (`SweepSkipped::Contention`); the index is then at the latest head
@@ -963,11 +961,12 @@ fn reload_index(repo: &mut Repo) -> Result<()> {
 /// rebases onto the sweep and fails the same way, or this run marks again
 /// and sees the flag or the snapshot), or a head newer than this run's
 /// exists before its create (moved: marks again). Residual: a backup whose
-/// marker was reaped by age (a 45-minute stall) while it commits (R1). This
-/// run's own marker is checked before the sweep head's create (the fence
-/// of the run, `util::with_maintenance_session`): a reaped marker means
-/// another compact may have taken this run for ended; only a stall inside
-/// that create remains (`AgedSessionReaped`).
+/// marker was reaped by age (a 45-minute stall) while it commits (known
+/// hazard `H-committing-reaped`). This run's own marker is checked before
+/// the sweep head's create (the fence of the run,
+/// `util::with_maintenance_session`): a reaped marker means another compact
+/// may have taken this run for ended; only a stall inside that create
+/// remains (`AgedSessionReaped`).
 fn mark_and_sweep(
     repo: &mut RepoWriter<'_>,
     own: &str,
@@ -1255,7 +1254,7 @@ fn compact_packs(
     // need no "now": each is a marker key's mtime moved back.
     let store_now = repo.store_time();
     let pack_grace = repo.pack_grace();
-    // 04 "Compact" 3: an orphan goes only before every live session's
+    // The horizon rule: an orphan goes only before every live session's
     // horizon. None = some horizon is unknown: no orphan goes this run.
     let horizons: Option<Vec<std::time::SystemTime>> = repo
         .live_sessions()
@@ -1326,28 +1325,27 @@ fn compact_packs(
             }
 
             if unused_percent(dead_bytes, payload) >= threshold {
-                // 04 step 9: a repack source obeys the orphan
-                // rule too (T_pack old on the store's clock and before
-                // every live horizon), since a backup can give it a new
-                // entry after this run's head read: journal recovery adopts
-                // a chunk the index lacks into the pack that holds it, also
-                // a pack with entries (a chunk another session committed
-                // first, whose other copy was swept since). Such a backup
-                // can commit after this batch's head (its create taken, it
-                // rebases) and name the pack this run deletes. It adopts a
-                // pack only while it is at most T_pack/2 old, and pulls its
-                // start back by that age at its next marker write. A
-                // session registered after sessions #1 adopts after that
-                // listing, so the pack was younger than T_pack/2 then: not
-                // old. One listed live did not adopt before its listed key
-                // was written (that key would carry the pull-back, and the
-                // pack would lie inside its horizon), so it adopts after
-                // that key, which is younger than the 45 min staleness: the
-                // pack was younger than T_pack/2 + 45 min then, not old.
-                // Cost: compact does not
-                // repack packs younger than T_pack (a young pack's chunks
-                // are mostly a young segment's additions, which the sweep
-                // keeps anyway) or newer than a live backup's start.
+                // A repack source obeys the orphan rule too (T_pack old on
+                // the store's clock and before every live horizon), since a
+                // backup can give it a new entry after this run's head
+                // read: journal recovery adopts a chunk the index lacks
+                // into the pack that holds it, also a pack with entries (a
+                // chunk another session committed first, whose other copy
+                // was swept since). Such a backup can commit after this
+                // batch's head (its create taken, it rebases) and name the
+                // pack this run deletes. It adopts a pack only while it is
+                // at most T_pack/2 old, and pulls its start back by that
+                // age at its next marker write. A session registered after
+                // sessions #1 adopts after that listing, so the pack was
+                // younger than T_pack/2 then: not old. One listed live did
+                // not adopt before its listed key was written (that key
+                // would carry the pull-back, and the pack would lie inside
+                // its horizon), so it adopts after that key, which is
+                // younger than the 45 min staleness: the pack was younger
+                // than T_pack/2 + 45 min then, not old. Cost: compact does
+                // not repack packs younger than T_pack (a young pack's
+                // chunks are mostly a young segment's additions, which the
+                // sweep keeps anyway) or newer than a live backup's start.
                 if !(old_enough(p.mtime, store_now, pack_grace)
                     && before_horizons(p.mtime, &horizons))
                 {
@@ -1383,12 +1381,11 @@ fn compact_packs(
 
             // A pack with no entry left (never committed, or emptied by this
             // run's sweep) goes only once T_pack old and before every live
-            // horizon (04 I1), and on a multi-writer repository after a head
-            // this run created (the sweep head or the orphan fence below).
-            // Its entries were old (the sweep keeps young backup segments'
-            // additions), but its own age is not bounded by theirs: a repack
-            // output, a base folded from maintenance segments, or a zero test
-            // grace.
+            // horizon, and on a multi-writer repository after a head this run
+            // created (the sweep head or the orphan fence below). Its entries
+            // were old (the sweep keeps young backup segments' additions),
+            // but its own age is not bounded by theirs: a repack output, a
+            // base folded from maintenance segments, or a zero test grace.
             if !old_enough(p.mtime, store_now, pack_grace) {
                 if p.mtime.is_none() || store_now.is_none() {
                     packs_orphan_unknown_age.fetch_add(1, Ordering::Relaxed);
@@ -1398,7 +1395,7 @@ fn compact_packs(
                 debug!(%pack_id, "keeping a young orphan pack");
                 return;
             }
-            // 04 "Compact" 3: not while a live backup may still name it.
+            // The horizon rule: not while a live backup may still name it.
             if !before_horizons(p.mtime, &horizons) {
                 packs_orphan_live.fetch_add(1, Ordering::Relaxed);
                 debug!(%pack_id, "keeping an orphan pack inside a live backup's horizon");
@@ -1501,11 +1498,11 @@ fn compact_packs(
         });
     }
 
-    // The orphan fence (04 "Compact", Listing order): a backup whose head
-    // create failed with an unknown outcome deregistered, so its packs can be
-    // old orphans here, while that create may still land, at the loaded
-    // generation + 1 at most. Before the first orphan delete a run on a
-    // multi-writer repository creates a head there itself, unless its sweep
+    // The orphan fence (architecture.md, "Compact", Listing order): a backup
+    // whose head create failed with an unknown outcome deregistered, so its
+    // packs can be old orphans here, while that create may still land, at the
+    // loaded generation + 1 at most. Before the first orphan delete a run on
+    // a multi-writer repository creates a head there itself, unless its sweep
     // head already did. Taken, or the head moved since the run's head read:
     // that create may have landed, and this run keeps every orphan. A run
     // whose sweep was skipped beside a committing backup loses the fence
@@ -1710,9 +1707,9 @@ fn compact_packs(
     })
 }
 
-/// A source pack that is gone when it is read for the
-/// repack (04 step 9): another compact repacked and deleted it. Nothing of
-/// it is relocated; the run goes on.
+/// A source pack that is gone when it is read for the repack: another
+/// compact repacked and deleted it. Nothing of it is relocated; the run
+/// goes on.
 fn vanished_during_repack(analysis: &PackAnalysis) {
     warn!(
         "compact: pack {} is gone (another compact repacked it); not repacked by this run",
@@ -1780,20 +1777,19 @@ fn persist_and_delete(
     err.map_or(Ok(()), Err)
 }
 
-/// The persist of one repack batch (04 step 9): the
-/// batch's relocations as a maintenance segment and a head created with
-/// put-if-absent ([`RepoWriter::persist_maintenance`]). When the head
-/// moved (a backup or another compact wrote one), wait
-/// ([`retry_delay`]), rebase the relocations onto the latest head
-/// ([`RepoWriter::rebase_relocations`]: only chunks the latest index still
-/// holds in one of `sources`) and create again, at most
-/// [`HEAD_CREATE_ATTEMPTS`] times, then the "index changed" error. Returns
-/// the sources the written index still names after a rebase (one scan of
-/// the index; none without a rebase): they are not deleted. Sources are
-/// deleted only after the head naming their replacements is created. Each
-/// create is preceded by the run's marker check (the publish's fence): a
-/// run whose marker was reaped stops, since another compact may have
-/// deleted this batch's outputs as old orphans meanwhile.
+/// The persist of one repack batch: the batch's relocations as a
+/// maintenance segment and a head created with put-if-absent
+/// ([`RepoWriter::persist_maintenance`]). When the head moved (a backup or
+/// another compact wrote one), wait ([`retry_delay`]), rebase the
+/// relocations onto the latest head ([`RepoWriter::rebase_relocations`]:
+/// only chunks the latest index still holds in one of `sources`) and create
+/// again, at most [`HEAD_CREATE_ATTEMPTS`] times, then the "index changed"
+/// error. Returns the sources the written index still names after a rebase
+/// (one scan of the index; none without a rebase): they are not deleted.
+/// Sources are deleted only after the head naming their replacements is
+/// created. Each create is preceded by the run's marker check (the
+/// publish's fence): a run whose marker was reaped stops, since another
+/// compact may have deleted this batch's outputs as old orphans meanwhile.
 fn persist_batch(
     repo: &mut RepoWriter<'_>,
     session: &str,
@@ -1848,10 +1844,11 @@ struct BatchPersisted {
 }
 
 /// The sources of a batch whose delete this run takes credit for in its
-/// stats: all without a rebase (`None`). After a rebase (04 step 9) another compact may have repacked and deleted some first; a
-/// source counts only when it still exists before the delete and, unless it
-/// is empty, kept a relocation of this run (its chunks were not all moved
-/// by the other compact). One EXISTS per source of a rebased batch.
+/// stats: all without a rebase (`None`). After a rebase another compact may
+/// have repacked and deleted some first; a source counts only when it still
+/// exists before the delete and, unless it is empty, kept a relocation of
+/// this run (its chunks were not all moved by the other compact). One
+/// EXISTS per source of a rebased batch.
 fn credited_sources(
     storage: &dyn StorageBackend,
     sources: &[&PackAnalysis],

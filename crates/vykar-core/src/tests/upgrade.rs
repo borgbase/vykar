@@ -239,10 +239,10 @@ fn sorted_entries(index: &impl crate::testutil::EntryIter) -> Vec<String> {
     v
 }
 
-/// B7 (04 step 7): upgrade rewrites the index and does not run beside a
-/// backup. Through the production path the refusal runs under the legacy
-/// lock key, after the stale-session cleanup; nothing
-/// is upgraded and the session's marker is kept.
+/// Upgrade rewrites the index and does not run beside a backup. Through the
+/// production path the refusal runs under the legacy lock key, after the
+/// stale-session cleanup; nothing is upgraded and the session's marker is
+/// kept.
 #[test]
 fn upgrade_refuses_with_a_live_session() {
     let fx = fixture(RepoFormat::V3);
@@ -811,10 +811,10 @@ fn a_lost_fence_before_the_version_switch_leaves_config_unchanged() {
         let legacy = fx.legacy_bytes().unwrap();
 
         // The fences, three on a fresh and on a resumed upgrade: before the
-        // head PUT, then (a marker fence, since 10-single-protocol step 8)
-        // before the index garbage collection, which a failed check skips,
-        // then before the version switch, which a failed check refuses.
-        // Every check after the first fails.
+        // head PUT, then (a marker fence) before the index garbage
+        // collection, which a failed check skips, then before the version
+        // switch, which a failed check refuses. Every check after the first
+        // fails.
         let calls = Arc::new(AtomicUsize::new(0));
         let fence: Arc<dyn Fn() -> Result<()> + Send + Sync> = {
             let calls = Arc::clone(&calls);
@@ -1553,7 +1553,7 @@ fn legacy_none_fixtures_are_refused_without_a_write() {
     }
 }
 
-// ── The writer mode (10-single-protocol step 5) ─────────────────────────
+// ── The writer mode ─────────────────────────────────────────────────────
 
 /// A backend that offers no put-if-absent, over another one.
 struct NoConditional {
@@ -1814,8 +1814,8 @@ fn a_client_without_the_condition_switches_to_single_and_backs_up() {
 
 /// A v6 `upgrade --commit-mode` beside a live backup's session refuses
 /// `ActiveSessions` naming it (its exclusive registration's listing sees
-/// the marker, 10-single-protocol step 8): the config bytes and every other
-/// object are unchanged, and no exclusive marker stays.
+/// the marker): the config bytes and every other object are unchanged, and
+/// no exclusive marker stays.
 #[test]
 fn the_switch_refuses_beside_a_live_session() {
     let fx = fixture(RepoFormat::V3);
@@ -1839,7 +1839,7 @@ fn the_switch_refuses_beside_a_live_session() {
     assert!(exclusive_marker_keys(&*fx.storage()).is_empty());
 }
 
-// ── The legacy lock key (10-single-protocol step 6) ─────────────────────
+// ── The legacy lock key ─────────────────────────────────────────────────
 
 /// What a [`Hooked`] hook is called with.
 #[derive(Clone, Copy, Debug)]
@@ -1951,8 +1951,8 @@ fn the_lock_key(raw: &dyn StorageBackend) -> String {
 
 /// Whether `op` is a write of a lock key.
 /// An op of the upgrade's exclusion: on its legacy lock key (`locks/`) or
-/// on its exclusive session's marker (`sessions/x-`, 10-single-protocol
-/// step 8: registration, refresh, deregistration).
+/// on its exclusive session's marker (`sessions/x-`: registration, refresh,
+/// deregistration).
 fn is_lock_op(op: &str) -> bool {
     op.split_once(' ')
         .is_some_and(|(_, k)| k.starts_with("locks/") || k.starts_with("sessions/x-"))
@@ -1994,9 +1994,8 @@ fn sim_env(host: Option<crate::repo::HostIdentity>) -> (Arc<SimTime>, HostEnv) {
     (time, env)
 }
 
-/// Done-when 1: while the upgrade runs, a 0.24 backup's (or read's)
-/// session registration and a 0.24 maintenance lock both refuse, naming the
-/// upgrade's key.
+/// While the upgrade runs, a 0.24 backup's (or read's) session registration
+/// and a 0.24 maintenance lock both refuse, naming the upgrade's key.
 ///
 /// The vendored 0.24 code reads this machine's real hostname, PID liveness
 /// and boot ID. The upgrade runs on the real host environment
@@ -2040,8 +2039,8 @@ fn a_0_24_backup_and_compact_refuse_during_an_upgrade() {
     fx.check_clean();
 }
 
-/// Done-when 2: beside a live 0.24 lock the upgrade refuses, writing
-/// nothing but its own key (and deleting it again).
+/// Beside a live 0.24 lock the upgrade refuses, writing nothing but its own
+/// key (and deleting it again).
 #[test]
 fn the_upgrade_refuses_beside_a_0_24_lock() {
     let fx = legacy_fixture();
@@ -2073,8 +2072,8 @@ fn the_upgrade_refuses_beside_a_0_24_lock() {
     assert_eq!(fx.version(), 6);
 }
 
-/// Done-when 3: an upgrade that takes 7 h keeps its key's `time` under an
-/// hour old at every write, so 0.24 never takes it for stale.
+/// An upgrade that takes 7 h keeps its key's `time` under an hour old at
+/// every write, so 0.24 never takes it for stale.
 ///
 /// Each call not under `locks/` advances the clock 10 min, each such write
 /// another 40 min, in the order assert (before forwarding), forward,
@@ -2095,10 +2094,9 @@ fn the_legacy_key_stays_young_across_a_7h_upgrade() {
         let checked = Arc::clone(&checked);
         Box::new(move |call, raw| {
             // One heartbeat poll (30 s) at a time, each time letting the
-            // exclusive session's heartbeat (10-single-protocol step 8) catch
-            // up: it counts polls, not elapsed time, and a stretch over its
-            // gap limit (30 min) reads as a suspended machine and stops the
-            // upgrade.
+            // exclusive session's heartbeat catch up: it counts polls, not
+            // elapsed time, and a stretch over its gap limit (30 min) reads
+            // as a suspended machine and stops the upgrade.
             let step = |minutes: u64| {
                 for _ in 0..minutes * 2 {
                     time.advance(crate::repo::sessions::HEARTBEAT_POLL);
@@ -2166,10 +2164,10 @@ fn the_legacy_key_stays_young_across_a_7h_upgrade() {
     fx.check_clean();
 }
 
-/// Done-when 4a: a key removed during the upgrade (`break-lock`, as 0.24
-/// runs it) stops the upgrade at its next write; nothing more is written,
-/// not even the release. At the pre-flight `config` re-PUT the error is the
-/// lost key's, not the append-only text.
+/// A key removed during the upgrade (`break-lock`, as 0.24 runs it) stops
+/// the upgrade at its next write; nothing more is written, not even the
+/// release. At the pre-flight `config` re-PUT the error is the lost key's,
+/// not the append-only text.
 #[test]
 fn an_upgrade_whose_key_was_removed_writes_nothing_more() {
     // (what triggers the removal, where the upgrade stops)
@@ -2213,7 +2211,7 @@ fn an_upgrade_whose_key_was_removed_writes_nothing_more() {
         let ops = hooked.ops();
         let at = removed.lock().unwrap().expect("the key was removed");
         // The in-flight write (packmaps) completes; nothing after it but the
-        // exclusive session's deregistration (10-single-protocol step 8).
+        // exclusive session's deregistration.
         assert!(ops.len() >= at, "{trigger}: {ops:?}");
         assert!(
             ops[at..]
@@ -2234,13 +2232,12 @@ fn an_upgrade_whose_key_was_removed_writes_nothing_more() {
     }
 }
 
-/// Done-when 4b: an upgrade that cannot rewrite its key and stalls 3 h
-/// between writes stops before switching, deleting its keys and writing
-/// nothing else. Since 10-single-protocol step 8 the exclusive session's
-/// check runs first, and the 3 h gap breaks its marker record's continuity
-/// (over 30 min): the upgrade stops `MarkerLostDuringCommit` at its second
-/// write, before the legacy key's 5.5 h rule (`tests::legacy_lock` covers
-/// that rule on the key itself).
+/// An upgrade that cannot rewrite its key and stalls 3 h between writes
+/// stops before switching, deleting its keys and writing nothing else. The
+/// exclusive session's check runs first, and the 3 h gap breaks its marker
+/// record's continuity (over 30 min): the upgrade stops
+/// `MarkerLostDuringCommit` at its second write, before the legacy key's
+/// 5.5 h rule (`tests::legacy_lock` covers that rule on the key itself).
 #[test]
 fn an_upgrade_that_cannot_rewrite_its_key_stops() {
     let fx = legacy_fixture();
@@ -2301,10 +2298,10 @@ fn an_upgrade_that_cannot_rewrite_its_key_stops() {
 }
 
 /// A key removed between acquisition and the stale-session reap's delete:
-/// since 10-single-protocol step 8 the reap is the exclusive registration's
-/// and runs on the raw storage (the legacy key's check does not guard it),
-/// so the stale session is reaped; the upgrade then stops `LockExpired` at
-/// its first write, the variant kept, with no data written.
+/// the reap is the exclusive registration's and runs on the raw storage
+/// (the legacy key's check does not guard it), so the stale session is
+/// reaped; the upgrade then stops `LockExpired` at its first write, the
+/// variant kept, with no data written.
 #[test]
 fn a_key_removed_before_the_session_reap_is_lock_expired() {
     let fx = legacy_fixture();

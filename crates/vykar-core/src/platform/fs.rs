@@ -796,6 +796,18 @@ pub(crate) fn is_symlink_dir(file_type: FileType) -> bool {
     }
 }
 
+/// Atomic write via temp file + fsync + rename. On error the temp file is
+/// cleaned up automatically (NamedTempFile drops on panic/early return).
+pub(crate) fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(data)?;
+    vykar_common::fs::fdatasync_file(tmp.as_file())?;
+    tmp.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -67,7 +67,7 @@ pub fn record_full_check(url: &str, fingerprint: &str, cache_dir: Option<&Path>)
         }
     };
 
-    if let Err(e) = crate::repo::file_cache::atomic_write(&path, json.as_bytes()) {
+    if let Err(e) = crate::platform::fs::atomic_write(&path, json.as_bytes()) {
         tracing::warn!("could not write check state to {}: {e}", path.display());
     }
 }

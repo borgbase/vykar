@@ -76,7 +76,7 @@ pub(crate) fn record(dir: Option<&Path>, detail: &str) {
         }
     };
     let path = dir.join(FILE);
-    if let Err(e) = crate::repo::file_cache::atomic_write(&path, &json) {
+    if let Err(e) = crate::platform::fs::atomic_write(&path, &json) {
         tracing::warn!(
             "could not write the compact refusal record to {}: {e}",
             path.display()

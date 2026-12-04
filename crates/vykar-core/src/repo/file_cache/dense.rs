@@ -12,7 +12,7 @@ use std::sync::{Arc, LazyLock};
 
 use vykar_types::chunk_id::ChunkId;
 
-use super::{CachedChunkRef, CachedChunks, FileCacheEntry, PathHash};
+use super::entry::{CachedChunkRef, CachedChunks, FileCacheEntry, PathHash};
 
 /// `chunk_size` of a record without chunks (an empty file).
 const CHUNKS_NONE: u32 = u32::MAX;

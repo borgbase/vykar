@@ -430,8 +430,8 @@ pub enum VykarError {
     ConcurrentHeadWrite { generation: u64 },
 
     /// Compact did not run because the live snapshots could not be marked;
-    /// nothing was changed. The text starts with vykar-core's
-    /// `commands::compact::MARK_REFUSED`; the simulator matches the variant.
+    /// nothing was changed. The text starts with vykar-core's test-only
+    /// `sim::history::MARK_REFUSED`; the simulator matches the variant.
     /// The inner error is in the text and deliberately not a `source`, so a
     /// chain printer does not print it twice. The advice that ends the text
     /// depends on the cause ([`mark_refusal_advice`]).
@@ -464,8 +464,8 @@ pub enum VykarError {
 
     /// An index write refused because its first object upload was longer
     /// ago than its objects' grace. `head_written`: the refusal came after
-    /// the head create. The text starts with vykar-core's
-    /// `repo::ages::SLOW_INDEX_WRITE_TEXT`; the simulator matches the variant.
+    /// the head create. The text starts with vykar-core's test-only
+    /// `sim::history::SLOW_INDEX_WRITE_TEXT`; the simulator matches the variant.
     #[error(
         "the index write took longer than {} h {} min since its first object upload; retry{}",
         limit_mins / 60,

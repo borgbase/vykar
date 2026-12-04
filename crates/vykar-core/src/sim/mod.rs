@@ -18,18 +18,8 @@
 //! - `explore`: bounded exhaustive search over the driver's decisions, with
 //!   at most K preemptions (08 step 5).
 //!
-//! Test support, not API: a panic is a test failure. Compiled for this
-//! crate's tests and with the `sim` feature; never enable it in a product
-//! build.
-
-// `--all-features` lints this as library code; it is test support.
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::panic_in_result_fn,
-    clippy::indexing_slicing
-)]
+//! Test support, not API: a panic is a test failure. Compiled only for this
+//! crate's unit tests.
 
 pub mod checker;
 pub mod driver;

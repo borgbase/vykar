@@ -16,7 +16,7 @@ use crate::repo::ages::HEAD_LANDING_ALLOWANCE;
 use crate::repo::control::{CancelToken, CommitEvent, EventSink};
 use crate::repo::file_cache::{FileCache, ParentReuseBuilder, ParentReuseIndex, ParentReuseRoot};
 use crate::repo::format::{ObjectType, pack_object_with_context};
-#[cfg(any(test, feature = "sim"))]
+#[cfg(test)]
 use crate::repo::machine::{Machine, StepKind};
 use crate::repo::machine::{StepCx, drive_blocking};
 use crate::repo::manifest::SnapshotEntry;
@@ -518,7 +518,7 @@ pub(crate) struct CommitInProgress {
 }
 
 impl PendingCommit {
-    #[cfg(any(test, feature = "sim"))]
+    #[cfg(test)]
     pub(crate) fn repo_mut(&mut self) -> &mut Repo {
         &mut self.repo
     }
@@ -532,14 +532,14 @@ impl PendingCommit {
     }
 
     /// The simulator's driver: the mode the protection runs in.
-    #[cfg(any(test, feature = "sim"))]
+    #[cfg(test)]
     pub(crate) fn protection_mode(&self) -> Option<WriterMode> {
         self.mode
     }
 
     /// The simulator's driver: whether the marker's current key carries
     /// `committing`.
-    #[cfg(any(test, feature = "sim"))]
+    #[cfg(test)]
     pub(crate) fn is_marked(&self) -> bool {
         self.marked
     }
@@ -759,7 +759,7 @@ impl PendingCommit {
     /// Join the background journal write Phase 1 leaves running (the
     /// simulator's driver, so that nothing runs between its steps;
     /// production joins it in the commit's flush).
-    #[cfg(any(test, feature = "sim"))]
+    #[cfg(test)]
     pub(crate) fn join_background_writes(&mut self) {
         self.write.join_journal_write();
     }
@@ -812,13 +812,13 @@ impl PendingCommit {
 
 impl CommitInProgress {
     /// The steps the commit machine can run next; empty once it ended.
-    #[cfg(any(test, feature = "sim"))]
+    #[cfg(test)]
     pub(crate) fn enabled(&self) -> Vec<StepKind> {
         self.machine.enabled()
     }
 
     /// Run enabled step `pick` of the commit machine (the simulator).
-    #[cfg(any(test, feature = "sim"))]
+    #[cfg(test)]
     pub(crate) fn step(&mut self, pick: usize, events: &dyn EventSink<CommitEvent>) -> Result<()> {
         self.machine.step(
             &mut StepCx {
@@ -844,7 +844,7 @@ impl CommitInProgress {
     }
 
     /// The machine's output once it finished without error.
-    #[cfg(any(test, feature = "sim"))]
+    #[cfg(test)]
     pub(crate) fn take_output(&mut self) -> Option<Committed> {
         self.machine.take_output()
     }

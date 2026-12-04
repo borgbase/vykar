@@ -123,11 +123,6 @@ pub enum SweepSkipped {
 /// since the one before (an incremental re-mark).
 pub const COMPACT_MARK_ATTEMPTS: u32 = 3;
 
-/// Prefix of [`VykarError::MarkRefused`]'s text, the error a compact
-/// returns when the mark fails.
-#[cfg(any(test, feature = "sim"))]
-pub(crate) const MARK_REFUSED: &str = "compact refused: the live snapshots could not be marked";
-
 const STALE_TEMP_FILE_AGE: std::time::Duration = std::time::Duration::from_secs(3600);
 
 /// How old on the store's clock a pack no index entry names must be before
@@ -2470,7 +2465,8 @@ mod repack_chunk_tests {
 
 #[cfg(test)]
 mod mark_refused_tests {
-    use super::{MARK_REFUSED, mark_refused};
+    use super::mark_refused;
+    use crate::sim::history::MARK_REFUSED;
     use vykar_types::error::VykarError;
 
     #[test]

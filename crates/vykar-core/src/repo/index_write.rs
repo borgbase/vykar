@@ -289,7 +289,7 @@ impl Repo {
     /// Make the next index write fold the foldable prefix of the chain (a
     /// new base, garbage collected; young backup segments stay segments).
     /// With nothing foldable the write is a plain segment.
-    #[cfg(any(test, feature = "sim"))]
+    #[cfg(test)]
     pub(crate) fn request_index_fold(&mut self) {
         self.fold_requested = self.fold_requested.max(FoldRequest::Eligible);
     }

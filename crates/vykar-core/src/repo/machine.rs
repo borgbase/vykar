@@ -105,7 +105,7 @@ const PUT_HEAD: &[(Access, &str)] = &[
     (Delete, "index.h/"),
 ];
 
-#[cfg(any(test, feature = "sim"))]
+#[cfg(test)]
 impl StepKind {
     pub(crate) fn name(self) -> &'static str {
         match self {

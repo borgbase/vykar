@@ -220,7 +220,7 @@ fn classify_errors() {
     allowed(
         VykarError::Other(format!(
             "{} 11 h 20 min since its first object upload; retry",
-            crate::repo::ages::SLOW_INDEX_WRITE_TEXT
+            crate::sim::history::SLOW_INDEX_WRITE_TEXT
         )),
         AllowedError::SlowIndexWrite,
     );
@@ -271,7 +271,7 @@ fn classify_errors() {
     allowed(
         VykarError::Other(format!(
             "{}, nothing was changed: x. Run `vykar check` for details",
-            crate::commands::compact::MARK_REFUSED
+            crate::sim::history::MARK_REFUSED
         )),
         AllowedError::MarkRefused,
     );
@@ -289,7 +289,7 @@ fn typed_errors_keep_the_text_prefixes() {
     assert!(
         refused
             .to_string()
-            .starts_with(crate::commands::compact::MARK_REFUSED),
+            .starts_with(crate::sim::history::MARK_REFUSED),
         "{refused}"
     );
     for head_written in [false, true] {
@@ -299,7 +299,7 @@ fn typed_errors_keep_the_text_prefixes() {
         };
         assert!(
             slow.to_string()
-                .starts_with(crate::repo::ages::SLOW_INDEX_WRITE_TEXT),
+                .starts_with(crate::sim::history::SLOW_INDEX_WRITE_TEXT),
             "{slow}"
         );
     }

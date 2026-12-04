@@ -1703,7 +1703,7 @@ fn compact_refused(fx: &Fx, damage: impl FnOnce(&Fx)) -> VykarError {
 fn assert_mark_refused(err: &VykarError, needle: &str) {
     let msg = err.to_string();
     assert!(
-        msg.starts_with(commands::compact::MARK_REFUSED)
+        msg.starts_with(crate::sim::history::MARK_REFUSED)
             && msg.contains("nothing was changed")
             && msg.contains(needle),
         "expected a mark refusal naming {needle:?}, got: {msg}"

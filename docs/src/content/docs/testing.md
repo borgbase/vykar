@@ -79,7 +79,7 @@ Unit tests in `vykar-core` cover each subsystem in isolation. Fast feedback (sec
 
 ## Protocol Simulation
 
-The protocol simulator (`vykar-core/src/sim`, compiled for tests and with the `sim` feature) runs multiple logical clients running real vykar commands over a shared, deterministic in-memory store (`SimStore`). Clients run on virtual time with independent host identities (`HostEnv`) and per-client cache directories, while `SimStore` logs every operation, maintains its own server clock for object `mtime`s, and injects faults. Every run uses an encrypted repository (AES-256-GCM with a fast KDF so object names stay fresh without slowing down searches).
+The protocol simulator (`vykar-core/src/sim`, compiled only for vykar-core's unit tests) runs multiple logical clients running real vykar commands over a shared, deterministic in-memory store (`SimStore`). Clients run on virtual time with independent host identities (`HostEnv`) and per-client cache directories, while `SimStore` logs every operation, maintains its own server clock for object `mtime`s, and injects faults. Every run uses an encrypted repository (AES-256-GCM with a fast KDF so object names stay fresh without slowing down searches).
 
 ```mermaid
 flowchart LR

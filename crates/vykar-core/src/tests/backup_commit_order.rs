@@ -1045,10 +1045,7 @@ fn snapshot_put_failure_after_the_index_write_keeps_its_packs() {
     )
     .unwrap_err()
     .to_string();
-    assert!(
-        err.starts_with(crate::commands::compact::MARK_REFUSED),
-        "{err}"
-    );
+    assert!(err.starts_with(crate::sim::history::MARK_REFUSED), "{err}");
     assert_eq!(repo_keys(&config, "packs/"), packs);
 
     let out = run_backup(&config, &src, &Shared::default()).unwrap();

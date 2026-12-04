@@ -30,8 +30,7 @@ pub mod storage;
 #[doc(hidden)]
 pub mod fuzzing;
 
-#[cfg(any(test, feature = "sim"))]
-#[doc(hidden)]
+#[cfg(test)]
 pub mod sim;
 
 #[cfg(any(test, feature = "testing"))]

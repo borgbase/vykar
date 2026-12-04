@@ -30,7 +30,7 @@ fn storage_label(init_opts: Option<&InitOptions>) -> String {
         .unwrap_or_else(|| "the configured server".to_string())
 }
 
-#[cfg(any(test, feature = "sim", feature = "testing"))]
+#[cfg(any(test, feature = "testing"))]
 thread_local! {
     /// Set by [`with_cheap_kdf`]: init on this thread wraps the master key
     /// with Argon2id parameters cheap enough for the simulator. On by
@@ -44,8 +44,8 @@ thread_local! {
 /// master key with Argon2id t = 1, m = 8 KiB, p = 1 (the simulator's
 /// encrypted template; tests). Opens derive with the parameters the blob
 /// stores, so later opens of such a repository are cheap without it.
-/// Not API: test support (features sim, testing).
-#[cfg(any(test, feature = "sim", feature = "testing"))]
+/// Not API: test support (feature testing).
+#[cfg(any(test, feature = "testing"))]
 pub fn with_cheap_kdf<T>(f: impl FnOnce() -> T) -> T {
     struct Restore(bool);
     impl Drop for Restore {
@@ -60,8 +60,8 @@ pub fn with_cheap_kdf<T>(f: impl FnOnce() -> T) -> T {
 /// Runs `f` and returns how many repositories it opened on this thread
 /// (`Repo::open` and `open_shared`, failed opens included). Nested calls
 /// count their own opens, and the outer total includes them.
-/// Not API: test support (features sim, testing).
-#[cfg(any(test, feature = "sim", feature = "testing"))]
+/// Not API: test support (feature testing).
+#[cfg(any(test, feature = "testing"))]
 pub fn count_repo_opens<T>(f: impl FnOnce() -> T) -> (T, usize) {
     /// Restores the outer count plus this call's opens, also on unwind.
     struct Restore(usize);
@@ -80,7 +80,7 @@ pub fn count_repo_opens<T>(f: impl FnOnce() -> T) -> (T, usize) {
 /// Wrap a new repository's master key with the passphrase: the product's
 /// Argon2id parameters, or [`with_cheap_kdf`]'s inside it.
 fn wrap_master_key(master_key: &MasterKey, pass: &str) -> Result<EncryptedKey> {
-    #[cfg(any(test, feature = "sim", feature = "testing"))]
+    #[cfg(any(test, feature = "testing"))]
     if CHEAP_KDF.with(std::cell::Cell::get) {
         return master_key.to_encrypted_with_kdf(pass, 1, 8, 1);
     }
@@ -439,7 +439,7 @@ impl Repo {
         cache_dir: Option<PathBuf>,
         opts: &OpenOptions,
     ) -> Result<(Self, Option<FileCacheLoad>)> {
-        #[cfg(any(test, feature = "sim", feature = "testing"))]
+        #[cfg(any(test, feature = "testing"))]
         REPO_OPENS.with(|c| c.set(c.get() + 1));
         // Read config
         let config_data = storage

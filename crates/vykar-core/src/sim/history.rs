@@ -66,6 +66,14 @@ pub struct ErrorRecord {
 /// by substring for wrapped errors.
 pub const INDEX_CHANGED_TEXT: &str = "the index changed on storage after it was loaded";
 
+/// The start of [`VykarError::MarkRefused`]'s text, the error a compact
+/// returns when the mark fails.
+pub const MARK_REFUSED: &str = "compact refused: the live snapshots could not be marked";
+
+/// The start of [`VykarError::SlowIndexWrite`]'s text, the error an index
+/// write refused by `repo::ages::INDEX_WRITE_LIMIT` fails with.
+pub const SLOW_INDEX_WRITE_TEXT: &str = "the index write took longer than";
+
 pub fn classify(err: &VykarError) -> ErrorClass {
     let allowed = match err {
         VykarError::Locked(_) => Some(AllowedError::Locked),
@@ -89,10 +97,8 @@ pub fn classify(err: &VykarError) -> ErrorClass {
         // Other (repair_load_refusal, check's Other(msg.clone()), the CLI's
         // hooked command) still carries the text.
         VykarError::Other(m) if m.contains(INDEX_CHANGED_TEXT) => Some(AllowedError::IndexChanged),
-        VykarError::Other(m) if m.starts_with(crate::commands::compact::MARK_REFUSED) => {
-            Some(AllowedError::MarkRefused)
-        }
-        VykarError::Other(m) if m.starts_with(crate::repo::ages::SLOW_INDEX_WRITE_TEXT) => {
+        VykarError::Other(m) if m.starts_with(MARK_REFUSED) => Some(AllowedError::MarkRefused),
+        VykarError::Other(m) if m.starts_with(SLOW_INDEX_WRITE_TEXT) => {
             Some(AllowedError::SlowIndexWrite)
         }
         _ => None,

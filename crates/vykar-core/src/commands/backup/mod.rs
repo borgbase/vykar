@@ -6,10 +6,10 @@ mod instrument;
 pub(crate) mod item_cut;
 mod listing;
 mod phases;
-#[cfg(any(test, feature = "sim"))]
+#[cfg(test)]
 pub(crate) use phases::CommitInProgress;
 pub(crate) use phases::PendingCommit;
-#[cfg(any(test, feature = "sim"))]
+#[cfg(test)]
 pub(crate) use phases::Protection;
 pub(crate) mod pipeline;
 mod source;

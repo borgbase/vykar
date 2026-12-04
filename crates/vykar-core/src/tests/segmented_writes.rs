@@ -1405,7 +1405,7 @@ fn empty_index_folds_to_a_head_without_base() {
     .unwrap_err()
     .to_string();
     drop(repo);
-    assert!(err.starts_with(commands::compact::MARK_REFUSED), "{err}");
+    assert!(err.starts_with(crate::sim::history::MARK_REFUSED), "{err}");
     assert!(err.contains("no snapshot was listed"), "{err}");
     assert!(err.contains(&format!("holds {entries} chunks")), "{err}");
     assert_eq!(fx.head(), head, "nothing written");

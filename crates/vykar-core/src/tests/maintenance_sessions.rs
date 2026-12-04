@@ -461,7 +461,7 @@ fn the_mark_still_fails_on_other_read_errors() {
     let rc = sim.compact(a);
     assert!(!rc.is_ok(), "{}", rc.detail());
     assert!(
-        rc.detail().contains(crate::commands::compact::MARK_REFUSED),
+        rc.detail().contains(crate::sim::history::MARK_REFUSED),
         "{}",
         rc.detail()
     );

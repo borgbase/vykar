@@ -9,8 +9,10 @@ use serde::{Deserialize, Serialize};
 use vykar_types::chunk_id::ChunkId;
 use vykar_types::pack_id::PackId;
 
+#[cfg(any(test, feature = "testing", feature = "fuzzing"))]
+use super::ChunkIndex;
+use super::ChunkIndexEntry;
 use super::hasher::ChunkIdHashMap;
-use super::{ChunkIndex, ChunkIndexEntry};
 
 /// Wire format of `index`, encrypted with context `b"index"`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,6 +99,7 @@ impl LegacyChunkIndex {
 
     /// [`Self::live`] collected into a `ChunkIndex` (tests; the upgrade applies the same
     /// rule in `table::base_body_from_legacy`).
+    #[cfg(any(test, feature = "testing", feature = "fuzzing"))]
     pub fn to_live_index(&self) -> ChunkIndex {
         let mut index = ChunkIndex::with_capacity(self.entries.len());
         for (id, e) in self.live() {
@@ -106,8 +109,9 @@ impl LegacyChunkIndex {
     }
 }
 
-/// A legacy index with refcount 1 for every entry of `index` (test and
-/// fuzz encoders of legacy repositories).
+/// A legacy index with refcount 1 for every entry of `index` (test
+/// encoders of legacy repositories).
+#[cfg(any(test, feature = "testing", feature = "fuzzing"))]
 impl From<&ChunkIndex> for LegacyChunkIndex {
     fn from(index: &ChunkIndex) -> Self {
         let mut legacy = Self::default();

@@ -519,9 +519,10 @@ fn upgrade_leaves_the_index_and_the_table_at_the_new_state() {
         }
 
         let mut repo = fx.open_legacy(&fx.cache()).unwrap();
-        let outcome =
-            commands::util::with_exclusive_session(&mut repo, |r| r.upgrade_index_layout())
-                .unwrap();
+        let outcome = commands::util::with_exclusive_session(&mut repo, |r| {
+            r.upgrade_index_layout_with(None)
+        })
+        .unwrap();
         assert!(
             matches!(outcome, UpgradeOutcome::Upgraded { resumed: r, .. } if r == resume),
             "{outcome:?}"
@@ -691,7 +692,7 @@ fn upgrade_with_fence(
     let mut repo = fx.open_legacy(&fx.cache()).unwrap();
     commands::util::with_exclusive_session(&mut repo, |repo| {
         repo.replace_fence_for_test(crate::repo::Fence::marker(fence));
-        repo.upgrade_index_layout()
+        repo.upgrade_index_layout_with(None)
     })
 }
 
@@ -1327,7 +1328,8 @@ fn upgrade_reads_the_index_with_a_plain_get() {
     )
     .unwrap();
     let outcome =
-        commands::util::with_exclusive_session(&mut repo, |r| r.upgrade_index_layout()).unwrap();
+        commands::util::with_exclusive_session(&mut repo, |r| r.upgrade_index_layout_with(None))
+            .unwrap();
     drop(repo);
     assert!(
         matches!(outcome, UpgradeOutcome::Upgraded { resumed: false, .. }),

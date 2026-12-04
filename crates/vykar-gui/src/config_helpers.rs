@@ -47,7 +47,7 @@ pub(crate) fn write_tmp_secure(path: &Path, contents: &[u8]) -> io::Result<()> {
 pub(crate) fn validate_config(
     config_path: &std::path::Path,
 ) -> Result<Vec<config::ResolvedRepo>, String> {
-    let repos = app::load_runtime_config_from_path(config_path).map_err(|e| format!("{e}"))?;
+    let repos = config::load_and_resolve(config_path).map_err(|e| format!("{e}"))?;
     // Loading already refuses an `every` or `cron` that does not parse; this
     // catches a schedule whose next run still cannot be computed (a cron
     // expression with no upcoming match, such as `0 0 30 2 *`). Every repo can

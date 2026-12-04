@@ -32,16 +32,6 @@ fn post_commit_warning(events: &dyn EventSink<CommitEvent>, message: String) {
 }
 
 impl Repo {
-    /// Load the chunk index from storage on demand: GET the head and bring
-    /// a local chunk table to it. Can be called after opening without
-    /// `load_index` to lazily load the index. Also recalculates the data pack
-    /// writer target from the loaded index.
-    pub fn load_chunk_index(&mut self) -> Result<()> {
-        let synced = self.sync_index(None, true)?;
-        self.install_synced_index(synced);
-        Ok(())
-    }
-
     /// Load the index for the snapshot view already captured at open.
     pub(crate) fn load_chunk_index_for_snapshot_view(&mut self) -> Result<()> {
         // Open reads the head after listing snapshots, so it covers the

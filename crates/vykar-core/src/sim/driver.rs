@@ -735,11 +735,6 @@ impl Signature {
                 | Signature::LateHeadSegmentCollected
         )
     }
-
-    /// Signatures that name a hazard (all but `Unknown`).
-    pub fn is_hazard(self) -> bool {
-        self != Signature::Unknown
-    }
 }
 
 /// One decision of a trace.

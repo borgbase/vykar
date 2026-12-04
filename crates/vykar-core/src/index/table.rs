@@ -35,7 +35,7 @@
 //! [`LiveIndex`] is the in-memory index of a repository: one mapped table,
 //! the `applied` overlay (what the head's segments did to it, shared with
 //! write sessions and never edited in place) and the copy-on-write `edits`
-//! of this process, with the API of [`ChunkIndex`].
+//! of this process.
 
 // Overlay columns have exactly the table's entry count; every position used
 // to index them comes from a lookup in that table or a range over its length.
@@ -61,7 +61,7 @@ use super::dedup_cache::{self, chunk_id_to_u64};
 use super::hasher::ChunkIdHashMap;
 use super::head::{ObjectName, SegmentKind, SegmentRef};
 use super::segment_v2::{Location, SegmentBody, SegmentSections};
-use super::{ChunkIndex, ChunkIndexEntry, LegacyChunkIndex, LegacyIndexEntry};
+use super::{ChunkIndexEntry, LegacyChunkIndex, LegacyIndexEntry};
 use vykar_types::chunk_id::ChunkId;
 use vykar_types::error::{Result, VykarError};
 use vykar_types::pack_id::PackId;
@@ -696,7 +696,7 @@ pub(crate) fn prune_local_index_files(
 /// count.
 #[cfg(test)]
 pub(crate) fn base_body_from_chunk_index(
-    index: &ChunkIndex,
+    index: &super::ChunkIndex,
     anchor: &Path,
 ) -> Result<(TempPath, u64)> {
     base_body_from_entries(index.iter().collect(), |e| *e, anchor)
@@ -1649,8 +1649,9 @@ impl LiveIndex {
     }
 
     /// A `ChunkIndex` holding the same entries (tests, oracles).
-    pub fn to_chunk_index(&self) -> ChunkIndex {
-        let mut index = ChunkIndex::with_capacity(self.len());
+    #[cfg(any(test, feature = "testing", feature = "fuzzing"))]
+    pub fn to_chunk_index(&self) -> super::ChunkIndex {
+        let mut index = super::ChunkIndex::with_capacity(self.len());
         for (id, e) in self.iter() {
             index.insert_entry(id, e);
         }

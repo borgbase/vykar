@@ -949,34 +949,31 @@ fn stream_paths(stream: &[u8]) -> Vec<String> {
 }
 
 #[test]
-fn item_stream_reader_loads_index_once_across_snapshots() {
+fn snapshot_view_index_load_reads_no_head() {
     let tmp = tempfile::tempdir().unwrap();
     let (_config, _repo_id, _) = two_snapshot_repo(tmp.path());
 
     let (mut repo, index_gets) = open_counting_repo(&tmp.path().join("repo"));
-    let mut reader = commands::list::ItemStreamReader::new(&repo);
-    let s1 = reader
-        .load(&mut repo, "snap1", &CancelToken::new())
-        .unwrap();
-    let s2 = reader
-        .load(&mut repo, "snap2", &CancelToken::new())
-        .unwrap();
+    commands::list::ensure_snapshot_view_index(&mut repo).unwrap();
+    let s1 =
+        commands::list::load_snapshot_item_stream(&mut repo, "snap1", &CancelToken::new()).unwrap();
+    let s2 =
+        commands::list::load_snapshot_item_stream(&mut repo, "snap2", &CancelToken::new()).unwrap();
 
     assert!(!stream_paths(&s1).iter().any(|p| p.contains("b.txt")));
     assert!(stream_paths(&s2).iter().any(|p| p.contains("b.txt")));
-    assert!(reader.index_loaded());
+    // The one head GET is the open's.
     assert_eq!(index_gets.load(Ordering::Relaxed), 1);
 }
 #[test]
-fn item_stream_reader_propagates_interrupt_without_fallback() {
+fn item_stream_load_checks_cancel_before_resolving() {
     let tmp = tempfile::tempdir().unwrap();
     two_snapshot_repo(tmp.path());
 
     let (mut repo, index_gets) = open_counting_repo(&tmp.path().join("repo"));
-    let mut reader = commands::list::ItemStreamReader::new(&repo);
     let cancel = CancelToken::new();
     cancel.cancel();
-    let err = reader.load(&mut repo, "snap1", &cancel).unwrap_err();
+    let err = commands::list::load_snapshot_item_stream(&mut repo, "snap1", &cancel).unwrap_err();
 
     assert!(matches!(err, VykarError::Interrupted), "got {err:?}");
     assert_eq!(index_gets.load(Ordering::Relaxed), 1);

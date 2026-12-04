@@ -87,7 +87,7 @@ pub struct WriterModeReport {
     pub put_if_absent_offered: bool,
 }
 
-/// What [`super::RepoWriter::upgrade_index_layout`] did.
+/// What [`super::RepoWriter::upgrade_index_layout_with`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpgradeOutcome {
     /// The repository already uses the current format.
@@ -167,7 +167,7 @@ impl Repo {
     /// Upgrade a v2/v3 repository to v6 in place; see the module docs.
     /// The caller runs as an exclusive session, holding the legacy lock key
     /// too on v2/v3; their check is `fence`
-    /// (`RepoWriter::upgrade_index_layout`). One-way: older binaries cannot
+    /// (`RepoWriter::upgrade_index_layout_with`). One-way: older binaries cannot
     /// read the repository afterwards.
     ///
     /// `requested`: the writer mode to record (`--commit-mode`); `None`:

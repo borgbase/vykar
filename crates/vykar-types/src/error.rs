@@ -319,15 +319,6 @@ pub enum VykarError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 
-    /// An I/O error with the path it happened at ([`IoContext::ctx`]).
-    /// Classified like `Io` ([`VykarError::io_error`]).
-    #[error("I/O error at {path}: {source}")]
-    IoAt {
-        path: String,
-        #[source]
-        source: std::io::Error,
-    },
-
     #[error("{0}")]
     Locked(LockHolder),
 
@@ -536,21 +527,6 @@ fn slow_index_write_suffix(head_written: bool) -> &'static str {
     }
 }
 
-/// Attach the path an I/O error happened at. For new code; the blanket
-/// `#[from] io::Error` stays for `?` without context.
-pub trait IoContext<T> {
-    fn ctx(self, path: impl AsRef<std::path::Path>) -> Result<T>;
-}
-
-impl<T> IoContext<T> for std::result::Result<T, std::io::Error> {
-    fn ctx(self, path: impl AsRef<std::path::Path>) -> Result<T> {
-        self.map_err(|source| VykarError::IoAt {
-            path: path.as_ref().display().to_string(),
-            source,
-        })
-    }
-}
-
 /// On Unix, returns `true` if the raw OS error is EIO (errno 5).
 fn is_eio(e: &std::io::Error) -> bool {
     #[cfg(unix)]
@@ -667,16 +643,16 @@ impl VykarError {
     /// refuses every further store and save regardless.
     pub fn is_soft_file_error(&self) -> bool {
         match self {
-            VykarError::Io(e) | VykarError::IoAt { source: e, .. } => is_soft_backup_io_error(e),
+            VykarError::Io(e) => is_soft_backup_io_error(e),
             VykarError::FileChangedDuringRead { .. } => true,
             _ => false,
         }
     }
 
-    /// The I/O error inside `Io` or `IoAt`.
+    /// The I/O error inside `Io`.
     pub fn io_error(&self) -> Option<&std::io::Error> {
         match self {
-            Self::Io(e) | Self::IoAt { source: e, .. } => Some(e),
+            Self::Io(e) => Some(e),
             _ => None,
         }
     }
@@ -1003,28 +979,6 @@ mod tests {
             assert_eq!(got, want);
             assert!(!got.contains('\n'), "{got}");
         }
-    }
-
-    #[test]
-    fn io_context_keeps_the_io_error() {
-        let r: std::io::Result<()> = Err(std::io::Error::from_raw_os_error(5));
-        let e = r.ctx("/x").unwrap_err();
-        assert!(
-            matches!(&e, VykarError::IoAt { path, .. } if path == "/x"),
-            "{e:?}"
-        );
-        assert!(e.to_string().starts_with("I/O error at /x: "), "{e}");
-        #[cfg(unix)]
-        {
-            assert_eq!(e.io_error().and_then(|io| io.raw_os_error()), Some(5));
-            assert!(e.is_soft_file_error());
-        }
-
-        let r: std::io::Result<()> =
-            Err(std::io::Error::from(std::io::ErrorKind::ConnectionRefused));
-        let e = r.ctx("/y").unwrap_err();
-        assert!(e.io_error().is_some());
-        assert!(!e.is_soft_file_error());
     }
 
     #[test]

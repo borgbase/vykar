@@ -179,6 +179,7 @@ pub fn unpack_object_expect_with_context(
 
 /// Context-bound variant that decrypts into a caller-provided buffer.
 /// Reduces allocation churn when called repeatedly in a hot loop.
+#[cfg(test)]
 pub fn unpack_object_expect_with_context_into(
     data: &[u8],
     expected_type: ObjectType,

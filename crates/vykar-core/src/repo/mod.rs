@@ -609,7 +609,7 @@ pub struct OpenOptions {
     /// the index; every other command refuses such a repository.
     pub tolerate_broken_index: bool,
     /// Open a v2/v3 repository instead of refusing it. Only `vykar upgrade`
-    /// sets this. Such a handle supports `upgrade_index_layout` and
+    /// sets this. Such a handle supports `upgrade_index_layout_with` and
     /// `legacy_index` only; it has no head, and `load_index` is refused.
     pub legacy_format: bool,
     /// Clock and identity for the session and maintenance code.

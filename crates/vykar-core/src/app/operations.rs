@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use rand::Rng;
 
 use crate::app::error::{SkipKind, SkipReason};
-pub use crate::app::error::{StepError, StepErrorKind};
+use crate::app::error::{StepError, StepErrorKind};
 use crate::app::passphrase::RepoPassphrase;
 #[cfg(test)]
 use crate::app::passphrase::{NoPrompt, PassphraseCache};

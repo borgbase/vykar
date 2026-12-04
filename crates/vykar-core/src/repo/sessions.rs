@@ -82,13 +82,7 @@ pub(crate) fn single_writer_listing(
     env: &HostEnv,
     own: &str,
 ) -> Result<Option<HeadWriter>> {
-    let (cleaned, live, _) = reap_sessions(
-        storage,
-        default_stale_session_duration(),
-        env,
-        ReapNow::OwnSession(own),
-        false,
-    )?;
+    let (cleaned, live, _) = reap_sessions(storage, env, ReapNow::OwnSession(own), false)?;
     if !cleaned.is_empty() {
         info!(count = cleaned.len(), sessions = ?cleaned, "cleaned up stale backup sessions");
     }
@@ -398,7 +392,7 @@ pub fn is_exclusive_session(session_id: &str) -> bool {
 /// Sessions whose newest marker was last written strictly longer ago than
 /// this (by its mtime on the store's clock; by its `last_refresh` when the
 /// listing reports no mtime) are treated as stale. Shared between maintenance cleanup
-/// ([`cleanup_stale_sessions`]) and pending-index recovery.
+/// (`reap_sessions`) and pending-index recovery.
 ///
 /// Set to 3× the 15-minute session heartbeat interval — two missed refreshes
 /// still keep a session live, a third marks it dead.
@@ -778,22 +772,17 @@ pub(crate) fn register_exclusive(
     let now = env.now_utc();
     let entry = SessionEntry::new(env, now, now);
     let written = put_marker(storage, &key, &entry, env)?;
-    let (cleaned, live, now) = match reap_sessions(
-        storage,
-        default_stale_session_duration(),
-        env,
-        ReapNow::OwnSession(&session_id),
-        true,
-    ) {
-        Ok(listed) => listed,
-        Err(e) => {
-            deregister_session(storage, &session_id, env);
-            return Err(VykarError::Other(format!(
-                "cannot clean up stale backup sessions (storage error: {e}); \
+    let (cleaned, live, now) =
+        match reap_sessions(storage, env, ReapNow::OwnSession(&session_id), true) {
+            Ok(listed) => listed,
+            Err(e) => {
+                deregister_session(storage, &session_id, env);
+                return Err(VykarError::Other(format!(
+                    "cannot clean up stale backup sessions (storage error: {e}); \
                  refusing maintenance to avoid data loss"
-            )));
-        }
-    };
+                )));
+            }
+        };
     debug!(
         session_id,
         live = live.len(),
@@ -1700,6 +1689,7 @@ impl Drop for SessionGuard {
 }
 
 /// List the IDs of all sessions with a marker, sorted, one per session.
+#[cfg(any(test, feature = "testing"))]
 pub fn list_sessions(storage: &dyn StorageBackend) -> Result<Vec<String>> {
     let keys = storage.list(SESSIONS_PREFIX)?;
     Ok(group_session_markers(&keys)
@@ -1708,35 +1698,10 @@ pub fn list_sessions(storage: &dyn StorageBackend) -> Result<Vec<String>> {
         .collect())
 }
 
-/// Remove sessions whose marker is older than `max_age`, or left on this
-/// machine. Returns the IDs of cleaned sessions.
-///
-/// A session is judged by its newest listed marker key; when that one is
-/// stale, every listed key of the session is deleted, and an older key of a
-/// session whose newest key is fresh is kept.
-///
-/// Ages are on the store's clock: (`now` − the marker key's mtime), `now`
-/// being the mtime of an object the caller has just written. The timestamps inside a marker are used only
-/// when the listing reports no mtime; with an mtime but no `now` nothing is
-/// stale by age (fail closed). A malformed marker (unparseable JSON or bad
-/// timestamps) is judged by its mtime alone: it is preserved, and keeps
-/// compact from deleting orphan packs, while younger than `max_age`, and is reaped like any stale
-/// marker after that; without an mtime it is preserved.
-///
-/// `.index` journals for cleaned sessions are **preserved** so the next backup
-/// can recover uploaded-but-uncommitted chunks via `recover_pending_index()`.
-/// Orphaned `.index` files from a *prior* cleanup run (no companion `.json`
-/// and not cleaned this invocation) are deleted — they already had their
-/// grace period. With `now` known, probes under `sessions/` (the
-/// put-if-absent check's, the existing-pack clock's) older than an hour
-/// (debris of a failed delete) are removed too, best effort.
-///
-/// `env` gives the fallback time and enables same-host detection: if
-/// `same_host` finds the session was left by a dead process or an earlier
-/// boot of this machine, it is treated as stale regardless of age. Sessions
-/// from other hosts, other installations and old clients are only cleaned
-/// by the `max_age` timeout.
-pub fn cleanup_stale_sessions(
+/// [`reap_sessions`] by `max_age`, returning the IDs of the cleaned
+/// sessions (tests).
+#[cfg(test)]
+pub(crate) fn cleanup_stale_sessions(
     storage: &dyn StorageBackend,
     max_age: Duration,
     env: &HostEnv,
@@ -1745,18 +1710,16 @@ pub fn cleanup_stale_sessions(
     cleanup_stale_sessions_keeping(storage, max_age, env, now).map(|(cleaned, _)| cleaned)
 }
 
-/// [`cleanup_stale_sessions`], also returning the sessions it kept, in
-/// ascending session ID order, from the same listing and GETs of each
-/// session's newest key: one whose newest key is malformed, or gone since
-/// the LIST, has `entry: None` (no horizon). Maintenance uses it so
-/// `sessions/` is listed once. Removes old probe debris as that does.
+/// [`reap_sessions`] by `max_age`, returning the cleaned and the kept
+/// sessions (tests).
+#[cfg(test)]
 pub(crate) fn cleanup_stale_sessions_keeping(
     storage: &dyn StorageBackend,
     max_age: Duration,
     env: &HostEnv,
     now: Option<StoreNow>,
 ) -> Result<(Vec<String>, Vec<LiveSession>)> {
-    reap_sessions(storage, max_age, env, ReapNow::Known(now), true)
+    reap_sessions_aged(storage, max_age, env, ReapNow::Known(now), true)
         .map(|(cleaned, kept, _)| (cleaned, kept))
 }
 
@@ -1773,7 +1736,7 @@ pub(crate) enum ReapNow<'a> {
 }
 
 /// The stale-session reap and live listing of a maintenance run
-/// (04 step 9, compact's sessions #1): [`cleanup_stale_sessions_keeping`]
+/// (04 step 9, compact's sessions #1): [`reap_sessions`]
 /// from one listing of `sessions/`, "now" being the mtime of `own`'s
 /// newest key in it ([`ReapNow::OwnSession`]). Returns the cleaned
 /// sessions, the live ones other than `own`, and that "now" (`None`
@@ -1783,13 +1746,7 @@ pub(crate) fn reap_sessions_registered(
     env: &HostEnv,
     own: &str,
 ) -> Result<(Vec<String>, Vec<LiveSession>, Option<StoreNow>)> {
-    reap_sessions(
-        storage,
-        default_stale_session_duration(),
-        env,
-        ReapNow::OwnSession(own),
-        true,
-    )
+    reap_sessions(storage, env, ReapNow::OwnSession(own), true)
 }
 
 /// How one session's newest listed marker key is judged (the body of
@@ -1888,13 +1845,59 @@ fn judge_session(
     }
 }
 
-/// [`cleanup_stale_sessions_keeping`]; `delete_orphan_journals`: whether its
-/// second pass runs (a backup's single-writer listing skips it, so a
-/// crashed session's journal keeps its grace until the next maintenance, as
-/// before backups listed sessions at their commit). The second pass also removes
-/// probe debris older than [`CLOCK_PROBE_DEBRIS_AGE`] when "now" is known.
-/// Also returns the "now" it judged ages by.
+/// Remove sessions whose marker is older than [`SESSION_STALE_SECS`], or
+/// left on this machine. Returns the IDs of the cleaned sessions, the
+/// sessions it kept and the "now" it judged ages by. The kept sessions are
+/// in ascending session ID order, from the same listing and GETs of each
+/// session's newest key: one whose newest key is malformed, or gone since
+/// the LIST, has `entry: None` (no horizon).
+///
+/// A session is judged by its newest listed marker key; when that one is
+/// stale, every listed key of the session is deleted, and an older key of a
+/// session whose newest key is fresh is kept.
+///
+/// Ages are on the store's clock: (`now` − the marker key's mtime), `now`
+/// being the mtime of an object the caller has just written. The timestamps inside a marker are used only
+/// when the listing reports no mtime; with an mtime but no `now` nothing is
+/// stale by age (fail closed). A malformed marker (unparseable JSON or bad
+/// timestamps) is judged by its mtime alone: it is preserved, and keeps
+/// compact from deleting orphan packs, while younger than the stale age, and is reaped like any stale
+/// marker after that; without an mtime it is preserved.
+///
+/// `delete_orphan_journals`: whether the second pass runs (a backup's
+/// single-writer listing skips it, so a crashed session's journal keeps its
+/// grace until the next maintenance, as before backups listed sessions at
+/// their commit). `.index` journals for cleaned sessions are **preserved**
+/// so the next backup can recover uploaded-but-uncommitted chunks via
+/// `recover_pending_index()`. Orphaned `.index` files from a *prior*
+/// cleanup run (no companion `.json` and not cleaned this invocation) are
+/// deleted by the second pass — they already had their grace period. With
+/// "now" known, the second pass also removes probes under `sessions/` (the
+/// put-if-absent check's, the existing-pack clock's) older than
+/// [`CLOCK_PROBE_DEBRIS_AGE`] (debris of a failed delete), best effort.
+///
+/// `env` gives the fallback time and enables same-host detection: if
+/// `same_host` finds the session was left by a dead process or an earlier
+/// boot of this machine, it is treated as stale regardless of age. Sessions
+/// from other hosts, other installations and old clients are only cleaned
+/// by the stale-age timeout.
 fn reap_sessions(
+    storage: &dyn StorageBackend,
+    env: &HostEnv,
+    now: ReapNow<'_>,
+    delete_orphan_journals: bool,
+) -> Result<(Vec<String>, Vec<LiveSession>, Option<StoreNow>)> {
+    reap_sessions_aged(
+        storage,
+        default_stale_session_duration(),
+        env,
+        now,
+        delete_orphan_journals,
+    )
+}
+
+/// [`reap_sessions`] judging staleness by `max_age` (tests pass other ages).
+fn reap_sessions_aged(
     storage: &dyn StorageBackend,
     max_age: Duration,
     env: &HostEnv,
@@ -2144,7 +2147,7 @@ pub struct StaleSessionsCleared {
 /// (`StoreClock::in_sessions`, the existing-pack check's: the mtime the
 /// store gives an object this call writes), since this caller has no
 /// marker of its own; a failed probe is "now unknown" (fail closed). Then
-/// `reap_sessions` (the reap of `cleanup_stale_sessions_keeping`, without
+/// `reap_sessions` (the maintenance reap, without
 /// its second pass) judges every session as the reapers do
 /// (`judge_session`: stale past `SESSION_STALE_SECS` on that clock, or left
 /// on this machine by a process that is provably gone, `same_host`) and
@@ -2166,13 +2169,7 @@ pub fn clear_stale_sessions(
     env: &HostEnv,
 ) -> Result<StaleSessionsCleared> {
     let now = super::ages::StoreClock::in_sessions().now(storage, env).0;
-    let (removed, live, _) = reap_sessions(
-        storage,
-        default_stale_session_duration(),
-        env,
-        ReapNow::Known(now),
-        false,
-    )?;
+    let (removed, live, _) = reap_sessions(storage, env, ReapNow::Known(now), false)?;
     Ok(StaleSessionsCleared {
         removed,
         live,

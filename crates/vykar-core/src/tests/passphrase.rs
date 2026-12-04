@@ -4,8 +4,8 @@
 use zeroize::Zeroizing;
 
 use crate::app::passphrase::{
-    InitPassphrase, InitPromptStage, PromptContext, configured_passphrase, has_configured_source,
-    init_env_passphrase, reset_env_passphrase_cache, resolve_init_passphrase, resolve_passphrase,
+    InitPassphrase, InitPromptStage, configured_passphrase, has_configured_source,
+    init_env_passphrase, reset_env_passphrase_cache, resolve_init_passphrase,
     resolving_runs_command,
 };
 use crate::config::EncryptionModeConfig;
@@ -44,7 +44,7 @@ fn print_script(text: &str) -> String {
 }
 
 #[test]
-fn resolve_passphrase_uses_expected_precedence() {
+fn configured_passphrase_uses_expected_precedence() {
     let _lock = CWD_LOCK.lock().unwrap();
     let tmp = tempfile::tempdir().unwrap();
     let repo_dir = tmp.path().join("repo");
@@ -55,36 +55,23 @@ fn resolve_passphrase_uses_expected_precedence() {
     set_vykar_passphrase(Some("env-pass"));
     config.encryption.passphrase = Some("inline-pass".into());
     config.encryption.passcommand = Some(print_script("cmd-pass"));
-    let pass = resolve_passphrase(&config, None, |_prompt| {
-        Ok(Some(Zeroizing::new("prompt-pass".into())))
-    })
-    .unwrap();
+    let pass = configured_passphrase(&config).unwrap();
     assert_eq!(pass.as_deref().map(String::as_str), Some("inline-pass"));
 
     config.encryption.passphrase = None;
-    let pass = resolve_passphrase(&config, None, |_prompt| {
-        Ok(Some(Zeroizing::new("prompt-pass".into())))
-    })
-    .unwrap();
+    let pass = configured_passphrase(&config).unwrap();
     assert_eq!(pass.as_deref().map(String::as_str), Some("cmd-pass"));
 
     config.encryption.passcommand = None;
-    let pass = resolve_passphrase(&config, None, |_prompt| {
-        Ok(Some(Zeroizing::new("prompt-pass".into())))
-    })
-    .unwrap();
+    let pass = configured_passphrase(&config).unwrap();
     assert_eq!(pass.as_deref().map(String::as_str), Some("env-pass"));
 
     set_vykar_passphrase(None);
-    let pass = resolve_passphrase(&config, None, |_prompt| {
-        Ok(Some(Zeroizing::new("prompt-pass".into())))
-    })
-    .unwrap();
-    assert_eq!(pass.as_deref().map(String::as_str), Some("prompt-pass"));
+    assert!(configured_passphrase(&config).unwrap().is_none());
 }
 
 #[test]
-fn resolve_passphrase_surfaces_passcommand_failure() {
+fn configured_passphrase_surfaces_passcommand_failure() {
     let _lock = CWD_LOCK.lock().unwrap();
     let tmp = tempfile::tempdir().unwrap();
     let repo_dir = tmp.path().join("repo");
@@ -95,17 +82,13 @@ fn resolve_passphrase_surfaces_passcommand_failure() {
     config.encryption.passcommand = Some("exit 7".into());
     set_vykar_passphrase(None);
 
-    let err = resolve_passphrase(&config, None, |_prompt| {
-        Ok(Some(Zeroizing::new("prompt-pass".into())))
-    })
-    .err()
-    .unwrap();
+    let err = configured_passphrase(&config).err().unwrap();
     assert!(format!("{err}").contains("passcommand failed"));
 }
 
 #[cfg(not(windows))]
 #[test]
-fn resolve_passphrase_passcommand_handles_shell_quoting() {
+fn configured_passphrase_passcommand_handles_shell_quoting() {
     let _lock = CWD_LOCK.lock().unwrap();
     let tmp = tempfile::tempdir().unwrap();
     let repo_dir = tmp.path().join("repo");
@@ -117,16 +100,13 @@ fn resolve_passphrase_passcommand_handles_shell_quoting() {
     config.encryption.passcommand = Some("printf '%s' 'hello world'".into());
     set_vykar_passphrase(None);
 
-    let pass = resolve_passphrase(&config, None, |_prompt| {
-        Ok(Some(Zeroizing::new("prompt-pass".into())))
-    })
-    .unwrap();
+    let pass = configured_passphrase(&config).unwrap();
     assert_eq!(pass.as_deref().map(String::as_str), Some("hello world"));
 }
 
 #[cfg(not(windows))]
 #[test]
-fn resolve_passphrase_passcommand_gets_null_stdin() {
+fn configured_passphrase_passcommand_gets_null_stdin() {
     let _lock = CWD_LOCK.lock().unwrap();
     let tmp = tempfile::tempdir().unwrap();
     let repo_dir = tmp.path().join("repo");
@@ -140,40 +120,12 @@ fn resolve_passphrase_passcommand_gets_null_stdin() {
     set_vykar_passphrase(None);
 
     let start = std::time::Instant::now();
-    let pass = resolve_passphrase(&config, None, |_prompt| {
-        Ok(Some(Zeroizing::new("prompt-pass".into())))
-    })
-    .unwrap();
+    let pass = configured_passphrase(&config).unwrap();
     assert_eq!(pass.as_deref().map(String::as_str), Some("drained"));
     assert!(
         start.elapsed() < std::time::Duration::from_secs(10),
         "passcommand should not have waited on stdin"
     );
-}
-
-#[test]
-fn resolve_passphrase_passes_prompt_context() {
-    let _lock = CWD_LOCK.lock().unwrap();
-    let tmp = tempfile::tempdir().unwrap();
-    let repo_dir = tmp.path().join("repo");
-    std::fs::create_dir_all(&repo_dir).unwrap();
-    let mut config = config_without_passphrase(&repo_dir);
-    config.encryption.mode = EncryptionModeConfig::Aes256Gcm;
-    config.encryption.passphrase = None;
-    config.encryption.passcommand = None;
-    set_vykar_passphrase(None);
-
-    let mut seen_prompt: Option<PromptContext> = None;
-    let pass = resolve_passphrase(&config, Some("repo-1"), |prompt| {
-        seen_prompt = Some(prompt);
-        Ok(Some(Zeroizing::new("prompt-pass".into())))
-    })
-    .unwrap();
-
-    assert_eq!(pass.as_deref().map(String::as_str), Some("prompt-pass"));
-    let prompt = seen_prompt.expect("prompt should have been invoked");
-    assert_eq!(prompt.repository_label.as_deref(), Some("repo-1"));
-    assert_eq!(prompt.repository_url, config.repository.url);
 }
 
 /// A passcommand whose every execution appends a line to `marker`, so a test
@@ -197,9 +149,7 @@ fn init_reuses_the_probed_configured_passphrase_without_rerunning_passcommand() 
     set_vykar_passphrase(None);
 
     // Probe: resolves through the passcommand (execution #1).
-    let probed = resolve_passphrase(&config, None, |_| unreachable!("no prompt expected"))
-        .unwrap()
-        .unwrap();
+    let probed = configured_passphrase(&config).unwrap().unwrap();
     assert_eq!(probed.as_str(), "cmd-pass");
 
     // Init: the caller hands the probed value back, so the passcommand must
@@ -255,6 +205,7 @@ fn init_confirms_an_interactively_entered_passphrase() {
     let mut stages = Vec::new();
     let outcome = resolve_init_passphrase(&config, Some("repo-1"), None, |stage, ctx| {
         assert_eq!(ctx.repository_label.as_deref(), Some("repo-1"));
+        assert_eq!(ctx.repository_url, config.repository.url);
         stages.push(stage);
         Ok(Some(Zeroizing::new("typed".into())))
     })

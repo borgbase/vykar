@@ -1,7 +1,4 @@
-use std::path::Path;
-
-use crate::config::{self, ConfigSource, ResolvedRepo};
-use vykar_types::error::Result;
+use crate::config::{ConfigSource, ResolvedRepo};
 
 pub mod error;
 pub mod operations;
@@ -23,8 +20,4 @@ pub use crate::hooks::set_hook_stdout_to_stderr;
 pub struct RuntimeConfig {
     pub source: ConfigSource,
     pub repos: Vec<ResolvedRepo>,
-}
-
-pub fn load_runtime_config_from_path(path: &Path) -> Result<Vec<ResolvedRepo>> {
-    config::load_and_resolve(path)
 }

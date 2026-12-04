@@ -11,7 +11,7 @@ use crate::snapshot::item::{Item, ItemType};
 use vykar_types::chunk_id::ChunkId;
 use vykar_types::error::{Result, VykarError};
 
-use super::list::{self, ItemStreamReader};
+use super::list::{self, ensure_snapshot_view_index};
 use super::mark::{
     ChunkOutcome, OnChunkError, TreeChunkSet, WalkStats, default_decode_threads, walk_tree_chunks,
 };
@@ -229,7 +229,7 @@ pub(crate) fn find_on_repo(
         }
     }
     stats.snapshots = found.len();
-    ItemStreamReader::new(repo).ensure_index(repo)?;
+    ensure_snapshot_view_index(repo)?;
     let lists: Vec<&[ChunkId]> = ptrs.iter().map(Vec::as_slice).collect();
     let set = TreeChunkSet::build(&lists);
     stats.pointers = ptrs.iter().map(Vec::len).sum();

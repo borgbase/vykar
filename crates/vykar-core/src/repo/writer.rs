@@ -196,14 +196,9 @@ impl RepoWriter<'_> {
     }
 
     /// Rewrite the index into the current layout and switch the repository
-    /// to the current format (`Repo::upgrade_index_layout_under`).
-    pub fn upgrade_index_layout(&mut self) -> Result<UpgradeOutcome> {
-        self.upgrade_index_layout_with(None)
-    }
-
-    /// [`Self::upgrade_index_layout`] recording `requested` as the writer
-    /// mode (`vykar upgrade --commit-mode`); on a v6 repository a `Some`
-    /// switches the mode.
+    /// to the current format (`Repo::upgrade_index_layout_under`), recording
+    /// `requested` as the writer mode (`vykar upgrade --commit-mode`); on a
+    /// v6 repository a `Some` switches the mode. `None` keeps the mode.
     pub fn upgrade_index_layout_with(
         &mut self,
         requested: Option<WriterMode>,

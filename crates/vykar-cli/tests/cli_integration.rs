@@ -125,12 +125,7 @@ impl CliFixture {
             // fixture.
             let named =
                 config.encryption.passphrase.is_some() || config.encryption.passcommand.is_some();
-            let resolved = vykar_core::app::passphrase::resolve_passphrase(
-                &config,
-                repo.label.as_deref(),
-                |_| Ok(None),
-            )
-            .unwrap();
+            let resolved = vykar_core::app::passphrase::configured_passphrase(&config).unwrap();
             let pass = match resolved {
                 Some(p) => p.to_string(),
                 None if named => panic!(

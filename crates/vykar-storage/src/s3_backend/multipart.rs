@@ -503,10 +503,7 @@ impl S3Backend {
                     }
                     if is_retryable_s3_code(&code) {
                         // Re-sign + re-POST the same body/upload_id (idempotent).
-                        return Err(HttpRetryError::RetryableStatus {
-                            code: status,
-                            message: code,
-                        });
+                        return Err(HttpRetryError::RetryableStatus { message: code });
                     }
                     return Ok(CompleteOutcome::Failed {
                         kind: MultipartFailureKind::Permanent,
@@ -525,17 +522,13 @@ impl S3Backend {
                     // 200 then a mid-body cut: the lost-response signature.
                     ambiguous.set(true);
                     return Err(HttpRetryError::RetryableStatus {
-                        code: status,
                         message: "malformed completion response body".to_string(),
                     });
                 }
                 // Non-2xx without a parseable <Code>: classify by status.
                 let message = format!("HTTP {status}");
                 Err(if status == 429 || status >= 500 {
-                    HttpRetryError::RetryableStatus {
-                        code: status,
-                        message,
-                    }
+                    HttpRetryError::RetryableStatus { message }
                 } else {
                     HttpRetryError::Permanent(message)
                 })
@@ -762,10 +755,7 @@ pub(super) fn classify_s3_error(status: u16, code: Option<&str>) -> HttpRetryErr
         None => format!("HTTP {status}"),
     };
     if code.is_some_and(is_retryable_s3_code) || status == 429 || status >= 500 {
-        HttpRetryError::RetryableStatus {
-            code: status,
-            message,
-        }
+        HttpRetryError::RetryableStatus { message }
     } else {
         HttpRetryError::Permanent(message)
     }

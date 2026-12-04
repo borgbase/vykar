@@ -150,24 +150,6 @@ pub(crate) fn reset_env_passphrase_cache() {
         .expect("passphrase cache lock not poisoned") = None;
 }
 
-pub fn resolve_passphrase<F>(
-    config: &VykarConfig,
-    label: Option<&str>,
-    mut prompt: F,
-) -> Result<Option<Zeroizing<String>>>
-where
-    F: FnMut(PromptContext) -> Result<Option<Zeroizing<String>>>,
-{
-    if let Some(pass) = configured_passphrase(config)? {
-        return Ok(Some(pass));
-    }
-
-    prompt(PromptContext {
-        repository_label: label.map(|s| s.to_string()),
-        repository_url: config.repository.url.clone(),
-    })
-}
-
 /// Which of the two `init` prompts the callback is being asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InitPromptStage {

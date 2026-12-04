@@ -140,7 +140,7 @@ pub fn classify_status(code: u16, message: String) -> std::result::Result<(), Ht
     if code < 400 {
         Ok(())
     } else if code == 429 || code >= 500 {
-        Err(HttpRetryError::RetryableStatus { code, message })
+        Err(HttpRetryError::RetryableStatus { message })
     } else {
         Err(HttpRetryError::Permanent(message))
     }
@@ -157,11 +157,7 @@ pub enum HttpRetryError {
     /// failure was an I/O error, so backends can add phase-specific hints.
     Transport(String, Option<std::io::ErrorKind>),
     /// HTTP status that should be retried (429, 5xx).
-    RetryableStatus {
-        #[allow(dead_code)]
-        code: u16,
-        message: String,
-    },
+    RetryableStatus { message: String },
     /// Body read I/O error (may be retryable: connection reset, EOF, etc.).
     BodyIo(std::io::Error),
     /// Application error message (never retried).
@@ -456,13 +452,11 @@ mod tests {
     #[test]
     fn retryable_status_is_retryable() {
         let err = HttpRetryError::RetryableStatus {
-            code: 429,
             message: "rate limited".into(),
         };
         assert!(err.is_retryable());
 
         let err = HttpRetryError::RetryableStatus {
-            code: 503,
             message: "service unavailable".into(),
         };
         assert!(err.is_retryable());

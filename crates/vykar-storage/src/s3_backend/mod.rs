@@ -194,10 +194,7 @@ fn s3_check_status(
     let message = format!("HTTP {status}: {display_body}");
     // Parsed from the full body: a display-truncated one is not valid XML.
     if code.is_some_and(|c| multipart::is_retryable_s3_code(&c)) {
-        return Err(HttpRetryError::RetryableStatus {
-            code: status,
-            message,
-        });
+        return Err(HttpRetryError::RetryableStatus { message });
     }
     crate::retry::classify_status(status, message)
 }

@@ -8,7 +8,8 @@ use super::helpers::pass;
 use crate::commands;
 use crate::commands::check::scan_for_test;
 use crate::commands::list::{
-    ItemStreamReader, ListUnderRead, display_path_under, list_under_on_repo, load_snapshot_meta,
+    ListUnderRead, display_path_under, ensure_snapshot_view_index, list_under_on_repo,
+    load_snapshot_meta,
 };
 use crate::commands::listing::{ListingRead, ListingView, Query, matches};
 use crate::compress::Compression;
@@ -119,7 +120,7 @@ pub(crate) fn make_big(root: &Path) -> bool {
 
 /// Every entry of the snapshot, by a scan: (path, is a directory).
 fn scan_all(repo: &mut Repo, meta: &SnapshotMeta) -> Vec<(Vec<u8>, bool)> {
-    ItemStreamReader::new(repo).ensure_index(repo).unwrap();
+    ensure_snapshot_view_index(repo).unwrap();
     let mut all = Vec::new();
     let stats = ListingView::ignore_index(meta)
         .subtree(repo, b"", &CancelToken::new(), |i| {
@@ -137,7 +138,7 @@ fn read(
     dir: &[u8],
     subtree: bool,
 ) -> (Vec<Vec<u8>>, ListingRead) {
-    ItemStreamReader::new(repo).ensure_index(repo).unwrap();
+    ensure_snapshot_view_index(repo).unwrap();
     let mut got = Vec::new();
     let visit = |i: crate::snapshot::item::Item| {
         got.push(i.path_bytes().to_vec());

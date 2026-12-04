@@ -127,7 +127,6 @@ impl S3Backend {
                     }
                     if status == 409 {
                         return Err(HttpRetryError::RetryableStatus {
-                            code: status,
                             message: "HTTP 409: concurrent conditional request".into(),
                         });
                     }

@@ -168,9 +168,7 @@ fn snapshot_reader_loads_the_head_captured_at_open() {
         inner: Arc::clone(&env.inner),
         ops: Arc::clone(&ops),
     }));
-    crate::commands::list::ItemStreamReader::new(&repo)
-        .ensure_index(&mut repo)
-        .unwrap();
+    crate::commands::list::ensure_snapshot_view_index(&mut repo).unwrap();
 
     assert_eq!(entries(repo.chunk_index()), entries(&opened_index));
     let ops = ops.lock().unwrap();
@@ -214,10 +212,10 @@ fn open_with_index_loads_and_catches_up_the_local_cache() {
         assert_eq!(entries(repo.chunk_index()), entries(&s3));
         assert_eq!(index_d_gets(&ops), 1, "only the new segment");
 
-        // Lazy load and the maintenance load see later heads too.
+        // Loading the latest head sees later heads too.
         let s4 = index_with(70..180);
         w.commit(&s4);
-        repo.load_chunk_index().unwrap();
+        repo.load_latest_chunk_index().unwrap();
         assert_eq!(entries(repo.chunk_index()), entries(&s4));
         let s5 = index_with(80..190);
         w.commit(&s5);

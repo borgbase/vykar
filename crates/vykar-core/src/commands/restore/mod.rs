@@ -644,8 +644,7 @@ where
     // touched, but the first listing read then happens inside
     // `stream_and_plan`: a read failure there leaves a `dest` that did not
     // exist behind, empty.
-    let mut items = super::list::ItemStreamReader::new(repo);
-
+    //
     // Byte-faithful restore of non-UTF8 names is only possible where
     // `fs::raw_names_supported()` (Unix). On other platforms
     // run a separate read-only metadata pass over the whole stream *before*
@@ -658,8 +657,9 @@ where
     // extreme edge.
     cancel.check()?;
     let meta = super::list::load_snapshot_meta(repo, resolved_name)?;
+    super::list::ensure_snapshot_view_index(repo)?;
     if !fs::raw_names_supported() {
-        let mut preflight = items.open_lazy_ptrs(repo, &meta.item_ptrs, cancel)?;
+        let mut preflight = LazyItemStream::open(repo, &meta.item_ptrs, cancel)?;
         if let Some((raw_count, example)) = detect_raw_entries(&mut preflight)? {
             return Err(VykarError::Other(format!(
                 "snapshot contains {raw_count} entr{} with non-UTF8 name(s) \
@@ -671,7 +671,6 @@ where
         }
         cancel.check()?;
     }
-    items.ensure_index(repo)?;
     // Shared until the source is dropped.
     let ro: &Repo = repo;
     let view = ListingView::new(&meta);
@@ -753,7 +752,6 @@ where
     // publish, so a later entry at the same path still aborts as a conflict
     // exactly as in strict mode. Removed by `sweep_tombstones`.
     let mut tombstones: HashSet<PathBuf> = HashSet::new();
-    debug_assert!(items.index_loaded());
     let mut plan_out = plan::stream_and_plan(
         &mut source,
         &temp_root,
@@ -776,17 +774,21 @@ where
             let groups = if batch_chunks.is_empty() {
                 Vec::new()
             } else {
-                let (items, repo) = (&items, ro);
+                let lookup = |id: &ChunkId| {
+                    ro.chunk_index()
+                        .get(id)
+                        .map(|e| (e.pack_id, e.pack_offset, e.stored_size))
+                };
                 if let (true, Some(f)) = (continue_on_error, &failures) {
                     batch_chunks.retain(|id, ct| {
-                        let present = items.lookup(repo, id).is_some();
+                        let present = lookup(id).is_some();
                         if !present {
                             f.record(&ct.targets, &VykarError::ChunkNotInIndex(*id));
                         }
                         present
                     });
                 }
-                sorted_read_groups(batch_chunks, |id| items.lookup(repo, id))?
+                sorted_read_groups(batch_chunks, lookup)?
             };
 
             tracing::debug!(

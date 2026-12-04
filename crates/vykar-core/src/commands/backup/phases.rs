@@ -168,7 +168,7 @@ pub(super) fn phase1_upload(
             repo.manifest().snapshots.iter().map(|s| s.id).collect();
         let invalidated = repo
             .file_cache_mut()
-            .invalidate_missing_snapshots_collect(&|id| snapshot_ids.contains(id));
+            .invalidate_missing_snapshots(&|id| snapshot_ids.contains(id));
         if !invalidated.is_empty() {
             info!(
                 invalidated = invalidated.len(),
@@ -972,7 +972,7 @@ impl CommitInProgress {
             return Err(e);
         }
         if !journal_cleared {
-            repo.clear_pending_index(&session.id);
+            crate::repo::session_journal::clear_pending_index(repo.storage().as_ref(), &session.id);
         }
 
         let RunReport {

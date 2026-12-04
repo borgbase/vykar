@@ -7,6 +7,7 @@ use std::path::Path;
 use proptest::prelude::*;
 
 use super::*;
+use crate::index::ChunkIndex;
 use crate::index::segment_v2::SegmentBytes;
 use crate::testutil::EntryIter;
 

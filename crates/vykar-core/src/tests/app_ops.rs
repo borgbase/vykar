@@ -1,15 +1,15 @@
 use std::cell::Cell;
 
 use crate::app::operations::{
-    BackupRunEvent, CycleEvent, CycleStep, FullCycleResult, StepErrorKind, StepOutcome,
-    run_backup_selection, run_command_with_hook_warnings, run_command_with_hooks, run_full_cycle,
+    BackupRunEvent, CycleEvent, CycleStep, FullCycleResult, StepOutcome, run_backup_selection,
+    run_command_with_hook_warnings, run_command_with_hooks, run_full_cycle,
     run_full_cycle_for_repo, run_hooked_step,
 };
 use crate::app::passphrase::{
     INCORRECT_PASSPHRASE, PASSPHRASE_PROMPT_CANCELED, PassphraseCache, RepoPassphrase,
 };
 use crate::app::preflight::UnavailableRepo;
-use crate::app::{HookError, OpsError, OpsResult, SkipKind, SkipReason, StepError};
+use crate::app::{HookError, OpsError, OpsResult, SkipKind, SkipReason, StepError, StepErrorKind};
 use crate::config::{HooksConfig, ResolvedRepo, SourceHooksConfig};
 use crate::repo::control::{CancelToken, FnMutSink};
 use crate::testutil::{cmd_append, cmd_rename, env_word};

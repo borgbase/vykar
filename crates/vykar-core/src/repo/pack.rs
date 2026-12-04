@@ -8,7 +8,7 @@ use vykar_types::error::{Result, VykarError};
 use vykar_types::hash::{HashAlgorithm, Hasher256};
 use vykar_types::pack_id::PackId;
 
-use vykar_protocol::{PACK_HEADER_SIZE, PACK_MAGIC, PACK_VERSION_CURRENT, validate_pack_header};
+use vykar_protocol::{PACK_HEADER_SIZE, PACK_MAGIC, PACK_VERSION_CURRENT};
 
 use super::pack_trailer::{PackTrailer, TrailerPackType, trailer_frame_size};
 
@@ -200,6 +200,7 @@ impl PackTail {
 impl SealedData {
     /// The whole pack, when it is heap-buffered (`None` once staged: those
     /// bytes are only in the backend's temp file).
+    #[cfg(any(test, feature = "fuzzing"))]
     pub fn as_bytes(&self) -> Option<&[u8]> {
         match self {
             SealedData::Memory(v) => Some(v),
@@ -210,6 +211,7 @@ impl SealedData {
     /// Heap bytes held by this sealed pack (buffer capacity, not length).
     /// A staged pack lives in the backend's staging file, not on the heap;
     /// its small write buffer is not counted.
+    #[cfg(test)]
     pub fn capacity(&self) -> usize {
         match self {
             SealedData::Memory(v) => v.capacity(),
@@ -474,6 +476,7 @@ impl PackWriter {
 
     /// Heap capacity of the in-progress buffer (0 before the first blob,
     /// and for a staged pack, whose bytes are in the backend's temp file).
+    #[cfg(test)]
     pub fn buffer_capacity(&self) -> usize {
         match &self.buffer {
             Some(PackBuffer::Memory(v)) => v.capacity(),
@@ -659,9 +662,10 @@ pub fn read_blob_from_pack(
 // Indexing into `pack_data` is gated by the header validation up-front and
 // `pos + 4 <= blobs_end` / `pos + 4 + blob_len ...` per loop iteration;
 // out-of-bounds is unreachable for inputs that pass those checks.
+#[cfg(any(test, feature = "fuzzing"))]
 #[allow(clippy::indexing_slicing)]
 pub fn scan_pack_blobs_bytes(pack_data: &[u8]) -> Result<Vec<(u64, u32)>> {
-    validate_pack_header(pack_data).map_err(VykarError::InvalidFormat)?;
+    vykar_protocol::validate_pack_header(pack_data).map_err(VykarError::InvalidFormat)?;
 
     let mut pos = PACK_HEADER_SIZE;
     let blobs_end = pack_data.len();
@@ -693,6 +697,7 @@ pub fn scan_pack_blobs_bytes(pack_data: &[u8]) -> Result<Vec<(u64, u32)>> {
 
 /// Forward-scan a pack file using per-blob length prefixes.
 /// Returns (offset, length) pairs for each blob.
+#[cfg(test)]
 pub fn scan_pack_blobs(storage: &dyn StorageBackend, pack_id: &PackId) -> Result<Vec<(u64, u32)>> {
     let pack_data = storage
         .get(&pack_id.storage_key())?

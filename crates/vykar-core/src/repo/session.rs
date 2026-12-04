@@ -131,12 +131,6 @@ impl Repo {
         self.storage.profile().request_width.max(1)
     }
 
-    /// Best-effort delete of the `pending_index` file from storage.
-    /// Called from the backup command after the commit succeeds.
-    pub fn clear_pending_index(&self, session_id: &str) {
-        super::session_journal::clear_pending_index(&*self.storage, session_id);
-    }
-
     /// Make `index` the repository's table and restart `ws`'s lookups and
     /// delta over it, as if the session had begun with it loaded (for
     /// testing).

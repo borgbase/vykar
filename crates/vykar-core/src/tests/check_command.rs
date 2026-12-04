@@ -2604,7 +2604,7 @@ fn a_repair_judges_two_objects_of_one_name_after_the_reindex() {
     let rewrite_ptrs = fx.meta_of(fx.rewrite).item_ptrs;
     let mut repo = open_local_repo(&fx.repo_dir);
     commands::util::with_exclusive_session(&mut repo, |repo| {
-        repo.load_chunk_index()?;
+        repo.load_latest_chunk_index()?;
         let packs: std::collections::HashSet<PackId> = original_ptrs
             .iter()
             .map(|c| repo.chunk_index().get(c).unwrap().pack_id)

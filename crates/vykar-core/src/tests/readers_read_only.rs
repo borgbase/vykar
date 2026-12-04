@@ -16,7 +16,9 @@ use super::mark::Fx;
 use crate::commands;
 use crate::commands::delete::DeleteResult;
 use crate::commands::find::FindFilter;
-use crate::commands::list::{ItemStreamReader, LISTING_BATCH_CHUNKS, LISTING_BATCH_STORED_BYTES};
+use crate::commands::list::{
+    LISTING_BATCH_CHUNKS, LISTING_BATCH_STORED_BYTES, ensure_snapshot_view_index,
+};
 use crate::commands::prune::{PruneListEntry, PruneRequest};
 use crate::commands::restore::{RestoreOptions, RestoreRequest, RestoreSelection};
 use crate::repo::control::CancelToken;
@@ -160,9 +162,7 @@ fn readers_work_against_storage_that_refuses_writes() {
     // Item listing.
     let mut repo = open_read_only(&fx, &writes);
     let meta = commands::list::load_snapshot_meta(&repo, "s1").unwrap();
-    ItemStreamReader::new(&repo)
-        .ensure_index(&mut repo)
-        .unwrap();
+    ensure_snapshot_view_index(&mut repo).unwrap();
     let mut paths = Vec::new();
     commands::list::for_each_item_by_chunk(
         &repo,

@@ -264,28 +264,6 @@ impl CachedChunks {
         }
     }
 
-    /// Owning counterpart to `from_chunk_refs`, consuming the source `Vec`.
-    /// Same zero-alloc fast path for the single-chunk case — the caller's
-    /// `Vec` is dropped without a second walk.
-    pub fn from_owned_chunk_refs(mut refs: Vec<ChunkRef>) -> Self {
-        if refs.len() == 1 {
-            let cr = refs.pop().expect("checked exactly one chunk ref");
-            CachedChunks::Single(CachedChunkRef {
-                id: cr.id,
-                size: cr.size,
-            })
-        } else {
-            CachedChunks::Many(Arc::new(
-                refs.into_iter()
-                    .map(|cr| CachedChunkRef {
-                        id: cr.id,
-                        size: cr.size,
-                    })
-                    .collect(),
-            ))
-        }
-    }
-
     pub fn as_slice(&self) -> &[CachedChunkRef] {
         match self {
             CachedChunks::Single(r) => std::slice::from_ref(r),
@@ -1330,16 +1308,10 @@ impl FileCache {
         self.sections.insert(label.to_string(), section);
     }
 
-    /// Remove sections whose anchor snapshot no longer exists.
-    /// Returns the number of sections invalidated.
-    pub fn invalidate_missing_snapshots(&mut self, exists: &dyn Fn(&SnapshotId) -> bool) -> usize {
-        self.invalidate_missing_snapshots_collect(exists).len()
-    }
-
-    /// [`Self::invalidate_missing_snapshots`], returning the anchors of the
-    /// removed sections (what a merged save must not take back from another
-    /// process's copy, see `Repo::save_file_cache_if_dirty`).
-    pub(crate) fn invalidate_missing_snapshots_collect(
+    /// Remove sections whose anchor snapshot no longer exists; returns the
+    /// anchors of the removed sections (what a merged save must not take back
+    /// from another process's copy, see `Repo::save_file_cache_if_dirty`).
+    pub(crate) fn invalidate_missing_snapshots(
         &mut self,
         exists: &dyn Fn(&SnapshotId) -> bool,
     ) -> Vec<SnapshotId> {
@@ -1523,6 +1495,7 @@ impl FileCache {
 
     /// Load the file cache from local disk. Returns an empty cache if the
     /// file doesn't exist or can't be read (backward-compatible).
+    #[cfg(any(test, feature = "testing"))]
     pub fn load(
         repo_id: &[u8],
         crypto: &dyn CryptoEngine,
@@ -1531,7 +1504,9 @@ impl FileCache {
         Self::load_stamped(repo_id, crypto, cache_dir_override).0
     }
 
-    /// [`Self::load`], with the stamp of the file as loaded (None: no file).
+    /// The file cache from local disk (an empty cache if the file does not
+    /// exist or cannot be read), with the stamp of the file as loaded (None:
+    /// no file).
     /// The file is stat'ed **before** it is read: a replacement between the
     /// two makes the stamp older than the content, so the next save merges
     /// needlessly, never loses.
@@ -1608,7 +1583,7 @@ impl FileCache {
     }
 
     /// Decode `plaintext` read from `path`, logging the outcome as
-    /// [`Self::load`] does.
+    /// [`Self::load_stamped`] does.
     fn decode_logged(path: &Path, plaintext: &[u8]) -> Self {
         match Self::decode_from_plaintext_outcome(plaintext) {
             CacheDecode::Loaded(cache) => {
@@ -1770,7 +1745,8 @@ impl ParentReuseBuilder {
         }
     }
 
-    /// Feed a single item. Takes ownership to avoid cloning chunk_refs.
+    /// Feed a single item. Takes the item by value (the caller does not need
+    /// it again).
     /// Returns `false` if the legacy gate was tripped (caller may stop early).
     pub fn push(&mut self, item: Item) -> bool {
         if self.legacy_abort {
@@ -1794,7 +1770,7 @@ impl ParentReuseBuilder {
         };
 
         let abs_path = reconstruct_abs_path(&item.path, &self.roots);
-        let cached = CachedChunks::from_owned_chunk_refs(item.chunks);
+        let cached = CachedChunks::from_chunk_refs(&item.chunks);
         self.entries.insert(
             hash_path(&abs_path),
             ParentEntry {
@@ -2409,7 +2385,7 @@ mod tests {
 
         // Only id_a exists — id_b's section should be invalidated.
         let removed = cache.invalidate_missing_snapshots(&|id| *id == id_a);
-        assert_eq!(removed, 1);
+        assert_eq!(removed, vec![id_b]);
         assert!(cache.sections.contains_key(&key_a));
         assert!(!cache.sections.contains_key(&key_b));
     }

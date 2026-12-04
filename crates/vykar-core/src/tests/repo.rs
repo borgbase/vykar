@@ -1111,7 +1111,7 @@ fn tree_pack_flush_does_not_change_data_target() {
 }
 
 #[test]
-fn load_chunk_index_resets_session_counter() {
+fn index_reload_resets_session_counter() {
     let (mut repo, mut ws) = repo_with_small_packs(1024, 8192);
 
     // With divisor=50, need >50 packs before target grows above min.
@@ -1124,7 +1124,7 @@ fn load_chunk_index_resets_session_counter() {
 
     // Reload the index — session counter should reset to 0, so the target
     // should be based only on persisted packs.
-    repo.load_chunk_index().unwrap();
+    repo.load_latest_chunk_index().unwrap();
     let ws = repo.begin_write_session(&WriteSessionOptions::default());
     let target_after_reload = ws.data_pack_target();
 
@@ -1170,7 +1170,7 @@ fn save_state_rebases_pack_counters() {
     // what the reused instance computed.
     repo.unchecked_writer().mark_index_dirty();
     repo.unchecked_writer().save_session(ws).unwrap();
-    repo.load_chunk_index().unwrap();
+    repo.load_latest_chunk_index().unwrap();
     ws = repo.begin_write_session(&WriteSessionOptions::default());
     let target_after_reload = ws.data_pack_target();
 

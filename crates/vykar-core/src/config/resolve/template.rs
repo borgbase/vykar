@@ -44,7 +44,7 @@ pub fn minimal_config_template() -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::super::document::RawConfig;
+    use super::super::document::ConfigDocument;
     use super::super::resolution::resolve_document;
     use super::*;
 
@@ -52,7 +52,7 @@ mod tests {
     fn test_minimal_template_is_valid_yaml() {
         let template = minimal_config_template();
         // Template is valid YAML (everything uncommented is still parseable).
-        let parsed: Result<RawConfig, _> = crate::config::yaml::from_str(template);
+        let parsed: Result<ConfigDocument, _> = crate::config::yaml::from_str(template);
         assert!(
             parsed.is_ok(),
             "template should parse as valid YAML: {:?}",
@@ -86,7 +86,7 @@ check:
 hooks:
 xattrs:
 ";
-        let parsed: Result<RawConfig, _> = crate::config::yaml::from_str(yaml);
+        let parsed: Result<ConfigDocument, _> = crate::config::yaml::from_str(yaml);
         assert!(parsed.is_ok(), "blank sections: {:?}", parsed.err());
         assert!(resolve_document(parsed.unwrap()).unwrap().is_empty());
     }

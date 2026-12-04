@@ -236,8 +236,8 @@ pub(crate) fn recover_pending_index(
             Ok(RecoverResult::Corrupt) => {
                 // Only delete the corrupt .index — never touch .json markers.
                 // Session marker lifecycle is managed by deregister_session()
-                // and cleanup_stale_sessions() (newest marker written >45 min
-                // ago by its mtime).
+                // and the stale-session reap (`sessions::reap_sessions`)
+                // (newest marker written >45 min ago by its mtime).
                 warn!(key = %index_key, "corrupt pending index journal, deleting");
                 let _ = storage.delete(index_key);
             }
@@ -547,7 +547,8 @@ fn warn_too_old(key: &str, too_old: usize, nothing_adopted: bool) -> bool {
 
 /// Delete recovered `.index` files from storage after successful commit.
 /// Never deletes `.json` markers — their lifecycle is managed by
-/// `deregister_session()` and `cleanup_stale_sessions()`.
+/// `deregister_session()` and the stale-session reap
+/// (`sessions::reap_sessions`).
 /// Best-effort: logs on failure.
 pub(crate) fn delete_recovered_indices(storage: &dyn StorageBackend, keys: &mut Vec<String>) {
     for index_key in keys.drain(..) {
@@ -778,7 +779,8 @@ mod tests {
         assert_eq!(ws.recovered_index_keys.len(), 1);
         assert_eq!(ws.recovered_index_keys[0], index_key);
         // .json marker must NOT be tracked for deletion — it's managed by
-        // deregister_session() / cleanup_stale_sessions() only.
+        // deregister_session() / the stale-session reap
+        // (`sessions::reap_sessions`) only.
         assert!(
             storage.exists(&session_marker_key("stale")).unwrap(),
             "stale .json marker must not be deleted by recovery"

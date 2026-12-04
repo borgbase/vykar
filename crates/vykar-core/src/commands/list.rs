@@ -28,6 +28,7 @@ use super::util::open_repo;
 use crate::repo::OpenOptions;
 
 /// List all snapshots in the repository.
+#[cfg(any(test, feature = "testing"))]
 pub fn list_snapshots(
     config: &VykarConfig,
     passphrase: Option<&str>,
@@ -40,6 +41,7 @@ pub fn list_snapshots(
 /// tree chunks at a time and decoding each tree chunk on its own.
 /// Resolves the item stream through the local chunk table where there is
 /// one, so no index download is needed.
+#[cfg(any(test, feature = "testing"))]
 pub fn list_snapshot_items(
     config: &VykarConfig,
     passphrase: Option<&str>,
@@ -48,8 +50,9 @@ pub fn list_snapshot_items(
     list_snapshot_items_inner(config, passphrase, snapshot_name).map(|(items, _)| items)
 }
 
-/// Like [`list_snapshot_items`], but also returns the `source_paths` from
-/// the snapshot metadata so the caller can reconstruct absolute paths.
+/// All items of snapshot `snapshot_name`, read on a freshly opened
+/// repository with a fresh cancel token, plus the `source_paths` from the
+/// snapshot metadata so the caller can reconstruct absolute paths.
 pub fn list_snapshot_items_with_source_paths(
     config: &VykarConfig,
     passphrase: Option<&str>,
@@ -75,6 +78,7 @@ fn list_snapshot_items_inner(
 /// without holding the listing in memory: tree chunks are read in bounded
 /// batches (the local tree-chunk cache first) and each is decoded on its own.
 /// Resolves the item stream through the local chunk table where there is one.
+#[cfg(any(test, feature = "testing"))]
 pub fn for_each_listed_item(
     config: &VykarConfig,
     passphrase: Option<&str>,
@@ -84,7 +88,8 @@ pub fn for_each_listed_item(
     for_each_listed_item_inner(config, passphrase, snapshot_name, visit).map(|_| ())
 }
 
-/// [`for_each_listed_item`], also returning the snapshot's `source_paths`.
+/// Call `visit` for each item of snapshot `snapshot_name`, in stream order,
+/// on a freshly opened repository; returns the snapshot's `source_paths`.
 fn for_each_listed_item_inner(
     config: &VykarConfig,
     passphrase: Option<&str>,
@@ -107,18 +112,19 @@ fn listing_on_repo(repo: &mut Repo, snapshot_name: &str) -> Result<(SnapshotMeta
 
     let origin = ReadOrigin::of(repo, &resolved_name)?;
     let meta = load_snapshot_meta(repo, &resolved_name)?;
-    ItemStreamReader::new(repo).ensure_index(repo)?;
+    ensure_snapshot_view_index(repo)?;
     Ok((meta, origin))
 }
 
-/// Call `visit` for each item of `snapshot_name`, as [`for_each_listed_item`],
-/// on a repository opened with `OpenOptions::new()`. With `dir` given and
+/// Call `visit` for each item of `snapshot_name`, in stream order, reading
+/// tree chunks in bounded batches, on a repository opened with
+/// `OpenOptions::new()`. With `dir` given and
 /// non-empty, only items whose display path (`Item::path`) equals `dir` or
 /// starts with `dir + "/"` are visited, in stream order: the filter of
 /// `vykar snapshot list --path`. That reads only the tree chunks of the
 /// subtree when the snapshot's key index is usable and `dir` is a clean
 /// path without U+FFFD (`list_under_on_repo`). Returns the snapshot's
-/// `source_paths`. Loads the index (`ensure_index`).
+/// `source_paths`. Loads the index ([`ensure_snapshot_view_index`]).
 pub fn for_each_listed_item_on_repo(
     repo: &mut Repo,
     snapshot_name: &str,
@@ -526,88 +532,11 @@ pub(crate) fn load_item_stream_of_meta(
     )
 }
 
-/// Item-stream reader for one read-only operation: resolves item-stream
-/// chunks through the chunk index of the snapshot view, loaded at most once
-/// (from the local chunk table when it is at the open head, so without an
-/// index download).
-pub struct ItemStreamReader {
-    index_loaded: bool,
-}
-
-impl ItemStreamReader {
-    pub fn new(_repo: &Repo) -> Self {
-        Self {
-            index_loaded: false,
-        }
-    }
-
-    /// Load the raw item stream bytes for `snapshot_name`.
-    pub fn load(
-        &mut self,
-        repo: &mut Repo,
-        snapshot_name: &str,
-        cancel: &CancelToken,
-    ) -> Result<Vec<u8>> {
-        cancel.check()?;
-        self.ensure_index(repo)?;
-        load_snapshot_item_stream(repo, snapshot_name, cancel)
-    }
-
-    /// Open the item stream of `snapshot_name` for lazy, chunk-at-a-time
-    /// decoding (see [`LazyItemStream`]) instead of materializing it.
-    ///
-    /// Chunk locations are resolved up front through the chunk index (loaded
-    /// at most once). The first range read happens here, so a cancellation or
-    /// an unreadable stream head fails before the caller mutates anything.
-    /// (A restore of selected subtrees reads through
-    /// [`crate::commands::listing::ListingView`] instead: it resolves every
-    /// pointer up front, but its first listing read happens after the
-    /// destination is prepared.)
-    pub fn open_lazy<'a>(
-        &mut self,
-        repo: &mut Repo,
-        snapshot_name: &str,
-        cancel: &'a CancelToken,
-    ) -> Result<LazyItemStream<'a>> {
-        cancel.check()?;
-        let meta = load_snapshot_meta(repo, snapshot_name)?;
-        self.open_lazy_ptrs(repo, &meta.item_ptrs, cancel)
-    }
-
-    /// [`Self::open_lazy`] over explicit item pointers (a meta the caller
-    /// already holds).
-    pub fn open_lazy_ptrs<'a>(
-        &mut self,
-        repo: &mut Repo,
-        item_ptrs: &[ChunkId],
-        cancel: &'a CancelToken,
-    ) -> Result<LazyItemStream<'a>> {
-        cancel.check()?;
-        self.ensure_index(repo)?;
-        LazyItemStream::open(repo, item_ptrs, cancel)
-    }
-
-    /// Load the full chunk index unless this reader already did.
-    pub fn ensure_index(&mut self, repo: &mut Repo) -> Result<()> {
-        if !self.index_loaded {
-            repo.load_chunk_index_for_snapshot_view()?;
-            self.index_loaded = true;
-        }
-        Ok(())
-    }
-
-    /// Resolve a chunk to `(pack_id, pack_offset, stored_size)` through the
-    /// chunk index, which must be loaded ([`Self::ensure_index`]).
-    pub fn lookup(&self, repo: &Repo, id: &ChunkId) -> Option<(PackId, u64, u32)> {
-        repo.chunk_index()
-            .get(id)
-            .map(|e| (e.pack_id, e.pack_offset, e.stored_size))
-    }
-
-    /// Whether this reader loaded the full chunk index.
-    pub fn index_loaded(&self) -> bool {
-        self.index_loaded
-    }
+/// Load the chunk index of the snapshot view captured at open (the local
+/// chunk table when it is at the open head, so without an index download).
+/// Item-stream reads resolve through it.
+pub fn ensure_snapshot_view_index(repo: &mut Repo) -> Result<()> {
+    repo.load_chunk_index_for_snapshot_view()
 }
 
 /// `(chunk_id, pack_id, pack_offset, stored_size)` of one item-stream chunk.
@@ -696,9 +625,9 @@ pub struct LazyItemStream<'a> {
 
 impl<'a> LazyItemStream<'a> {
     /// Open the stream of `item_ptrs` on a repository whose chunk index is
-    /// already loaded ([`ItemStreamReader::ensure_index`], or a repository
+    /// already loaded ([`ensure_snapshot_view_index`], or a repository
     /// opened with `OpenOptions::with_index`). Resolves every pointer, then
-    /// performs the first read, as [`ItemStreamReader::open_lazy_ptrs`].
+    /// performs the first read.
     pub(crate) fn open(
         repo: &Repo,
         item_ptrs: &[ChunkId],

@@ -155,10 +155,7 @@ fn handle_delete_objects_response(
         }
         let message = describe_failures(&parsed.errors, root, requested);
         return if parsed.errors.iter().all(|e| is_retryable_s3_code(&e.code)) {
-            Err(HttpRetryError::RetryableStatus {
-                code: status,
-                message,
-            })
+            Err(HttpRetryError::RetryableStatus { message })
         } else {
             Err(HttpRetryError::Permanent(message))
         };
@@ -168,7 +165,6 @@ fn handle_delete_objects_response(
     }
     // Includes an empty body: success must be stated by a DeleteResult.
     Err(HttpRetryError::RetryableStatus {
-        code: status,
         message: "malformed DeleteObjects response body".into(),
     })
 }
@@ -244,7 +240,8 @@ mod tests {
     fn empty_or_non_2xx_success_body_is_not_deleted() {
         assert!(matches!(
             handle(200, ""),
-            Err(HttpRetryError::RetryableStatus { code: 200, .. })
+            Err(HttpRetryError::RetryableStatus { message })
+                if message == "malformed DeleteObjects response body"
         ));
         assert!(matches!(
             handle(200, "  \n"),

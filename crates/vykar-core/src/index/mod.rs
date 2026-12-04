@@ -8,9 +8,10 @@ pub mod segment_v2;
 pub mod sweep_record;
 pub mod table;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
+#[cfg(any(test, feature = "testing", feature = "fuzzing"))]
 use hasher::{BuildChunkIdHasher, ChunkIdHashMap};
 pub use legacy::{IndexBlob, LegacyChunkIndex, LegacyIndexEntry};
 pub use reused::{ReusedChunks, ReusedPositions};
@@ -23,9 +24,10 @@ use serde::{Deserialize, Serialize};
 use vykar_types::chunk_id::ChunkId;
 use vykar_types::pack_id::PackId;
 
-/// An in-memory map of chunks to their locations (tests, oracles, the
-/// rebuild and the upgrade). Never serialized: the legacy wire type is
-/// [`LegacyChunkIndex`].
+/// An in-memory map of chunks to their locations, for tests, test oracles
+/// and the fuzz corpus generator (not compiled into product builds). Never
+/// serialized: the legacy wire type is [`LegacyChunkIndex`].
+#[cfg(any(test, feature = "testing", feature = "fuzzing"))]
 #[derive(Debug, Clone, Default)]
 pub struct ChunkIndex {
     entries: ChunkIdHashMap<ChunkIndexEntry>,
@@ -40,6 +42,7 @@ pub struct ChunkIndexEntry {
     pub pack_offset: u64,
 }
 
+#[cfg(any(test, feature = "testing", feature = "fuzzing"))]
 impl ChunkIndex {
     pub fn new() -> Self {
         Self {
@@ -91,7 +94,7 @@ impl ChunkIndex {
         self.entries.iter()
     }
 
-    /// Update the storage location of an existing chunk (used by compact).
+    /// Update the storage location of an existing chunk.
     /// Returns `true` if the chunk was found and updated.
     pub fn update_location(
         &mut self,
@@ -115,7 +118,7 @@ impl ChunkIndex {
         // Insert one by one rather than `collect()`: collecting pre-sizes the
         // set to the *chunk* count (the iterator's exact size hint), while it
         // only ever holds the pack count — hundreds of times fewer.
-        let mut packs: HashSet<PackId> = HashSet::new();
+        let mut packs: std::collections::HashSet<PackId> = std::collections::HashSet::new();
         for entry in self.entries.values() {
             packs.insert(entry.pack_id);
         }

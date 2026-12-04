@@ -176,11 +176,6 @@ pub(super) struct ConfigDocument {
     #[allow(dead_code)]
     pub(super) env_file: Vec<String>,
 }
-
-// Backward-compatible alias used by internal tests.
-#[cfg(test)]
-pub(super) type RawConfig = ConfigDocument;
-
 /// Pre-parse struct to extract `env_file`, read in a pre-parse of the raw text;
 /// placeholders are expanded later, per value, during the main parse.
 /// The flattened catch-all swallows every other field. It is deliberately not

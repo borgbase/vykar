@@ -193,7 +193,7 @@ fn two_openers_share_one_cache_dir() {
     assert_eq!(b.index_head().unwrap().segments.len(), 2);
 
     let before = a_gets.load(Ordering::SeqCst);
-    a.load_chunk_index().unwrap();
+    a.load_latest_chunk_index().unwrap();
     assert_eq!(a.index_head(), b.index_head());
     assert_eq!(
         a_gets.load(Ordering::SeqCst),
@@ -223,7 +223,7 @@ fn a_table_deleted_under_a_reader_is_rebuilt() {
 
     b.clear_chunk_index();
     let before = gets.load(Ordering::SeqCst);
-    b.load_chunk_index().unwrap();
+    b.load_latest_chunk_index().unwrap();
     assert!(gets.load(Ordering::SeqCst) > before, "downloaded the index");
     assert!(ChunkTable::open_file(&path).is_some(), "published again");
     assert_eq!(b.chunk_index().len(), ids.len());
@@ -311,7 +311,7 @@ fn back_up_file_cache(repo: &mut Repo, root: &str, snapshot: SnapshotId) -> File
 fn invalidate_file_cache(repo: &mut Repo, gone: SnapshotId) {
     let dropped = repo
         .file_cache_mut()
-        .invalidate_missing_snapshots_collect(&|id| *id != gone);
+        .invalidate_missing_snapshots(&|id| *id != gone);
     assert!(!dropped.is_empty());
     repo.note_file_cache_dropped(dropped);
     repo.mark_file_cache_dirty();

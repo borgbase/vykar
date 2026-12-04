@@ -47,31 +47,12 @@ pub fn list_snapshot_items(
     passphrase: Option<&str>,
     snapshot_name: &str,
 ) -> Result<Vec<Item>> {
-    list_snapshot_items_inner(config, passphrase, snapshot_name).map(|(items, _)| items)
-}
-
-/// All items of snapshot `snapshot_name`, read on a freshly opened
-/// repository with a fresh cancel token, plus the `source_paths` from the
-/// snapshot metadata so the caller can reconstruct absolute paths.
-pub fn list_snapshot_items_with_source_paths(
-    config: &VykarConfig,
-    passphrase: Option<&str>,
-    snapshot_name: &str,
-) -> Result<(Vec<Item>, Vec<String>)> {
-    list_snapshot_items_inner(config, passphrase, snapshot_name)
-}
-
-fn list_snapshot_items_inner(
-    config: &VykarConfig,
-    passphrase: Option<&str>,
-    snapshot_name: &str,
-) -> Result<(Vec<Item>, Vec<String>)> {
     let mut items = Vec::new();
-    let source_paths = for_each_listed_item_inner(config, passphrase, snapshot_name, |item| {
+    for_each_listed_item_inner(config, passphrase, snapshot_name, |item| {
         items.push(item);
         Ok(())
     })?;
-    Ok((items, source_paths))
+    Ok(items)
 }
 
 /// Call `visit` for each item of snapshot `snapshot_name`, in stream order,
@@ -90,6 +71,7 @@ pub fn for_each_listed_item(
 
 /// Call `visit` for each item of snapshot `snapshot_name`, in stream order,
 /// on a freshly opened repository; returns the snapshot's `source_paths`.
+#[cfg(any(test, feature = "testing"))]
 fn for_each_listed_item_inner(
     config: &VykarConfig,
     passphrase: Option<&str>,
@@ -414,21 +396,6 @@ pub fn list_snapshots_with_stats_on_repo(repo: &Repo) -> SnapshotListing {
         snapshots,
         hidden: repo.skipped_snapshots().to_vec(),
     }
-}
-
-/// Get metadata for a specific snapshot.
-pub fn get_snapshot_meta(
-    config: &VykarConfig,
-    passphrase: Option<&str>,
-    snapshot_name: &str,
-) -> Result<SnapshotMeta> {
-    let repo = open_repo(config, passphrase, OpenOptions::new(), &CancelToken::new())?;
-    let resolved_name = repo
-        .manifest()
-        .resolve_snapshot(snapshot_name)?
-        .name
-        .clone();
-    load_snapshot_meta(&repo, &resolved_name)
 }
 
 /// Load the SnapshotMeta for a snapshot by name.

@@ -7,7 +7,7 @@ use vykar_core::app::{AppService, passphrase};
 use vykar_core::commands::info::InfoStats;
 use vykar_core::commands::{init, list, upgrade};
 use vykar_core::config;
-use vykar_core::repo::UpgradeOutcome;
+use vykar_core::repo::{OpenOptions, UpgradeOutcome};
 use vykar_types::error::VykarError;
 
 use crate::APP_TITLE;
@@ -799,20 +799,32 @@ pub(super) fn handle_fetch_snapshot_contents(
         &ctx.operation_running,
         "Loading snapshot contents...",
     );
+    // Taken after `OpGuard::ui`, which installs a fresh token at operation
+    // start.
+    let cancel = ctx.cancel_requested.current();
 
     match find_repo_for_snapshot(
         &ctx.runtime.repos,
         &repo_name,
         &snapshot_name,
         &mut ctx.service,
+        OpenOptions::new(),
+        &cancel,
     ) {
-        Ok(PassphraseRun::Ran((repo, passphrase))) => {
-            match list::list_snapshot_items_with_source_paths(
-                &repo.config,
-                passphrase.as_deref().map(|s| s.as_str()),
+        Ok(PassphraseRun::Ran((repo, mut handle))) => {
+            let mut items = Vec::new();
+            let listed = list::for_each_listed_item_on_repo(
+                &mut handle,
                 &snapshot_name,
-            ) {
-                Ok((items, source_paths)) => {
+                None,
+                &cancel,
+                |item| {
+                    items.push(item);
+                    Ok(())
+                },
+            );
+            match listed {
+                Ok(source_paths) => {
                     send_log(
                         &ctx.ui_tx,
                         format!(
@@ -876,7 +888,7 @@ fn send_contents_error(
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::super::test_support::{Harness, drain, harness};
+    use super::super::test_support::{Harness, drain, harness, snapshot_harness};
     use super::*;
 
     /// A worker over a copy of the frozen v3 fixture (label `old`), with its
@@ -972,6 +984,45 @@ mod tests {
                 UiEvent::ErrorStatus(m) if m.starts_with("Failed to resolve snapshot")
             )),
             "the footer still reports the failure"
+        );
+    }
+
+    /// The contents load opens the repository once: the lookup's handle is
+    /// the one the listing is read from.
+    #[test]
+    fn contents_fetch_opens_the_repository_once() {
+        let mut h = snapshot_harness();
+
+        let ((), opens) = vykar_core::testing::count_repo_opens(|| {
+            handle_fetch_snapshot_contents(&mut h.ctx, "nas".into(), "latest".into())
+        });
+
+        assert_eq!(opens, 1);
+        let events: Vec<UiEvent> = h.ui_rx.try_iter().collect();
+        let contents: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                UiEvent::SnapshotContentsData {
+                    items,
+                    source_paths,
+                    error,
+                    ..
+                } => Some((items, source_paths, error)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(contents.len(), 1);
+        let (items, source_paths, error) = *contents.first().unwrap();
+        assert_eq!(error, &None);
+        assert!(!source_paths.is_empty());
+        assert!(
+            items.iter().any(|i| i.path.ends_with("a.txt")),
+            "{:?}",
+            items.iter().map(|i| &i.path).collect::<Vec<_>>()
+        );
+        assert!(
+            !events.iter().any(|e| matches!(e, UiEvent::ErrorStatus(_))),
+            "{events:?}"
         );
     }
 

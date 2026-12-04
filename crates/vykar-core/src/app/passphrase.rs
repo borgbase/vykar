@@ -486,8 +486,8 @@ impl<'a> RepoPassphrase<'a> {
         Ok(repo)
     }
 
-    /// The resolved value, if resolution succeeded (mount hands it to a thread).
-    pub fn value(&self) -> Option<Zeroizing<String>> {
+    /// The resolved value, if resolution succeeded.
+    pub(crate) fn value(&self) -> Option<Zeroizing<String>> {
         match &self.state {
             PassState::Resolved { value, .. } => value.clone(),
             _ => None,

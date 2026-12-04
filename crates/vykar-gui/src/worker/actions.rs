@@ -5,6 +5,7 @@ use vykar_core::app::service::HookedCommand;
 use vykar_core::commands;
 use vykar_core::commands::find::{FileStatus, FindFilter, FindScope};
 use vykar_core::commands::restore::{RestoreOptions, RestoreRequest, RestoreSelection};
+use vykar_core::repo::OpenOptions;
 
 use crate::messages::{AppCommand, DiffResultRow, FindResultRow, FindSnapshotGroup, UiEvent};
 use crate::repo_helpers::{PassphraseRun, find_repo_for_snapshot, send_log};
@@ -27,9 +28,19 @@ pub(super) fn handle_restore_selected(
         &ctx.operation_running,
         "Restoring selected items...",
     );
+    // Taken after `OpGuard::ui`, which installs a fresh token at operation
+    // start (see `with_open_repo_op`).
+    let cancel = ctx.cancel_requested.current();
 
-    match find_repo_for_snapshot(&ctx.runtime.repos, &repo_name, &snapshot, &mut ctx.service) {
-        Ok(PassphraseRun::Ran((repo, passphrase))) => {
+    match find_repo_for_snapshot(
+        &ctx.runtime.repos,
+        &repo_name,
+        &snapshot,
+        &mut ctx.service,
+        OpenOptions::new(),
+        &cancel,
+    ) {
+        Ok(PassphraseRun::Ran((repo, mut handle))) => {
             let path_set: std::collections::HashSet<String> = paths.into_iter().collect();
             let req = RestoreRequest {
                 snapshot: &snapshot,
@@ -40,15 +51,7 @@ pub(super) fn handle_restore_selected(
                     ..Default::default()
                 },
             };
-            match commands::restore::run(
-                &repo.config,
-                passphrase.as_deref().map(|s| s.as_str()),
-                &req,
-                None,
-                // Taken after `OpGuard::ui`, which installs a fresh token at
-                // operation start (see `with_open_repo_op`).
-                &ctx.cancel_requested.current(),
-            ) {
+            match commands::restore::run_on_repo(&mut handle, &req, None, &cancel) {
                 Ok(stats) => {
                     send_log(
                         &ctx.ui_tx,
@@ -392,7 +395,7 @@ pub(super) fn handle_find_files(ctx: &mut WorkerContext, repo_name: String, name
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::worker::test_support::{Harness, cmd_append, drain, harness};
+    use crate::worker::test_support::{Harness, cmd_append, drain, harness, snapshot_harness};
 
     fn yaml_str(s: &str) -> String {
         format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
@@ -431,6 +434,50 @@ mod tests {
         })
         .unwrap();
         h
+    }
+
+    /// Restoring selected items opens the repository once: the lookup's handle
+    /// is the one the restore reads from.
+    #[test]
+    fn restore_selected_opens_the_repository_once() {
+        let mut h = snapshot_harness();
+        super::super::repo_info::handle_fetch_snapshot_contents(
+            &mut h.ctx,
+            "nas".into(),
+            "latest".into(),
+        );
+        let path = h
+            .ui_rx
+            .try_iter()
+            .find_map(|e| match e {
+                UiEvent::SnapshotContentsData { items, .. } => items
+                    .into_iter()
+                    .find(|i| i.path.ends_with("a.txt"))
+                    .map(|i| i.path),
+                _ => None,
+            })
+            .expect("the snapshot lists a.txt");
+        let dest = h.tmp.path().join("restored");
+
+        let ((), opens) = vykar_core::testing::count_repo_opens(|| {
+            handle_restore_selected(
+                &mut h.ctx,
+                "nas".into(),
+                "latest".into(),
+                dest.display().to_string(),
+                vec![path.clone()],
+            )
+        });
+
+        assert_eq!(opens, 1);
+        let events: Vec<UiEvent> = h.ui_rx.try_iter().collect();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, UiEvent::RestoreFinished { success: true, .. })),
+            "{events:?}"
+        );
+        assert_eq!(std::fs::read(dest.join(&path)).unwrap(), b"hello");
     }
 
     #[test]

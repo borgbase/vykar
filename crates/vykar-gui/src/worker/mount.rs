@@ -1,10 +1,8 @@
 use vykar_core::app::OpsError;
 use vykar_core::app::SkipKind;
 use vykar_core::commands::mount::{self, MountProgressEvent, MountRequest};
-use vykar_core::config::VykarConfig;
 use vykar_core::repo::Repo;
 use vykar_core::repo::control::CancelToken;
-use zeroize::Zeroizing;
 
 use crate::messages::UiEvent;
 use crate::repo_helpers::{DialogPrompt, PassphraseRun, find_repo_for_snapshot, send_log};
@@ -52,15 +50,20 @@ pub(super) fn handle_start_mount(
     // observes it too.
     let mount_cancel = CancelToken::new();
 
-    // Resolve the repository: opened here, or its config and passphrase.
-    let source = match &snapshot_name {
+    // Open the repository here, with [`mount::open_options`] and the mount's
+    // token, so a wrong entry re-prompts instead of failing on the thread; the
+    // handle goes to the mount thread.
+    let repo: Repo = match &snapshot_name {
         Some(snap) => {
-            match find_repo_for_snapshot(&ctx.runtime.repos, &repo_name, snap, &mut ctx.service) {
-                // The probe opened once; the mount thread opens again.
-                Ok(PassphraseRun::Ran((repo, pass))) => MountSource::Config {
-                    config: Box::new(repo.config.clone()),
-                    passphrase: pass,
-                },
+            match find_repo_for_snapshot(
+                &ctx.runtime.repos,
+                &repo_name,
+                snap,
+                &mut ctx.service,
+                mount::open_options(),
+                &mount_cancel,
+            ) {
+                Ok(PassphraseRun::Ran((_, repo))) => repo,
                 Ok(PassphraseRun::Canceled) => {
                     send_log(
                         &ctx.ui_tx,
@@ -100,7 +103,7 @@ pub(super) fn handle_start_mount(
                 .passphrase(&repo.config, repo.label.as_deref(), &mut DialogPrompt)
                 .open::<OpsError>(mount::open_options(), &mount_cancel);
             match outcome {
-                Ok(opened) => MountSource::Opened(Box::new(opened)),
+                Ok(opened) => opened,
                 Err(OpsError::Skipped(r)) if r.kind == SkipKind::PassphrasePromptCanceled => {
                     send_log(
                         &ctx.ui_tx,
@@ -148,23 +151,12 @@ pub(super) fn handle_start_mount(
                 cache_size: 256,
                 source_filter: &[],
             };
-            let result = match source {
-                MountSource::Opened(repo) => {
-                    mount::run_on_repo(*repo, &req, Some(&on_event), &thread_cancel)
-                }
-                MountSource::Config { config, passphrase } => mount::run(
-                    &config,
-                    passphrase.as_deref().map(|s| s.as_str()),
-                    &req,
-                    Some(&on_event),
-                    &thread_cancel,
-                ),
-            };
+            let result = mount::run_on_repo(repo, &req, Some(&on_event), &thread_cancel);
             match result {
                 Ok(()) => {
                     let _ = ui_tx.send(UiEvent::MountStopped);
                 }
-                // Stopped while the thread was still opening or loading: the
+                // Stopped while the thread was still loading the snapshot: the
                 // reads observe the mount's token. A stop, not a failure.
                 Err(vykar_types::error::VykarError::Interrupted)
                     if thread_cancel.is_cancelled() =>
@@ -186,19 +178,95 @@ pub(super) fn handle_start_mount(
     });
 }
 
-/// What the mount thread serves from.
-enum MountSource {
-    /// Opened on the worker with [`mount::open_options`].
-    Opened(Box<Repo>),
-    /// Opened by the mount thread.
-    Config {
-        config: Box<VykarConfig>,
-        passphrase: Option<Zeroizing<String>>,
-    },
-}
-
 pub(super) fn handle_stop_mount(ctx: &mut WorkerContext) {
     if let Some(h) = ctx.mount.take() {
         h.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::worker::test_support::snapshot_harness;
+
+    /// A one-snapshot mount serves from the repository opened on the worker
+    /// (with the index) and stops cleanly.
+    #[test]
+    fn single_snapshot_mount_serves_the_opened_repository() {
+        let mut h = snapshot_harness();
+
+        let ((), opens) = vykar_core::testing::count_repo_opens(|| {
+            handle_start_mount(&mut h.ctx, "nas".into(), Some("latest".into()))
+        });
+        assert_eq!(opens, 1);
+
+        // Until the mount serves, fails, or 10 s pass.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut seen = Vec::new();
+        while let Ok(event) = h
+            .ui_rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
+            let done = matches!(
+                event,
+                UiEvent::MountStarted { .. } | UiEvent::MountFailed { .. }
+            );
+            seen.push(event);
+            if done {
+                break;
+            }
+        }
+        assert!(
+            seen.iter().any(|e| matches!(
+                e,
+                UiEvent::MountStarted { url } if url.starts_with("http://127.0.0.1:")
+            )),
+            "not serving within 10 s: {seen:?}"
+        );
+
+        handle_stop_mount(&mut h.ctx);
+        assert!(h.ctx.mount.is_none());
+        let events: Vec<UiEvent> = h.ui_rx.try_iter().collect();
+        assert!(
+            events.iter().any(|e| matches!(e, UiEvent::MountStopped)),
+            "{events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, UiEvent::MountFailed { .. })),
+            "{events:?}"
+        );
+    }
+
+    /// A snapshot the repository does not hold fails the startup: a red
+    /// status, `MountFailed` naming the snapshot, and no mount thread.
+    #[test]
+    fn single_snapshot_mount_of_a_missing_snapshot_fails() {
+        let mut h = snapshot_harness();
+
+        handle_start_mount(&mut h.ctx, "nas".into(), Some("deadbeef".into()));
+
+        assert!(h.ctx.mount.is_none());
+        let events: Vec<UiEvent> = h.ui_rx.try_iter().collect();
+        assert!(
+            events.iter().any(
+                |e| matches!(e, UiEvent::MountFailed { message } if message.contains("deadbeef"))
+            ),
+            "{events:?}"
+        );
+        let errors: Vec<&String> = events
+            .iter()
+            .filter_map(|e| match e {
+                UiEvent::ErrorStatus(m) => Some(m),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            matches!(errors.as_slice(), [e] if e.starts_with("[nas] mount failed")),
+            "{errors:?}"
+        );
     }
 }

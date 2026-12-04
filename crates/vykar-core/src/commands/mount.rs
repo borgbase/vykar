@@ -26,15 +26,12 @@ use tokio::net::TcpListener;
 
 use crate::commands::list as list_cmd;
 use crate::commands::listing::ListingView;
-use crate::config::VykarConfig;
 use crate::repo::control::{CancelToken, EventSink};
 use crate::repo::{Repo, TreeChunkSource};
 use crate::snapshot::SnapshotMeta;
 use crate::snapshot::item::{ChunkRef, Item, ItemType};
 use vykar_types::chunk_id::ChunkId;
 use vykar_types::error::{Result, VykarError};
-
-use super::util::open_repo;
 
 // ─── VFS tree ──────────────────────────────────────────────────────────────
 
@@ -1347,19 +1344,6 @@ pub struct MountRequest<'a> {
 /// How a mount opens the repository.
 pub fn open_options() -> crate::repo::OpenOptions {
     crate::repo::OpenOptions::new().with_index()
-}
-
-/// Open the repository and serve a read-only WebDAV view of its snapshots
-/// until `cancel` is cancelled. The storage observes `cancel` too.
-pub fn run(
-    config: &VykarConfig,
-    passphrase: Option<&str>,
-    req: &MountRequest<'_>,
-    events: Option<&dyn EventSink<MountProgressEvent>>,
-    cancel: &CancelToken,
-) -> Result<()> {
-    let repo = open_repo(config, passphrase, open_options(), cancel)?;
-    run_on_repo(repo, req, events, cancel)
 }
 
 /// Serve `repo` (opened with [`open_options`]) until `cancel` is cancelled.

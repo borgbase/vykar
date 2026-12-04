@@ -3,8 +3,9 @@ use vykar_core::app::passphrase::{
     INCORRECT_PASSPHRASE, PassphrasePrompt, PromptContext, PromptReply,
 };
 use vykar_core::app::{AppService, OpsError, SkipKind, operations};
-use vykar_core::commands;
 use vykar_core::config::{self, ResolvedRepo};
+use vykar_core::repo::control::CancelToken;
+use vykar_core::repo::{OpenOptions, Repo};
 use vykar_types::error::VykarError;
 
 use crate::APP_TITLE;
@@ -57,13 +58,6 @@ pub(crate) enum PassphraseRun<T> {
     Canceled,
 }
 
-/// A repo located by [`find_repo_for_snapshot`] together with the passphrase
-/// validated for it.
-pub(crate) type FoundRepo<'a> = (&'a ResolvedRepo, Option<zeroize::Zeroizing<String>>);
-
-/// A value and the passphrase it was obtained with.
-pub(crate) type WithPassphrase<T> = (T, Option<zeroize::Zeroizing<String>>);
-
 /// `f` under the service's passphrase policy with the dialog: a cached value
 /// is used directly, a wrong dialog entry re-prompts, a value is cached only
 /// once `f` succeeded with it.
@@ -72,20 +66,6 @@ pub(crate) fn run_with_passphrase<T>(
     repo: &ResolvedRepo,
     f: impl FnMut(Option<&str>) -> Result<T, VykarError>,
 ) -> Result<PassphraseRun<T>, VykarError> {
-    Ok(
-        match run_with_prompt(service, repo, &mut DialogPrompt, f)? {
-            PassphraseRun::Ran((v, _)) => PassphraseRun::Ran(v),
-            PassphraseRun::Canceled => PassphraseRun::Canceled,
-        },
-    )
-}
-
-/// [`run_with_passphrase`] that also returns the accepted value.
-pub(crate) fn run_with_passphrase_value<T>(
-    service: &mut AppService,
-    repo: &ResolvedRepo,
-    f: impl FnMut(Option<&str>) -> Result<T, VykarError>,
-) -> Result<PassphraseRun<WithPassphrase<T>>, VykarError> {
     run_with_prompt(service, repo, &mut DialogPrompt, f)
 }
 
@@ -110,12 +90,7 @@ pub(crate) fn run_with_passphrase_after_refusal<T>(
             DialogPrompt.ask(ctx, retry_reason.or(first.then_some(INCORRECT_PASSPHRASE)))
         }
     }
-    Ok(
-        match run_with_prompt(service, repo, &mut AfterRefusal { first: true }, f)? {
-            PassphraseRun::Ran((v, _)) => PassphraseRun::Ran(v),
-            PassphraseRun::Canceled => PassphraseRun::Canceled,
-        },
-    )
+    run_with_prompt(service, repo, &mut AfterRefusal { first: true }, f)
 }
 
 /// Testable core of these: any prompt.
@@ -124,10 +99,10 @@ fn run_with_prompt<T>(
     repo: &ResolvedRepo,
     prompt: &mut dyn PassphrasePrompt,
     mut f: impl FnMut(Option<&str>) -> Result<T, VykarError>,
-) -> Result<PassphraseRun<WithPassphrase<T>>, VykarError> {
+) -> Result<PassphraseRun<T>, VykarError> {
     let mut pass = service.passphrase(&repo.config, repo.label.as_deref(), prompt);
     match pass.with(|p| f(p).map_err(OpsError::from)) {
-        Ok(v) => Ok(PassphraseRun::Ran((v, pass.value()))),
+        Ok(v) => Ok(PassphraseRun::Ran(v)),
         Err(OpsError::Skipped(r)) if r.kind == SkipKind::PassphrasePromptCanceled => {
             Ok(PassphraseRun::Canceled)
         }
@@ -151,30 +126,44 @@ pub(crate) fn select_repos<'a>(
     Ok(vec![repo])
 }
 
-/// Locate the repo holding `snapshot` and validate its passphrase, routing
-/// through [`run_with_passphrase_value`] so a wrong dialog entry re-prompts, bad
-/// values are never cached, and a stale cached value is evicted (self-healing).
+/// Open the repo holding `snapshot` (`latest` or an exact name) with
+/// `opts`, observing `cancel`. The open runs under the service's passphrase
+/// policy with the dialog ([`RepoPassphrase::open`]): a wrong dialog entry
+/// re-prompts and only the open runs again, a refused cached value is evicted
+/// and resolved again, and the value is cached once the repository accepted
+/// it. The snapshot is checked on the open handle's manifest.
 ///
-/// Returns [`PassphraseRun::Canceled`] if the user dismisses the prompt for the
-/// matching repo. Candidate repos whose metadata lookup reports
-/// [`VykarError::SnapshotNotFound`] are skipped; other errors propagate.
+/// Returns [`PassphraseRun::Canceled`] if the user dismisses the prompt for a
+/// candidate repo. A candidate whose manifest does not hold the snapshot is
+/// skipped; other errors propagate.
+///
+/// [`RepoPassphrase::open`]: vykar_core::app::passphrase::RepoPassphrase::open
 pub(crate) fn find_repo_for_snapshot<'a>(
     repos: &'a [ResolvedRepo],
     selector: &str,
     snapshot: &str,
     service: &mut AppService,
-) -> Result<PassphraseRun<FoundRepo<'a>>, VykarError> {
+    opts: OpenOptions,
+    cancel: &CancelToken,
+) -> Result<PassphraseRun<(&'a ResolvedRepo, Repo)>, VykarError> {
     for repo in select_repos(repos, selector)? {
-        let outcome = run_with_passphrase_value(service, repo, |pass| {
-            commands::list::get_snapshot_meta(&repo.config, pass, snapshot).map(|_| ())
-        });
-
-        match outcome {
-            Ok(PassphraseRun::Ran(((), pass))) => return Ok(PassphraseRun::Ran((repo, pass))),
+        let opened = service
+            .passphrase(&repo.config, repo.label.as_deref(), &mut DialogPrompt)
+            .open::<OpsError>(opts.clone(), cancel);
+        let handle = match opened {
+            Ok(handle) => handle,
             // Callers pass a concrete repo name, so multiple candidates are
             // rare; a canceled prompt aborts the lookup rather than falling
             // through to the next candidate.
-            Ok(PassphraseRun::Canceled) => return Ok(PassphraseRun::Canceled),
+            Err(OpsError::Skipped(r)) if r.kind == SkipKind::PassphrasePromptCanceled => {
+                return Ok(PassphraseRun::Canceled);
+            }
+            Err(OpsError::Engine(e)) => return Err(e),
+            // Unreachable without hooks; kept as an error rather than a panic.
+            Err(e) => return Err(VykarError::Other(e.to_string())),
+        };
+        match handle.manifest().resolve_snapshot(snapshot) {
+            Ok(_) => return Ok(PassphraseRun::Ran((repo, handle))),
             Err(VykarError::SnapshotNotFound(_)) => continue,
             Err(e) => return Err(e),
         }

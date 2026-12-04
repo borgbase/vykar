@@ -59,6 +59,42 @@ pub(super) fn harness(build_yaml: impl FnOnce(&Path) -> String) -> Harness {
     }
 }
 
+fn yaml_str(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// A worker over an initialized repo `nas` (AES-256-GCM, the test passphrase
+/// in its config) holding one snapshot of a source with `a.txt` ("hello").
+/// The events of the setup are drained.
+pub(super) fn snapshot_harness() -> Harness {
+    let mut h = harness(|tmp| {
+        let source = tmp.join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("a.txt"), b"hello").unwrap();
+        format!(
+            "repositories:\n  - url: {}\n    label: nas\n\
+             encryption:\n  mode: aes256gcm\n  passphrase: {}\n\
+             cache_dir: {}\n\
+             sources:\n  - path: {}\n    label: src\n",
+            yaml_str(&tmp.join("repo").display().to_string()),
+            yaml_str(vykar_core::testing::TEST_PASSPHRASE),
+            yaml_str(&tmp.join("cache").display().to_string()),
+            yaml_str(&source.display().to_string()),
+        )
+    });
+    vykar_core::testing::with_cheap_kdf(|| {
+        vykar_core::commands::init::run(
+            &h.ctx.runtime.repos.first().unwrap().config,
+            Some(vykar_core::testing::TEST_PASSPHRASE),
+        )
+    })
+    .unwrap();
+    super::backup::handle_backup_repo(&mut h.ctx, "nas".into());
+    let (logs, errors) = drain(&h.ui_rx);
+    assert!(errors.is_empty(), "{errors:?} {logs:?}");
+    h
+}
+
 /// Log lines and red-status messages emitted so far.
 pub(super) fn drain(rx: &crossbeam_channel::Receiver<UiEvent>) -> (Vec<String>, Vec<String>) {
     let (mut logs, mut errors) = (Vec::new(), Vec::new());

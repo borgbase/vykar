@@ -18,7 +18,9 @@
 //! can size it before building it.
 
 use vykar_crypto::CryptoEngine;
-use vykar_protocol::{PACK_HEADER_SIZE, validate_pack_header};
+use vykar_protocol::{
+    BLOB_LEN_PREFIX_SIZE, FIRST_BLOB_OFFSET, PACK_HEADER_SIZE, validate_pack_header,
+};
 use vykar_storage::StorageBackend;
 use vykar_types::chunk_id::ChunkId;
 use vykar_types::error::{Result, VykarError};
@@ -54,8 +56,6 @@ const MIN_TRAILER_BLOB_LEN: u32 = 13;
 const AEAD_OVERHEAD: usize = 28;
 /// Envelope tag byte plus codec tag byte.
 const TAG_BYTES: usize = 2;
-/// Lowest valid blob offset: the pack header plus one length prefix.
-const FIRST_BLOB_OFFSET: u64 = PACK_HEADER_SIZE as u64 + 4;
 
 /// What the trailer says the pack holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,13 +119,15 @@ pub struct PackTrailer {
 }
 
 /// Offsets of blobs written in order after the pack header, each framed:
-/// `PACK_HEADER_SIZE + 4` for the first, then `+ 4 + len` per blob. The
-/// layout `PackWriter::seal` and the server's repack both produce.
+/// [`FIRST_BLOB_OFFSET`] for the first, then one length prefix plus `len`
+/// further per blob. The layout `PackWriter::seal` and the server's repack both produce.
 pub fn framed_offsets(lengths: impl IntoIterator<Item = u32>) -> impl Iterator<Item = u64> {
     let mut next = FIRST_BLOB_OFFSET;
     lengths.into_iter().map(move |len| {
         let offset = next;
-        next = next.saturating_add(4).saturating_add(u64::from(len));
+        next = next
+            .saturating_add(BLOB_LEN_PREFIX_SIZE)
+            .saturating_add(u64::from(len));
         offset
     })
 }
@@ -176,7 +178,7 @@ impl PackTrailer {
                 kind: TrailerBlobKind::Chunk,
             });
             next = next
-                .saturating_add(4)
+                .saturating_add(BLOB_LEN_PREFIX_SIZE)
                 .saturating_add(u64::from(stored_size));
         }
         if entries.is_empty() {
@@ -268,7 +270,7 @@ impl PackTrailer {
                     "blob at offset {offset} overlaps the header or the previous blob"
                 )));
             }
-            min_offset = u64::from(offset) + u64::from(stored_size) + 4;
+            min_offset = u64::from(offset) + u64::from(stored_size) + BLOB_LEN_PREFIX_SIZE;
             entries.push(TrailerEntry {
                 chunk_id,
                 offset,
@@ -328,7 +330,8 @@ impl PackTrailer {
         Self::decode_body(&body)
     }
 
-    /// Every entry lies inside `[PACK_HEADER_SIZE + 4, frame_start)`.
+    /// Every entry lies between [`FIRST_BLOB_OFFSET`] (inclusive) and
+    /// `frame_start` (exclusive).
     pub fn check_within(&self, frame_start: u64) -> Result<()> {
         for e in &self.entries {
             let end = u64::from(e.offset) + u64::from(e.stored_size);
@@ -363,7 +366,7 @@ pub fn trailer_frame_start(pack_len: u64, trailer_blob_len: u32) -> Option<u64> 
         return None;
     }
     let start = pack_len
-        .checked_sub(4)?
+        .checked_sub(BLOB_LEN_PREFIX_SIZE)?
         .checked_sub(u64::from(trailer_blob_len))?;
     (start >= PACK_HEADER_SIZE as u64).then_some(start)
 }

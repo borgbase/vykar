@@ -2,18 +2,13 @@ use axum::response::{IntoResponse, Response};
 use vykar_types::hash::{HashAlgorithm, Hasher256};
 
 use vykar_protocol::{
-    PACK_HEADER_SIZE, VerifyPackRequest, VerifyPackResult, VerifyPacksPlanRequest,
-    VerifyPacksResponse, check_protocol_version, is_valid_pack_key, validate_blob_ref,
-    validate_pack_header,
+    BLOB_LEN_PREFIX_SIZE, MAX_VERIFY_BYTES, MAX_VERIFY_PACKS, PACK_HEADER_SIZE, VerifyPackRequest,
+    VerifyPackResult, VerifyPacksPlanRequest, VerifyPacksResponse, check_protocol_version,
+    is_valid_pack_key, validate_blob_ref, validate_pack_header,
 };
 
 use crate::error::ServerError;
 use crate::state::AppState;
-
-/// Must match or slightly exceed client-side `SERVER_VERIFY_BATCH_SIZE` (100).
-const MAX_VERIFY_PACKS: usize = 100;
-/// Maximum estimated bytes of pack I/O per verify request (matches client-side cap).
-const MAX_VERIFY_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB
 
 pub(super) async fn verify_packs(
     state: AppState,
@@ -230,8 +225,8 @@ fn verify_pack_from_reader<R: std::io::Read>(
         let mut pos = u64::try_from(PACK_HEADER_SIZE).expect("pack header size fits u64");
 
         loop {
-            // Need at least 4 bytes for a length prefix.
-            if pos + 4 > file_len {
+            // Need room for a length prefix.
+            if pos + BLOB_LEN_PREFIX_SIZE > file_len {
                 if pos != file_len {
                     blobs_valid = false;
                 }
@@ -241,12 +236,12 @@ fn verify_pack_from_reader<R: std::io::Read>(
             // Read 4-byte LE length prefix.
             let mut len_buf = [0u8; 4];
             let n = read_exact_hashed!(reader, hasher, &mut len_buf);
-            if n != 4 {
+            if n != len_buf.len() {
                 blobs_valid = false;
                 break;
             }
             let blob_len = u64::from(u32::from_le_bytes(len_buf));
-            pos += 4;
+            pos += BLOB_LEN_PREFIX_SIZE;
 
             // Check blob fits within file.
             if pos + blob_len > file_len {

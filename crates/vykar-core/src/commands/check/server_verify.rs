@@ -7,32 +7,26 @@ use super::types::{
 use crate::index::ChunkIndexEntry;
 use crate::repo::control::{CancelToken, EventSink};
 use vykar_protocol::{
-    PACK_HEADER_SIZE, VerifyBlobRef, VerifyPackRequest, VerifyPacksPlanRequest, VerifyPacksResponse,
+    BLOB_LEN_PREFIX_SIZE, MAX_VERIFY_BYTES, MAX_VERIFY_PACKS, PACK_HEADER_SIZE, VerifyBlobRef,
+    VerifyPackRequest, VerifyPacksPlanRequest, VerifyPacksResponse,
 };
 use vykar_storage::{ServerOp, StorageBackend};
 use vykar_types::chunk_id::ChunkId;
 use vykar_types::hash::HashAlgorithm;
 use vykar_types::pack_id::PackId;
 
-/// Maximum packs per server-side verify-packs request.
-/// Guards against huge fanout on repos with many tiny packs.
-const SERVER_VERIFY_BATCH_SIZE: usize = 100;
-/// Maximum estimated bytes of pack data per server-side verify request.
-/// At 200 MB/s (HDD) this is ~10s of server I/O; at 500 MB/s (SSD) ~4s.
-const SERVER_VERIFY_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB
-
 // ---------------------------------------------------------------------------
 // Server-side verify-packs integration
 // ---------------------------------------------------------------------------
 
 /// Estimate the on-disk size of a pack from its chunk index entries.
-/// Computed from the pack wire format: header + (4-byte length prefix + blob) per
+/// Computed from the pack wire format: header + (length prefix + blob) per
 /// indexed chunk. May under-estimate if the pack contains dead/unindexed blobs.
 fn estimate_pack_bytes(chunks: &[(ChunkId, ChunkIndexEntry)]) -> u64 {
     PACK_HEADER_SIZE as u64
         + chunks
             .iter()
-            .map(|(_, e)| 4 + e.stored_size as u64)
+            .map(|(_, e)| BLOB_LEN_PREFIX_SIZE + e.stored_size as u64)
             .sum::<u64>()
 }
 
@@ -82,10 +76,10 @@ pub(crate) fn try_server_verify(
         let mut end = offset;
         let mut batch_bytes: u64 = 0;
         while end < pack_list.len()
-            && end - offset < SERVER_VERIFY_BATCH_SIZE
+            && end - offset < MAX_VERIFY_PACKS
             && (end == offset
                 || batch_bytes + pack_list.get(end).map_or(0, |p| estimate_pack_bytes(p.1))
-                    <= SERVER_VERIFY_MAX_BYTES)
+                    <= MAX_VERIFY_BYTES)
         {
             batch_bytes += pack_list.get(end).map_or(0, |p| estimate_pack_bytes(p.1));
             end += 1;

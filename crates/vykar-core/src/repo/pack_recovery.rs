@@ -55,7 +55,7 @@ pub(crate) fn expected_pack_len(entry: &PendingPackEntry) -> Option<u64> {
 /// trailer frame listing exactly its chunks.
 fn accepted_pack_lens(entry: &PendingPackEntry) -> Option<[u64; 2]> {
     let end = expected_pack_len(entry)?;
-    let frame = 4 + trailer_blob_len(entry.chunks.len()) as u64;
+    let frame = vykar_protocol::BLOB_LEN_PREFIX_SIZE + trailer_blob_len(entry.chunks.len()) as u64;
     Some([end, end.checked_add(frame)?])
 }
 
@@ -167,7 +167,7 @@ pub(crate) fn journal_pack(entry: &PendingPackEntry) -> Option<JournalPack> {
 /// Smallest pack that can end in the trailer frame for `blobs` blobs: the
 /// pack header, one blob's length prefix, and the frame.
 fn min_pack_len(blobs: usize) -> u64 {
-    vykar_protocol::PACK_HEADER_SIZE as u64 + 4 + trailer_frame_size(blobs) as u64
+    vykar_protocol::FIRST_BLOB_OFFSET + trailer_frame_size(blobs) as u64
 }
 
 /// The entries of a version-3 journal whose stored length is exactly the

@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use tempfile::TempPath;
 use tracing::{info, warn};
 use vykar_crypto::CryptoEngine;
+use vykar_protocol::FIRST_BLOB_OFFSET;
 use vykar_storage::StorageBackend;
 use vykar_types::chunk_id::ChunkId;
 use vykar_types::error::{Result, VykarError};
@@ -30,9 +31,6 @@ use super::pack_trailer::{TrailerRead, read_pack_trailer};
 use crate::index::base_v2::BaseWriter;
 use crate::index::table::{ChunkTable, TableFileWriter};
 use crate::repo::pack_trailer::trailer_frame_len;
-
-/// Lowest valid blob offset: the pack header plus one length prefix.
-const FIRST_BLOB_OFFSET: u64 = vykar_protocol::PACK_HEADER_SIZE as u64 + 4;
 
 /// The reason of a pack with neither a usable map nor a trailer.
 const NO_DESCRIPTION: &str = "no trailer and no pack map";

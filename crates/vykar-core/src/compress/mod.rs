@@ -33,6 +33,12 @@ const MAX_METADATA_DECOMPRESS_SIZE: u64 = 4 * 1024 * 1024 * 1024;
 /// zstd level used when none is configured; also `auto`'s default.
 pub const DEFAULT_ZSTD_LEVEL: i32 = 3;
 
+/// zstd level of the metadata objects vykar compresses itself, whatever the
+/// configured chunk compression: index bases, segments and sweep records,
+/// pack maps, the pending-index journal and the file cache. Readers do not
+/// depend on it; changing it changes the bytes written, not their format.
+pub(crate) const METADATA_ZSTD_LEVEL: i32 = 3;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Compression {
     None,
@@ -1164,6 +1170,13 @@ pub(crate) mod tests {
                 level: DEFAULT_ZSTD_LEVEL
             }
         );
+    }
+
+    /// Kept at 3 so that the metadata bytes stay the same as those of
+    /// released binaries.
+    #[test]
+    fn metadata_zstd_level_is_3() {
+        assert_eq!(METADATA_ZSTD_LEVEL, 3);
     }
 
     /// Pins the range the docs state; a zstd-sys upgrade that moves it must

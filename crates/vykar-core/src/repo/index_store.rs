@@ -476,7 +476,7 @@ pub(crate) fn pack_base_body(body: &[u8], crypto: &dyn CryptoEngine) -> Result<P
         body.len() / 2 + 64,
         crypto,
         |buf| {
-            compress::compress_stream_zstd(buf, 3, |w| {
+            compress::compress_stream_zstd(buf, compress::METADATA_ZSTD_LEVEL, |w| {
                 std::io::Write::write_all(w, body)?;
                 Ok(())
             })
@@ -496,7 +496,9 @@ pub(crate) fn pack_segment_v2(
         SEGMENT_CONTEXT,
         seg.encoded_len() / 2 + 64,
         crypto,
-        |buf| compress::compress_stream_zstd(buf, 3, |w| seg.encode_to(w)),
+        |buf| {
+            compress::compress_stream_zstd(buf, compress::METADATA_ZSTD_LEVEL, |w| seg.encode_to(w))
+        },
     )?;
     Ok(PackedObject::new(packed))
 }
@@ -596,7 +598,7 @@ fn check_segment_body(r: &SegmentRef, body: Vec<u8>) -> Result<SegmentBytes> {
     Ok(seg)
 }
 
-/// Encode, compress and encrypt a sweep record (zstd level 3).
+/// Encode, compress and encrypt a sweep record (at [`compress::METADATA_ZSTD_LEVEL`]).
 pub(crate) fn pack_sweep_record(
     rec: &SweepRecord,
     crypto: &dyn CryptoEngine,
@@ -608,7 +610,7 @@ pub(crate) fn pack_sweep_record(
         body.len() / 2 + 64,
         crypto,
         |buf| {
-            compress::compress_stream_zstd(buf, 3, |w| {
+            compress::compress_stream_zstd(buf, compress::METADATA_ZSTD_LEVEL, |w| {
                 std::io::Write::write_all(w, &body)?;
                 Ok(())
             })

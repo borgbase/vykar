@@ -2,9 +2,10 @@ use axum::response::{IntoResponse, Response};
 use vykar_types::hash::Hasher256;
 
 use vykar_protocol::{
-    MAX_KEEP_BLOBS_PER_OP, MAX_REPACK_OPS, MAX_REPACK_TRAILER_BYTES, PACK_HEADER_SIZE, PACK_MAGIC,
-    PACK_VERSION_CURRENT, RepackOperationResult, RepackPlanRequest, RepackResultResponse,
-    check_protocol_version, is_valid_pack_key, repack_op_output_size, validate_blob_ref,
+    BLOB_LEN_PREFIX_SIZE, MAX_KEEP_BLOBS_PER_OP, MAX_REPACK_OPS, MAX_REPACK_TRAILER_BYTES,
+    PACK_HEADER_SIZE, PACK_MAGIC, PACK_VERSION_CURRENT, RepackOperationResult, RepackPlanRequest,
+    RepackResultResponse, check_protocol_version, is_valid_pack_key, repack_op_output_size,
+    validate_blob_ref,
 };
 
 use crate::error::ServerError;
@@ -171,12 +172,15 @@ fn execute_repack(
                     // Cross-check the on-disk 4-byte length prefix against the
                     // requested blob length. The prefix lives at offset - 4; if
                     // it doesn't match, the client's index metadata is stale.
-                    let prefix_offset = blob_ref.offset.checked_sub(4).ok_or_else(|| {
-                        format!(
-                            "repack blob at offset {} has no room for length prefix",
-                            blob_ref.offset
-                        )
-                    })?;
+                    let prefix_offset = blob_ref
+                        .offset
+                        .checked_sub(BLOB_LEN_PREFIX_SIZE)
+                        .ok_or_else(|| {
+                            format!(
+                                "repack blob at offset {} has no room for length prefix",
+                                blob_ref.offset
+                            )
+                        })?;
                     let mut prefix_buf = [0u8; 4];
                     source
                         .seek(SeekFrom::Start(prefix_offset))
@@ -209,13 +213,13 @@ fn execute_repack(
                         .map_err(|e| format!("write len: {e}"))?;
 
                     // Record offset past the length prefix.
-                    new_offsets.push(pack_offset + 4);
+                    new_offsets.push(pack_offset + BLOB_LEN_PREFIX_SIZE);
 
                     // Write blob data.
                     write_and_hash(&mut writer, &mut hasher, &scratch)
                         .map_err(|e| format!("write blob: {e}"))?;
 
-                    pack_offset += 4 + blob_ref.length;
+                    pack_offset += BLOB_LEN_PREFIX_SIZE + blob_ref.length;
                 }
 
                 // The client-prepared trailer is the pack's last framed blob:
@@ -229,7 +233,7 @@ fn execute_repack(
                         .map_err(|e| format!("write trailer len: {e}"))?;
                     write_and_hash(&mut writer, &mut hasher, trailer)
                         .map_err(|e| format!("write trailer: {e}"))?;
-                    pack_offset += 4 + u64::from(len);
+                    pack_offset += BLOB_LEN_PREFIX_SIZE + u64::from(len);
                 }
 
                 writer.flush().map_err(|e| format!("flush: {e}"))?;
@@ -381,8 +385,8 @@ fn write_and_hash(
 /// Validate the plan and return its total output size in bytes.
 ///
 /// A single validation-layer cap suffices (unlike verify-packs' two layers):
-/// output size is exactly `PACK_HEADER_SIZE + Σ(4 + blob.length)` per op (plus
-/// `4 + trailer.len()` for an op with a trailer), and
+/// output size is exactly `repack_op_output_size` per op (the header, each
+/// blob with its length prefix, and the trailer frame if there is one), and
 /// blob lengths are cross-checked against the on-disk length prefixes during
 /// execution, so a declared oversize plan is rejected before any file access.
 fn validate_repack_plan(plan: &RepackPlanRequest) -> Result<u64, ServerError> {

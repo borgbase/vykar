@@ -195,7 +195,12 @@ fn write_journal(
     let packs: Vec<JournalPack> = entries.iter().filter_map(|e| journal_pack(e)).collect();
     debug_assert_eq!(packs.len(), entries.len(), "a journaled pack has chunks");
     let msgpack = encode_pending_journal(&packs)?;
-    let compressed = compress::compress(compress::Compression::Zstd { level: 3 }, &msgpack)?;
+    let compressed = compress::compress(
+        compress::Compression::Zstd {
+            level: compress::METADATA_ZSTD_LEVEL,
+        },
+        &msgpack,
+    )?;
     let packed = pack_object_with_context(
         ObjectType::PendingIndex,
         PENDING_INDEX_OBJECT_CONTEXT,

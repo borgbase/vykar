@@ -1645,7 +1645,7 @@ impl FileCache {
             crypto,
             |buf| {
                 buf.push(FORMAT_VERSION_BYTE);
-                compress::compress_stream_zstd(buf, 3, |encoder| {
+                compress::compress_stream_zstd(buf, compress::METADATA_ZSTD_LEVEL, |encoder| {
                     rmp_serde::encode::write(encoder, self)?;
                     Ok(())
                 })

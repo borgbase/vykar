@@ -22,6 +22,7 @@ use std::sync::{Mutex, PoisonError};
 
 use tracing::{debug, info, warn};
 use vykar_crypto::CryptoEngine;
+use vykar_protocol::{BLOB_LEN_PREFIX_SIZE, FIRST_BLOB_OFFSET};
 use vykar_storage::StorageBackend;
 use vykar_types::chunk_id::ChunkId;
 use vykar_types::error::{Result, VykarError};
@@ -55,8 +56,6 @@ pub(crate) const PACK_MAP_PREFIX: &str = "packmaps/";
 const BODY_HEADER_LEN: usize = 5;
 /// `[pack_id 32][entry_count u32]`.
 const PACK_HEADER_LEN: usize = 36;
-/// Lowest valid blob offset: the pack header plus one length prefix.
-const FIRST_BLOB_OFFSET: u64 = vykar_protocol::PACK_HEADER_SIZE as u64 + 4;
 
 /// One blob of a mapped pack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,7 +95,7 @@ fn layout_violation(entries: &[PackMapEntry]) -> Option<String> {
                 e.offset
             ));
         }
-        min_offset = u64::from(e.offset) + u64::from(e.stored_size) + 4;
+        min_offset = u64::from(e.offset) + u64::from(e.stored_size) + BLOB_LEN_PREFIX_SIZE;
     }
     None
 }
@@ -206,7 +205,7 @@ impl PackMap {
             body.len() / 2 + 64,
             crypto,
             |buf| {
-                compress::compress_stream_zstd(buf, 3, |w| {
+                compress::compress_stream_zstd(buf, compress::METADATA_ZSTD_LEVEL, |w| {
                     std::io::Write::write_all(w, &body)?;
                     Ok(())
                 })

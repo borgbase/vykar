@@ -17,6 +17,17 @@ pub const PACK_MAGIC: &[u8; 8] = b"VGERPACK";
 /// Size of the pack header (magic + version byte).
 pub const PACK_HEADER_SIZE: usize = 9;
 
+/// Size of the little-endian `u32` length prefix in front of every blob of
+/// a pack, the trailer frame included.
+pub const BLOB_LEN_PREFIX_SIZE: u64 = 4;
+
+/// Offset of the first byte of a pack's first blob: the pack header plus one
+/// length prefix. No blob of a valid pack starts before it.
+pub const FIRST_BLOB_OFFSET: u64 = PACK_HEADER_SIZE as u64 + BLOB_LEN_PREFIX_SIZE;
+
+// The prefix is a u32: keep the size and the type in step.
+const _: () = assert!(BLOB_LEN_PREFIX_SIZE as usize == std::mem::size_of::<u32>());
+
 /// Version byte written into new packs by this binary.
 pub const PACK_VERSION_CURRENT: u8 = 1;
 
@@ -69,6 +80,18 @@ pub fn validate_pack_header(hdr: &[u8]) -> Result<u8, String> {
 /// The server rejects larger plans with 400; the client pre-chunks plans to
 /// stay within this so both sides agree on the boundary.
 pub const MAX_REPACK_OUTPUT_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB
+
+/// Most packs one verify-packs plan may name. The server refuses a larger
+/// plan with 400; the client batches below it. Guards against huge fanout on
+/// repositories with many small packs.
+pub const MAX_VERIFY_PACKS: usize = 100;
+
+/// Most pack bytes one verify-packs plan may cover. The server refuses a plan
+/// whose declared `expected_size`s sum past it (400), and stops reading,
+/// marking the response `truncated`, once the actual file sizes would pass
+/// it; the client batches below it by its own estimate. At 200 MB/s (HDD)
+/// this is ~10 s of server I/O; at 500 MB/s (SSD) ~4 s.
+pub const MAX_VERIFY_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB
 
 // ── Protocol version ───────────────────────────────────────────────────────
 
@@ -355,7 +378,8 @@ mod opt_hex {
 }
 
 /// Exact on-disk output size of one repack operation: `PACK_HEADER_SIZE +
-/// Σ(4 + blob.length)`, plus `4 + trailer.len()` when the operation carries
+/// Σ(BLOB_LEN_PREFIX_SIZE + blob.length)`, plus `BLOB_LEN_PREFIX_SIZE +
+/// trailer.len()` when the operation carries
 /// a trailer. Delete-only operations (empty `keep_blobs`) produce no
 /// pack, so they count as 0. Saturating.
 ///
@@ -367,11 +391,13 @@ pub fn repack_op_output_size(op: &RepackOperationRequest) -> u64 {
     }
     let mut total = u64::try_from(PACK_HEADER_SIZE).unwrap_or(u64::MAX);
     for blob in &op.keep_blobs {
-        total = total.saturating_add(4).saturating_add(blob.length);
+        total = total
+            .saturating_add(BLOB_LEN_PREFIX_SIZE)
+            .saturating_add(blob.length);
     }
     if let Some(t) = &op.trailer {
         total = total
-            .saturating_add(4)
+            .saturating_add(BLOB_LEN_PREFIX_SIZE)
             .saturating_add(u64::try_from(t.len()).unwrap_or(u64::MAX));
     }
     total
@@ -1930,6 +1956,25 @@ mod tests {
     fn non_temp_files_not_detected() {
         assert!(!is_temp_file("config"));
         assert!(!is_temp_file("tmp.config"));
+    }
+
+    /// Pack format v1 layout: the header, the blob length prefix and the
+    /// first blob offset every parser and writer agrees on. Changing one of
+    /// these is a pack format change.
+    #[test]
+    fn pack_framing_constants_are_pinned() {
+        assert_eq!(PACK_HEADER_SIZE, 9);
+        assert_eq!(BLOB_LEN_PREFIX_SIZE, 4);
+        assert_eq!(FIRST_BLOB_OFFSET, 13);
+    }
+
+    /// Released servers enforce these values. A client that raised them
+    /// would get 400 from those servers and fall back to client-side
+    /// verification without saying so.
+    #[test]
+    fn verify_packs_caps_are_pinned() {
+        assert_eq!(MAX_VERIFY_PACKS, 100);
+        assert_eq!(MAX_VERIFY_BYTES, 2 * 1024 * 1024 * 1024);
     }
 
     #[test]

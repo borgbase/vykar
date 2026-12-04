@@ -29,10 +29,10 @@ use crate::repo::{
 };
 use vykar_crypto::CryptoEngine;
 use vykar_protocol::{
-    MAX_KEEP_BLOBS_PER_OP, MAX_REPACK_OPS, MAX_REPACK_OUTPUT_BYTES, MAX_REPACK_PLAN_JSON_BYTES,
-    MAX_REPACK_TRAILER_BYTES, PACK_HEADER_SIZE, RepackBlobRef, RepackOperationRequest,
-    RepackPlanRequest, repack_op_json_bound, repack_op_output_size, repack_trailer_json_len,
-    validate_pack_header,
+    BLOB_LEN_PREFIX_SIZE, MAX_KEEP_BLOBS_PER_OP, MAX_REPACK_OPS, MAX_REPACK_OUTPUT_BYTES,
+    MAX_REPACK_PLAN_JSON_BYTES, MAX_REPACK_TRAILER_BYTES, PACK_HEADER_SIZE, RepackBlobRef,
+    RepackOperationRequest, RepackPlanRequest, repack_op_json_bound, repack_op_output_size,
+    repack_trailer_json_len, validate_pack_header,
 };
 use vykar_storage::{ServerOp, StorageBackend};
 use vykar_types::chunk_id::ChunkId;
@@ -1298,7 +1298,7 @@ fn compact_packs(
             // Case A: pack has index entries (normal pack).
             let live_bytes: u64 = entries
                 .iter()
-                .map(|(_, stored_size, _)| 4 + *stored_size as u64)
+                .map(|(_, stored_size, _)| BLOB_LEN_PREFIX_SIZE + *stored_size as u64)
                 .sum();
 
             let trailer = trailer_lens.get(pack_id).copied().unwrap_or(0);
@@ -1620,13 +1620,17 @@ fn compact_packs(
             // single range read. This cross-checks the on-disk length prefix
             // against the index's stored_size, guarding against stale/corrupt
             // index entries that could silently produce bad blobs.
-            let prefix_offset = entry.offset.checked_sub(4).ok_or_else(|| {
-                VykarError::Other(format!(
-                    "pack {}: blob at offset {} has no room for length prefix",
-                    analysis.pack_id, entry.offset,
-                ))
-            })?;
-            let read_len = 4u64 + entry.length as u64;
+            let prefix_offset =
+                entry
+                    .offset
+                    .checked_sub(BLOB_LEN_PREFIX_SIZE)
+                    .ok_or_else(|| {
+                        VykarError::Other(format!(
+                            "pack {}: blob at offset {} has no room for length prefix",
+                            analysis.pack_id, entry.offset,
+                        ))
+                    })?;
+            let read_len = BLOB_LEN_PREFIX_SIZE + entry.length as u64;
             let combined =
                 match repo
                     .storage()
@@ -2221,7 +2225,8 @@ impl<'a> PlannedOp<'a> {
     fn output_size(&self) -> u64 {
         let size = repack_op_output_size(&self.request);
         if self.trailer_len > 0 {
-            size.saturating_add(4).saturating_add(self.trailer_len)
+            size.saturating_add(BLOB_LEN_PREFIX_SIZE)
+                .saturating_add(self.trailer_len)
         } else {
             size
         }

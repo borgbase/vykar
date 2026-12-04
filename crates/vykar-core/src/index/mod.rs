@@ -1,5 +1,5 @@
 pub mod base_v2;
-pub mod dedup_cache;
+pub mod cache_dir;
 pub mod hasher;
 pub mod head;
 pub mod legacy;
@@ -7,6 +7,9 @@ pub mod reused;
 pub mod segment_v2;
 pub mod sweep_record;
 pub mod table;
+
+mod live;
+mod overlay;
 
 use std::collections::HashMap;
 use std::sync::Arc;

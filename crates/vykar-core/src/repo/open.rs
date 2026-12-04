@@ -512,7 +512,7 @@ impl Repo {
         // Leftovers of local cache writes interrupted by a kill or power
         // loss (only files unwritten for a day), and the fixed-name caches
         // of older binaries.
-        crate::index::dedup_cache::sweep_stale_cache_temps(&repo_config.id, cache_dir.as_deref());
+        crate::index::cache_dir::sweep_stale_cache_temps(&repo_config.id, cache_dir.as_deref());
 
         let mut index_generation = 0;
 

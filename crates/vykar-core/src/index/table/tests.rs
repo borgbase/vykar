@@ -8,7 +8,9 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::index::ChunkIndex;
-use crate::index::segment_v2::SegmentBytes;
+use crate::index::head::SegmentKind;
+use crate::index::overlay::{AddedEntries, WIDE};
+use crate::index::segment_v2::{Location, SegmentBody, SegmentBytes};
 use crate::testutil::EntryIter;
 
 fn id(n: u8) -> ChunkId {
@@ -1087,4 +1089,12 @@ fn resolve_refuses_another_state() {
     let mut none = crate::index::ReusedChunks::for_view(&b.view().unwrap());
     assert!(!none.has_unresolved_added());
     assert!(none.resolve_added(a.applied_added()));
+}
+
+#[test]
+fn chunk_id_to_u64_extracts_first_8_bytes() {
+    let mut bytes = [0u8; 32];
+    bytes[0..8].copy_from_slice(&42u64.to_le_bytes());
+    let id = ChunkId::from_bytes(bytes);
+    assert_eq!(chunk_id_to_u64(&id), 42);
 }

@@ -72,7 +72,7 @@ mod tests {
     use vykar_crypto::testing::DeterministicEngine;
 
     use crate::index::ChunkIndex;
-    use crate::index::dedup_cache::chunk_id_to_u64;
+    use crate::index::table::chunk_id_to_u64;
     use vykar_types::pack_id::PackId;
 
     /// Prefilter over a table holding `stored` chunks.

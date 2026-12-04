@@ -12,7 +12,7 @@ use super::vendored_v0_24_lock as v024;
 use crate::commands;
 use crate::commands::check::RepairMode;
 use crate::config::VykarConfig;
-use crate::index::dedup_cache;
+use crate::index::cache_dir;
 use crate::index::table::{self, ChunkTable};
 use crate::repo::control::CancelToken;
 use crate::repo::index_store::{self, INDEX_OBJECT_DIR};
@@ -110,8 +110,7 @@ impl Fixture {
 
     /// This machine's copy of the legacy index blob, planted as 0.24 leaves it.
     fn plant_blob_copy(&self) -> PathBuf {
-        let blob =
-            dedup_cache::index_blob_cache_path(&self.repo_id(), Some(&self.cache())).unwrap();
+        let blob = cache_dir::index_blob_cache_path(&self.repo_id(), Some(&self.cache())).unwrap();
         std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
         std::fs::write(&blob, b"0.24 blob copy").unwrap();
         blob

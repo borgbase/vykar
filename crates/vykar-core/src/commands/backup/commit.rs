@@ -333,7 +333,7 @@ mod tests {
         use crate::commands::backup::chunk_process::{WorkerChunk, classify_chunk};
         use crate::compress::Compression;
         use crate::index::ChunkIndex;
-        use crate::index::dedup_cache::chunk_id_to_u64;
+        use crate::index::table::chunk_id_to_u64;
         use std::borrow::Cow;
         use vykar_types::pack_id::PackId;
 

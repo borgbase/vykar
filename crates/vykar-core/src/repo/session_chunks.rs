@@ -5,10 +5,10 @@ use vykar_types::pack_id::PackId;
 
 use hashbrown::HashTable;
 
-use crate::index::dedup_cache::chunk_id_to_u64;
 use crate::index::hasher::ChunkIdHashMap;
 #[cfg(test)]
 use crate::index::segment_v2::Location;
+use crate::index::table::chunk_id_to_u64;
 use crate::index::{IndexDelta, PendingChunkEntry, PendingIndexJournal, PendingPackEntry};
 
 use super::pack::PackedChunkEntry;

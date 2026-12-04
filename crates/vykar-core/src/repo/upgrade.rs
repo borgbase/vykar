@@ -64,7 +64,7 @@ use super::{
 use crate::compress;
 use std::sync::Arc;
 
-use crate::index::dedup_cache;
+use crate::index::cache_dir;
 use crate::index::table::{self, ChunkTable};
 use crate::index::{IndexBlob, LegacyChunkIndex, LiveIndex};
 use vykar_crypto::CryptoEngine;
@@ -502,7 +502,7 @@ impl Repo {
             }
         }
         if let Some(blob) =
-            dedup_cache::index_blob_cache_path(&self.config.id, self.cache_dir_override.as_deref())
+            cache_dir::index_blob_cache_path(&self.config.id, self.cache_dir_override.as_deref())
         {
             let _ = std::fs::remove_file(blob);
         }

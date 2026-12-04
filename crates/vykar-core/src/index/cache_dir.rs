@@ -1,16 +1,13 @@
 //! Housekeeping of the per-repository cache dir: unique temp files beside a
-//! cache target, the sweep of stale temps, the deletion of the fixed-name
-//! caches that earlier binaries kept, and the xor-filter helpers of the dedup
-//! prefilter. The module name is historical.
+//! cache target, the sweep of stale temps, and the deletion of the fixed-name
+//! caches that earlier binaries kept.
 
 use std::path::{Path, PathBuf};
 
 use tempfile::NamedTempFile;
-use tracing::{debug, info, warn};
-use xorf::Xor8;
+use tracing::{debug, info};
 
 use crate::cache_paths::repo_cache_dir;
-use vykar_types::chunk_id::ChunkId;
 use vykar_types::error::Result;
 
 /// Fixed names of the local index caches that binaries before the
@@ -275,44 +272,6 @@ pub(crate) fn sweep_stale_cache_temps(repo_id: &[u8], cache_dir: Option<&Path>) 
     )
 }
 
-// ---------------------------------------------------------------------------
-// Xor filter helpers
-// ---------------------------------------------------------------------------
-
-/// Extract the first 8 bytes of a ChunkId as a little-endian u64.
-/// Keyed-hash output has excellent entropy, so this is a high-quality hash key.
-pub(crate) fn chunk_id_to_u64(id: &ChunkId) -> u64 {
-    u64::from_le_bytes(id.as_bytes()[..8].try_into().expect("ChunkId is 32 bytes"))
-}
-
-/// Build an Xor8 filter from pre-computed u64 keys.
-/// Returns `None` if the slice is empty or construction fails.
-///
-/// The `catch_unwind` is still warranted after xorf 0.13. `Xor8::from` keeps a
-/// `debug_assert!` that every key is distinct, and these keys are 64-bit
-/// truncations of chunk IDs, so two distinct chunks can collide. 0.13's
-/// construction fix was to BinaryFuse segment-length boundaries, which this
-/// code does not use. It only catches in debug builds — the release profile
-/// sets `panic = "abort"` and compiles the assertion out anyway — but a
-/// missing filter is harmless either way: it is a probabilistic pre-filter, so
-/// falling back to `None` re-checks chunks against the index rather than
-/// losing data.
-pub(crate) fn build_xor_filter_from_keys(keys: &[u64]) -> Option<Xor8> {
-    if keys.is_empty() {
-        return None;
-    }
-    match std::panic::catch_unwind(|| Xor8::from(keys)) {
-        Ok(filter) => {
-            debug!(entries = keys.len(), "built xor filter");
-            Some(filter)
-        }
-        Err(_) => {
-            warn!("xor filter construction panicked");
-            None
-        }
-    }
-}
-
 /// The local filesystem path of the raw index blob copy that vykar 0.24 kept
 /// for its conditional GET. Only the upgrade removes it.
 pub fn index_blob_cache_path(repo_id: &[u8], cache_dir: Option<&Path>) -> Option<PathBuf> {
@@ -322,14 +281,6 @@ pub fn index_blob_cache_path(repo_id: &[u8], cache_dir: Option<&Path>) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn chunk_id_to_u64_extracts_first_8_bytes() {
-        let mut bytes = [0u8; 32];
-        bytes[0..8].copy_from_slice(&42u64.to_le_bytes());
-        let id = ChunkId::from_bytes(bytes);
-        assert_eq!(chunk_id_to_u64(&id), 42);
-    }
 
     #[test]
     fn index_blob_cache_path_returns_some() {

@@ -257,10 +257,7 @@ impl WriteSession {
         }
         let table = view.table();
         if let Some(filter) = table.filter()
-            && !xorf::Filter::contains(
-                filter.as_ref(),
-                &crate::index::dedup_cache::chunk_id_to_u64(id),
-            )
+            && !xorf::Filter::contains(filter.as_ref(), &crate::index::table::chunk_id_to_u64(id))
         {
             return None;
         }

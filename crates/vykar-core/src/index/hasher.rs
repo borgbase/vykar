@@ -4,7 +4,7 @@
 //! SipHash — what `RandomState` does — buys nothing and costs a full hash per
 //! lookup on the hottest path in the tool. This hasher takes the first 8 bytes
 //! of the digest as the bucket key instead, matching what
-//! `dedup_cache::chunk_id_to_u64` already does for the xor filter.
+//! `live::chunk_id_to_u64` already does for the xor filter.
 //!
 //! This is safe here precisely because the digest is keyed: the chunk-ID key is
 //! repository-private (part of the encrypted repository key), so an attacker cannot grind inputs into a single bucket. Do
@@ -63,7 +63,7 @@ impl Hasher for ChunkIdHasher {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::index::dedup_cache::chunk_id_to_u64;
+    use crate::index::live::chunk_id_to_u64;
     use std::hash::Hash;
 
     fn hash_of(id: &ChunkId) -> u64 {

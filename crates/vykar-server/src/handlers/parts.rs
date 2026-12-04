@@ -28,11 +28,11 @@ use futures_util::TryStreamExt;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufWriter, SeekFrom};
 use tokio_util::io::StreamReader;
 
-use super::objects::ObjectQuery;
-use super::objects::{
+use super::durable::{
     ack_committed, digest_mismatch, digest_of, ensure_parent_dir, fsync_dir_async, hash_reader,
     parse_expected_digest,
 };
+use super::objects::ObjectQuery;
 use crate::error::ServerError;
 use crate::state::AppState;
 use crate::uploads::{Completion, PartUpload, Take};

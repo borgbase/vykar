@@ -1,4 +1,5 @@
 mod admin;
+mod durable;
 mod objects;
 mod parts;
 

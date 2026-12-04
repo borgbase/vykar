@@ -168,6 +168,8 @@ impl S3Backend {
 /// [`multipart::is_retryable_s3_code`] accepts is retryable whatever the
 /// status (S3 answers a stalled upload with `400 RequestTimeout`); otherwise
 /// the status decides ([`crate::retry::classify_status`]: 429 and 5xx retry).
+/// A 4xx whose body read is cut off is retried as `BodyIo`
+/// ([`multipart::read_error_body`]).
 fn s3_check_status(
     resp: &mut http::Response<ureq::Body>,
     op: &str,
@@ -178,7 +180,8 @@ fn s3_check_status(
         return Ok(());
     }
     // Read error body for diagnostics — S3 returns XML with error details.
-    let body = resp.body_mut().read_to_string().unwrap_or_default();
+    // A body cut mid-read on a 4xx is retried (see read_error_body).
+    let (body, code) = multipart::read_error_body(resp, status)?;
     let truncated;
     let display_body = if body.len() > 1024 {
         truncated = format!("{}...(truncated)", &body[..body.floor_char_boundary(1024)]);
@@ -188,8 +191,8 @@ fn s3_check_status(
     };
     tracing::debug!("S3 {op} {key}: HTTP {status}: {display_body}");
     let message = format!("HTTP {status}: {display_body}");
-    // Parse the full body: a truncated one is not valid XML.
-    if multipart::parse_s3_error_code(&body).is_some_and(|c| multipart::is_retryable_s3_code(&c)) {
+    // Parsed from the full body: a display-truncated one is not valid XML.
+    if code.is_some_and(|c| multipart::is_retryable_s3_code(&c)) {
         return Err(HttpRetryError::RetryableStatus {
             code: status,
             message,
@@ -1749,6 +1752,73 @@ mod tests {
         assert_eq!(n.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
+    /// A 400 that declares more body than it sends, then closes: the client's
+    /// error-body read fails mid-way (UnexpectedEof).
+    fn truncated_400() -> String {
+        "HTTP/1.1 400 Bad Request\r\nContent-Length: 500\r\nConnection: close\r\n\r\n<Error><Code>Req"
+            .to_string()
+    }
+
+    const EMPTY_200: &str = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+    #[test]
+    fn get_400_truncated_error_body_retries_then_succeeds() {
+        let (port, handle) = mock_server_multi(vec![truncated_400(), http_ok("ok")]);
+        let backend = s3_backend(port, fast_retry(), false);
+        assert_eq!(backend.get("testkey").unwrap(), Some(b"ok".to_vec()));
+        // Both replies consumed: exactly one retry.
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn put_400_truncated_error_body_retries_then_succeeds() {
+        let (port, handle) = mock_server_multi(vec![truncated_400(), EMPTY_200.to_string()]);
+        let backend = s3_backend(port, fast_retry(), false);
+        backend.put("testkey", b"data").unwrap();
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn get_400_truncated_error_body_exhausts_retries_with_status() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // Non-blocking accept with a stop flag, so a missing or extra retry
+        // shows in the count instead of hanging the test.
+        listener.set_nonblocking(true).unwrap();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let handle = {
+            let (attempts, stop) = (attempts.clone(), stop.clone());
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            stream.set_nonblocking(false).unwrap();
+                            attempts.fetch_add(1, Ordering::SeqCst);
+                            let mut reader = BufReader::new(stream.try_clone().unwrap());
+                            let _ = read_request(&mut reader);
+                            stream.write_all(truncated_400().as_bytes()).unwrap();
+                            stream.flush().unwrap();
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(std::time::Duration::from_millis(1));
+                        }
+                        Err(e) => panic!("accept: {e}"),
+                    }
+                }
+            })
+        };
+        let backend = s3_backend(port, fast_retry(), false);
+        let err = backend.get("testkey").unwrap_err().to_string();
+        stop.store(true, Ordering::SeqCst);
+        handle.join().unwrap();
+        assert!(err.contains("HTTP 400"), "got: {err}");
+        assert!(err.contains("body read error"), "got: {err}");
+        // fast_retry(): the first attempt plus max_retries (2).
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+    }
+
     // ── 7. Range header signing ─────────────────────────────────────
 
     #[test]
@@ -2170,6 +2240,33 @@ mod tests {
         });
         let backend = conditional_backend(port, no_retry());
         assert!(backend.put_if_absent_raw("locks/k", b"d").is_err());
+    }
+
+    #[test]
+    fn conditional_put_400_truncated_error_body_retries() {
+        let (port, handle) = mock_server_multi(vec![truncated_400(), EMPTY_200.to_string()]);
+        let backend = conditional_backend(port, fast_retry());
+        assert_eq!(
+            backend.put_if_absent_raw("locks/k", b"d").unwrap(),
+            Created::Yes
+        );
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn conditional_put_501_truncated_body_is_refused() {
+        // A cut body on a 501 is not retried: the status alone is a refusal.
+        let (port, handle) = mock_server(
+            "HTTP/1.1 501 Not Implemented\r\nContent-Length: 500\r\nConnection: close\r\n\r\n<Err",
+        );
+        let backend = conditional_backend(port, no_retry());
+        match backend.put_if_absent_raw("locks/k", b"d") {
+            Err(VykarError::UnsupportedBackend(m)) => {
+                assert!(m.contains("refuses If-None-Match"), "{m}")
+            }
+            other => panic!("expected UnsupportedBackend, got {other:?}"),
+        }
+        handle.join().unwrap();
     }
 
     #[test]

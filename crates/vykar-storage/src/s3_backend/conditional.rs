@@ -7,7 +7,7 @@ use md5::{Digest, Md5};
 use rusty_s3::S3Action;
 use vykar_types::error::{Result, VykarError};
 
-use super::multipart::{classify_s3_error, parse_s3_error_code};
+use super::multipart::{classify_s3_error, read_error_body};
 use super::services::ServiceStatus;
 use super::{PRESIGN_DURATION, S3Backend, s3_error};
 use crate::conditional::check_args;
@@ -128,8 +128,7 @@ impl S3Backend {
                             message: "HTTP 409: concurrent conditional request".into(),
                         });
                     }
-                    let body = resp.body_mut().read_to_string().unwrap_or_default();
-                    let code = parse_s3_error_code(&body);
+                    let (body, code) = read_error_body(&mut resp, status)?;
                     if s3_refuses_mechanism(status, code.as_deref()) {
                         return Ok(Answer::Refused(match code {
                             Some(c) => format!("{status} {c}"),

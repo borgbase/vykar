@@ -289,18 +289,11 @@ impl S3Backend {
                         Err(_) => Ok(CreateOutcome::Unparseable),
                     }
                 } else {
-                    // Propagate a truncated error-body read as BodyIo so the retry
-                    // layer handles it, rather than silently dropping the <Code>
-                    // (which would misclassify e.g. a cut RequestTimeout as permanent).
-                    let mut body = String::new();
-                    resp.body_mut()
-                        .as_reader()
-                        .read_to_string(&mut body)
-                        .map_err(HttpRetryError::BodyIo)?;
-                    Err(classify_s3_error(
-                        status,
-                        parse_s3_error_code(&body).as_deref(),
-                    ))
+                    // A cut error body on a 4xx comes back as BodyIo so the retry
+                    // layer handles it: a cut RequestTimeout must not become
+                    // permanent (read_error_body).
+                    let (_, code) = read_error_body(&mut resp, status)?;
+                    Err(classify_s3_error(status, code.as_deref()))
                 }
             },
         );
@@ -420,13 +413,8 @@ impl S3Backend {
                         ))),
                     };
                 }
-                // Propagate a truncated error-body read as BodyIo (see create_mpu).
-                let mut body = String::new();
-                resp.body_mut()
-                    .as_reader()
-                    .read_to_string(&mut body)
-                    .map_err(HttpRetryError::BodyIo)?;
-                let code = parse_s3_error_code(&body);
+                // A cut error body comes back as BodyIo (see read_error_body).
+                let (_, code) = read_error_body(&mut resp, status)?;
                 if code.as_deref() == Some("NoSuchUpload") {
                     return Ok(PartOutcome::NoSuchUpload);
                 }
@@ -593,14 +581,9 @@ impl S3Backend {
                 if status == 404 || status < 400 {
                     return Ok(());
                 }
-                // Propagate a truncated error-body read as BodyIo (see create_mpu);
+                // A cut error body comes back as BodyIo (see read_error_body);
                 // the abort is best-effort, so this just lets retry_call retry it.
-                let mut body = String::new();
-                resp.body_mut()
-                    .as_reader()
-                    .read_to_string(&mut body)
-                    .map_err(HttpRetryError::BodyIo)?;
-                let code = parse_s3_error_code(&body);
+                let (_, code) = read_error_body(&mut resp, status)?;
                 if code.as_deref() == Some("NoSuchUpload") {
                     return Ok(());
                 }
@@ -726,6 +709,39 @@ pub(super) fn parse_s3_error_code(body: &str) -> Option<String> {
     quick_xml::de::from_str::<S3ErrorDoc>(body)
         .ok()
         .map(|e| e.code)
+}
+
+/// Read the body of an S3 error response and parse its `<Code>`.
+///
+/// The body is read like `Body::read_to_string` (ureq's 10 MB limit). A read
+/// that fails with a transient I/O error (the connection cut mid-body) on a
+/// 4xx other than 429 comes back as `BodyIo`, so the retry layer re-sends the
+/// request: the cut body may have carried a retryable `<Code>` such as
+/// `RequestTimeout` (HTTP 400), and an empty body would classify the 400 as
+/// permanent. Any other read failure (and any failure on a status that is
+/// retryable by itself, 429/5xx, or not an error) gives an empty body and no
+/// code, so the status decides.
+pub(super) fn read_error_body(
+    resp: &mut http::Response<ureq::Body>,
+    status: u16,
+) -> std::result::Result<(String, Option<String>), HttpRetryError> {
+    match resp.body_mut().read_to_string() {
+        Ok(body) => {
+            let code = parse_s3_error_code(&body);
+            Ok((body, code))
+        }
+        Err(e) => {
+            let e = e.into_io();
+            if (400..500).contains(&status) && status != 429 && crate::retry::is_retryable_io(&e) {
+                return Err(HttpRetryError::BodyIo(std::io::Error::new(
+                    e.kind(),
+                    format!("HTTP {status} error body cut off: {e}"),
+                )));
+            }
+            tracing::debug!("S3 HTTP {status}: error body unreadable: {e}");
+            Ok((String::new(), None))
+        }
+    }
 }
 
 /// S3 error `<Code>`s that should be retried (re-signed + re-sent) rather than

@@ -95,53 +95,86 @@ fn is_retryable_sftp_error(e: &russh_sftp::client::error::Error) -> bool {
     }
 }
 
-/// Recursively create parent directories for a remote path.
+/// Create the directory `path` and any missing ancestors, bottom-up: the
+/// leaf first, and only when that fails the walk towards the root. A new
+/// directory under an existing parent costs one MKDIR, an existing one an
+/// MKDIR and a STAT; existing ancestors are never touched, so the cost does
+/// not grow with the depth of the repository root.
+///
+/// Whether a failed MKDIR means "exists", "parent missing" or something else
+/// is decided by a STAT, never by the MKDIR status: SFTP servers disagree on
+/// those codes (OpenSSH answers `Failure` for an existing path and
+/// `NoSuchFile` for a missing parent, others `Failure` for both, Synology
+/// `PermissionDenied` for a symlink). The STAT follows symlinks, so a
+/// symlink to a directory counts as a directory. Each directory is tried at
+/// most twice, so the walk ends whatever the server answers.
 pub(super) async fn mkdir_p(sftp: &SftpSession, path: &str) -> RetryResult<()> {
-    let mut current = String::new();
-    for component in path.split('/') {
-        if component.is_empty() {
-            current.push('/');
-            continue;
-        }
-        if current.is_empty() || current == "/" {
-            current = format!("{current}{component}");
-        } else {
-            current = format!("{current}/{component}");
-        }
-        match sftp.create_dir(&current).await {
-            Ok(()) => {}
-            Err(e) => match &e {
-                russh_sftp::client::error::Error::Status(s) => {
-                    // SFTP servers return inconsistent status codes when mkdir
-                    // fails on an existing path (e.g. Synology returns
-                    // PermissionDenied for symlinks instead of Failure).
-                    // Verify with metadata() whether the path is a directory.
-                    // metadata() uses stat() which follows symlinks, so
-                    // symlink-to-directory correctly reports is_dir() == true.
-                    tracing::debug!(
-                        path = %current,
-                        status = ?s.status_code,
-                        "mkdir failed, verifying with metadata"
-                    );
-                    match sftp.metadata(&current).await {
-                        Ok(attrs) if attrs.is_dir() => {}
-                        Ok(_) => {
-                            return Err(RetryError::permanent(VykarError::Other(format!(
-                                "SFTP mkdir '{current}': path exists but is not a directory"
-                            ))));
-                        }
-                        Err(meta_err) => {
-                            return Err(sftp_retry_error("mkdir", &current, meta_err));
-                        }
+    let path = path.trim_end_matches('/');
+    if path.is_empty() {
+        // "/" itself: nothing to create.
+        return Ok(());
+    }
+    // Directories to create, deepest first, once an existing ancestor is found.
+    let mut missing: Vec<&str> = Vec::new();
+    let mut current = path;
+    loop {
+        match mkdir_one(sftp, current).await? {
+            Mkdir::Done => break,
+            Mkdir::NotThere(e) => {
+                missing.push(current);
+                // The parent of "/x" is "/", which exists; a relative path
+                // ends at its first component.
+                match current.rsplit_once('/') {
+                    Some((parent, _)) if !parent.trim_end_matches('/').is_empty() => {
+                        current = parent.trim_end_matches('/');
                     }
+                    _ => return Err(sftp_retry_error("mkdir", current, e)),
                 }
-                _ => {
-                    return Err(sftp_retry_error("mkdir", &current, e));
-                }
-            },
+            }
+        }
+    }
+    // `missing` holds the leaf first; its last entry is the one whose parent
+    // was just found or created.
+    while let Some(dir) = missing.pop() {
+        if let Mkdir::NotThere(e) = mkdir_one(sftp, dir).await? {
+            return Err(sftp_retry_error("mkdir", dir, e));
         }
     }
     Ok(())
+}
+
+enum Mkdir {
+    /// `path` is a directory now (created, or it existed).
+    Done,
+    /// MKDIR failed and STAT did not show a directory: the parent may be
+    /// missing. Carries the MKDIR error.
+    NotThere(russh_sftp::client::error::Error),
+}
+
+/// One MKDIR of `path`; on a status reply, a STAT decides what it meant.
+async fn mkdir_one(sftp: &SftpSession, path: &str) -> RetryResult<Mkdir> {
+    let e = match sftp.create_dir(path).await {
+        Ok(()) => return Ok(Mkdir::Done),
+        Err(e @ russh_sftp::client::error::Error::Status(_)) if !is_retryable_sftp_error(&e) => e,
+        Err(e) => return Err(sftp_retry_error("mkdir", path, e)),
+    };
+    tracing::debug!(
+        path = %path,
+        status = status_detail(&e).as_deref().unwrap_or(""),
+        "mkdir failed, verifying with metadata"
+    );
+    match sftp.metadata(path).await {
+        Ok(attrs) if attrs.is_dir() => Ok(Mkdir::Done),
+        Ok(_) => Err(RetryError::permanent(VykarError::Other(format!(
+            "SFTP mkdir '{path}': path exists but is not a directory"
+        )))),
+        Err(meta_err @ russh_sftp::client::error::Error::Status(_))
+            if !is_retryable_sftp_error(&meta_err) =>
+        {
+            Ok(Mkdir::NotThere(e))
+        }
+        Err(meta_err) => Err(sftp_retry_error("mkdir", path, meta_err)),
+    }
 }
 
 /// Check whether an SFTP error indicates "not found".
@@ -309,6 +342,39 @@ pub(super) async fn server_now(sftp: &SftpSession, root: &str) -> RetryResult<Op
     Ok(meta?.modified().ok())
 }
 
+/// Open the fresh temp file `tmp` for writing. Its parent usually exists
+/// (init creates every directory), so the open comes first. When the server
+/// answers it with a status and `ensure_parent` is set, the parent
+/// directories are created and the open is repeated. Any status counts, not
+/// only `NoSuchFile`, so a server that reports a missing parent with another
+/// code still works; if the parent did exist, the repeated open fails like the
+/// first. Transport errors go to the retry path unchanged.
+async fn create_temp(
+    sftp: &SftpSession,
+    tmp: &str,
+    ensure_parent: Option<&str>,
+) -> RetryResult<russh_sftp::client::fs::File> {
+    let flags = OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE;
+    match sftp.open_with_flags(tmp, flags).await {
+        Ok(file) => Ok(file),
+        Err(e @ russh_sftp::client::error::Error::Status(_)) => {
+            let Some(parent) = ensure_parent else {
+                return Err(sftp_retry_error("create", tmp, e));
+            };
+            tracing::debug!(
+                path = %tmp,
+                status = status_detail(&e).as_deref().unwrap_or(""),
+                "create failed, creating parent directories"
+            );
+            mkdir_p(sftp, parent).await?;
+            sftp.open_with_flags(tmp, flags)
+                .await
+                .map_err(|e| sftp_retry_error("create", tmp, e))
+        }
+        Err(e) => Err(sftp_retry_error("create", tmp, e)),
+    }
+}
+
 /// One attempt of an atomic upload: write `data` to the fresh temp file `tmp`,
 /// then `posix-rename` it over `path`. `path` is never removed, so a failure
 /// leaves either the old object or the new one in place.
@@ -327,18 +393,8 @@ pub(super) async fn atomic_put(
     data: &[u8],
     timeout_secs: u64,
 ) -> RetryResult<bool> {
-    if let Some(parent) = ensure_parent {
-        mkdir_p(sftp, parent).await?;
-    }
-
     let written: RetryResult<()> = async {
-        let mut file = sftp
-            .open_with_flags(
-                tmp,
-                OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
-            )
-            .await
-            .map_err(|e| sftp_retry_error("create", tmp, e))?;
+        let mut file = create_temp(sftp, tmp, ensure_parent).await?;
         // Pipelined WRITEs queue behind each other; give them a scaled deadline,
         // and restore the normal one on every outcome since the session is reused.
         sftp.set_timeout(timeout_secs.saturating_mul(SFTP_WRITE_TIMEOUT_FACTOR));
@@ -453,17 +509,8 @@ pub(super) async fn put_if_absent_once(
     timeout_secs: u64,
     server: &str,
 ) -> RetryResult<Created> {
-    if let Some(parent) = ensure_parent {
-        mkdir_p(sftp, parent).await?;
-    }
     let written: RetryResult<()> = async {
-        let mut file = sftp
-            .open_with_flags(
-                tmp,
-                OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
-            )
-            .await
-            .map_err(|e| sftp_retry_error("create", tmp, e))?;
+        let mut file = create_temp(sftp, tmp, ensure_parent).await?;
         sftp.set_timeout(timeout_secs.saturating_mul(SFTP_WRITE_TIMEOUT_FACTOR));
         let wrote = file.write_all(data).await;
         sftp.set_timeout(timeout_secs);

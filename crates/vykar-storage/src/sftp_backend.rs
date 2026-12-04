@@ -328,6 +328,9 @@ impl SftpBackend {
             .rsplit_once('/')
             .map(|(p, _)| p)
             .filter(|p| !p.is_empty());
+        // The parent goes to the upload even when cached as known: it is only
+        // used if the open fails, which also recovers a directory deleted
+        // server-side since. The cache just saves re-marking.
         let ensure_parent = parent.filter(|p| !self.is_known_dir(p));
         let server = format!("{}:{}", self.params.host, self.params.port);
         let prev_tmp: RefCell<Option<String>> = RefCell::new(None);
@@ -342,7 +345,7 @@ impl SftpBackend {
                     sftp,
                     &path,
                     &tmp,
-                    ensure_parent,
+                    parent,
                     data,
                     self.params.sftp_timeout_secs,
                     &server,
@@ -362,6 +365,9 @@ impl SftpBackend {
             .rsplit_once('/')
             .map(|(p, _)| p)
             .filter(|p| !p.is_empty());
+        // The parent goes to the upload even when cached as known: it is only
+        // used if the open fails, which also recovers a directory deleted
+        // server-side since. The cache just saves re-marking.
         let ensure_parent = parent.filter(|p| !self.is_known_dir(p));
         // Temp name of the previous attempt. Its own cleanup ran on a session
         // that may have been dead, and a rename with no reply leaves the temp
@@ -379,7 +385,7 @@ impl SftpBackend {
                     sftp,
                     &path,
                     &tmp,
-                    ensure_parent,
+                    parent,
                     data,
                     self.params.sftp_timeout_secs,
                 )
@@ -1487,6 +1493,124 @@ mod tests {
         assert!(server.temps_next_to("locks/k").is_empty());
     }
 
+    // ── Temp creation: open first, create the parent only on a status ──
+
+    /// MKDIR requests the server has seen.
+    fn mkdirs(server: &FaultServer) -> usize {
+        server.faults.mkdirs.lock().unwrap().len()
+    }
+
+    #[test]
+    fn puts_into_an_existing_directory_send_no_mkdir() {
+        let server = FaultServer::start();
+        std::fs::create_dir_all(server.path("packs/ab")).unwrap();
+        let backend = server.backend(0);
+
+        backend.put("packs/ab/one", b"one").unwrap();
+        assert_eq!(
+            backend.put_if_absent_raw("packs/ab/two", b"two").unwrap(),
+            Created::Yes
+        );
+
+        assert_eq!(mkdirs(&server), 0);
+        assert_eq!(read(&server, "packs/ab/one"), b"one");
+        assert_eq!(read(&server, "packs/ab/two"), b"two");
+        assert!(server.temps_next_to("packs/ab/one").is_empty());
+    }
+
+    #[test]
+    fn puts_into_a_missing_directory_create_it() {
+        let server = FaultServer::start();
+        let backend = server.backend(0);
+
+        backend.put("packs/ab/one", b"one").unwrap();
+        assert!(mkdirs(&server) > 0);
+        assert_eq!(
+            backend.put_if_absent_raw("locks/x/two", b"two").unwrap(),
+            Created::Yes
+        );
+
+        assert_eq!(read(&server, "packs/ab/one"), b"one");
+        assert_eq!(read(&server, "locks/x/two"), b"two");
+        assert!(server.temps_next_to("packs/ab/one").is_empty());
+        assert!(server.temps_next_to("locks/x/two").is_empty());
+
+        // Both parents are now cached: no further walks.
+        let before = mkdirs(&server);
+        backend.put("packs/ab/three", b"three").unwrap();
+        backend.put_if_absent_raw("locks/x/four", b"four").unwrap();
+        assert_eq!(mkdirs(&server), before);
+    }
+
+    /// A server that answers a missing parent with Failure instead of
+    /// NoSuchFile still gets the parent created.
+    #[test]
+    fn missing_directory_reported_as_failure_is_created() {
+        let server = FaultServer::start();
+        server
+            .faults
+            .missing_as_failure
+            .store(true, Ordering::SeqCst);
+        let backend = server.backend(0);
+
+        backend.put("packs/ab/one", b"one").unwrap();
+        assert_eq!(
+            backend.put_if_absent_raw("locks/x/two", b"two").unwrap(),
+            Created::Yes
+        );
+
+        assert_eq!(read(&server, "packs/ab/one"), b"one");
+        assert_eq!(read(&server, "locks/x/two"), b"two");
+    }
+
+    #[test]
+    fn parent_that_is_a_file_fails_permanently() {
+        let server = FaultServer::start();
+        std::fs::write(server.path("packs"), b"not a dir").unwrap();
+        let backend = server.backend(3);
+
+        for result in [
+            backend.put("packs/ab/one", b"one"),
+            backend
+                .put_if_absent_raw("packs/ab/two", b"two")
+                .map(|_| ()),
+        ] {
+            let err = result.unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("path exists but is not a directory"),
+                "{err}"
+            );
+        }
+        // One open per call: the permanent error is not retried.
+        assert_eq!(server.faults.opens.load(Ordering::SeqCst), 2);
+        assert_eq!(read(&server, "packs"), b"not a dir");
+    }
+
+    /// A lost OPEN reply goes to the retry path; it never starts a walk.
+    #[test]
+    fn transport_error_on_open_does_not_create_directories() {
+        let server = FaultServer::start();
+        server
+            .faults
+            .drop_on_open_once
+            .store(true, Ordering::SeqCst);
+        let backend = server.backend(0);
+        assert!(backend.put("packs/ab/one", b"one").is_err());
+        assert_eq!(mkdirs(&server), 0);
+        assert!(!server.path("packs").exists());
+
+        // Into an existing directory, the retry succeeds without a walk.
+        server
+            .faults
+            .drop_on_open_once
+            .store(true, Ordering::SeqCst);
+        let backend = server.backend(3);
+        backend.put("index", b"index").unwrap();
+        assert_eq!(read(&server, "index"), b"index");
+        assert_eq!(mkdirs(&server), 0);
+    }
+
     #[test]
     fn list_meta_reports_mtime_with_the_server_clock() {
         let server = FaultServer::start();
@@ -1536,5 +1660,180 @@ mod tests {
             );
             backend.delete("locks/vykar-clock-x").unwrap();
         }
+    }
+
+    // ── Directory creation (mkdir_p) ──
+
+    /// The MKDIR paths the server received since the last call.
+    fn take_mkdirs(server: &FaultServer) -> Vec<String> {
+        std::mem::take(&mut *server.faults.mkdirs.lock().unwrap())
+    }
+
+    fn take_stats(server: &FaultServer) -> usize {
+        server.faults.stats.swap(0, Ordering::SeqCst)
+    }
+
+    /// Init's sequence: one directory under the root, then 256 shards under a
+    /// missing `packs/`. Bottom-up creation never revisits the root or its
+    /// ancestors, and every shard after the first is a single MKDIR.
+    #[test]
+    fn init_like_create_dirs_issue_one_mkdir_per_sibling() {
+        let server = FaultServer::start();
+        let backend = server.backend(0);
+        backend.create_dir("sessions/").unwrap();
+        assert_eq!(take_mkdirs(&server), vec!["/repo/sessions"]);
+        assert_eq!(take_stats(&server), 0);
+
+        backend.create_dir("packs/00/").unwrap();
+        assert_eq!(
+            take_mkdirs(&server),
+            vec!["/repo/packs/00", "/repo/packs", "/repo/packs/00"],
+            "the first shard finds packs/ missing and creates it"
+        );
+        assert_eq!(take_stats(&server), 1);
+
+        for i in 1u8..=255 {
+            backend.create_dir(&format!("packs/{i:02x}/")).unwrap();
+        }
+        let mkdirs = take_mkdirs(&server);
+        assert_eq!(mkdirs.len(), 255, "one MKDIR per further shard");
+        assert!(
+            mkdirs.iter().all(|p| p.starts_with("/repo/packs/")),
+            "{mkdirs:?}"
+        );
+        assert_eq!(take_stats(&server), 0);
+        assert!(server.path("packs/ff").is_dir());
+    }
+
+    #[test]
+    fn create_dir_of_existing_directory_is_one_mkdir_and_one_stat() {
+        let server = FaultServer::start();
+        std::fs::create_dir(server.path("snapshots")).unwrap();
+        let backend = server.backend(0);
+        backend.create_dir("snapshots/").unwrap();
+        assert_eq!(take_mkdirs(&server), vec!["/repo/snapshots"]);
+        assert_eq!(take_stats(&server), 1);
+        // Known now: no request at all.
+        backend.create_dir("snapshots/").unwrap();
+        assert!(take_mkdirs(&server).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_dir_accepts_symlink_to_directory() {
+        let server = FaultServer::start();
+        std::fs::create_dir(server.path("real-keys")).unwrap();
+        std::os::unix::fs::symlink(server.path("real-keys"), server.path("keys")).unwrap();
+        let backend = server.backend(0);
+        backend.create_dir("keys/").unwrap();
+        backend.put("keys/a", b"k").unwrap();
+        assert_eq!(read(&server, "real-keys/a"), b"k");
+    }
+
+    #[test]
+    fn create_dir_creates_missing_parents_and_root() {
+        let server = FaultServer::start();
+        std::fs::remove_dir(server.path("")).unwrap();
+        let backend = server.backend(0);
+        backend.create_dir("a/b/").unwrap();
+        assert!(server.path("a/b").is_dir());
+        assert_eq!(
+            take_mkdirs(&server),
+            vec!["/repo/a/b", "/repo/a", "/repo", "/repo/a", "/repo/a/b"],
+            "walks up to the first existing ancestor, never to /"
+        );
+    }
+
+    /// Some servers answer Failure for MKDIR under a missing parent, the
+    /// same code as for an existing path; the STAT tells them apart.
+    #[test]
+    fn create_dir_and_put_survive_failure_status_for_missing_parent() {
+        let server = FaultServer::start();
+        server
+            .faults
+            .mkdir_missing_parent_as_failure
+            .store(true, Ordering::SeqCst);
+        let backend = server.backend(0);
+        backend.create_dir("a/b/c/").unwrap();
+        assert!(server.path("a/b/c").is_dir());
+        backend.put("x/y/obj", b"data").unwrap();
+        assert_eq!(read(&server, "x/y/obj"), b"data");
+        // An existing leaf answers Failure too and stays a success.
+        let backend = server.backend(0);
+        backend.create_dir("a/b/c/").unwrap();
+    }
+
+    #[test]
+    fn create_dir_over_regular_file_fails_permanently() {
+        let server = FaultServer::start();
+        std::fs::write(server.path("packs"), b"not a dir").unwrap();
+        let backend = server.backend(3);
+        for key in ["packs/", "packs/ab/"] {
+            let err = backend.create_dir(key).unwrap_err();
+            assert!(err.to_string().contains("not a directory"), "{key}: {err}");
+        }
+        // Permanent: no retry repeated the requests.
+        let mkdirs = take_mkdirs(&server);
+        assert_eq!(
+            mkdirs,
+            vec!["/repo/packs", "/repo/packs/ab", "/repo/packs"],
+            "{mkdirs:?}"
+        );
+    }
+
+    #[test]
+    fn concurrent_creators_of_one_directory_all_succeed() {
+        let server = FaultServer::start();
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| server.backend(0).create_dir("packs/ab/").unwrap());
+            }
+        });
+        assert!(server.path("packs/ab").is_dir());
+    }
+
+    /// The exact parent of a put is cached as known but was deleted
+    /// server-side: the failed open still falls back to creating it.
+    #[test]
+    fn put_recreates_its_own_cached_parent() {
+        let server = FaultServer::start();
+        let backend = server.backend(0);
+        backend.put("packs/ab/one", b"1").unwrap();
+        backend.put_if_absent_raw("locks/x/one", b"1").unwrap();
+        std::fs::remove_dir_all(server.path("packs/ab")).unwrap();
+        std::fs::remove_dir_all(server.path("locks/x")).unwrap();
+        take_mkdirs(&server);
+
+        backend.put("packs/ab/two", b"2").unwrap();
+        assert_eq!(
+            backend.put_if_absent_raw("locks/x/two", b"2").unwrap(),
+            Created::Yes
+        );
+        assert_eq!(read(&server, "packs/ab/two"), b"2");
+        assert_eq!(read(&server, "locks/x/two"), b"2");
+        assert_eq!(
+            take_mkdirs(&server),
+            vec!["/repo/packs/ab", "/repo/locks/x"]
+        );
+    }
+
+    /// A directory deleted server-side after this process saw it: the put
+    /// path's fallback creates it again without trusting the cache, which
+    /// still lists `packs/` as existing.
+    #[test]
+    fn put_recreates_directories_deleted_behind_the_cache() {
+        let server = FaultServer::start();
+        let backend = server.backend(0);
+        backend.create_dir("packs/ab/").unwrap();
+        backend.put("packs/ab/one", b"1").unwrap();
+        std::fs::remove_dir_all(server.path("packs")).unwrap();
+        take_mkdirs(&server);
+
+        backend.put("packs/cd/two", b"2").unwrap();
+        assert_eq!(read(&server, "packs/cd/two"), b"2");
+        assert_eq!(
+            take_mkdirs(&server),
+            vec!["/repo/packs/cd", "/repo/packs", "/repo/packs/cd"]
+        );
     }
 }

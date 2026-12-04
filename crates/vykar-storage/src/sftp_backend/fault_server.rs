@@ -55,6 +55,17 @@ pub(super) struct Faults {
     pub stat_delay_ms: AtomicU64,
     /// STAT/LSTAT requests received, counted before the delay.
     pub stats: AtomicUsize,
+    /// OPEN requests received.
+    pub opens: AtomicUsize,
+    /// Paths of the MKDIR requests received, in order.
+    pub mkdirs: std::sync::Mutex<Vec<String>>,
+    /// Answer MKDIR under a missing parent with Failure instead of
+    /// NoSuchFile, as some servers do for every failed MKDIR.
+    pub mkdir_missing_parent_as_failure: AtomicBool,
+    /// Kill the connection on the next OPEN, before opening anything.
+    pub drop_on_open_once: AtomicBool,
+    /// Answer an OPEN whose path is missing with Failure, not NoSuchFile.
+    pub missing_as_failure: AtomicBool,
 }
 
 pub(super) struct FaultServer {
@@ -417,6 +428,11 @@ impl russh_sftp::server::Handler for SftpHandler {
         pflags: OpenFlags,
         _attrs: FileAttributes,
     ) -> Result<Handle, Self::Error> {
+        self.faults.opens.fetch_add(1, Ordering::SeqCst);
+        if self.faults.drop_on_open_once.swap(false, Ordering::SeqCst) {
+            self.kill_connection().await;
+            std::future::pending::<()>().await;
+        }
         let mut opts = std::fs::OpenOptions::new();
         opts.read(pflags.contains(OpenFlags::READ))
             .write(pflags.contains(OpenFlags::WRITE))
@@ -426,9 +442,15 @@ impl russh_sftp::server::Handler for SftpHandler {
         } else if pflags.contains(OpenFlags::CREATE) {
             opts.create(true);
         }
-        let file = opts
-            .open(self.local(&filename))
-            .map_err(|e| io_status(&e))?;
+        let file = opts.open(self.local(&filename)).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound
+                && self.faults.missing_as_failure.load(Ordering::SeqCst)
+            {
+                StatusCode::Failure
+            } else {
+                io_status(&e)
+            }
+        })?;
         let handle = self.new_handle();
         self.files.insert(handle.clone(), file);
         Ok(Handle { id, handle })
@@ -510,8 +532,18 @@ impl russh_sftp::server::Handler for SftpHandler {
         path: String,
         _attrs: FileAttributes,
     ) -> Result<Status, Self::Error> {
+        self.faults
+            .mkdirs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(path.clone());
+        let as_failure = self
+            .faults
+            .mkdir_missing_parent_as_failure
+            .load(Ordering::SeqCst);
         std::fs::create_dir(self.local(&path)).map_err(|e| match e.kind() {
             std::io::ErrorKind::AlreadyExists => StatusCode::Failure,
+            std::io::ErrorKind::NotFound if as_failure => StatusCode::Failure,
             _ => io_status(&e),
         })?;
         Ok(ok(id))

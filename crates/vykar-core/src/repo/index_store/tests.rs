@@ -1,20 +1,29 @@
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use super::*;
-use crate::index::head::{HEAD_LAYOUT_VERSION, SegmentKind, SweepState};
+use crate::compress;
+use crate::index::head::{
+    BaseRef, HEAD_LAYOUT_VERSION, IndexHead, ObjectRef, SegmentKind, SegmentRef, SweepState,
+};
 use crate::index::segment_v2::{Location, SegmentBody};
-use crate::index::table::{self, ChunkTable};
+use crate::index::sweep_record::SweepRecord;
+use crate::index::table::{self, ChunkTable, TableFileWriter};
 use crate::index::{ChunkIndex, ChunkIndexEntry, LiveIndex};
 use crate::repo::{EncryptionMode, RepoFormat};
 use crate::testutil::MemoryBackend;
+use vykar_crypto::CryptoEngine;
 use vykar_crypto::key::MasterKey;
 use vykar_crypto::testing::DeterministicEngine;
-use vykar_storage::{InnerBackend, delegate_storage_backend};
+use vykar_storage::{InnerBackend, StorageBackend, delegate_storage_backend};
 use vykar_types::chunk_id::{ChunkHasher, ChunkId};
+use vykar_types::error::Result;
 use vykar_types::hash::HashAlgorithm;
 use vykar_types::pack_id::PackId;
 
-use super::super::format::pack_object_with_context;
+use super::super::format::{
+    ObjectType, pack_object_streaming_with_context, pack_object_with_context,
+};
 
 /// Logs every `get` key in call order.
 struct GetLog {

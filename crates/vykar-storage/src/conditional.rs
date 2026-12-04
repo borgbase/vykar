@@ -25,7 +25,7 @@ use crate::StorageBackend;
 /// append-only mode).
 pub const PROBE_DIR: &str = "sessions/";
 
-/// Prefix of every put-if-absent probe key: [`PROBE_DIR`] + [`PROBE_PREFIX`].
+/// Prefix of every put-if-absent probe key: [`PROBE_DIR`] + `PROBE_PREFIX`.
 pub const PUT_IF_ABSENT_PROBE_KEY_PREFIX: &str = "sessions/vykar-probe-";
 
 /// First component of every name the put-if-absent check, the probe and the

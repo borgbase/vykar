@@ -1299,6 +1299,7 @@ mod tests {
 
     /// Root files `z.txt`..`a.txt`, subdirs `d3, d1, d2` and `d1/n2, d1/n1`,
     /// each created in reverse name order so inode order is not name order.
+    #[cfg(unix)]
     fn make_reverse_tree(root: &Path) {
         for c in (b'a'..=b'z').rev() {
             fs::write(root.join(format!("{}.txt", c as char)), "x").unwrap();
@@ -1315,6 +1316,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn walk_paths(root: &Path, inode_sort: bool) -> Vec<String> {
         InodeSortedWalk::new_inner(&resolve_dir(root), &[], &[], false, false, Some(inode_sort))
             .unwrap()
@@ -1325,6 +1327,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg(unix)]
     fn parent_and_name(path: &str) -> (&str, &str) {
         path.rsplit_once('/').unwrap_or(("", path))
     }

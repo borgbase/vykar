@@ -102,7 +102,8 @@ impl<'m> ListingView<'m> {
     }
 
     /// A view that never uses the index (always scans). For tests.
-    pub fn ignore_index(meta: &'m SnapshotMeta) -> Self {
+    #[cfg(test)]
+    pub(crate) fn ignore_index(meta: &'m SnapshotMeta) -> Self {
         Self {
             ignore: true,
             ..Self::new(meta)

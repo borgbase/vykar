@@ -34,11 +34,13 @@ pub(super) fn handle_start_mount(
         let _ = ctx.ui_tx.send(UiEvent::MountStopped);
     }
 
-    // The guard covers only the synchronous startup (resolve repo/passphrase +
-    // spawn); it emits `OperationStarted`/`Status` (clearing any stale red error)
-    // and marks `operation_running` so the tray can cancel during startup. Once
-    // the mount thread is spawned, its lifecycle is surfaced via the footer
-    // banner (MountStarted/MountStopped/MountFailed), not the status bar.
+    // The guard covers only the synchronous startup (resolve repo/passphrase,
+    // open with the index, spawn); it emits `OperationStarted`/`Status`
+    // (clearing any stale red error) and marks `operation_running`. The open
+    // observes the mount's own token, not `cancel_requested`, so Cancel does
+    // not interrupt startup; a Stop queued meanwhile runs once this returns.
+    // Once the mount thread is spawned, its lifecycle is surfaced via the
+    // footer banner (MountStarted/MountStopped/MountFailed), not the status bar.
     let mut guard = OpGuard::ui(
         &ctx.ui_tx,
         &ctx.cancel_requested,

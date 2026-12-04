@@ -48,6 +48,10 @@ pub(super) fn init_repo_interactive(
     // (encryption.passphrase / passcommand) may skip enter-and-confirm; one the
     // user typed at the probe prompt must not, or a typo there would lock the
     // new repository behind it.
+    // VYKAR_PASSPHRASE is left out on purpose but is still honoured:
+    // resolve_init_passphrase reads it again from the process memo (nothing
+    // to re-run), and an empty value counts as unset, so it can never reach
+    // the empty-configured-source arm below.
     let has_configured_source =
         repo.config.encryption.passphrase.is_some() || repo.config.encryption.passcommand.is_some();
     let pre_resolved = if has_configured_source {

@@ -8,7 +8,7 @@ use vykar_types::error::{Result, VykarError};
 use vykar_types::hash::{HashAlgorithm, Hasher256};
 use vykar_types::pack_id::PackId;
 
-use vykar_protocol::{PACK_HEADER_SIZE, PACK_MAGIC, PACK_VERSION_CURRENT};
+use vykar_protocol::{FIRST_BLOB_OFFSET, PACK_HEADER_SIZE, PACK_MAGIC, PACK_VERSION_CURRENT};
 
 use super::pack_trailer::{PackTrailer, TrailerPackType, trailer_frame_size};
 
@@ -379,8 +379,8 @@ impl PackWriter {
             self.init_buffer(stage)?;
         }
 
-        // Offset accounts for: pack header + bytes already buffered + this blob's 4B len prefix.
-        let offset = PACK_HEADER_SIZE as u64 + self.current_size as u64 + 4;
+        // Pack header and this blob's length prefix, past the bytes already buffered.
+        let offset = FIRST_BLOB_OFFSET + self.current_size as u64;
         let additional = 4 + encrypted_blob.len();
 
         // Append [4B length LE][encrypted_data] into the buffer.

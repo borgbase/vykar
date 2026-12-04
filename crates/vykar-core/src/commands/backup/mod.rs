@@ -2,15 +2,16 @@ mod chunk_process;
 pub(crate) mod command_dump;
 mod commit;
 mod drift;
+mod finish;
 mod instrument;
-pub(crate) mod item_cut;
-mod listing;
-mod phases;
+mod phase1;
+mod progress;
+mod protect;
 #[cfg(test)]
-pub(crate) use phases::CommitInProgress;
-pub(crate) use phases::PendingCommit;
+pub(crate) use finish::CommitInProgress;
+pub(crate) use protect::PendingCommit;
 #[cfg(test)]
-pub(crate) use phases::Protection;
+pub(crate) use protect::Protection;
 pub(crate) mod pipeline;
 mod source;
 mod walk;
@@ -29,108 +30,21 @@ use crate::config::{CommandDump, VykarConfig};
 use crate::limits;
 use crate::platform::fs;
 use crate::repo::control::{CancelToken, CommitEvent, EventSink};
-use crate::repo::file_cache::{CachedChunks, FileCache, ParentReuseIndex, RetainedHit};
 use crate::repo::sessions;
 use crate::repo::{HostEnv, Repo, WriteSessionOptions};
 use crate::snapshot::SnapshotStats;
 use crate::snapshot::item::Item;
 use crate::storage;
-use vykar_common::display::format_count;
 use vykar_storage::StorageBackend;
 use vykar_types::error::{Result, VykarError};
 
-pub(crate) use listing::ListingWriter;
+pub(crate) use crate::snapshot::listing_writer::ListingWriter;
+pub use progress::{BackupProgressEvent, FileStatus};
+pub(crate) use progress::{
+    emit_dataless_summary, emit_progress, emit_stats_progress, emit_warning,
+};
 
 pub(crate) use crate::platform::fs::normalize_rel_path;
-
-/// Outcome of looking up a file in the local file cache and parent reuse index.
-///
-/// Tri-state so the caller can route dataless (cloud-only macOS placeholder)
-/// files into a never-open code path: hit reuses chunks from a prior snapshot
-/// without touching the file, miss-with-dataless skips the file outright
-/// rather than falling through to a normal `read()` which would trigger
-/// asynchronous hydration via `fileproviderd`.
-#[derive(Debug)]
-pub(crate) enum CacheResolution {
-    /// Reuse cached chunks; the file is not opened. The token is present
-    /// when the chunks come from an exact match in the local file cache, so
-    /// the write cache can keep the loaded entry instead of a copy.
-    Hit(CachedChunks, Option<RetainedHit>),
-    /// No reuse — caller should open + chunk normally.
-    Miss,
-    /// File is dataless and neither the local file cache nor the parent
-    /// reuse index has a matching entry. Caller must skip the file (no
-    /// hydration, no read).
-    SkipDataless,
-}
-
-/// Resolve a cache hit by checking the file cache, falling back to the parent
-/// reuse index.
-///
-/// Dataless files (`summary.is_dataless == true`) use a ctime-tolerant lookup
-/// path: ctime is dropped from the equality check because `SF_DATALESS` flag
-/// toggles bump ctime even when content is unchanged. They first try the
-/// warm `FileCache` (matches on `(device, inode, size, mtime)`) and then fall
-/// back to the parent-reuse index (matches on `(path, size, mtime)`); if both
-/// miss, the result is `SkipDataless` — **never** `Miss`, so the caller
-/// cannot accidentally read and hydrate.
-fn resolve_cache_hit(
-    file_cache: &FileCache,
-    parent_reuse_index: Option<&ParentReuseIndex>,
-    abs_path: &str,
-    summary: &fs::MetadataSummary,
-    raw_path: bool,
-) -> CacheResolution {
-    // The parent-reuse index is keyed on the lossy display path (no inode), so
-    // a non-UTF8 name could collide with a different file's entry — including a
-    // valid-UTF8 name that contains U+FFFD. Bypass it entirely for raw-path
-    // items; the inode-keyed local cache below is still safe.
-    if summary.is_dataless {
-        if let Some(chunks) = file_cache.lookup_dataless(
-            abs_path,
-            summary.device,
-            summary.inode,
-            summary.mtime_ns,
-            summary.size,
-        ) {
-            // ctime was not compared, so the entry written for this file can
-            // differ from the loaded one: no retain token.
-            return CacheResolution::Hit(chunks, None);
-        }
-        if raw_path {
-            return CacheResolution::SkipDataless;
-        }
-        return match parent_reuse_index
-            .and_then(|idx| idx.lookup_dataless(abs_path, summary.size, summary.mtime_ns))
-        {
-            Some(chunks) => CacheResolution::Hit(chunks, None),
-            None => CacheResolution::SkipDataless,
-        };
-    }
-
-    let local = file_cache.lookup_retainable(
-        abs_path,
-        summary.device,
-        summary.inode,
-        summary.mtime_ns,
-        summary.ctime_ns,
-        summary.size,
-    );
-    if let Some((chunks, retained)) = local {
-        return CacheResolution::Hit(chunks, Some(retained));
-    }
-
-    if raw_path {
-        return CacheResolution::Miss;
-    }
-
-    let parent = parent_reuse_index
-        .and_then(|idx| idx.lookup(abs_path, summary.size, summary.mtime_ns, summary.ctime_ns));
-    match parent {
-        Some(chunks) => CacheResolution::Hit(chunks, None),
-        None => CacheResolution::Miss,
-    }
-}
 
 /// Run-local tally of cloud-only (macOS `FileProvider`) content that could not
 /// be captured, accumulated across all sources of one backup run.
@@ -169,115 +83,6 @@ pub struct BackupOutcome {
     pub(crate) instrumentation: instrument::BackupInstrumentation,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FileStatus {
-    New,
-    Modified,
-    Unchanged,
-}
-
-#[derive(Debug, Clone)]
-pub enum BackupProgressEvent {
-    SourceStarted {
-        source_path: String,
-    },
-    SourceFinished {
-        source_path: String,
-    },
-    /// A file (or command dump) starts. `reused` is true for a file-cache
-    /// hit, whose content is not read: its chunks are reused as they are.
-    FileStarted {
-        path: String,
-        reused: bool,
-    },
-    /// The running totals. `current_file` names the file just finished
-    /// when its content was read (a new or modified file, or a command dump);
-    /// it is `None` after a file-cache hit and between the pieces of a
-    /// large file.
-    StatsUpdated {
-        nfiles: u64,
-        original_size: u64,
-        compressed_size: u64,
-        deduplicated_size: u64,
-        errors: u64,
-        current_file: Option<String>,
-    },
-    FileProcessed {
-        path: String,
-        status: FileStatus,
-        /// Bytes of new (deduplicated) data added for this file.
-        added_bytes: u64,
-    },
-    /// Emitted at each phase-2 commit stage boundary for progress reporting.
-    CommitStage {
-        stage: &'static str,
-    },
-    /// A non-fatal post-commit issue. The snapshot is durably committed.
-    /// `tracing::warn!` has already fired; this surfaces the warning to the
-    /// event sink (CLI/GUI) since the GUI does not subscribe to tracing.
-    Warning {
-        message: String,
-    },
-}
-
-impl From<CommitEvent> for BackupProgressEvent {
-    fn from(event: CommitEvent) -> Self {
-        match event {
-            CommitEvent::Stage { stage } => Self::CommitStage { stage },
-            CommitEvent::Warning { message } => Self::Warning { message },
-        }
-    }
-}
-
-pub(crate) fn emit_progress(
-    progress: Option<&dyn EventSink<BackupProgressEvent>>,
-    event: BackupProgressEvent,
-) {
-    if let Some(sink) = progress {
-        sink.emit(event);
-    }
-}
-
-/// Emit the once-per-source summary warning(s) for macOS cloud-only content
-/// that could not be captured. Per-entry `tracing::debug!` lines fire from the
-/// walker; these single high-signal lines surface the totals to the CLI/GUI so
-/// users notice tens-of-GB of cloud-only content was skipped without flooding
-/// the activity log.
-///
-/// Up to two clauses are emitted. The directory clause is blunt on purpose:
-/// an unlistable directory omits an unbounded subtree, not one file.
-pub(crate) fn emit_dataless_summary(
-    progress: Option<&dyn EventSink<BackupProgressEvent>>,
-    files: u64,
-    dirs: u64,
-) {
-    if files > 0 {
-        let count = format_count(files);
-        let msg = format!(
-            "dataless: skipped {count} cloud-only files with no prior backup \
-             (run while files are downloaded to back them up)"
-        );
-        emit_warning(progress, msg);
-    }
-    if dirs > 0 {
-        let count = format_count(dirs);
-        let msg = format!(
-            "dataless: {count} cloud-only directories could not be listed — \
-             their contents are absent from this snapshot"
-        );
-        emit_warning(progress, msg);
-    }
-}
-
-/// Emit a warning: `tracing::warn!` and `BackupProgressEvent::Warning`
-/// always together. The tracing half reaches stderr (via the tracing
-/// subscriber in the CLI); the progress event half reaches the GUI log panel.
-/// Keeping both sides in one helper prevents drift.
-pub(crate) fn emit_warning(progress: Option<&dyn EventSink<BackupProgressEvent>>, msg: String) {
-    warn!("{msg}");
-    emit_progress(progress, BackupProgressEvent::Warning { message: msg });
-}
-
 /// Render a soft per-file error for a `skipping file '<path>': <reason>`
 /// warning. Drift errors embed the offending path in their `Display`, which
 /// would repeat the path the warning template already names — render those
@@ -309,24 +114,6 @@ pub(crate) fn stamp_item_metadata(item: &mut Item, meta: &fs::MetadataSummary) {
     item.size = meta.size;
     item.mtime = meta.mtime_ns;
     item.ctime = Some(meta.ctime_ns);
-}
-
-pub(crate) fn emit_stats_progress(
-    progress: Option<&dyn EventSink<BackupProgressEvent>>,
-    stats: &SnapshotStats,
-    current_file: Option<String>,
-) {
-    emit_progress(
-        progress,
-        BackupProgressEvent::StatsUpdated {
-            nfiles: stats.nfiles,
-            original_size: stats.original_size,
-            compressed_size: stats.compressed_size,
-            deduplicated_size: stats.deduplicated_size,
-            errors: stats.errors,
-            current_file,
-        },
-    );
 }
 
 /// Run `vykar backup` for one or more source directories.
@@ -599,7 +386,7 @@ fn upload_prepared(
     // error returns depend on that order, and so does `PendingCommit`'s
     // field order.
     let session =
-        phases::BackupSession::adopt(repo.storage(), registration, repo.host_env().clone())?;
+        protect::BackupSession::adopt(repo.storage(), registration, repo.host_env().clone())?;
 
     // The write session, with the backup's options (no I/O). Every error
     // return below consumes it with `flush_on_abort` first.
@@ -611,7 +398,7 @@ fn upload_prepared(
     let mut dataless = DatalessTally::default();
 
     // Write session, command dumps, walk and uploads.
-    let phase1_result = phases::phase1_upload(
+    let phase1_result = phase1::phase1_upload(
         &mut repo,
         &mut ws,
         config,
@@ -625,7 +412,7 @@ fn upload_prepared(
     );
 
     // On Phase 1 error: flush packs, then deregister (`session` drops at the return).
-    let phases::Phase1Output {
+    let phase1::Phase1Output {
         snapshot_entry,
         snapshot_packed,
         new_file_cache,
@@ -648,7 +435,7 @@ fn upload_prepared(
         write: ws,
         snapshot_entry,
         snapshot_packed,
-        report: phases::RunReport {
+        report: finish::RunReport {
             new_file_cache,
             stats,
             instrumentation,
@@ -660,413 +447,4 @@ fn upload_prepared(
         restarted: false,
         mode_changes: 0,
     })
-}
-
-/// Order-independent comparison of source path lists.
-fn source_paths_match(a: &[String], b: &[String]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut sorted_a: Vec<&str> = a.iter().map(|s| s.as_str()).collect();
-    let mut sorted_b: Vec<&str> = b.iter().map(|s| s.as_str()).collect();
-    sorted_a.sort();
-    sorted_b.sort();
-    sorted_a == sorted_b
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn commit_event_maps_to_backup_progress() {
-        assert!(matches!(
-            BackupProgressEvent::from(CommitEvent::Stage { stage: "x" }),
-            BackupProgressEvent::CommitStage { stage: "x" }
-        ));
-        match BackupProgressEvent::from(CommitEvent::Warning {
-            message: "w".into(),
-        }) {
-            BackupProgressEvent::Warning { message } => assert_eq!(message, "w"),
-            other => panic!("unexpected event: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn source_paths_match_order_independent() {
-        let a = vec!["/b".to_string(), "/a".to_string()];
-        let b = vec!["/a".to_string(), "/b".to_string()];
-        assert!(source_paths_match(&a, &b));
-    }
-
-    #[test]
-    fn source_paths_match_different_lengths() {
-        let a = vec!["/a".to_string()];
-        let b = vec!["/a".to_string(), "/b".to_string()];
-        assert!(!source_paths_match(&a, &b));
-    }
-
-    #[test]
-    fn source_paths_match_empty_vs_nonempty() {
-        let a: Vec<String> = vec![];
-        let b = vec!["/a".to_string()];
-        assert!(!source_paths_match(&a, &b));
-    }
-
-    #[test]
-    fn source_paths_match_both_empty() {
-        let a: Vec<String> = vec![];
-        let b: Vec<String> = vec![];
-        assert!(source_paths_match(&a, &b));
-    }
-
-    #[test]
-    fn source_paths_match_identical_order() {
-        let a = vec!["/a".to_string(), "/b".to_string()];
-        let b = vec!["/a".to_string(), "/b".to_string()];
-        assert!(source_paths_match(&a, &b));
-    }
-
-    /// Collect the `Warning` messages `emit_dataless_summary` produces for a
-    /// given `(files, dirs)` pair.
-    fn dataless_warnings(files: u64, dirs: u64) -> Vec<String> {
-        let mut msgs: Vec<String> = Vec::new();
-        let sink = crate::repo::control::FnMutSink::new(|evt: BackupProgressEvent| {
-            if let BackupProgressEvent::Warning { message } = evt {
-                msgs.push(message);
-            }
-        });
-        emit_dataless_summary(Some(&sink), files, dirs);
-        msgs
-    }
-
-    #[test]
-    fn dataless_summary_files_only() {
-        let msgs = dataless_warnings(7, 0);
-        assert_eq!(msgs.len(), 1, "{msgs:?}");
-        assert!(msgs[0].contains("skipped 7 cloud-only files"), "{msgs:?}");
-        assert!(!msgs[0].contains("directories"), "{msgs:?}");
-    }
-
-    /// The directory clause must say the *contents* are gone — each unlistable
-    /// directory omits an unbounded subtree, not one file.
-    #[test]
-    fn dataless_summary_dirs_only() {
-        let msgs = dataless_warnings(0, 3);
-        assert_eq!(msgs.len(), 1, "{msgs:?}");
-        assert!(
-            msgs[0].contains("3 cloud-only directories could not be listed"),
-            "{msgs:?}"
-        );
-        assert!(
-            msgs[0].contains("absent from this snapshot"),
-            "should spell out that the subtree is missing: {msgs:?}"
-        );
-    }
-
-    #[test]
-    fn dataless_summary_both_clauses() {
-        let msgs = dataless_warnings(4, 2);
-        assert_eq!(msgs.len(), 2, "{msgs:?}");
-        assert!(msgs[0].contains("4 cloud-only files"), "{msgs:?}");
-        assert!(msgs[1].contains("2 cloud-only directories"), "{msgs:?}");
-    }
-
-    #[test]
-    fn dataless_summary_silent_when_nothing_skipped() {
-        assert!(dataless_warnings(0, 0).is_empty());
-    }
-
-    fn dataless_metadata(size: u64, mtime_ns: i64) -> fs::MetadataSummary {
-        fs::MetadataSummary {
-            mode: 0o644,
-            uid: 0,
-            gid: 0,
-            mtime_ns,
-            // ctime drifts when SF_DATALESS toggles — must NOT influence
-            // the dataless-tolerant lookup.
-            ctime_ns: 999_999,
-            device: 0,
-            inode: 0,
-            nlink: 1,
-            size,
-            is_dataless: true,
-        }
-    }
-
-    #[test]
-    fn resolve_cache_hit_dataless_no_parent_returns_skip() {
-        let file_cache = FileCache::new();
-        let summary = dataless_metadata(4096, 1000);
-        let res = resolve_cache_hit(&file_cache, None, "/src/a.txt", &summary, false);
-        assert!(matches!(res, CacheResolution::SkipDataless));
-    }
-
-    #[test]
-    fn resolve_cache_hit_dataless_with_parent_match_returns_hit() {
-        use crate::repo::file_cache::{ParentReuseBuilder, ParentReusePolicy, ParentReuseRoot};
-        use crate::snapshot::item::{Item, ItemType};
-        use vykar_types::chunk_id::ChunkId;
-
-        let item = Item {
-            path: "a.txt".into(),
-            entry_type: ItemType::RegularFile,
-            mode: 0o644,
-            uid: 0,
-            gid: 0,
-            user: None,
-            group: None,
-            mtime: 1000,
-            atime: None,
-            // Parent ctime differs from the dataless one — the lookup must
-            // ignore ctime and still hit.
-            ctime: Some(2000),
-            size: 4096,
-            chunks: vec![crate::snapshot::item::ChunkRef {
-                id: ChunkId::from_bytes([0xCC; 32]),
-                size: 4096,
-                csize: 2048,
-            }],
-            link_target: None,
-            xattrs: None,
-            raw_names: None,
-            hardlink: None,
-        };
-        let mut builder = ParentReuseBuilder::new(vec![ParentReuseRoot {
-            abs_root: "/src".into(),
-            policy: ParentReusePolicy::SkipRoot,
-        }]);
-        builder.push(item);
-        let parent_index = builder.finish().unwrap();
-
-        let file_cache = FileCache::new();
-        let summary = dataless_metadata(4096, 1000);
-        let abs = std::path::Path::new("/src")
-            .join("a.txt")
-            .to_string_lossy()
-            .to_string();
-        let res = resolve_cache_hit(&file_cache, Some(&parent_index), &abs, &summary, false);
-        match res {
-            CacheResolution::Hit(chunks, retained) => {
-                assert_eq!(chunks.len(), 1);
-                assert!(retained.is_none(), "only exact local hits are retainable");
-            }
-            other => panic!("expected Hit, got {other:?}"),
-        }
-    }
-
-    /// A raw-path item must bypass the (lossy-keyed) parent-reuse index on
-    /// lookup: with a matching parent entry, `raw_path=false` hits but
-    /// `raw_path=true` returns `Miss` — the U+FFFD-collision protection.
-    #[test]
-    fn resolve_cache_hit_raw_path_bypasses_parent_reuse() {
-        use crate::repo::file_cache::{ParentReuseBuilder, ParentReusePolicy, ParentReuseRoot};
-        use crate::snapshot::item::{Item, ItemType};
-        use vykar_types::chunk_id::ChunkId;
-
-        let item = Item {
-            path: "a.txt".into(),
-            entry_type: ItemType::RegularFile,
-            mode: 0o644,
-            uid: 0,
-            gid: 0,
-            user: None,
-            group: None,
-            mtime: 1000,
-            atime: None,
-            ctime: Some(2000),
-            size: 4096,
-            chunks: vec![crate::snapshot::item::ChunkRef {
-                id: ChunkId::from_bytes([0xCC; 32]),
-                size: 4096,
-                csize: 2048,
-            }],
-            link_target: None,
-            xattrs: None,
-            raw_names: None,
-            hardlink: None,
-        };
-        let mut builder = ParentReuseBuilder::new(vec![ParentReuseRoot {
-            abs_root: "/src".into(),
-            policy: ParentReusePolicy::SkipRoot,
-        }]);
-        builder.push(item);
-        let parent_index = builder.finish().unwrap();
-
-        let file_cache = FileCache::new();
-        let mut summary = dataless_metadata(4096, 1000);
-        summary.is_dataless = false;
-        summary.ctime_ns = 2000;
-        let abs = std::path::Path::new("/src")
-            .join("a.txt")
-            .to_string_lossy()
-            .to_string();
-
-        // Non-raw path: parent reuse hits.
-        match resolve_cache_hit(&file_cache, Some(&parent_index), &abs, &summary, false) {
-            CacheResolution::Hit(chunks, retained) => {
-                assert_eq!(chunks.len(), 1);
-                assert!(retained.is_none(), "only exact local hits are retainable");
-            }
-            other => panic!("expected Hit, got {other:?}"),
-        }
-        // Raw path: parent reuse bypassed → Miss.
-        assert!(matches!(
-            resolve_cache_hit(&file_cache, Some(&parent_index), &abs, &summary, true),
-            CacheResolution::Miss
-        ));
-    }
-
-    /// Helper: build a `FileCache` with a single warm dataless-eligible entry
-    /// under `/src` keyed at `abs_path`. The stored ctime is intentionally
-    /// far from any value the caller will pass in `summary.ctime_ns` so that
-    /// any test asserting reuse must be ignoring ctime.
-    fn warm_file_cache_with(
-        abs_path: &str,
-        device: u64,
-        inode: u64,
-        mtime_ns: i64,
-        size: u64,
-    ) -> FileCache {
-        use crate::repo::file_cache::{CachedChunkRef, CachedChunks};
-        use vykar_types::chunk_id::ChunkId;
-
-        let mut cache = FileCache::new();
-        cache.begin_sections(&["/src".to_string()], &[1]);
-        cache.insert(
-            abs_path,
-            device,
-            inode,
-            mtime_ns,
-            // Stored ctime far from the dataless summary's ctime — the
-            // dataless lookup must ignore it.
-            123_456_789,
-            size,
-            CachedChunks::Single(CachedChunkRef {
-                id: ChunkId::from_bytes([0xAB; 32]),
-                size: size as u32,
-            }),
-        );
-        cache
-    }
-
-    #[test]
-    fn resolve_cache_hit_warm_dataless_uses_local_cache() {
-        let abs = std::path::Path::new("/src")
-            .join("a.txt")
-            .to_string_lossy()
-            .to_string();
-        let device = 42;
-        let inode = 7;
-        let mtime_ns = 1_000;
-        let size = 4096;
-
-        let cache = warm_file_cache_with(&abs, device, inode, mtime_ns, size);
-        let mut summary = dataless_metadata(size, mtime_ns);
-        summary.device = device;
-        summary.inode = inode;
-
-        let res = resolve_cache_hit(&cache, None, &abs, &summary, false);
-        match res {
-            CacheResolution::Hit(chunks, retained) => {
-                assert_eq!(chunks.len(), 1);
-                assert!(retained.is_none(), "only exact local hits are retainable");
-            }
-            other => panic!("expected Hit from warm cache, got {other:?}"),
-        }
-    }
-
-    /// An exact (non-dataless) local hit carries a retain token, unlike the
-    /// dataless hit above, whose lookup does not compare ctime.
-    #[test]
-    fn resolve_cache_hit_exact_local_hit_is_retainable() {
-        let abs = std::path::Path::new("/src")
-            .join("a.txt")
-            .to_string_lossy()
-            .to_string();
-        let cache = warm_file_cache_with(&abs, 42, 7, 1_000, 4096);
-        let mut summary = dataless_metadata(4096, 1_000);
-        summary.device = 42;
-        summary.inode = 7;
-        summary.ctime_ns = 123_456_789;
-        summary.is_dataless = false;
-        match resolve_cache_hit(&cache, None, &abs, &summary, false) {
-            CacheResolution::Hit(chunks, retained) => {
-                assert_eq!(chunks.len(), 1);
-                assert!(retained.is_some());
-            }
-            other => panic!("expected Hit, got {other:?}"),
-        }
-        // Any differing compared field is a miss, never a retained hit.
-        summary.ctime_ns += 1;
-        assert!(matches!(
-            resolve_cache_hit(&cache, None, &abs, &summary, false),
-            CacheResolution::Miss
-        ));
-    }
-
-    #[test]
-    fn resolve_cache_hit_warm_dataless_falls_back_to_parent() {
-        use crate::repo::file_cache::{ParentReuseBuilder, ParentReusePolicy, ParentReuseRoot};
-        use crate::snapshot::item::{Item, ItemType};
-        use vykar_types::chunk_id::ChunkId;
-
-        // Empty file cache — nothing matches in the warm path.
-        let file_cache = FileCache::new();
-
-        let item = Item {
-            path: "a.txt".into(),
-            entry_type: ItemType::RegularFile,
-            mode: 0o644,
-            uid: 0,
-            gid: 0,
-            user: None,
-            group: None,
-            mtime: 1_000,
-            atime: None,
-            ctime: Some(2_000),
-            size: 4096,
-            chunks: vec![crate::snapshot::item::ChunkRef {
-                id: ChunkId::from_bytes([0xCC; 32]),
-                size: 4096,
-                csize: 2048,
-            }],
-            link_target: None,
-            xattrs: None,
-            raw_names: None,
-            hardlink: None,
-        };
-        let mut builder = ParentReuseBuilder::new(vec![ParentReuseRoot {
-            abs_root: "/src".into(),
-            policy: ParentReusePolicy::SkipRoot,
-        }]);
-        builder.push(item);
-        let parent_index = builder.finish().unwrap();
-
-        let summary = dataless_metadata(4096, 1_000);
-        let abs = std::path::Path::new("/src")
-            .join("a.txt")
-            .to_string_lossy()
-            .to_string();
-        let res = resolve_cache_hit(&file_cache, Some(&parent_index), &abs, &summary, false);
-        match res {
-            CacheResolution::Hit(chunks, retained) => {
-                assert_eq!(chunks.len(), 1);
-                assert!(retained.is_none(), "only exact local hits are retainable");
-            }
-            other => panic!("expected Hit from parent index, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn resolve_cache_hit_warm_dataless_skips_when_neither_matches() {
-        let file_cache = FileCache::new();
-        let summary = dataless_metadata(4096, 1_000);
-        let abs = std::path::Path::new("/src")
-            .join("a.txt")
-            .to_string_lossy()
-            .to_string();
-        let res = resolve_cache_hit(&file_cache, None, &abs, &summary, false);
-        assert!(matches!(res, CacheResolution::SkipDataless));
-    }
 }

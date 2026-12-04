@@ -161,7 +161,7 @@ pub struct WrittenListing {
 }
 
 /// `ListingIndexBuilder` driven exactly as `ListingWriter` drives it
-/// (commands/backup/listing.rs: begin_segment, push, close_chunk, finish),
+/// (snapshot/listing_writer.rs: begin_segment, push, close_chunk, finish),
 /// with `stride` in place of `STRIDE`.
 pub fn write_listing(ops: &[ListingOp<'_>], stride: u32) -> WrittenListing {
     fn close(chunks: &mut Vec<Vec<Vec<u8>>>, open: &mut Vec<Vec<u8>>) {

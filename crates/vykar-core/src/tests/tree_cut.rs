@@ -12,7 +12,7 @@ use crate::repo::control::CancelToken;
 use crate::tests::helpers::{backup_single_source, init_repo, open_local_repo};
 use vykar_types::chunk_id::ChunkId;
 
-/// `ITEM_CUT_MIN` in `commands/backup/item_cut.rs`.
+/// `ITEM_CUT_MIN` in `snapshot/item_cut.rs`.
 const MIN_CHUNK: usize = 8 * 1024;
 
 /// 40 dirs × 600 small files with unique content: about 100 tree chunks, so

@@ -215,7 +215,7 @@ fn known_item_ptrs() {
     assert_eq!(compressed, ptrs);
 }
 
-/// `ITEM_CUT_MIN` in `commands/backup/item_cut.rs`.
+/// `ITEM_CUT_MIN` in `snapshot/item_cut.rs`.
 const MIN_CHUNK: usize = 8 * 1024;
 
 #[test]
@@ -313,7 +313,7 @@ fn v1_and_v2_listings_decode_to_the_same_items() {
 /// implicit segment (the pinned listings above).
 #[test]
 fn begin_segment_cuts_and_records_segments() {
-    use crate::commands::backup::item_cut::ItemStreamCutter;
+    use crate::snapshot::item_cut::ItemStreamCutter;
     use crate::snapshot::listing::{NoIndex, ORDER_DFS_NAME, decode_ext};
 
     let (repo, mut ws) = fixed_key_repo();

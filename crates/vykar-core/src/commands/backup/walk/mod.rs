@@ -12,6 +12,7 @@ use vykar_types::error::{Result, VykarError};
 
 use super::source::ResolvedSource;
 
+mod cache;
 mod inode_walk;
 pub(super) use inode_walk::{InodeSortedWalk, WalkEvent, WalkedEntry};
 
@@ -573,7 +574,7 @@ fn walked_entry_to_walk_items(
     if item.entry_type == ItemType::RegularFile && metadata_summary.size > 0 {
         // The consumer writes re-read files over their loaded entries
         // (`FileCache::insert_reread`); the lock is held for the lookup only.
-        let resolution = super::resolve_cache_hit(
+        let resolution = cache::resolve_cache_hit(
             &file_cache.read().unwrap_or_else(PoisonError::into_inner),
             parent_reuse_index,
             &abs_path.to_string_lossy(),
@@ -581,7 +582,7 @@ fn walked_entry_to_walk_items(
             item.has_raw_path(),
         );
         match resolution {
-            super::CacheResolution::Hit(cached_refs, retained) => {
+            cache::CacheResolution::Hit(cached_refs, retained) => {
                 return WalkItems::One(Some(Ok(WalkEntry::CacheHit {
                     item,
                     abs_path: into_lossy_string(abs_path),
@@ -590,7 +591,7 @@ fn walked_entry_to_walk_items(
                     retained,
                 })));
             }
-            super::CacheResolution::SkipDataless => {
+            cache::CacheResolution::SkipDataless => {
                 tracing::debug!(
                     path = %abs_path.display(),
                     "skipping dataless cloud-only file (no cache or parent reuse)"
@@ -599,7 +600,7 @@ fn walked_entry_to_walk_items(
                     kind: DatalessKind::File,
                 })));
             }
-            super::CacheResolution::Miss => {}
+            cache::CacheResolution::Miss => {}
         }
 
         let file_size = metadata_summary.size;

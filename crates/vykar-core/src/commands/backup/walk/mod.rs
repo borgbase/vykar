@@ -13,7 +13,7 @@ use vykar_types::error::{Result, VykarError};
 use super::source::ResolvedSource;
 
 mod inode_walk;
-pub(super) use inode_walk::{EmitOrder, InodeSortedWalk, WalkEvent, WalkedEntry};
+pub(super) use inode_walk::{InodeSortedWalk, WalkEvent, WalkedEntry};
 
 pub(crate) fn build_explicit_excludes(
     source: &Path,
@@ -120,7 +120,7 @@ pub(super) fn read_item_xattrs(path: &Path) -> Option<HashMap<String, Vec<u8>>> 
 }
 
 // ---------------------------------------------------------------------------
-// Entry materialization — used by the pipeline walk and `walk_measure`
+// Entry materialization — used by the pipeline walk
 // ---------------------------------------------------------------------------
 
 /// Result of converting a walked filesystem entry into an `Item`.

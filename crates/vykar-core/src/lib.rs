@@ -38,13 +38,6 @@ pub mod sim;
 #[doc(hidden)]
 pub mod testing;
 
-#[cfg(feature = "measure")]
-#[doc(hidden)]
-pub mod measure;
-#[cfg(not(feature = "measure"))]
-#[allow(dead_code)]
-mod measure;
-
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

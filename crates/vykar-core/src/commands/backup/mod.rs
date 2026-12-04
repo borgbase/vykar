@@ -14,12 +14,6 @@ pub(crate) use phases::Protection;
 pub(crate) mod pipeline;
 mod source;
 mod walk;
-#[cfg(feature = "measure")]
-#[doc(hidden)]
-pub mod walk_measure;
-#[cfg(not(feature = "measure"))]
-#[allow(dead_code)]
-mod walk_measure;
 
 pub(crate) mod read_source;
 

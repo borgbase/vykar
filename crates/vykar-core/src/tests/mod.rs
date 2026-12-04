@@ -36,7 +36,6 @@ mod maintenance_index;
 mod maintenance_sessions;
 mod manifest;
 mod mark;
-mod measure;
 mod multi_writer;
 mod passphrase;
 mod proptest;

@@ -31,20 +31,6 @@ use super::{
     DatalessKind, DirSkipKind, build_explicit_excludes, classify_dir_skip, should_skip_for_device,
 };
 
-/// Order in which a directory's entries are emitted (and its subdirectories
-/// descended). Stat order is unaffected: it stays inode-sorted wherever
-/// `inode_sort_beneficial` holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EmitOrder {
-    /// Stat order: inode order on ext4/xfs/reiserfs, name order elsewhere.
-    /// The emission order before 06 step 3, kept only so `walk_measure` can
-    /// time it against `Name`. Never used by a backup.
-    Stat,
-    /// Name order on every filesystem (06 order 1, "dfs-name"). What
-    /// backups use.
-    Name,
-}
-
 /// Sort key of a walk event for name-ordered emission: an entry's snapshot
 /// path as the item stores it (what `Item::path_bytes` returns: the raw
 /// shadow when present, else the display path). Skip events write no item
@@ -269,8 +255,8 @@ fn load_dir_gitignore(dir: &Path) -> Option<Gitignore> {
 ///
 /// For each directory, entries are sorted by inode number before calling
 /// `symlink_metadata()`, making stat calls sweep sequentially through
-/// the inode table on ext4/xfs. With [`EmitOrder::Name`] (every backup) they
-/// are re-sorted by name after stat and emitted in that order.
+/// the inode table on ext4/xfs. They are then re-sorted by name and emitted
+/// in that order (see the module docs).
 pub(in crate::commands::backup) struct InodeSortedWalk {
     stack: Vec<DirLevel>,
     /// Absolute source path — used for filesystem access (so `read_dir`
@@ -289,7 +275,6 @@ pub(in crate::commands::backup) struct InodeSortedWalk {
     /// Cached result of `inode_sort_beneficial()` for the source root.
     /// Avoids per-directory `statfs()` + `CString` allocation.
     inode_sort_for_source: bool,
-    emit_order: EmitOrder,
     /// Snapshot-root policy: `SkipRoot` (descendants only, relative to
     /// `abs_source`) or `EmitRoot` (prefix all emitted paths with `prefix`).
     policy: RootEmission,
@@ -324,22 +309,19 @@ impl InodeSortedWalk {
             exclude_if_present,
             one_file_system,
             git_ignore,
-            EmitOrder::Name,
             None,
         )
     }
 
-    /// [`Self::new`] with an explicit emission order (`Stat` is for
-    /// measurement and tests only) and, when
-    /// `inode_sort_override` is `Some`, a forced inode-sort decision instead
-    /// of `inode_sort_beneficial`.
-    pub(in crate::commands::backup) fn new_inner(
+    /// [`Self::new`] with, when `inode_sort_override` is `Some` (tests
+    /// only), a forced inode-sort decision instead of
+    /// `inode_sort_beneficial`.
+    fn new_inner(
         source: &ResolvedSource,
         exclude_patterns: &[String],
         exclude_if_present: &[String],
         one_file_system: bool,
         git_ignore: bool,
-        emit_order: EmitOrder,
         inode_sort_override: Option<bool>,
     ) -> Result<Self> {
         let abs_source = source.abs_source.clone();
@@ -358,7 +340,6 @@ impl InodeSortedWalk {
 
         tracing::debug!(
             inode_sort = inode_sort_for_source,
-            emit_order = ?emit_order,
             path = %abs_source.display(),
             "source filesystem detection"
         );
@@ -399,7 +380,6 @@ impl InodeSortedWalk {
             gitignore_enabled: git_ignore,
             gitignore_stack,
             inode_sort_for_source,
-            emit_order,
             policy: source.policy.clone(),
             prefix_raw: source.prefix_raw.clone(),
         };
@@ -435,11 +415,6 @@ impl InodeSortedWalk {
         }
 
         Ok(walk)
-    }
-
-    /// Whether stat runs in inode order for this source.
-    pub(in crate::commands::backup) fn inode_sort(&self) -> bool {
-        self.inode_sort_for_source
     }
 
     /// Check if a path is excluded by the gitignore stack.
@@ -636,9 +611,7 @@ impl InodeSortedWalk {
         // Phase 5: name order for emission (06 order 1). On inode-sorted
         // filesystems this re-sorts the stat order; elsewhere the events are
         // already in this order and the sort is a linear pass.
-        if self.emit_order == EmitOrder::Name {
-            events.make_contiguous().sort_unstable_by(emit_cmp);
-        }
+        events.make_contiguous().sort_unstable_by(emit_cmp);
 
         // Subdirectories are descended in the order their entries are emitted,
         // which is what makes every subtree follow its directory's entries in
@@ -1341,22 +1314,14 @@ mod tests {
         }
     }
 
-    fn walk_paths(root: &Path, order: EmitOrder, inode_sort: bool) -> Vec<String> {
-        InodeSortedWalk::new_inner(
-            &resolve_dir(root),
-            &[],
-            &[],
-            false,
-            false,
-            order,
-            Some(inode_sort),
-        )
-        .unwrap()
-        .map(|ev| match ev.unwrap() {
-            WalkEvent::Entry(e) => e.snapshot_path,
-            _ => panic!("unexpected skip event"),
-        })
-        .collect()
+    fn walk_paths(root: &Path, inode_sort: bool) -> Vec<String> {
+        InodeSortedWalk::new_inner(&resolve_dir(root), &[], &[], false, false, Some(inode_sort))
+            .unwrap()
+            .map(|ev| match ev.unwrap() {
+                WalkEvent::Entry(e) => e.snapshot_path,
+                _ => panic!("unexpected skip event"),
+            })
+            .collect()
     }
 
     fn parent_and_name(path: &str) -> (&str, &str) {
@@ -1366,16 +1331,26 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn name_emission_matches_name_sort_under_inode_stat() {
+        use std::os::unix::fs::MetadataExt;
         let tmp = tempfile::tempdir().unwrap();
-        make_reverse_tree(tmp.path());
+        let root = tmp.path();
+        make_reverse_tree(root);
 
-        let name_inode = walk_paths(tmp.path(), EmitOrder::Name, true);
-        let name_plain = walk_paths(tmp.path(), EmitOrder::Stat, false);
+        let name_inode = walk_paths(root, true);
+        let name_plain = walk_paths(root, false);
         assert_eq!(name_inode, name_plain);
 
-        let stat_inode = walk_paths(tmp.path(), EmitOrder::Stat, true);
+        // Precondition: the inode order of the root's children differs from
+        // name order, so an inode-ordered stat is not already in name order.
+        let mut by_ino: Vec<String> = fs::read_dir(root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        by_ino.sort_by_key(|n| fs::symlink_metadata(root.join(n)).unwrap().ino());
+        let mut by_name = by_ino.clone();
+        by_name.sort_unstable();
         assert_ne!(
-            stat_inode, name_inode,
+            by_ino, by_name,
             "precondition does not hold: this filesystem hands out inodes in name order"
         );
 
@@ -1389,50 +1364,6 @@ mod tests {
             sorted.sort_unstable_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
             assert_eq!(names, &sorted, "children of {parent:?} not in name order");
         }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn stat_emission_keeps_inode_order() {
-        use std::os::unix::fs::MetadataExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        make_reverse_tree(root);
-
-        let paths = walk_paths(root, EmitOrder::Stat, true);
-        let root_children: Vec<&str> = paths
-            .iter()
-            .map(String::as_str)
-            .filter(|p| !p.contains('/'))
-            .collect();
-        let mut by_ino = root_children.clone();
-        by_ino.sort_by_key(|p| fs::symlink_metadata(root.join(p)).unwrap().ino());
-        assert_eq!(root_children, by_ino);
-
-        let dirs: Vec<&str> = root_children
-            .iter()
-            .copied()
-            .filter(|p| root.join(p).is_dir())
-            .collect();
-        let mut descent: Vec<&str> = Vec::new();
-        for p in &paths {
-            if let Some((top, _)) = p.split_once('/')
-                && descent.last() != Some(&top)
-            {
-                descent.push(top);
-            }
-        }
-        assert_eq!(descent, dirs);
-    }
-
-    #[test]
-    fn name_emission_noop_without_inode_sort() {
-        let tmp = tempfile::tempdir().unwrap();
-        make_reverse_tree(tmp.path());
-        assert_eq!(
-            walk_paths(tmp.path(), EmitOrder::Name, false),
-            walk_paths(tmp.path(), EmitOrder::Stat, false)
-        );
     }
 
     /// 06 order 1: (parent components, name), components compared as bytes.
@@ -1449,21 +1380,13 @@ mod tests {
     }
 
     fn walk_path_bytes(source: &ResolvedSource, inode_sort: bool) -> Vec<Vec<u8>> {
-        InodeSortedWalk::new_inner(
-            source,
-            &[],
-            &[],
-            false,
-            false,
-            EmitOrder::Name,
-            Some(inode_sort),
-        )
-        .unwrap()
-        .map(|ev| match ev.unwrap() {
-            WalkEvent::Entry(e) => entry_path_bytes(&e),
-            _ => panic!("unexpected skip event"),
-        })
-        .collect()
+        InodeSortedWalk::new_inner(source, &[], &[], false, false, Some(inode_sort))
+            .unwrap()
+            .map(|ev| match ev.unwrap() {
+                WalkEvent::Entry(e) => entry_path_bytes(&e),
+                _ => panic!("unexpected skip event"),
+            })
+            .collect()
     }
 
     fn position(paths: &[Vec<u8>], p: &[u8]) -> usize {

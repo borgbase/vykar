@@ -10,7 +10,7 @@ use super::blob_read::{
 };
 use super::control::CancelToken;
 use super::format::{BlobLocation, decode_chunk_into};
-use super::pack::{read_blob_from_pack, try_read_blob_from_pack};
+use super::pack::try_read_blob_from_pack;
 use super::relocate::{Located, MAX_RELOCATE_ROUNDS, Relocator, pack_not_found};
 use super::tree_cache::TreeChunkCache;
 use vykar_crypto::CryptoEngine;
@@ -281,10 +281,10 @@ impl Repo {
         )
     }
 
-    /// [`Self::read_chunk_at`] with relocation: a 404 reads the chunk where
-    /// the latest head stores it, at most [`MAX_RELOCATE_ROUNDS`] times; a
-    /// chunk the latest head no longer has is
-    /// [`VykarError::ChunkRemovedDuringRead`].
+    /// Read and decrypt a chunk at explicit coordinates, with relocation: a
+    /// 404 reads the chunk where the latest head stores it, at most
+    /// [`MAX_RELOCATE_ROUNDS`] times; a chunk the latest head no longer has
+    /// is [`VykarError::ChunkRemovedDuringRead`].
     fn read_chunk_located(
         &self,
         chunk_id: &ChunkId,
@@ -336,15 +336,20 @@ impl Repo {
     /// Read and decrypt a chunk given explicit pack location coordinates.
     /// Bypasses the chunk index — the caller supplies (pack_id, offset, stored_size)
     /// e.g. from an index resolved earlier.
-    pub fn read_chunk_at(
+    #[cfg(test)]
+    pub(crate) fn read_chunk_at(
         &self,
         chunk_id: &ChunkId,
         pack_id: &PackId,
         pack_offset: u64,
         stored_size: u32,
     ) -> Result<Vec<u8>> {
-        let mut blob_data =
-            read_blob_from_pack(self.storage.as_ref(), pack_id, pack_offset, stored_size)?;
+        let mut blob_data = super::pack::read_blob_from_pack(
+            self.storage.as_ref(),
+            pack_id,
+            pack_offset,
+            stored_size,
+        )?;
         let mut plaintext = Vec::new();
         decode_chunk_into(
             &mut blob_data,

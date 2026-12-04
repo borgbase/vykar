@@ -97,22 +97,6 @@ sim = []
 # (vykar-storage/testing, src/tests/rest_server.rs). Not API; never enable in a
 # product build.
 testing = ["vykar-crypto/testing", "vykar-storage/testing"]
-# Measurement entry points for examples/walk_order.rs and examples/listing_stats.rs (06 step 0;
-# walk_order keeps the pre-step-3 emission order for A/B), and the feature gate of
-# examples/listing_read.rs (06 step 4). Not API.
-measure = []
-
-[[example]]
-name = "walk_order"
-required-features = ["measure"]
-
-[[example]]
-name = "listing_stats"
-required-features = ["measure"]
-
-[[example]]
-name = "listing_read"
-required-features = ["measure"]
 
 [dev-dependencies]
 # Turns on the testing feature for this crate's own integration tests

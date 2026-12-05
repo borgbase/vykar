@@ -141,7 +141,7 @@ fn keep_young_additions(repo: &Repo, unreferenced: &mut Vec<(ChunkId, u32)>) -> 
 /// feeds this refusal, never a deletion; a lost or damaged record
 /// ([`index_store::is_object_damage`]) skips the check with a warning (the
 /// check can only refuse more). Any other error on it (storage, a record of
-/// a newer version) is returned, and the mark refuses.
+/// another version) is returned, and the mark refuses.
 fn check_listing_against_last_sweep(repo: &Repo, snaps: &[mark::LiveSnapshot]) -> Result<()> {
     let Some(head) = repo.index_head() else {
         return Ok(());

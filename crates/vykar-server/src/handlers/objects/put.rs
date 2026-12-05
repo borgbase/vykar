@@ -2,10 +2,9 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures_util::TryStreamExt;
-use tokio::io::{AsyncReadExt, AsyncWriteExt, BufWriter};
-use tokio_util::io::StreamReader;
 use vykar_types::hash::{HashAlgorithm, Hasher256};
 
+use super::super::body_file::BodyFileWriter;
 use super::super::durable::{
     ack_committed, digest_mismatch, digest_of, ensure_parent_dir, fsync_dir_async,
     parse_expected_digest,
@@ -270,10 +269,11 @@ pub async fn put_object(
 }
 
 /// Stream the request body into the upload's temp file: grow `reservation`
-/// to cover the net growth over `old_size` as bytes arrive, feed every chunk
-/// to `hasher` and `rule_hasher`, start writeback every
-/// `crate::writeback::WRITEBACK_INTERVAL` bytes, then flush and fdatasync.
-/// Returns the body length and the two hashers.
+/// to cover the net growth over `old_size` as bytes arrive, feed every frame
+/// to `hasher` and `rule_hasher` and queue it for [`BodyFileWriter`], start
+/// writeback every `crate::writeback::WRITEBACK_INTERVAL` bytes, then write
+/// what is still queued and fdatasync. Returns the body length and the two
+/// hashers.
 ///
 /// Every handle to the temp file is closed when this returns, so the caller
 /// can rename it. The caller keeps the `TempPath` that unlinks it on failure.
@@ -285,9 +285,7 @@ async fn stream_body_to_temp(
     mut hasher: Option<Hasher256>,
     mut rule_hasher: Option<Hasher256>,
 ) -> Result<(u64, Option<Hasher256>, Option<Hasher256>), ServerError> {
-    let stream = body.into_data_stream();
-    let stream = TryStreamExt::map_err(stream, std::io::Error::other);
-    let mut reader = StreamReader::new(stream);
+    let mut stream = body.into_data_stream();
 
     // A second handle (same open file description) for the writeback
     // kicks below, which run on the blocking pool while the body streams.
@@ -303,19 +301,21 @@ async fn stream_body_to_temp(
     let mut since_writeback: u64 = 0;
     let mut writeback_task: Option<tokio::task::JoinHandle<()>> = None;
 
-    let temp_file = tokio::fs::File::from_std(temp_file);
-    let mut writer = BufWriter::with_capacity(256 * 1024, temp_file);
+    let mut writer = BodyFileWriter::new(temp_file, ());
 
     let mut data_len: u64 = 0;
-    let mut buf = vec![0u8; 256 * 1024]; // 256 KiB read buffer
     let write_result: Result<(), ServerError> = async {
-        loop {
-            let n = reader.read(&mut buf).await.map_err(ServerError::from)?;
+        while let Some(frame) = stream
+            .try_next()
+            .await
+            .map_err(|e| ServerError::from(std::io::Error::other(e)))?
+        {
+            let n = frame.len() as u64;
             if n == 0 {
-                break;
+                continue;
             }
 
-            data_len += n as u64;
+            data_len += n;
 
             // Grow the reservation to cover net growth as the body streams.
             // No-op once the up-front Content-Length reservation already
@@ -330,21 +330,20 @@ async fn stream_body_to_temp(
                 })?;
             }
 
-            let chunk = buf.get(..n).expect("n <= buf.len() (just-read bytes)");
             if let Some(ref mut h) = hasher {
-                h.update(chunk);
+                h.update(&frame);
             }
             if let Some(ref mut h) = rule_hasher {
-                h.update(chunk);
+                h.update(&frame);
             }
 
-            writer.write_all(chunk).await.map_err(ServerError::from)?;
+            writer.push(frame).await.map_err(ServerError::from)?;
 
             // Start writeback of what has been written so far, so the
             // final fdatasync does not have to flush the whole upload
             // while the client waits. At most one kick is in flight; a
             // skipped one is covered by the next, which spans the file.
-            since_writeback += n as u64;
+            since_writeback += n;
             if let Some(writeback_file) = &writeback_file
                 && since_writeback >= crate::writeback::WRITEBACK_INTERVAL
                 && writeback_task
@@ -358,15 +357,14 @@ async fn stream_body_to_temp(
                 }));
             }
         }
+        let synced = writer.finish().await.map_err(ServerError::from)?;
         // Wait for a still-running kick so no task outlives the upload
         // holding a handle to the temp file.
         if let Some(task) = writeback_task.take() {
             let _ = task.await;
         }
-        writer.flush().await.map_err(ServerError::from)?;
         // fdatasync_file is blocking (and carries the Apple F_FULLFSYNC
         // fallback), so run it off the runtime the way fsync_dir_async does.
-        let synced = writer.into_inner().into_std().await;
         tokio::task::spawn_blocking(move || vykar_common::fs::fdatasync_file(&synced))
             .await
             .map_err(|e| std::io::Error::other(e.to_string()))?

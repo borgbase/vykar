@@ -1,4 +1,5 @@
 mod admin;
+mod body_file;
 mod durable;
 mod objects;
 mod parts;

@@ -52,6 +52,12 @@ pub(crate) const PART_UPLOAD_IDLE_TTL: Duration = Duration::from_secs(60 * 60);
 pub(crate) const MAX_PART_UPLOADS: usize = 1024;
 
 /// One registered upload.
+///
+/// Shared by the registry, by every part request writing to it and by that
+/// request's write in flight on the blocking pool (see `write_part`). The
+/// registry's handle is normally the last one, but when the registry goes
+/// first (server shutdown) the final drop, which unlinks the file and
+/// releases the reservation, can run on a blocking thread.
 pub(crate) struct PartUpload {
     /// Declared size of the finished object; every part must agree.
     pub total: u64,
@@ -92,7 +98,8 @@ pub(crate) enum Take<'a> {
     /// Exclusive ownership: no part request is running, and none can start
     /// on this temp path until the guard is dropped.
     Owned(Completion<'a>),
-    /// A part request still holds the upload; nothing was removed.
+    /// A part request, or the last write of a cancelled one, still holds the
+    /// upload; nothing was removed.
     Busy,
     /// Another completion for this temp path is still running.
     Completing,
@@ -209,7 +216,8 @@ impl PartUploads {
         let Entry::Active(upload) = std::mem::replace(entry, Entry::Completing) else {
             return Take::Completing; // it was already a marker
         };
-        // Handles are cloned only under this lock, so the count cannot grow.
+        // A handle is cloned under this lock or from one a request already
+        // holds, so a count of 1 cannot grow.
         match Arc::try_unwrap(upload) {
             Ok(upload) => {
                 let total = upload.total;

@@ -21,13 +21,13 @@
 //! reservation and abandoned-upload expiry live in [`crate::uploads`].
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures_util::TryStreamExt;
-use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufWriter, SeekFrom};
-use tokio_util::io::StreamReader;
 
+use super::body_file::BodyFileWriter;
 use super::durable::{
     ack_committed, digest_mismatch, digest_of, ensure_parent_dir, fsync_dir_async, hash_reader,
     parse_expected_digest,
@@ -123,9 +123,10 @@ pub(crate) async fn put_part(
     // The file handle is scoped inside `write_part`, so a part that runs to
     // completion has closed it before `upload` is dropped, and completion
     // only takes an upload no part holds. A part request cancelled mid-write
-    // is the exception: tokio may still be running its last buffered write
-    // (at most one 256 KiB chunk) on the blocking pool after `upload` is
-    // dropped, so that write can land on the file a completion has taken.
+    // does not race a completion either: its write in flight (at most one,
+    // of about `WRITE_BATCH_BYTES`) holds the file together with a clone of
+    // `upload` on the blocking pool until that write has returned and the
+    // file is closed, so until then `take` answers `Busy` (a retryable 503).
     let written = write_part(&upload, offset, body).await;
     upload.touch();
     let written = written?;
@@ -137,35 +138,47 @@ pub(crate) async fn put_part(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
+/// Write one part's body at `offset` into the upload's temp file. Returns the
+/// number of body bytes written. No fsync: completion fdatasyncs the file once.
+///
+/// Every write task holds the file together with a clone of `upload` until
+/// its write has returned and the file is closed (see [`BodyFileWriter`]), so
+/// a completion cannot take the upload while a write of this request, even
+/// one whose client has gone, is still landing.
 async fn write_part(
-    upload: &PartUpload,
+    upload: &Arc<PartUpload>,
     offset: u64,
     body: axum::body::Body,
 ) -> Result<u64, ServerError> {
-    let mut file = tokio::fs::OpenOptions::new()
-        .write(true)
-        .open(upload.path())
-        .await
-        .map_err(ServerError::from)?;
-    file.seek(SeekFrom::Start(offset))
-        .await
-        .map_err(ServerError::from)?;
-    let mut writer = BufWriter::with_capacity(256 * 1024, file);
-    let stream = TryStreamExt::map_err(body.into_data_stream(), std::io::Error::other);
-    let mut reader = StreamReader::new(stream);
-    let mut buf = vec![0u8; 256 * 1024];
+    // The guard goes into the open task too: a request cancelled while the
+    // file is being opened keeps the upload until that handle is closed.
+    let guard = Arc::clone(upload);
+    let opened = tokio::task::spawn_blocking(
+        move || -> std::io::Result<(std::fs::File, Arc<PartUpload>)> {
+            use std::io::{Seek, SeekFrom};
+            let mut file = std::fs::OpenOptions::new().write(true).open(guard.path())?;
+            file.seek(SeekFrom::Start(offset))?;
+            // The pair: the file is dropped before the guard on every path.
+            Ok((file, guard))
+        },
+    )
+    .await
+    .map_err(|e| ServerError::Internal(e.to_string()))?
+    .map_err(ServerError::from)?;
+    let (file, guard) = opened;
+
+    let mut writer = BodyFileWriter::new(file, guard);
+    let mut stream = body.into_data_stream();
     let mut written: u64 = 0;
-    loop {
-        let n = reader.read(&mut buf).await.map_err(ServerError::from)?;
-        if n == 0 {
-            break;
-        }
-        let chunk = buf.get(..n).expect("n <= buf.len() (just-read bytes)");
-        writer.write_all(chunk).await.map_err(ServerError::from)?;
-        written += n as u64;
+    while let Some(frame) = stream
+        .try_next()
+        .await
+        .map_err(|e| ServerError::from(std::io::Error::other(e)))?
+    {
+        written += frame.len() as u64;
+        writer.push(frame).await.map_err(ServerError::from)?;
     }
-    writer.flush().await.map_err(ServerError::from)?;
-    // No fsync per part: completion fdatasyncs the whole file once.
+    drop(writer.finish().await.map_err(ServerError::from)?);
     Ok(written)
 }
 
@@ -183,8 +196,8 @@ pub(crate) async fn complete_upload(
 
     match state.inner.part_uploads.take(&temp) {
         Take::Owned(completion) => finish(&state, &file_path, completion, algo, &expected).await,
-        // A part request is still writing (e.g. a client attempt that timed
-        // out and is still draining). Retryable.
+        // A part request or its last write is still running (e.g. a client
+        // attempt that timed out and is still draining). Retryable.
         Take::Busy => Err(ServerError::ServiceUnavailable(
             "upload has parts in flight".into(),
         )),
@@ -230,9 +243,8 @@ async fn finish(
         .ok_or_else(|| ServerError::BadRequest("invalid path".into()))?;
 
     // Seal first, before any await: move the file away from the name part
-    // requests open. No part request holds a handle on it (`take` proved
-    // that), except for the last write of a cancelled part request that
-    // tokio may still be finishing (see `put_part`). The sealed name is per
+    // requests open. No part request holds a handle on it, nor does the
+    // last write of a cancelled one (`take` proved that). The sealed name is per
     // token, not per completion, which is safe only because the marker
     // outlives every use of it below: while `completion` exists no request
     // can create a file at the temp path, so no other completion can seal
@@ -372,6 +384,29 @@ mod tests {
         send(router.clone(), "PUT", &uri, &[], data[range].to_vec()).await
     }
 
+    /// A part whose body arrives as `frame`-sized frames and ends after
+    /// `body`, while it declares `declared` bytes.
+    async fn put_part_streamed(
+        router: &axum::Router,
+        uri: &str,
+        body: &[u8],
+        declared: usize,
+        frame: usize,
+    ) -> axum::response::Response {
+        let frames: Vec<Result<axum::body::Bytes, std::io::Error>> = body
+            .chunks(frame)
+            .map(|c| Ok(axum::body::Bytes::copy_from_slice(c)))
+            .collect();
+        let req = Request::builder()
+            .method("PUT")
+            .uri(uri)
+            .header("Authorization", format!("Bearer {TEST_TOKEN}"))
+            .header("Content-Length", declared.to_string())
+            .body(Body::from_stream(futures_util::stream::iter(frames)))
+            .unwrap();
+        router.clone().oneshot(req).await.unwrap()
+    }
+
     async fn complete(
         router: &axum::Router,
         path: &str,
@@ -474,6 +509,44 @@ mod tests {
         assert_eq!(state.quota_reserved(), 0);
         assert_eq!(state.quota_used(), 30_000);
         assert_eq!(state.inner.part_uploads.len(), 0);
+    }
+
+    /// Parts large enough to take several batched writes each, sent out of
+    /// order as odd-sized frames, assemble the exact pack.
+    #[tokio::test]
+    async fn parts_spanning_several_write_batches_assemble_the_pack() {
+        let (router, state, tmp) = setup_app(100_000_000);
+        let n = 3 * super::super::body_file::WRITE_BATCH_BYTES + 1001;
+        let (data, id, path) = pack(n);
+        for range in [2 * n / 3..n, 0..n / 3, n / 3..2 * n / 3] {
+            let uri = format!("{path}?upload={TOKEN}&offset={}&total={n}", range.start);
+            let len = range.len();
+            let resp = put_part_streamed(&router, &uri, &data[range], len, 7177).await;
+            assert_status(&resp, StatusCode::NO_CONTENT);
+        }
+        let resp = complete(&router, &path, TOKEN, "X-Content-BLAKE3", &id).await;
+        assert_status(&resp, StatusCode::CREATED);
+
+        assert!(std::fs::read(tmp.path().join(&path[1..])).unwrap() == data);
+        assert_no_temp_files(tmp.path());
+        assert_eq!(state.quota_used(), n as u64);
+        assert_eq!(state.quota_reserved(), 0);
+    }
+
+    /// A part body that ends short after whole batches were written is a
+    /// size mismatch; the upload stays registered with its reservation.
+    #[tokio::test]
+    async fn short_part_body_after_written_batches_is_a_size_mismatch() {
+        let (router, state, _tmp) = setup_app(100_000_000);
+        let n = 2 * super::super::body_file::WRITE_BATCH_BYTES + 10;
+        let (data, _id, path) = pack(n);
+        let uri = format!("{path}?upload={TOKEN}&offset=0&total={n}");
+        let resp = put_part_streamed(&router, &uri, &data[..n - 10], n, 65_536).await;
+        assert_status(&resp, StatusCode::BAD_REQUEST);
+        let text = String::from_utf8(body_bytes(resp).await).unwrap();
+        assert!(text.contains("part size mismatch"), "got: {text}");
+        assert_eq!(state.inner.part_uploads.len(), 1);
+        assert_eq!(state.quota_reserved(), n as u64);
     }
 
     #[tokio::test]

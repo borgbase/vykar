@@ -1072,6 +1072,87 @@ async fn put_object_rejects_content_length_mismatch() {
     assert_status(&resp, StatusCode::NOT_FOUND);
 }
 
+/// An authenticated PUT whose body arrives as `frame`-sized frames, with
+/// `content_length` declared if given.
+async fn authed_put_streamed(
+    router: axum::Router,
+    path: &str,
+    body: &[u8],
+    content_length: Option<usize>,
+    frame: usize,
+    headers: &[(&str, &str)],
+) -> axum::response::Response {
+    use tower::ServiceExt;
+    let frames: Vec<Result<axum::body::Bytes, std::io::Error>> = body
+        .chunks(frame)
+        .map(|c| Ok(axum::body::Bytes::copy_from_slice(c)))
+        .collect();
+    let mut builder = authed_request("PUT", path);
+    if let Some(len) = content_length {
+        builder = builder.header("Content-Length", len.to_string());
+    }
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    let req = builder
+        .body(Body::from_stream(futures_util::stream::iter(frames)))
+        .unwrap();
+    router.oneshot(req).await.unwrap()
+}
+
+/// A body taking several batched writes, in odd-sized frames, is stored
+/// exactly and passes its digest check.
+#[tokio::test]
+async fn put_streams_a_body_spanning_several_write_batches() {
+    let (router, _state, tmp) = setup_app(0);
+    let n = 2 * super::super::body_file::WRITE_BATCH_BYTES + 12_345;
+    let data: Vec<u8> = (0..n).map(|i| (i % 251) as u8).collect();
+    let id = blake3_hex(&data);
+    let path = format!("/packs/{}/{id}", &id[..2]);
+    let resp = authed_put_streamed(
+        router.clone(),
+        &path,
+        &data,
+        Some(n),
+        7177,
+        &[("X-Content-BLAKE3", &id)],
+    )
+    .await;
+    assert_status(&resp, StatusCode::CREATED);
+    let resp = authed_get(router, &path).await;
+    assert!(body_bytes(resp).await == data, "stored bytes differ");
+    assert_no_temp_files(tmp.path());
+}
+
+/// Running over quota after batches were written fails cleanly: the file
+/// is closed and unlinked, nothing stays reserved or used.
+#[tokio::test]
+async fn put_over_quota_after_a_written_batch_cleans_up() {
+    let batch = super::super::body_file::WRITE_BATCH_BYTES;
+    let (router, state, tmp) = setup_app(2 * batch as u64 + 10);
+    let data = vec![0x5A; 3 * batch];
+    let resp = authed_put_streamed(router, CONFIG_PATH, &data, None, 64 * 1024, &[]).await;
+    assert_status(&resp, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_no_temp_files(tmp.path());
+    assert_eq!(state.quota_reserved(), 0);
+    assert_eq!(state.quota_used(), 0);
+}
+
+/// A body ending short of its Content-Length after batches were written is
+/// a size mismatch and leaves nothing behind.
+#[tokio::test]
+async fn put_cl_mismatch_after_written_batches_cleans_up() {
+    let (router, state, tmp) = setup_app(100_000_000);
+    let n = 2 * super::super::body_file::WRITE_BATCH_BYTES + 1;
+    let data = vec![0xC3; n];
+    let resp = authed_put_streamed(router, CONFIG_PATH, &data, Some(n + 100), 50_000, &[]).await;
+    assert_status(&resp, StatusCode::BAD_REQUEST);
+    let text = String::from_utf8(body_bytes(resp).await).unwrap();
+    assert!(text.contains("upload size mismatch"), "got: {text}");
+    assert_no_temp_files(tmp.path());
+    assert_eq!(state.quota_reserved(), 0);
+}
+
 /// Compute BLAKE2b-256 hex of data (for test convenience).
 fn blake2b_hex(data: &[u8]) -> String {
     use blake2::{Blake2b256, Digest};

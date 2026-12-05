@@ -23,8 +23,11 @@ serde_json.workspace = true
 hex.workspace = true
 rand.workspace = true
 
-# Content-MD5 for S3 Object Lock compatibility
+# Content-MD5 on single S3 PUTs and the multipart fallback
 md-5 = "0.11"
+# x-amz-checksum-crc32 on S3 multipart parts (Content-MD5 costs ~25% of
+# backup CPU at 0.6 GB/s); already in the tree via flate2.
+crc32fast = "1.5"
 base64.workspace = true
 
 # S3 LastModified (RFC 3339) in list_meta

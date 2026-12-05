@@ -1,3 +1,4 @@
+use super::checksum::PartChecksum;
 use super::*;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -24,11 +25,42 @@ pub(super) fn s3_backend(port: u16, retry: RetryConfig, soft_delete: bool) -> S3
 }
 
 /// Backend with the default (parallel) part concurrency.
+/// Backends from these builders are preset to Content-MD5 parts, so scripted
+/// mocks see no part checksum check; see [`s3_backend_unchecked`].
 pub(super) fn s3_backend_concurrent(port: u16, retry: RetryConfig, soft_delete: bool) -> S3Backend {
+    preset_md5(unchecked(port, "", retry, soft_delete))
+}
+
+/// [`s3_backend`] without a preset part checksum mode: its first multipart
+/// upload runs the part checksum check.
+pub(super) fn s3_backend_unchecked(port: u16, retry: RetryConfig) -> S3Backend {
+    sequential_parts(unchecked(port, "", retry, false))
+}
+
+/// [`s3_backend_unchecked`] under the root `backups/vykar`.
+pub(super) fn s3_backend_rooted_unchecked(port: u16, retry: RetryConfig) -> S3Backend {
+    sequential_parts(unchecked(port, "backups/vykar", retry, false))
+}
+
+pub(super) fn s3_backend_rooted(port: u16, retry: RetryConfig, soft_delete: bool) -> S3Backend {
+    sequential_parts(preset_md5(unchecked(
+        port,
+        "backups/vykar",
+        retry,
+        soft_delete,
+    )))
+}
+
+fn preset_md5(backend: S3Backend) -> S3Backend {
+    backend.preset_part_checksum(PartChecksum::Md5);
+    backend
+}
+
+fn unchecked(port: u16, root: &str, retry: RetryConfig, soft_delete: bool) -> S3Backend {
     S3Backend::new(
         "test-bucket",
         "us-east-1",
-        "",
+        root,
         &format!("http://127.0.0.1:{port}"),
         "AKID",
         "SECRET",
@@ -37,23 +69,6 @@ pub(super) fn s3_backend_concurrent(port: u16, retry: RetryConfig, soft_delete: 
         None,
     )
     .unwrap()
-}
-
-pub(super) fn s3_backend_rooted(port: u16, retry: RetryConfig, soft_delete: bool) -> S3Backend {
-    sequential_parts(
-        S3Backend::new(
-            "test-bucket",
-            "us-east-1",
-            "backups/vykar",
-            &format!("http://127.0.0.1:{port}"),
-            "AKID",
-            "SECRET",
-            retry,
-            soft_delete,
-            None,
-        )
-        .unwrap(),
-    )
 }
 
 fn sequential_parts(mut backend: S3Backend) -> S3Backend {

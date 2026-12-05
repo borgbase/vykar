@@ -7753,6 +7753,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "clap",
+ "crc32fast",
  "futures-util",
  "hex",
  "http",

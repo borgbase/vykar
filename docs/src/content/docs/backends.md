@@ -105,6 +105,19 @@ rather than restarting the whole object. This is resilience on flaky or proxied
 links; it needs no configuration and applies to every S3-compatible backend that
 supports multipart uploads (including Backblaze B2's S3 endpoint).
 
+Each part carries an integrity checksum that the storage verifies before
+accepting the part. Vykar uses CRC32 (`x-amz-checksum-crc32`), which costs far
+less CPU than MD5, where it has checked that the endpoint refuses a part whose
+CRC32 does not match. The check runs once per repository connection, before
+the first large upload: it starts a multipart upload, sends two tiny parts and
+aborts the upload, so it never writes an object. Anywhere else vykar sends
+`Content-MD5`, including on endpoints that ignore or reject the newer header.
+If a completed upload with CRC32 part checksums is refused, vykar switches to
+`Content-MD5` for the rest of that connection and uploads that object again.
+Buckets with S3 Object Lock require an integrity header on uploads; an endpoint
+that refuses the CRC32 header there is caught by the check (or by the
+completion fallback) and gets `Content-MD5` as before.
+
 A process crash mid-upload, or a lost response from S3, can occasionally leave an
 *in-progress* multipart upload that vykar never aborts. These carry no completed
 object and are invisible to backups, but some providers bill for the storage held
@@ -329,7 +342,11 @@ normally; the "deleted" data is retained as a non-current version until the
 Object Lock retention period expires and the lifecycle rule removes it.
 
 The backup client needs `s3:PutObject`, `s3:GetObject`, and `s3:ListBucket` — no
-`s3:DeleteObject` permission required.
+`s3:DeleteObject` permission required. Also grant `s3:AbortMultipartUpload` so
+vykar can abort its part checksum check upload and failed multipart uploads
+(see [Large object uploads](#large-object-uploads-multipart)); without it, the
+`AbortIncompleteMultipartUpload` lifecycle rule described there is required to
+clean them up.
 
 **Important:** `s3_soft_delete` must only be used with buckets that have S3 Object
 Lock and versioning enabled. On a plain bucket without versioning, the zero-byte

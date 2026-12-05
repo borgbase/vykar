@@ -9,13 +9,11 @@
 
 use std::io::Read;
 use std::sync::OnceLock;
-use std::sync::atomic::Ordering;
 
-use base64::Engine;
-use md5::{Digest, Md5};
 use rusty_s3::actions::{CreateMultipartUpload, S3Action};
 use serde::Deserialize;
 
+use super::checksum::{self, CompletedPart, PartChecksum};
 use super::{PRESIGN_DURATION, S3Backend, s3_error};
 use crate::StorageBackend;
 use crate::retry::HttpRetryError;
@@ -63,7 +61,11 @@ impl S3Backend {
         // Built once: part digests survive a whole-MPU restart.
         let parts = Parts::new(data, part_size);
         let mut last_err: Option<VykarError> = None;
-        for _attempt in 0..MULTIPART_MAX_ATTEMPTS {
+        let mut attempts_left = MULTIPART_MAX_ATTEMPTS;
+        // A failure that demoted the backend to MD5 gets one attempt on top,
+        // once per call: the MD5 retry must not use up the restart budget.
+        let mut extra_granted = false;
+        while attempts_left > 0 {
             // A fresh upload after a cancel would be a new attempt.
             if let Some(e) = &last_err
                 && self.cancel.is_cancelled()
@@ -71,12 +73,16 @@ impl S3Backend {
                 tracing::warn!("S3 multipart {key}: cancelled, not restarting after: {e}");
                 return Err(VykarError::Interrupted);
             }
-            match self.try_one_multipart(full_key, key, &parts) {
+            // Read once per attempt: create, parts and completion of one
+            // upload must agree on the algorithm.
+            let mode = self.part_checksum();
+            match self.try_one_multipart(full_key, key, &parts, mode) {
                 Ok(()) => return Ok(()),
                 Err(MultipartFailure {
                     kind,
                     err,
                     ambiguous,
+                    demoted,
                 }) => {
                     // An ambiguous failure means the completion outcome was lost —
                     // the object may already be stored. Reconcile is INCONCLUSIVE,
@@ -99,6 +105,11 @@ impl S3Backend {
                         return Err(err);
                     }
                     last_err = Some(err);
+                    if demoted && !extra_granted {
+                        extra_granted = true;
+                    } else {
+                        attempts_left -= 1;
+                    }
                 }
             }
         }
@@ -158,14 +169,15 @@ impl S3Backend {
                 data.len()
             ))
         })?;
-        let (upload_id, etags) = {
+        let (upload_id, completed, mode) = {
             // Built once: part digests survive a whole-MPU restart.
             let parts = Parts::new(data.as_slice(), part_size);
             let mut attempt = 0;
             loop {
                 attempt += 1;
-                match self.send_multipart(full_key, key, &parts) {
-                    Ok(sent) => break sent,
+                let mode = self.part_checksum();
+                match self.send_multipart(full_key, key, &parts, mode) {
+                    Ok((upload_id, completed)) => break (upload_id, completed, mode),
                     // Create and part failures are never ambiguous: complete
                     // has not run, so there is nothing to reconcile.
                     Err(MultipartFailure { kind, err, .. }) => {
@@ -186,8 +198,12 @@ impl S3Backend {
             }
         };
         drop(data);
+        // Reached only once multipart_proven is set, which in CRC32 mode
+        // implies a CRC32-mode completion succeeded (record_completion), after
+        // which demote_part_checksum refuses: this completion has no MD5
+        // fallback to lose.
         let Err(MultipartFailure { err, ambiguous, .. }) =
-            self.complete_mpu(full_key, key, &etags, &upload_id)
+            self.complete_mpu(full_key, key, &completed, &upload_id, mode)
         else {
             return Ok(());
         };
@@ -216,9 +232,10 @@ impl S3Backend {
         full_key: &str,
         key: &str,
         parts: &Parts<'_>,
+        mode: PartChecksum,
     ) -> std::result::Result<(), MultipartFailure> {
-        let (upload_id, etags) = self.send_multipart(full_key, key, parts)?;
-        match self.complete_mpu(full_key, key, &etags, &upload_id) {
+        let (upload_id, completed) = self.send_multipart(full_key, key, parts, mode)?;
+        match self.complete_mpu(full_key, key, &completed, &upload_id, mode) {
             Ok(()) => Ok(()),
             Err(failure) => {
                 self.abort_mpu(full_key, key, &upload_id);
@@ -228,7 +245,7 @@ impl S3Backend {
     }
 
     /// Create a multipart upload and send every part: its `upload_id` and the
-    /// parts' ETags, ready to complete. Aborts its own `upload_id`
+    /// completed parts, ready to complete. Aborts its own `upload_id`
     /// (best-effort) on a part failure.
     ///
     /// Part digests are computed in order on a helper thread while
@@ -240,16 +257,17 @@ impl S3Backend {
         full_key: &str,
         key: &str,
         parts: &Parts<'_>,
-    ) -> std::result::Result<(String, Vec<String>), MultipartFailure> {
+        mode: PartChecksum,
+    ) -> std::result::Result<(String, Vec<CompletedPart>), MultipartFailure> {
         std::thread::scope(|s| {
             s.spawn(|| {
                 for i in 0..parts.len() {
-                    parts.get(i);
+                    parts.get(i, mode);
                 }
             });
-            let upload_id = self.create_mpu(full_key, key)?;
-            match self.upload_parts(full_key, key, parts, &upload_id) {
-                Ok(etags) => Ok((upload_id, etags)),
+            let upload_id = self.create_mpu(full_key, key, mode)?;
+            match self.upload_parts(full_key, key, parts, &upload_id, mode) {
+                Ok(completed) => Ok((upload_id, completed)),
                 Err(failure) => {
                     self.abort_mpu(full_key, key, &upload_id);
                     Err(failure)
@@ -258,20 +276,44 @@ impl S3Backend {
         })
     }
 
+    /// Presigned `CreateMultipartUpload` URL with `mode`'s create headers
+    /// signed. Shared with the part checksum check.
+    pub(super) fn create_mpu_url(&self, full_key: &str, mode: PartChecksum) -> url::Url {
+        let mut action = self
+            .bucket
+            .create_multipart_upload(Some(&self.credentials), full_key);
+        for (name, value) in mode.create_headers() {
+            action.headers_mut().insert(*name, *value);
+        }
+        action.sign(PRESIGN_DURATION)
+    }
+
+    /// Send a `CreateMultipartUpload` signed by
+    /// [`create_mpu_url`](Self::create_mpu_url) with the same headers.
+    pub(super) fn send_create_mpu(
+        &self,
+        url: &url::Url,
+        mode: PartChecksum,
+    ) -> std::result::Result<http::Response<ureq::Body>, ureq::Error> {
+        let mut request = self.agent.post(url.as_str());
+        for (name, value) in mode.create_headers() {
+            request = request.header(*name, *value);
+        }
+        request.send(&[] as &[u8])
+    }
+
     /// `CreateMultipartUpload` (POST). Returns the `upload_id` on success.
     fn create_mpu(
         &self,
         full_key: &str,
         key: &str,
+        mode: PartChecksum,
     ) -> std::result::Result<String, MultipartFailure> {
-        let action = self
-            .bucket
-            .create_multipart_upload(Some(&self.credentials), full_key);
-        let url = action.sign(PRESIGN_DURATION);
+        let url = self.create_mpu_url(full_key, mode);
 
         let result = self.retry_call(
             &format!("{CREATE_MPU} {key}"),
-            || self.agent.post(url.as_str()).send(&[] as &[u8]),
+            || self.send_create_mpu(&url, mode),
             |mut resp| {
                 let status = resp.status().as_u16();
                 if status < 400 {
@@ -303,6 +345,7 @@ impl S3Backend {
             Ok(CreateOutcome::Unparseable) => Err(MultipartFailure {
                 kind: MultipartFailureKind::Retryable,
                 ambiguous: false,
+                demoted: false,
                 err: VykarError::Other(format!(
                     "S3 {CREATE_MPU} {key}: 2xx response with an unreadable upload id; \
                      a residual in-progress multipart upload may remain (set an \
@@ -312,13 +355,14 @@ impl S3Backend {
             Err(e) => Err(MultipartFailure {
                 kind: failure_kind(&e),
                 ambiguous: false,
+                demoted: false,
                 err: s3_error(CREATE_MPU, key, e),
             }),
         }
     }
 
     /// Upload every part, up to [`PartSlots`] at a time across the backend;
-    /// their ETags in part order. Parts run through
+    /// the completed parts in part order. Parts run through
     /// [`run_parts_prepared`](crate::http_util::run_parts_prepared), which
     /// claims indices in ascending order, stops new parts after the first
     /// failure and joins every worker before returning, so the caller's abort
@@ -330,23 +374,29 @@ impl S3Backend {
         key: &str,
         parts: &Parts<'_>,
         upload_id: &str,
-    ) -> std::result::Result<Vec<String>, MultipartFailure> {
-        let etags: Vec<OnceLock<String>> = (0..parts.len()).map(|_| OnceLock::new()).collect();
+        mode: PartChecksum,
+    ) -> std::result::Result<Vec<CompletedPart>, MultipartFailure> {
+        let completed: Vec<OnceLock<CompletedPart>> =
+            (0..parts.len()).map(|_| OnceLock::new()).collect();
         crate::http_util::run_parts_prepared(
             &self.part_slots,
             parts.len(),
             // The digest is computed before taking a slot, so a slot (and its
             // pooled connection) never idles while a part is hashed.
-            |i| parts.get(i).expect("index below parts.len()"),
-            |i, (chunk, content_md5)| {
+            |i| parts.get(i, mode).expect("index below parts.len()"),
+            |i, (chunk, digest)| {
                 // part_size is derived to keep the count <= S3_MAX_PARTS (<= u16::MAX).
                 let part_number = u16::try_from(i + 1).expect("part count bounded by S3_MAX_PARTS");
-                match self.upload_part(full_key, key, part_number, upload_id, chunk, content_md5) {
+                match self.upload_part(full_key, key, part_number, upload_id, chunk, mode, digest) {
                     Ok(PartOutcome::Uploaded(etag)) => {
-                        etags
+                        let part = CompletedPart {
+                            etag,
+                            crc32: (mode == PartChecksum::Crc32).then(|| digest.to_owned()),
+                        };
+                        completed
                             .get(i)
-                            .expect("one ETag slot per part")
-                            .set(etag)
+                            .expect("one slot per part")
+                            .set(part)
                             .expect("each part index is claimed once");
                         Ok(())
                     }
@@ -355,6 +405,7 @@ impl S3Backend {
                     Ok(PartOutcome::NoSuchUpload) => Err(MultipartFailure {
                         kind: MultipartFailureKind::Retryable,
                         ambiguous: false,
+                        demoted: false,
                         err: VykarError::Other(format!(
                             "S3 PUT {key}: NoSuchUpload uploading part {part_number}; \
                              the multipart upload no longer exists"
@@ -364,7 +415,7 @@ impl S3Backend {
                 }
             },
         )?;
-        Ok(etags
+        Ok(completed
             .into_iter()
             .map(|e| {
                 e.into_inner()
@@ -373,7 +424,40 @@ impl S3Backend {
             .collect())
     }
 
+    /// Presigned `UploadPart` URL with `mode`'s part header carrying
+    /// `digest` signed. Shared with the part checksum check.
+    pub(super) fn upload_part_url(
+        &self,
+        full_key: &str,
+        part_number: u16,
+        upload_id: &str,
+        mode: PartChecksum,
+        digest: &str,
+    ) -> url::Url {
+        let mut action =
+            self.bucket
+                .upload_part(Some(&self.credentials), full_key, part_number, upload_id);
+        action.headers_mut().insert(mode.part_header(), digest);
+        action.sign(PRESIGN_DURATION)
+    }
+
+    /// Send an `UploadPart` signed by [`upload_part_url`](Self::upload_part_url)
+    /// with the same header.
+    pub(super) fn send_upload_part(
+        &self,
+        url: &url::Url,
+        mode: PartChecksum,
+        digest: &str,
+        chunk: &[u8],
+    ) -> std::result::Result<http::Response<ureq::Body>, ureq::Error> {
+        self.agent
+            .put(url.as_str())
+            .header(mode.part_header(), digest)
+            .send(chunk)
+    }
+
     /// `UploadPart` (PUT). Returns the part's `ETag` (quotes preserved) on success.
+    #[allow(clippy::too_many_arguments)]
     fn upload_part(
         &self,
         full_key: &str,
@@ -381,22 +465,14 @@ impl S3Backend {
         part_number: u16,
         upload_id: &str,
         chunk: &[u8],
-        content_md5: &str,
+        mode: PartChecksum,
+        digest: &str,
     ) -> std::result::Result<PartOutcome, MultipartFailure> {
-        let mut action =
-            self.bucket
-                .upload_part(Some(&self.credentials), full_key, part_number, upload_id);
-        action.headers_mut().insert("content-md5", content_md5);
-        let url = action.sign(PRESIGN_DURATION);
+        let url = self.upload_part_url(full_key, part_number, upload_id, mode, digest);
 
         let result = self.retry_call(
             &format!("PUT {key} part {part_number}"),
-            || {
-                self.agent
-                    .put(url.as_str())
-                    .header("content-md5", content_md5)
-                    .send(chunk)
-            },
+            || self.send_upload_part(&url, mode, digest, chunk),
             |mut resp| {
                 let status = resp.status().as_u16();
                 if status < 400 {
@@ -427,6 +503,7 @@ impl S3Backend {
         result.map_err(|e| MultipartFailure {
             kind: failure_kind(&e),
             ambiguous: false,
+            demoted: false,
             err: s3_error("PUT", key, e),
         })
     }
@@ -434,24 +511,39 @@ impl S3Backend {
     /// `CompleteMultipartUpload` (POST). Parses the response structurally — the
     /// 200-with-`<Error>` footgun and a lost-response mid-body cut both have to be
     /// distinguished from a real `CompleteMultipartUploadResult`.
+    ///
+    /// In CRC32 mode, until a CRC32-mode completion has succeeded on this
+    /// backend, a refusal with an S3 error code (other than `NoSuchUpload`
+    /// and the retryable ones) demotes the backend to MD5 and comes back
+    /// `Retryable` with `demoted` set: the endpoint may accept declared part
+    /// checksums but not complete with them. Whether one has succeeded is
+    /// decided when the refusal arrives (another upload may have proven CRC32
+    /// while this one was in flight); if so, the refusal is `Permanent`, as
+    /// in MD5 mode.
     fn complete_mpu(
         &self,
         full_key: &str,
         key: &str,
-        etags: &[String],
+        parts: &[CompletedPart],
         upload_id: &str,
+        mode: PartChecksum,
     ) -> std::result::Result<(), MultipartFailure> {
         let mut action = self.bucket.complete_multipart_upload(
             Some(&self.credentials),
             full_key,
             upload_id,
-            etags.iter().map(String::as_str),
+            parts.iter().map(|p| p.etag.as_str()),
         );
         action
             .headers_mut()
             .insert("content-type", "application/xml");
         let url = action.sign(PRESIGN_DURATION); // &self — sign FIRST
-        let body = action.body(); // consumes self — body SECOND
+        // The body is not signed (UNSIGNED-PAYLOAD), so building our own in
+        // CRC32 mode leaves the signature valid.
+        let body = match mode {
+            PartChecksum::Md5 => action.body(), // consumes self — body SECOND
+            PartChecksum::Crc32 => checksum::complete_body_crc32(parts),
+        };
 
         // Ambiguity must survive inner retries: an earlier attempt can commit then
         // lose its response, while a later attempt returns a clean 5xx that on its
@@ -499,16 +591,28 @@ impl S3Backend {
                             kind: MultipartFailureKind::Retryable,
                             ambiguous: true,
                             message: code,
+                            demoted: false,
                         });
                     }
                     if is_retryable_s3_code(&code) {
                         // Re-sign + re-POST the same body/upload_id (idempotent).
                         return Err(HttpRetryError::RetryableStatus { message: code });
                     }
+                    if mode == PartChecksum::Crc32 {
+                        // A demotion candidate: the Failed arm below demotes,
+                        // or makes it Permanent if CRC32 is proven by then.
+                        return Ok(CompleteOutcome::Failed {
+                            kind: MultipartFailureKind::Retryable,
+                            ambiguous: false,
+                            message: code,
+                            demoted: true,
+                        });
+                    }
                     return Ok(CompleteOutcome::Failed {
                         kind: MultipartFailureKind::Permanent,
                         ambiguous: false,
                         message: code,
+                        demoted: false,
                     });
                 }
                 if status < 400 {
@@ -537,21 +641,36 @@ impl S3Backend {
 
         match result {
             Ok(CompleteOutcome::Success) => {
-                self.multipart_proven.store(true, Ordering::Relaxed);
+                self.record_completion(mode);
                 Ok(())
             }
             Ok(CompleteOutcome::Failed {
                 kind,
                 ambiguous: amb,
                 message,
-            }) => Err(MultipartFailure {
-                kind,
-                ambiguous: amb || ambiguous.get(),
-                err: VykarError::Other(format!("S3 {COMPLETE_MPU} {key}: {message}")),
-            }),
+                demoted,
+            }) => {
+                // Retried in MD5 mode once (see the doc comment), unless a
+                // CRC32-mode completion has succeeded meanwhile.
+                let (kind, demoted) = if demoted
+                    && !self.demote_part_checksum(&format!(
+                        "CompleteMultipartUpload with CRC32 part checksums refused ({message})"
+                    )) {
+                    (MultipartFailureKind::Permanent, false)
+                } else {
+                    (kind, demoted)
+                };
+                Err(MultipartFailure {
+                    kind,
+                    ambiguous: amb || ambiguous.get(),
+                    demoted,
+                    err: VykarError::Other(format!("S3 {COMPLETE_MPU} {key}: {message}")),
+                })
+            }
             Err(e) => Err(MultipartFailure {
                 kind: failure_kind(&e),
                 ambiguous: ambiguous.get(),
+                demoted: false,
                 err: s3_error(COMPLETE_MPU, key, e),
             }),
         }
@@ -561,12 +680,28 @@ impl S3Backend {
     /// expected success (already completed or never existed). Any other failure is
     /// swallowed with a warning and never replaces the original upload error.
     fn abort_mpu(&self, full_key: &str, key: &str, upload_id: &str) {
+        if let Err(e) = self.try_abort_mpu(full_key, key, upload_id) {
+            tracing::warn!(
+                "S3 {ABORT_MPU} {key}: best-effort abort failed (upload may linger \
+                 until an AbortIncompleteMultipartUpload lifecycle rule cleans it up): {e}"
+            );
+        }
+    }
+
+    /// `AbortMultipartUpload` (DELETE) after retries; a 404 / `NoSuchUpload`
+    /// is success. The caller decides how to report a failure.
+    pub(super) fn try_abort_mpu(
+        &self,
+        full_key: &str,
+        key: &str,
+        upload_id: &str,
+    ) -> std::result::Result<(), HttpRetryError> {
         let action =
             self.bucket
                 .abort_multipart_upload(Some(&self.credentials), full_key, upload_id);
         let url = action.sign(PRESIGN_DURATION);
 
-        let result = self.retry_call(
+        self.retry_call(
             &format!("{ABORT_MPU} {key}"),
             || self.agent.delete(url.as_str()).call(),
             |mut resp| {
@@ -582,43 +717,42 @@ impl S3Backend {
                 }
                 Err(classify_s3_error(status, code.as_deref()))
             },
-        );
-        if let Err(e) = result {
-            tracing::warn!(
-                "S3 {ABORT_MPU} {key}: best-effort abort failed (upload may linger \
-                 until an AbortIncompleteMultipartUpload lifecycle rule cleans it up): {e}"
-            );
-        }
+        )
     }
 }
 
-/// The parts of one multipart object and their lazily computed Content-MD5s.
+/// The parts of one multipart object and their lazily computed digests,
+/// one set per [`PartChecksum`] mode.
 struct Parts<'a> {
     chunks: Vec<&'a [u8]>,
     md5: Vec<OnceLock<String>>,
+    crc32: Vec<OnceLock<String>>,
 }
 
 impl<'a> Parts<'a> {
     fn new(data: &'a [u8], part_size: usize) -> Self {
         let chunks: Vec<&[u8]> = data.chunks(part_size).collect();
         let md5 = chunks.iter().map(|_| OnceLock::new()).collect();
-        Self { chunks, md5 }
+        let crc32 = chunks.iter().map(|_| OnceLock::new()).collect();
+        Self { chunks, md5, crc32 }
     }
 
     fn len(&self) -> usize {
         self.chunks.len()
     }
 
-    /// Part `i` (0-based) and its base64 Content-MD5 — integrity / Object-Lock
-    /// parity with the single PUT. Hashes on first use; a concurrent caller for
-    /// the same part waits for that digest instead of hashing again.
-    fn get(&self, i: usize) -> Option<(&'a [u8], &str)> {
+    /// Part `i` (0-based) and its base64 digest for `mode` — integrity /
+    /// Object-Lock parity with the single PUT. Hashes on first use; a
+    /// concurrent caller for the same part and mode waits for that digest
+    /// instead of hashing again.
+    fn get(&self, i: usize, mode: PartChecksum) -> Option<(&'a [u8], &str)> {
         let chunk = *self.chunks.get(i)?;
-        let md5 = self
-            .md5
-            .get(i)?
-            .get_or_init(|| base64::engine::general_purpose::STANDARD.encode(Md5::digest(chunk)));
-        Some((chunk, md5))
+        let digests = match mode {
+            PartChecksum::Md5 => &self.md5,
+            PartChecksum::Crc32 => &self.crc32,
+        };
+        let digest = digests.get(i)?.get_or_init(|| mode.digest(chunk));
+        Some((chunk, digest))
     }
 }
 
@@ -639,6 +773,10 @@ struct MultipartFailure {
     /// The object may nonetheless have committed (lost-response /
     /// `NoSuchUpload`-after-complete). Triggers reconciliation.
     ambiguous: bool,
+    /// This failure switched the backend to MD5 (a CRC32-mode completion was
+    /// refused before any had succeeded). The caller grants one extra
+    /// whole-upload attempt.
+    demoted: bool,
 }
 
 /// Value side of `create_mpu`'s `retry_call`.
@@ -664,6 +802,9 @@ enum CompleteOutcome {
         kind: MultipartFailureKind,
         ambiguous: bool,
         message: String,
+        /// A CRC32-mode refusal that may demote: the caller decides (see
+        /// [`MultipartFailure::demoted`]).
+        demoted: bool,
     },
 }
 
@@ -793,7 +934,7 @@ mod tests {
     use crate::s3_backend::test_support::*;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
     // ── 12. S3 multipart upload ─────────────────────────────────────
@@ -1084,6 +1225,591 @@ mod tests {
         assert!(p1 < p2, "ETags must be in part order: {body}");
         assert!(body.contains("<PartNumber>1</PartNumber>"));
         assert!(body.contains("<PartNumber>2</PartNumber>"));
+        // MD5 mode (the preset): Content-MD5 on parts, no checksum headers,
+        // and rusty-s3's completion body without part checksums.
+        assert_md5_upload(&cap, 0, &vec![7u8; MULTIPART_DATA_LEN]);
+        assert!(!body.contains("Checksum"), "{body}");
+        drop(cap);
+        handle.join().unwrap();
+    }
+
+    // ── Part checksums (checksum.rs) ────────────────────────────────
+
+    /// The value of header `name` in a captured request, if sent.
+    fn header_value(lines: &[String], name: &str) -> Option<String> {
+        lines.iter().skip(1).find_map(|l| {
+            let (n, v) = l.split_once(':')?;
+            n.trim()
+                .eq_ignore_ascii_case(name)
+                .then(|| v.trim().to_string())
+        })
+    }
+
+    /// The `X-Amz-SignedHeaders` of a presigned request line, lower-cased.
+    fn signed_headers(request_line: &str) -> String {
+        let start = request_line
+            .find("X-Amz-SignedHeaders=")
+            .expect("presigned URL lists signed headers");
+        let rest = &request_line[start + "X-Amz-SignedHeaders=".len()..];
+        let end = rest.find(['&', ' ']).unwrap_or(rest.len());
+        rest[..end].replace("%3B", ";").to_lowercase()
+    }
+
+    fn crc32_backend(port: u16, retry: crate::RetryConfig) -> S3Backend {
+        let backend = s3_backend(port, retry, false);
+        backend.preset_part_checksum(PartChecksum::Crc32);
+        backend
+    }
+
+    /// create → 2 parts → complete, all succeeding.
+    fn upload_ok(upload_id: &str) -> Vec<MpReply> {
+        vec![
+            mp_create_ok(upload_id),
+            mp_part_ok("\"e1\""),
+            mp_part_ok("\"e2\""),
+            mp_complete_ok(),
+        ]
+    }
+
+    /// The check's create, its right-CRC32 part, `part2` and the abort.
+    fn probe_script(part2: MpReply) -> Vec<MpReply> {
+        vec![
+            mp_create_ok("p1"),
+            mp_part_ok("\"pe1\""),
+            part2,
+            mp_status("204 No Content"),
+        ]
+    }
+
+    /// The upload whose create is request `at` sent MD5-mode requests
+    /// for `data`: no algorithm at create, Content-MD5 and no CRC32 on parts.
+    fn assert_md5_upload(cap: &[(Vec<String>, Vec<u8>)], at: usize, data: &[u8]) {
+        assert!(
+            req_line(cap, at).contains("uploads=1"),
+            "{}",
+            req_line(cap, at)
+        );
+        assert_eq!(header_value(&cap[at].0, "x-amz-checksum-algorithm"), None);
+        assert!(!signed_headers(req_line(cap, at)).contains("x-amz-checksum"));
+        for (n, chunk) in data.chunks(MULTIPART_PART_SIZE).enumerate() {
+            let lines = &cap[at + 1 + n].0;
+            assert_eq!(
+                header_value(lines, "content-md5"),
+                Some(checksum::md5_b64(chunk))
+            );
+            assert_eq!(header_value(lines, "x-amz-checksum-crc32"), None);
+            assert!(signed_headers(&lines[0]).contains("content-md5"));
+        }
+    }
+
+    /// [`assert_md5_upload`] for CRC32 mode, including the completion body.
+    fn assert_crc32_upload(cap: &[(Vec<String>, Vec<u8>)], at: usize, data: &[u8]) {
+        assert!(
+            req_line(cap, at).contains("uploads=1"),
+            "{}",
+            req_line(cap, at)
+        );
+        assert_eq!(
+            header_value(&cap[at].0, "x-amz-checksum-algorithm").as_deref(),
+            Some("CRC32")
+        );
+        assert!(signed_headers(req_line(cap, at)).contains("x-amz-checksum-algorithm"));
+        let chunks: Vec<&[u8]> = data.chunks(MULTIPART_PART_SIZE).collect();
+        let complete = String::from_utf8_lossy(&cap[at + 1 + chunks.len()].1).into_owned();
+        let mut last = 0;
+        for (n, chunk) in chunks.iter().enumerate() {
+            let lines = &cap[at + 1 + n].0;
+            let crc = checksum::crc32_b64(chunk);
+            assert_eq!(
+                header_value(lines, "x-amz-checksum-crc32"),
+                Some(crc.clone())
+            );
+            assert_eq!(header_value(lines, "content-md5"), None);
+            assert!(signed_headers(&lines[0]).contains("x-amz-checksum-crc32"));
+            let element = format!(
+                "<PartNumber>{}</PartNumber><ChecksumCRC32>{crc}</ChecksumCRC32>",
+                n + 1
+            );
+            let pos = complete
+                .find(&element)
+                .expect("part checksum in completion");
+            assert!(pos >= last, "parts in order: {complete}");
+            last = pos;
+        }
+    }
+
+    #[test]
+    fn crc32_mode_request_shapes() {
+        let (port, captured, handle) = mock_server_script(upload_ok("u1"));
+        let backend = crc32_backend(port, no_retry());
+        let data: Vec<u8> = (0..MULTIPART_DATA_LEN).map(|i| i as u8).collect();
+        backend.put("packs/ab/obj", &data).unwrap();
+        let cap = captured.lock().unwrap();
+        assert_eq!(cap.len(), 4);
+        assert_crc32_upload(&cap, 0, &data);
+        drop(cap);
+        handle.join().unwrap();
+    }
+
+    fn check_verified_case(mismatch_code: &str) {
+        let mut script = probe_script(mp_err("400 Bad Request", mismatch_code));
+        script.extend(upload_ok("u1"));
+        let (port, captured, handle) = mock_server_script(script);
+        let backend = s3_backend_unchecked(port, no_retry());
+        let data = vec![7u8; MULTIPART_DATA_LEN];
+        backend.put("packs/ab/obj", &data).unwrap();
+        assert_eq!(backend.decided_part_checksum(), Some(PartChecksum::Crc32));
+        let cap = captured.lock().unwrap();
+        assert_eq!(cap.len(), 8, "probe create, 2 probe parts, abort, upload");
+        // The probe: a CRC32-mode create on a probe key, then the right and
+        // a wrong CRC32 for the same body, then the abort.
+        let path = req_line(&cap, 0).split_whitespace().nth(1).unwrap();
+        let path = path.split('?').next().unwrap();
+        assert!(
+            path.starts_with("/test-bucket/sessions/vykar-probe-") && path.ends_with("-checksum"),
+            "{path}"
+        );
+        assert_eq!(
+            header_value(&cap[0].0, "x-amz-checksum-algorithm").as_deref(),
+            Some("CRC32")
+        );
+        assert!(req_line(&cap, 1).contains("partNumber=1"));
+        assert!(req_line(&cap, 2).contains("partNumber=2"));
+        assert_eq!(cap[1].1, cap[2].1, "same body for both probe parts");
+        let right = checksum::crc32_b64(&cap[1].1);
+        assert_eq!(
+            header_value(&cap[1].0, "x-amz-checksum-crc32"),
+            Some(right.clone())
+        );
+        let wrong = header_value(&cap[2].0, "x-amz-checksum-crc32").unwrap();
+        assert_ne!(wrong, right);
+        assert!(
+            req_line(&cap, 3).starts_with("DELETE ") && req_line(&cap, 3).contains("uploadId=p1")
+        );
+        assert_crc32_upload(&cap, 4, &data);
+        drop(cap);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn check_verified_uses_crc32() {
+        check_verified_case("BadDigest");
+        check_verified_case("XAmzContentChecksumMismatch");
+    }
+
+    #[test]
+    fn check_ignored_falls_back_to_md5() {
+        let mut script = probe_script(mp_part_ok("\"pe2\""));
+        script.extend(upload_ok("u1"));
+        let (port, captured, handle) = mock_server_script(script);
+        let backend = s3_backend_unchecked(port, no_retry());
+        let data = vec![7u8; MULTIPART_DATA_LEN];
+        backend.put("packs/ab/obj", &data).unwrap();
+        assert_eq!(backend.decided_part_checksum(), Some(PartChecksum::Md5));
+        let cap = captured.lock().unwrap();
+        assert!(req_line(&cap, 3).starts_with("DELETE "), "abort sent");
+        assert_md5_upload(&cap, 4, &data);
+        drop(cap);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn check_refused_at_create_falls_back() {
+        let mut script = vec![mp_err("400 Bad Request", "InvalidArgument")];
+        script.extend(upload_ok("u1"));
+        script.extend(upload_ok("u2"));
+        let (port, captured, handle) = mock_server_script(script);
+        let backend = s3_backend_unchecked(port, no_retry());
+        let data = vec![7u8; MULTIPART_DATA_LEN];
+        backend.put("packs/ab/obj", &data).unwrap();
+        backend.put("packs/ab/obj2", &data).unwrap();
+        let cap = captured.lock().unwrap();
+        assert_eq!(cap.len(), 9, "no probe parts, no abort, no second check");
+        assert_md5_upload(&cap, 1, &data);
+        assert_md5_upload(&cap, 5, &data);
+        drop(cap);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn check_right_crc_refused_falls_back() {
+        let mut script = vec![
+            mp_create_ok("p1"),
+            mp_err("400 Bad Request", "InvalidRequest"),
+            mp_status("204 No Content"),
+        ];
+        script.extend(upload_ok("u1"));
+        let (port, captured, handle) = mock_server_script(script);
+        let backend = s3_backend_unchecked(port, no_retry());
+        let data = vec![7u8; MULTIPART_DATA_LEN];
+        backend.put("packs/ab/obj", &data).unwrap();
+        let cap = captured.lock().unwrap();
+        assert!(req_line(&cap, 2).starts_with("DELETE "), "abort sent");
+        assert_md5_upload(&cap, 3, &data);
+        drop(cap);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn check_echo_mismatch_falls_back() {
+        let mut script = vec![
+            mp_create_ok("p1"),
+            MpReply::Full(
+                "HTTP/1.1 200 OK\r\nETag: \"pe1\"\r\nx-amz-checksum-crc32: AAAAAA==\r\n\
+                 Content-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_string(),
+            ),
+            mp_status("204 No Content"),
+        ];
+        script.extend(upload_ok("u1"));
+        let (port, captured, handle) = mock_server_script(script);
+        let backend = s3_backend_unchecked(port, no_retry());
+        let data = vec![7u8; MULTIPART_DATA_LEN];
+        backend.put("packs/ab/obj", &data).unwrap();
+        assert_eq!(backend.decided_part_checksum(), Some(PartChecksum::Md5));
+        let cap = captured.lock().unwrap();
+        assert!(req_line(&cap, 2).starts_with("DELETE "), "abort sent");
+        assert_md5_upload(&cap, 3, &data);
+        drop(cap);
+        handle.join().unwrap();
+    }
+
+    /// A check whose probe part 2 is refused with a code that is not a
+    /// digest mismatch, or a probe part 1 accepted without an `ETag`,
+    /// answers MD5; the check upload is aborted either way.
+    fn check_falls_back_case(script: Vec<MpReply>, abort_at: usize) {
+        let mut script = script;
+        script.extend(upload_ok("u1"));
+        let (port, captured, handle) = mock_server_script(script);
+        let backend = s3_backend_unchecked(port, no_retry());
+        let data = vec![7u8; MULTIPART_DATA_LEN];
+        backend.put("packs/ab/obj", &data).unwrap();
+        assert_eq!(backend.decided_part_checksum(), Some(PartChecksum::Md5));
+        let cap = captured.lock().unwrap();
+        assert_eq!(cap.len(), abort_at + 5);
+        assert!(
+            req_line(&cap, abort_at).starts_with("DELETE ")
+                && req_line(&cap, abort_at).contains("uploadId=p1"),
+            "abort sent: {}",
+            req_line(&cap, abort_at)
+        );
+        assert_md5_upload(&cap, abort_at + 1, &data);
+        drop(cap);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn check_wrong_crc_refused_without_mismatch_code_falls_back() {
+        check_falls_back_case(probe_script(mp_err("400 Bad Request", "InvalidRequest")), 3);
+        check_falls_back_case(probe_script(mp_err("403 Forbidden", "AccessDenied")), 3);
+    }
+
+    #[test]
+    fn check_right_crc_without_etag_falls_back() {
+        check_falls_back_case(
+            vec![
+                mp_create_ok("p1"),
+                mp_status("200 OK"), // part 1: no ETag
+                mp_status("204 No Content"),
+            ],
+            2,
+        );
+    }
+
+    /// An undecided probe part 2 (retries exhausted) is cached as MD5, after
+    /// the check upload is aborted.
+    #[test]
+    fn check_undecided_part_is_cached_as_md5() {
+        let mut script = probe_script(mp_status("503 Service Unavailable"));
+        script.extend(upload_ok("u1"));
+        script.extend(upload_ok("u2"));
+        let (port, captured, handle) = mock_server_script(script);
+        let backend = s3_backend_unchecked(port, no_retry());
+        let data = vec![7u8; MULTIPART_DATA_LEN];
+        backend.put("packs/ab/obj", &data).unwrap();
+        backend.put("packs/ab/obj2", &data).unwrap();
+        assert_eq!(backend.decided_part_checksum(), Some(PartChecksum::Md5));
+        let cap = captured.lock().unwrap();
+        assert_eq!(cap.len(), 12, "one check in total");
+        assert!(
+            req_line(&cap, 3).starts_with("DELETE ") && req_line(&cap, 3).contains("uploadId=p1"),
+            "abort sent: {}",
+            req_line(&cap, 3)
+        );
+        assert_md5_upload(&cap, 4, &data);
+        assert_md5_upload(&cap, 8, &data);
+        drop(cap);
+        handle.join().unwrap();
+    }
+
+    /// An undecided check (here: retries exhausted) is cached as MD5, so a
+    /// second upload sends no probe.
+    #[test]
+    fn check_undecided_is_cached_as_md5() {
+        let mut script = vec![mp_status("503 Service Unavailable")];
+        script.extend(upload_ok("u1"));
+        script.extend(upload_ok("u2"));
+        let (port, captured, handle) = mock_server_script(script);
+        let backend = s3_backend_unchecked(port, no_retry());
+        let data = vec![7u8; MULTIPART_DATA_LEN];
+        backend.put("packs/ab/obj", &data).unwrap();
+        backend.put("packs/ab/obj2", &data).unwrap();
+        assert_eq!(backend.decided_part_checksum(), Some(PartChecksum::Md5));
+        let cap = captured.lock().unwrap();
+        assert_eq!(cap.len(), 9, "one probe request in total");
+        assert_md5_upload(&cap, 1, &data);
+        assert_md5_upload(&cap, 5, &data);
+        drop(cap);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn check_probe_key_is_under_the_root() {
+        let mut script = vec![mp_err("400 Bad Request", "InvalidArgument")];
+        script.extend(upload_ok("u1"));
+        let (port, captured, handle) = mock_server_script(script);
+        let backend = s3_backend_rooted_unchecked(port, no_retry());
+        backend
+            .put("packs/ab/obj", &vec![7u8; MULTIPART_DATA_LEN])
+            .unwrap();
+        let cap = captured.lock().unwrap();
+        let path = req_line(&cap, 0).split_whitespace().nth(1).unwrap();
+        let path = path.split('?').next().unwrap();
+        assert!(
+            path.starts_with("/test-bucket/backups/vykar/sessions/vykar-probe-")
+                && path.ends_with("-checksum"),
+            "{path}"
+        );
+        drop(cap);
+        handle.join().unwrap();
+    }
+
+    fn crc32_completion_refusal_case(code: &str) {
+        let mut script = vec![
+            mp_create_ok("u1"),
+            mp_part_ok("\"e1\""),
+            mp_part_ok("\"e2\""),
+            mp_err("400 Bad Request", code), // complete
+            mp_status("204 No Content"),     // abort
+        ];
+        script.extend(upload_ok("u2"));
+        script.extend(upload_ok("u3"));
+        let (port, captured, handle) = mock_server_script(script);
+        let backend = crc32_backend(port, no_retry());
+        let data = vec![7u8; MULTIPART_DATA_LEN];
+        backend.put("packs/ab/obj", &data).unwrap();
+        assert_eq!(backend.decided_part_checksum(), Some(PartChecksum::Md5));
+        assert!(backend.multipart_proven.load(Ordering::Relaxed));
+        backend.put("packs/ab/obj2", &data).unwrap();
+        let cap = captured.lock().unwrap();
+        assert_eq!(cap.len(), 13, "no check after the demotion");
+        assert_crc32_upload(&cap, 0, &data);
+        assert!(
+            req_line(&cap, 4).starts_with("DELETE ") && req_line(&cap, 4).contains("uploadId=u1"),
+            "{}",
+            req_line(&cap, 4)
+        );
+        assert_md5_upload(&cap, 5, &data);
+        assert_md5_upload(&cap, 9, &data);
+        drop(cap);
+        handle.join().unwrap();
+    }
+
+    /// A CRC32-mode completion refused before any has succeeded switches the
+    /// backend to MD5 and retries the upload in MD5 mode.
+    #[test]
+    fn crc32_completion_refusal_demotes_and_retries_md5() {
+        crc32_completion_refusal_case("BadDigest");
+        crc32_completion_refusal_case("MalformedXML");
+    }
+
+    /// The demoted attempt does not count: two more attempts follow it, and
+    /// no third.
+    #[test]
+    fn demotion_grants_one_extra_attempt() {
+        let demoting = || {
+            vec![
+                mp_create_ok("u1"),
+                mp_part_ok("\"e1\""),
+                mp_part_ok("\"e2\""),
+                mp_err("400 Bad Request", "BadDigest"), // complete
+                mp_status("204 No Content"),            // abort
+                mp_status("503 Service Unavailable"),   // MD5 create
+            ]
+        };
+        let data = vec![7u8; MULTIPART_DATA_LEN];
+
+        let mut script = demoting();
+        script.extend(upload_ok("u3"));
+        let (port, captured, handle) = mock_server_script(script);
+        let backend = crc32_backend(port, no_retry());
+        backend.put("packs/ab/obj", &data).unwrap();
+        assert_eq!(mp_creates(&captured.lock().unwrap()), 3);
+        handle.join().unwrap();
+
+        let mut script = demoting();
+        script.push(mp_status("503 Service Unavailable"));
+        let (port, captured, handle) = mock_server_script(script);
+        let backend = crc32_backend(port, no_retry());
+        let err = backend.put("packs/ab/obj", &data).unwrap_err().to_string();
+        assert!(err.contains("503"), "got: {err}");
+        assert_eq!(
+            mp_creates(&captured.lock().unwrap()),
+            3,
+            "no fourth attempt"
+        );
+        handle.join().unwrap();
+    }
+
+    /// Once a CRC32-mode completion has succeeded, a refused one is an error
+    /// as in MD5 mode: no MD5 retry, no demotion.
+    #[test]
+    fn crc32_completion_failure_after_proof_is_not_demoted() {
+        let mut script = upload_ok("u1");
+        script.extend([
+            mp_create_ok("u2"),
+            mp_part_ok("\"e1\""),
+            mp_part_ok("\"e2\""),
+            mp_err("400 Bad Request", "InvalidPart"), // complete
+            mp_status("204 No Content"),              // abort
+        ]);
+        let (port, captured, handle) = mock_server_script(script);
+        let backend = crc32_backend(port, no_retry());
+        let data = vec![7u8; MULTIPART_DATA_LEN];
+        backend.put("packs/ab/obj", &data).unwrap();
+        let err = backend.put("packs/ab/obj2", &data).unwrap_err().to_string();
+        assert!(err.contains("InvalidPart"), "got: {err}");
+        assert_eq!(backend.decided_part_checksum(), Some(PartChecksum::Crc32));
+        let cap = captured.lock().unwrap();
+        assert_eq!(cap.len(), 9);
+        assert_eq!(mp_creates(&cap), 2);
+        drop(cap);
+        handle.join().unwrap();
+    }
+
+    /// The buffer-releasing path is reachable only after a CRC32-mode
+    /// completion succeeded, so a completion failure there fails the pack
+    /// and does not demote.
+    #[test]
+    fn owned_path_completion_failure_after_proof_does_not_demote() {
+        let mut script = upload_ok("u1");
+        script.extend([
+            mp_create_ok("u2"),
+            mp_part_ok("\"e1\""),
+            mp_part_ok("\"e2\""),
+            mp_err("400 Bad Request", "InvalidPart"), // complete
+            mp_status("204 No Content"),              // abort
+        ]);
+        let (port, captured, handle) = mock_server_script(script);
+        let backend = crc32_backend(port, no_retry());
+        let data = vec![7u8; MULTIPART_DATA_LEN];
+        backend.put("packs/ab/obj", &data).unwrap();
+        assert!(backend.multipart_proven.load(Ordering::Relaxed));
+        let err = backend
+            .put_pack("packs/ab/obj2", crate::PackData::new(data))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("InvalidPart") && err.contains("buffer was already released"),
+            "got: {err}"
+        );
+        assert_eq!(backend.decided_part_checksum(), Some(PartChecksum::Crc32));
+        assert!(backend.multipart_proven.load(Ordering::Relaxed));
+        assert_eq!(mp_creates(&captured.lock().unwrap()), 2);
+        handle.join().unwrap();
+    }
+
+    /// The first upload on a CRC32 backend may be a pack: unproven, it holds
+    /// its buffer through the CRC32-mode completion, so a refused completion
+    /// is retried in MD5 mode instead of failing the pack.
+    #[test]
+    fn pack_first_crc32_completion_refusal_retries_md5() {
+        let mut script = vec![
+            mp_create_ok("u1"),
+            mp_part_ok("\"e1\""),
+            mp_part_ok("\"e2\""),
+            mp_err("400 Bad Request", "BadDigest"), // complete
+            mp_status("204 No Content"),            // abort
+        ];
+        script.extend(upload_ok("u2"));
+        let (port, captured, handle) = mock_server_script(script);
+        let backend = crc32_backend(port, no_retry());
+        let data: Vec<u8> = (0..MULTIPART_DATA_LEN).map(|i| i as u8).collect();
+        let seen = Arc::new(AtomicUsize::new(usize::MAX));
+        let (cap, s) = (Arc::clone(&captured), Arc::clone(&seen));
+        let pack = crate::PackData::with_release(data.clone(), move || {
+            s.store(cap.lock().unwrap().len(), Ordering::SeqCst);
+        });
+        backend.put_pack("packs/ab/obj", pack).unwrap();
+        assert_eq!(seen.load(Ordering::SeqCst), 9, "released on return");
+        assert_eq!(backend.decided_part_checksum(), Some(PartChecksum::Md5));
+        let cap = captured.lock().unwrap();
+        assert_eq!(
+            mp_creates(&cap),
+            2,
+            "the refused CRC32 upload and the MD5 one"
+        );
+        assert_crc32_upload(&cap, 0, &data);
+        assert_md5_upload(&cap, 5, &data);
+        drop(cap);
+        handle.join().unwrap();
+    }
+
+    /// A CRC32-mode completion that succeeds after another upload demoted
+    /// the backend records the CRC32 proof but leaves `multipart_proven`
+    /// clear: the next pack still holds its buffer through its first
+    /// MD5-mode completion. The race reduces to this order (demotion, then
+    /// the late success), which a single-connection mock can script by
+    /// calling `complete_mpu` directly.
+    #[test]
+    fn crc32_success_after_demotion_leaves_multipart_unproven() {
+        let (port, _captured, handle) = mock_server_script(vec![mp_complete_ok()]);
+        let backend = crc32_backend(port, no_retry());
+        assert!(backend.demote_part_checksum("test demotion"));
+        let parts = [CompletedPart {
+            etag: "\"e1\"".into(),
+            crc32: Some(checksum::crc32_b64(b"x")),
+        }];
+        assert!(
+            backend
+                .complete_mpu(
+                    "packs/ab/obj",
+                    "packs/ab/obj",
+                    &parts,
+                    "u1",
+                    PartChecksum::Crc32
+                )
+                .is_ok()
+        );
+        assert!(!backend.multipart_proven.load(Ordering::Relaxed));
+        assert_eq!(backend.decided_part_checksum(), Some(PartChecksum::Md5));
+        assert!(
+            !backend.demote_part_checksum("test demotion"),
+            "the success still proved CRC32"
+        );
+        handle.join().unwrap();
+    }
+
+    /// A part refused for its CRC32 after the check passed is real corruption
+    /// or a provider bug: permanent, as with Content-MD5, and no demotion.
+    #[test]
+    fn crc32_part_bad_digest_stays_permanent() {
+        let (port, captured, handle) = mock_server_script(vec![
+            mp_create_ok("u1"),
+            mp_err("400 Bad Request", "BadDigest"),
+            mp_status("204 No Content"),
+        ]);
+        let backend = crc32_backend(port, no_retry());
+        let err = backend
+            .put("packs/ab/obj", &vec![7u8; MULTIPART_DATA_LEN])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("BadDigest"), "got: {err}");
+        assert_eq!(backend.decided_part_checksum(), Some(PartChecksum::Crc32));
+        let cap = captured.lock().unwrap();
+        assert_eq!(cap.len(), 3, "create + part + abort");
+        assert_eq!(mp_creates(&cap), 1);
+        drop(cap);
         handle.join().unwrap();
     }
 

@@ -18,6 +18,7 @@ use crate::{
 use conditional::{OCTET_STREAM, prepare_put};
 
 mod batch_delete;
+mod checksum;
 pub(crate) mod conditional;
 mod multipart;
 #[cfg(any(test, feature = "testing"))]
@@ -45,6 +46,8 @@ pub struct S3Backend {
     /// keeps a pack's buffer through its completion, so a store that accepts
     /// parts but refuses completions still gets the second attempt.
     multipart_proven: std::sync::atomic::AtomicBool,
+    /// Multipart part checksum mode; see checksum.rs.
+    part_checksum: checksum::ChecksumState,
     /// Set once the endpoint answers DeleteObjects with NotImplemented; from
     /// then on `batch_delete()` is None, and a `delete_keys` already in hand
     /// deletes key by key.
@@ -112,6 +115,9 @@ impl S3Backend {
             soft_delete,
             part_slots: multipart::PartSlots::new(part_concurrency),
             multipart_proven: std::sync::atomic::AtomicBool::new(false),
+            part_checksum: checksum::ChecksumState::new(checksum::forced_md5(
+                std::env::var(checksum::PART_CHECKSUM_ENV).ok().as_deref(),
+            )),
             batch_delete_unsupported: std::sync::atomic::AtomicBool::new(false),
             request_width: crate::remote_request_width(max_connections),
             transfer_width: crate::transfer_width(max_connections),
@@ -283,12 +289,16 @@ impl StorageBackend for S3Backend {
     /// backend, a multipart pack releases its buffer before the completion
     /// request (see `put_multipart_owned`). A key outside `packs/` takes the
     /// plain `put` path: only a content-addressed key reconciles by size.
+    ///
+    /// Acquire pairs with the Release store in `record_completion`: a CRC32-mode
+    /// success records `crc32_proven` first, so a pack that sees the backend
+    /// proven never makes the first CRC32-mode completion without its buffer.
     fn put_pack(&self, key: &str, data: crate::PackData) -> Result<()> {
         if key.starts_with("packs/")
             && data.len() > multipart::MULTIPART_THRESHOLD
             && self
                 .multipart_proven
-                .load(std::sync::atomic::Ordering::Relaxed)
+                .load(std::sync::atomic::Ordering::Acquire)
         {
             return self.put_multipart_owned(&self.full_key(key), key, data);
         }

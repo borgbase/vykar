@@ -10,6 +10,23 @@ use super::list::list_keys;
 use crate::error::ServerError;
 use crate::state::AppState;
 
+/// Read and send size for object GET bodies. tokio-util's `ReaderStream`
+/// default (4 KiB) costs one blocking-pool read and one small socket write
+/// per 4 KiB: on a REST restore that was ~70 s of server CPU for 13 GiB.
+/// 256 KiB already makes the per-piece overhead negligible (64x fewer
+/// trips) while keeping memory per GET in flight small: about two or three
+/// buffers of this size (tokio `File`'s internal read buffer, the chunk
+/// being filled, the chunk hyper is writing). Stays below tokio's 2 MiB
+/// per-read cap on `File`, so the whole capacity is read in one trip.
+pub(super) const GET_STREAM_CHUNK: usize = 256 * 1024;
+
+/// Stream capacity for a body of `len` bytes: `GET_STREAM_CHUNK`, but no
+/// more than the body itself, so a GET of a small object (`config`, keys,
+/// small index) does not allocate a 256 KiB buffer. Never 0.
+pub(super) fn stream_capacity(len: u64) -> usize {
+    usize::try_from(len).map_or(GET_STREAM_CHUNK, |len| len.clamp(1, GET_STREAM_CHUNK))
+}
+
 /// GET /{*path} — if ?list present, list keys; otherwise read object.
 /// Supports Range header for partial reads.
 pub async fn get_or_list(
@@ -103,7 +120,7 @@ async fn stream_full_read(file_path: &std::path::Path, key: &str) -> Result<Resp
     };
 
     let file_len = file.metadata().await.map_err(ServerError::from)?.len();
-    let body = Body::from_stream(ReaderStream::new(file));
+    let body = Body::from_stream(ReaderStream::with_capacity(file, stream_capacity(file_len)));
     Ok((
         StatusCode::OK,
         [("Content-Length", file_len.to_string())],
@@ -143,7 +160,10 @@ async fn handle_range_read(
 
     let to_read_u64 = length.min(file_len - start);
     let actual_end = start + to_read_u64 - 1;
-    let body = Body::from_stream(ReaderStream::new(file.take(to_read_u64)));
+    let body = Body::from_stream(ReaderStream::with_capacity(
+        file.take(to_read_u64),
+        stream_capacity(to_read_u64),
+    ));
 
     Ok((
         StatusCode::PARTIAL_CONTENT,

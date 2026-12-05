@@ -502,6 +502,78 @@ async fn range_beyond_file_returns_416() {
     assert_status(&resp, StatusCode::RANGE_NOT_SATISFIABLE);
 }
 
+/// Non-uniform object larger than two GET stream chunks, so a misplaced or
+/// repeated chunk shows in the body.
+fn multi_chunk_object() -> Vec<u8> {
+    let n = 2 * super::get::GET_STREAM_CHUNK + 12345;
+    (0..n).map(|i| u8::try_from(i % 251).unwrap()).collect()
+}
+
+fn header_str<'a>(resp: &'a axum::response::Response, name: &str) -> &'a str {
+    resp.headers().get(name).unwrap().to_str().unwrap()
+}
+
+#[tokio::test]
+async fn get_streams_body_larger_than_one_chunk() {
+    let (router, _state, _tmp) = setup_app(0);
+    let data = multi_chunk_object();
+    let resp = authed_put(router.clone(), CONFIG_PATH, data.clone()).await;
+    assert_status(&resp, StatusCode::CREATED);
+
+    let resp = authed_get(router, CONFIG_PATH).await;
+    assert_status(&resp, StatusCode::OK);
+    assert_eq!(header_str(&resp, "Content-Length"), data.len().to_string());
+    assert_eq!(body_bytes(resp).await, data);
+}
+
+#[tokio::test]
+async fn range_read_spanning_chunks_returns_exact_bytes() {
+    let chunk = super::get::GET_STREAM_CHUNK;
+    let (router, _state, _tmp) = setup_app(0);
+    let data = multi_chunk_object();
+    let n = data.len();
+    let resp = authed_put(router.clone(), CONFIG_PATH, data.clone()).await;
+    assert_status(&resp, StatusCode::CREATED);
+
+    let start = chunk - 100;
+    let end = start + chunk + 300 - 1;
+    let range = format!("bytes={start}-{end}");
+    let resp = authed_get_with_headers(router.clone(), CONFIG_PATH, &[("Range", &range)]).await;
+    assert_status(&resp, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        header_str(&resp, "Content-Range"),
+        format!("bytes {start}-{end}/{n}")
+    );
+    assert_eq!(
+        header_str(&resp, "Content-Length"),
+        (chunk + 300).to_string()
+    );
+    assert_eq!(body_bytes(resp).await, data[start..=end]);
+
+    // A range running past EOF is clamped to the bytes that exist.
+    let range = format!("bytes={}-{}", n - 10, n + 1000);
+    let resp = authed_get_with_headers(router, CONFIG_PATH, &[("Range", &range)]).await;
+    assert_status(&resp, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        header_str(&resp, "Content-Range"),
+        format!("bytes {}-{}/{n}", n - 10, n - 1)
+    );
+    assert_eq!(header_str(&resp, "Content-Length"), "10");
+    assert_eq!(body_bytes(resp).await, data[n - 10..]);
+}
+
+#[test]
+fn stream_capacity_is_capped_by_body_length() {
+    use super::get::{GET_STREAM_CHUNK, stream_capacity};
+    assert_eq!(stream_capacity(0), 1);
+    assert_eq!(stream_capacity(1), 1);
+    assert_eq!(stream_capacity(100), 100);
+    let chunk = GET_STREAM_CHUNK as u64;
+    assert_eq!(stream_capacity(chunk), GET_STREAM_CHUNK);
+    assert_eq!(stream_capacity(chunk + 1), GET_STREAM_CHUNK);
+    assert_eq!(stream_capacity(u64::MAX), GET_STREAM_CHUNK);
+}
+
 #[tokio::test]
 async fn list_omits_temp_files() {
     let (router, _state, tmp) = setup_app(0);

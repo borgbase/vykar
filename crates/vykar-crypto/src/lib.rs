@@ -87,10 +87,10 @@ pub trait CryptoEngine: Send + Sync {
     fn chunk_hasher(&self) -> &ChunkHasher;
 }
 
-/// Generate a `CryptoEngine` implementation for an AEAD cipher.
+/// Generate a `CryptoEngine` implementation for a RustCrypto AEAD cipher.
 ///
-/// All AEAD engines share the same nonce-generation, wire-format, and
-/// error-handling logic — only the underlying cipher type differs.
+/// Serves ChaCha20-Poly1305. AES-256-GCM is hand-written in `aes_gcm.rs` over
+/// ring, with the same nonce generation, wire format and error mapping.
 macro_rules! impl_aead_engine {
     ($engine:ident, $cipher:ident, $crate_path:ident, $label:literal) => {
         #[doc = concat!($label, " authenticated encryption engine.")]

@@ -17,7 +17,9 @@ use crate::CryptoEngine;
 pub const DETERMINISTIC_KEY: [u8; 32] = [0x7e; 32];
 
 /// AES-256-GCM under [`DETERMINISTIC_KEY`] with nonces 0, 1, 2, ... per
-/// instance. Decryption is the product [`crate::aes_gcm::Aes256GcmEngine`].
+/// instance. Decryption is the product [`crate::aes_gcm::Aes256GcmEngine`]
+/// (ring) and sealing is RustCrypto, so every byte-golden test also checks
+/// that the two implementations agree.
 pub struct DeterministicEngine {
     /// Encrypts, with the counter nonce.
     cipher: ::aes_gcm::Aes256Gcm,

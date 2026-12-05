@@ -81,17 +81,25 @@ fn select_with(budget: Budget) -> AutoAeadMode {
     chosen
 }
 
-fn benchmark_candidate(candidate: AutoAeadMode, budget: Budget) -> CandidateScore {
+/// The engine `candidate` names, under a fixed benchmark key.
+fn engine_for(candidate: AutoAeadMode) -> Box<dyn CryptoEngine> {
     let encryption_key = [0x3Au8; 32];
     // Throwaway hasher: this benchmark only exercises the AEAD, never chunk IDs.
     let chunk_hasher = ChunkHasher::new(HashAlgorithm::Blake2b, [0xC5u8; 32]);
 
-    let engine: Box<dyn CryptoEngine> = match candidate {
+    match candidate {
         AutoAeadMode::Aes256Gcm => Box::new(Aes256GcmEngine::new(&encryption_key, chunk_hasher)),
         AutoAeadMode::Chacha20Poly1305 => {
             Box::new(ChaCha20Poly1305Engine::new(&encryption_key, chunk_hasher))
         }
-    };
+    }
+}
+
+/// Times `candidate` on the paths backup and restore run
+/// (`encrypt_in_place_detached`, then `decrypt_in_place` on a reused
+/// buffer), so the score reflects the cipher, not allocation.
+fn benchmark_candidate(candidate: AutoAeadMode, budget: Budget) -> CandidateScore {
+    let engine = engine_for(candidate);
 
     let aad = b"\x01";
     let small = benchmark_input(SMALL_SIZE);
@@ -121,15 +129,10 @@ fn measure_mib_per_sec(
     aad: &[u8],
     iterations: usize,
 ) -> f64 {
+    let mut sealed = vec![0u8; 12 + payload.len() + 16];
     let start = Instant::now();
     for _ in 0..iterations {
-        let Ok(ciphertext) = engine.encrypt(payload, aad) else {
-            return 0.0;
-        };
-        let Ok(plaintext) = engine.decrypt(&ciphertext, aad) else {
-            return 0.0;
-        };
-        if plaintext != payload {
+        if !round_trip_in_place(engine, payload, aad, &mut sealed) {
             return 0.0;
         }
     }
@@ -145,13 +148,35 @@ fn measure_mib_per_sec(
 }
 
 fn run_once(engine: &dyn CryptoEngine, payload: &[u8], aad: &[u8]) -> bool {
-    let Ok(ciphertext) = engine.encrypt(payload, aad) else {
+    let mut sealed = vec![0u8; 12 + payload.len() + 16];
+    round_trip_in_place(engine, payload, aad, &mut sealed)
+}
+
+/// One backup-and-restore round trip of `payload` through `engine`'s hot
+/// paths (`encrypt_in_place_detached`, then `decrypt_in_place`) in `sealed`,
+/// a reused `[nonce][payload][tag]` buffer; false on any failure or mismatch.
+fn round_trip_in_place(
+    engine: &dyn CryptoEngine,
+    payload: &[u8],
+    aad: &[u8],
+    sealed: &mut [u8],
+) -> bool {
+    let Some((nonce_slot, rest)) = sealed.split_first_chunk_mut::<12>() else {
         return false;
     };
-    let Ok(plaintext) = engine.decrypt(&ciphertext, aad) else {
+    let Some((body, tag_slot)) = rest.split_last_chunk_mut::<16>() else {
         return false;
     };
-    plaintext == payload
+    if body.len() != payload.len() {
+        return false;
+    }
+    body.copy_from_slice(payload);
+    let Ok((nonce, tag)) = engine.encrypt_in_place_detached(body, aad) else {
+        return false;
+    };
+    *nonce_slot = nonce;
+    *tag_slot = tag;
+    matches!(engine.decrypt_in_place(sealed, aad), Ok(plain) if plain == payload)
 }
 
 fn benchmark_input(size: usize) -> Vec<u8> {
@@ -203,6 +228,28 @@ mod tests {
             picked,
             AutoAeadMode::Aes256Gcm | AutoAeadMode::Chacha20Poly1305
         ));
+    }
+
+    #[test]
+    fn round_trip_in_place_works_for_both_engines() {
+        for candidate in [AutoAeadMode::Aes256Gcm, AutoAeadMode::Chacha20Poly1305] {
+            let engine = super::engine_for(candidate);
+            for size in [0, 4096, super::LARGE_SIZE] {
+                let payload = super::benchmark_input(size);
+                let mut sealed = vec![0u8; 12 + size + 16];
+                assert!(
+                    super::round_trip_in_place(engine.as_ref(), &payload, b"\x01", &mut sealed),
+                    "{candidate:?}, size {size}"
+                );
+                let mut wrong = vec![0u8; 12 + size + 15];
+                assert!(!super::round_trip_in_place(
+                    engine.as_ref(),
+                    &payload,
+                    b"\x01",
+                    &mut wrong
+                ));
+            }
+        }
     }
 
     #[test]

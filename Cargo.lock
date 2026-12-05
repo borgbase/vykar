@@ -7669,6 +7669,7 @@ dependencies = [
  "hex",
  "memmap2",
  "rand 0.10.4",
+ "ring",
  "rmp-serde",
  "serde",
  "subtle",

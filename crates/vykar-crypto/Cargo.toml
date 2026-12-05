@@ -14,7 +14,10 @@ workspace = true
 vykar-types.workspace = true
 
 # Crypto
-aes-gcm = "0.11"
+aes-gcm = { version = "0.11", features = ["zeroize"] }
+# AES-256-GCM for repository objects (src/aes_gcm.rs): one fused CTR+GHASH pass,
+# about twice RustCrypto's speed. Already linked through rustls (ureq).
+ring = "0.17"
 chacha20poly1305 = "0.11"
 argon2 = "0.6"
 subtle.workspace = true

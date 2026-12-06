@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::time::Instant;
 
 use vykar_crypto::CryptoEngine;
@@ -11,6 +10,7 @@ use vykar_types::pack_id::PackId;
 use vykar_protocol::{FIRST_BLOB_OFFSET, PACK_HEADER_SIZE, PACK_MAGIC, PACK_VERSION_CURRENT};
 
 use super::pack_trailer::{PackTrailer, TrailerPackType, trailer_frame_size};
+use crate::index::hasher::ChunkIdHashMap;
 
 /// Distinguishes data packs (file content) from tree packs (item-stream metadata).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -286,7 +286,7 @@ pub struct PackWriter {
     blob_meta: Vec<BlobMeta>,
     current_size: usize,
     /// chunk_id -> stored_size for pending (not-yet-flushed) blobs.
-    pending: HashMap<ChunkId, u32>,
+    pending: ChunkIdHashMap<u32>,
     /// When the first blob was added to the current buffer.
     first_blob_time: Option<Instant>,
     /// What the trailer says this pack holds.
@@ -322,7 +322,7 @@ impl PackWriter {
             buffer: None,
             blob_meta: Vec::new(),
             current_size: 0,
-            pending: HashMap::new(),
+            pending: ChunkIdHashMap::default(),
             first_blob_time: None,
         }
     }
@@ -732,6 +732,7 @@ pub fn compute_tree_pack_target(min_pack_size: u32) -> usize {
 mod tests {
     use super::*;
     use crate::repo::pack_trailer::trailer_blob_len;
+    use std::collections::HashMap;
 
     fn dummy_chunk_id(byte: u8) -> ChunkId {
         ChunkId::from_bytes([byte; 32])

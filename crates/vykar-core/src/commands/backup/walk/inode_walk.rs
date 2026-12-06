@@ -887,7 +887,7 @@ mod tests {
                 if gi.matched_path_or_any_parents(rel, is_dir).is_ignore() {
                     continue;
                 }
-                out.push(rel.to_string_lossy().into_owned());
+                out.push(rel_path_from_abs(base, &path));
                 if is_dir {
                     oracle(gi, base, &path, out);
                 }

@@ -32,6 +32,8 @@ Rationale:
 - Argon2id is a modern memory-hard KDF recommended by OWASP and IETF
 - Resists both GPU and ASIC brute-force attacks
 
+A backup run with several sources unwraps the key once and reuses it for the later sources' opens while the stored copy and the passphrase are unchanged; each open still reads, compares and backfills both copies.
+
 ### Key Redundancy
 
 The wrapped key is stored **twice**: at `keys/repokey` and `keys/repokey.2`. Both hold the *same serialized bytes*, not two independent wraps — a second wrap would pick a fresh salt and nonce, and being able to compare the two copies byte-for-byte is the point. Repositories created before this existed carry one copy; opening them backfills the second, best-effort (a read-only mount or read-only credentials simply leave it alone).

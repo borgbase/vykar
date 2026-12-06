@@ -1317,3 +1317,32 @@ fn cycle_session_opens_at_compact_when_prune_skips() {
     // The backup's open, then one session opened by compact and reused by check.
     assert_eq!(opens, 2);
 }
+
+/// One run with three sources unwraps the repository key once; a second run
+/// starts with a new memo and derives again.
+#[test]
+fn multi_source_backup_derives_key_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = local_repo(&tmp, &["a", "b", "c"]);
+    let run = || {
+        run_backup_selection(
+            &repo,
+            &repo.sources,
+            Some(crate::testing::TEST_PASSPHRASE),
+            &CancelToken::new(),
+            false,
+            None,
+        )
+        .unwrap()
+    };
+
+    let before = crate::repo::key_derivations();
+    let report = run();
+    assert_eq!(report.created.len(), 3);
+    assert_eq!(crate::repo::key_derivations() - before, 1);
+
+    let before = crate::repo::key_derivations();
+    let report = run();
+    assert_eq!(report.created.len(), 3);
+    assert_eq!(crate::repo::key_derivations() - before, 1);
+}

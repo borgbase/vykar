@@ -97,7 +97,7 @@ impl PendingCommit {
     }
 
     /// The handle's mode ([`Repo::commit_mode`]), decided right after open
-    /// (`backup::upload`); here it hits the cache.
+    /// (`backup::upload_with_key_memo`); here it hits the cache.
     pub(crate) fn decide_mode(&mut self) -> Result<WriterMode> {
         let mode = self.repo.commit_mode()?;
         self.mode = Some(mode);

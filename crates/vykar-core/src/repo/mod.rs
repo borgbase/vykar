@@ -56,6 +56,9 @@ mod publish_machine;
 pub use host_env::{Clock, HostEnv, HostIdentity, StopSignal, SystemClock};
 pub use index_rebuild::{RebuildCounts, UncoveredPack};
 pub use index_write::{IndexLoss, IndexRecovery, RepairIndexLoad};
+pub(crate) use key::KeyMemo;
+#[cfg(test)]
+pub(crate) use key::key_derivations;
 pub use key::{LoadedKey, select_repository_key};
 #[cfg(any(test, feature = "testing"))]
 pub use open::{count_repo_opens, with_cheap_kdf};

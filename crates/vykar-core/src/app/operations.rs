@@ -250,6 +250,11 @@ fn run_backup_sources(
     }
 
     let compression = config.compression.to_compression();
+    // Keys unwrapped by the first source's open, reused by the later
+    // sources' opens. Scoped to this call: dropped (and zeroized) on every
+    // return, and a passphrase retry calls this function again with a new
+    // one.
+    let key_memo = crate::repo::KeyMemo::new();
 
     let mut report = BackupRunReport::default();
     let mut first_failure: Option<OpsError> = None;
@@ -282,9 +287,18 @@ fn run_backup_sources(
                     cancel,
                     None,
                     HostEnv::system(),
+                    Some(&key_memo),
                 )
             } else {
-                commands::backup::run_scoped(config, req, None, cancel, None, HostEnv::system())
+                commands::backup::run_scoped(
+                    config,
+                    req,
+                    None,
+                    cancel,
+                    None,
+                    HostEnv::system(),
+                    Some(&key_memo),
+                )
             };
             r.map_err(|(scope, e)| (scope, OpsError::from(e)))
         };

@@ -81,6 +81,10 @@ pub struct OpenOptions {
     /// Clock and identity for the session and maintenance code.
     /// Default: [`HostEnv::system`]. The simulator sets one per client.
     pub host_env: HostEnv,
+    /// Keys already unwrapped earlier in the same backup run
+    /// (`run_backup_sources`): an identical key copy and passphrase skip
+    /// the Argon2id derivation. Not public: other callers always derive.
+    pub(crate) key_memo: Option<super::key::KeyMemo>,
 }
 
 impl OpenOptions {
@@ -117,6 +121,10 @@ impl OpenOptions {
     }
     pub fn host_env(mut self, env: HostEnv) -> Self {
         self.host_env = env;
+        self
+    }
+    pub(crate) fn key_memo(mut self, memo: super::key::KeyMemo) -> Self {
+        self.key_memo = Some(memo);
         self
     }
 }
@@ -572,7 +580,8 @@ impl Repo {
 
         // Build crypto engine. `key::load_master_key` is the single place the
         // key copies are read, so corroboration, diagnosis and backfill live
-        // in exactly one place.
+        // in exactly one place. A memo, when set, saves only the Argon2id
+        // derivation.
         let ctx = KeyProofCtx {
             repo_config: &repo_config,
             format,
@@ -584,6 +593,7 @@ impl Repo {
                 opts.repo_url.as_deref()
             },
             cache_dir: cache_dir.as_deref(),
+            key_memo: opts.key_memo.as_ref(),
         };
         let backfill = !opts.skip_key_backfill;
         let loaded = match key_copies {

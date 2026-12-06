@@ -171,10 +171,11 @@ pub(crate) fn run_impl(
     wrap_backend: Option<BackendWrapper<'_>>,
     host_env: HostEnv,
 ) -> Result<BackupOutcome> {
-    run_scoped(config, req, events, cancel, wrap_backend, host_env).map_err(|(_, e)| e)
+    run_scoped(config, req, events, cancel, wrap_backend, host_env, None).map_err(|(_, e)| e)
 }
 
 /// [`run_impl`] that also reports whether a failure was source-local.
+/// `key_memo` carries keys unwrapped by earlier sources of the same run.
 pub(crate) fn run_scoped(
     config: &VykarConfig,
     req: BackupRequest<'_>,
@@ -182,8 +183,17 @@ pub(crate) fn run_scoped(
     cancel: &CancelToken,
     wrap_backend: Option<BackendWrapper<'_>>,
     host_env: HostEnv,
+    key_memo: Option<&crate::repo::KeyMemo>,
 ) -> std::result::Result<BackupOutcome, (FailureScope, VykarError)> {
-    let pending = upload(config, &req, events, cancel, wrap_backend, host_env)?;
+    let pending = upload_with_key_memo(
+        config,
+        &req,
+        events,
+        cancel,
+        wrap_backend,
+        host_env,
+        key_memo,
+    )?;
 
     // ── Phase 2: Commit (the marker handshake, and the single-writer
     // check on a single-writer repository) ──────────────────────────────
@@ -202,10 +212,9 @@ pub(crate) fn run_scoped(
         .map_err(|e| (FailureScope::Repository, e))
 }
 
-/// A backup's first half: `prepare` (failures are `FailureScope::Source`),
-/// then session registration, open and Phase 1 (`Repo`). On a Phase 1
-/// failure the packs are flushed (`flush_on_abort`) and the session
-/// deregistered. The commit is [`PendingCommit`]'s.
+/// [`upload_with_key_memo`] without a memo: every open derives the key.
+/// The simulator and the tests drive a backup's two halves through this.
+#[cfg(test)]
 pub(crate) fn upload(
     config: &VykarConfig,
     req: &BackupRequest<'_>,
@@ -213,6 +222,25 @@ pub(crate) fn upload(
     cancel: &CancelToken,
     wrap_backend: Option<BackendWrapper<'_>>,
     host_env: HostEnv,
+) -> std::result::Result<PendingCommit, (FailureScope, VykarError)> {
+    upload_with_key_memo(config, req, events, cancel, wrap_backend, host_env, None)
+}
+
+/// A backup's first half: `prepare` (failures are `FailureScope::Source`),
+/// then session registration, open and Phase 1 (`Repo`). On a Phase 1
+/// failure the packs are flushed (`flush_on_abort`) and the session
+/// deregistered. The commit is [`PendingCommit`]'s.
+///
+/// The open reuses keys that `key_memo` holds from earlier sources of the
+/// same run.
+fn upload_with_key_memo(
+    config: &VykarConfig,
+    req: &BackupRequest<'_>,
+    events: Option<&dyn EventSink<BackupProgressEvent>>,
+    cancel: &CancelToken,
+    wrap_backend: Option<BackendWrapper<'_>>,
+    host_env: HostEnv,
+    key_memo: Option<&crate::repo::KeyMemo>,
 ) -> std::result::Result<PendingCommit, (FailureScope, VykarError)> {
     let prepared = prepare(config, req).map_err(|e| (FailureScope::Source, e))?;
     upload_prepared(
@@ -223,6 +251,7 @@ pub(crate) fn upload(
         cancel,
         wrap_backend,
         host_env,
+        key_memo,
     )
     .map_err(|e| (FailureScope::Repository, e))
 }
@@ -286,6 +315,7 @@ fn prepare<'a>(config: &VykarConfig, req: &BackupRequest<'a>) -> Result<Prepared
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn upload_prepared(
     config: &VykarConfig,
     req: &BackupRequest<'_>,
@@ -294,6 +324,7 @@ fn upload_prepared(
     cancel: &CancelToken,
     wrap_backend: Option<BackendWrapper<'_>>,
     host_env: HostEnv,
+    key_memo: Option<&crate::repo::KeyMemo>,
 ) -> Result<PendingCommit> {
     let snapshot_name = req.snapshot_name;
     let passphrase = req.passphrase;
@@ -352,6 +383,10 @@ fn upload_prepared(
             .host_env(host_env.clone())
     };
     let opts = super::util::with_identity_context(opts, &open_req);
+    let opts = match key_memo {
+        Some(memo) => opts.key_memo(memo.clone()),
+        None => opts,
+    };
     let open_result = Repo::open_shared(Arc::clone(&backend), passphrase, cache_dir, opts);
     let mut repo = match open_result {
         Ok(mut r) => {

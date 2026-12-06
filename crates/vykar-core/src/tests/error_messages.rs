@@ -45,10 +45,15 @@ fn unavailable_config(url: &str, max_retries: usize, delay_ms: u64) -> crate::co
     config
 }
 
-/// Wait until `requests` reaches 1, so the open is in its retry wait.
-fn wait_first_request(requests: &std::sync::atomic::AtomicUsize) {
+/// GETs an open sends at once on a backend wider than 1: `config` and
+/// both key copies.
+const OPEN_FIRST_GETS: usize = 3;
+
+/// Wait until `requests` reaches `n`, so the open's first GETs are all in
+/// their retry wait.
+fn wait_requests(requests: &std::sync::atomic::AtomicUsize, n: usize) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while requests.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+    while requests.load(std::sync::atomic::Ordering::SeqCst) < n {
         assert!(
             std::time::Instant::now() < deadline,
             "no request reached the server"
@@ -73,7 +78,7 @@ fn open_repo_cancel_during_retry_wait_is_interrupted() {
                 &token,
             )
         });
-        wait_first_request(&requests);
+        wait_requests(&requests, OPEN_FIRST_GETS);
         let cancelled_at = std::time::Instant::now();
         token.cancel();
         let err = match open.join().unwrap() {
@@ -87,7 +92,11 @@ fn open_repo_cancel_during_retry_wait_is_interrupted() {
         );
         assert!(latency < std::time::Duration::from_secs(5), "{latency:?}");
     });
-    assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
+    // One attempt of each first GET, none retried.
+    assert_eq!(
+        requests.load(std::sync::atomic::Ordering::SeqCst),
+        OPEN_FIRST_GETS
+    );
 }
 
 /// `check --repair` in Apply mode must not be cut short past its mutation
@@ -107,7 +116,7 @@ fn repair_apply_backend_ignores_the_callers_cancel() {
             let repair = s.spawn(|| {
                 commands::check::run_with_repair(&config, pass(&config), false, mode, None, &token)
             });
-            wait_first_request(&requests);
+            wait_requests(&requests, OPEN_FIRST_GETS);
             token.cancel();
             match repair.join().unwrap() {
                 Err(e) => e,
@@ -117,8 +126,12 @@ fn repair_apply_backend_ignores_the_callers_cancel() {
         let interrupted = matches!(err, VykarError::Interrupted);
         assert_eq!(interrupted, expect_interrupted, "{mode:?}: {err}");
         if !expect_interrupted {
-            // The first attempt and its retry, the wait not cut short.
-            assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 2);
+            // The first attempt of each first GET and its retry, the wait
+            // not cut short.
+            assert_eq!(
+                requests.load(std::sync::atomic::Ordering::SeqCst),
+                2 * OPEN_FIRST_GETS
+            );
         }
     }
 }

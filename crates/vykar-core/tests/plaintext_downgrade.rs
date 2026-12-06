@@ -217,8 +217,9 @@ fn try_backup(config: &VykarConfig, src: &Path) -> std::result::Result<(), Vykar
     .map(|_| ())
 }
 
-/// The frozen unencrypted v2/v3 fixtures: open reads only `config`, and
-/// open, upgrade and key export are refused; the repository is unchanged
+/// The frozen unencrypted v2/v3 fixtures: open reads only `config` and the
+/// key copies it fetches beside it, and open, upgrade and key export are
+/// refused; the repository is unchanged
 /// (no `locks/` or `sessions/` file appears).
 #[test]
 fn none_fixtures_are_refused_and_nothing_is_written() {
@@ -241,7 +242,13 @@ fn none_fixtures_are_refused_and_nothing_is_written() {
         .err()
         .expect("open is refused");
         assert_refused(&err, &format!("{prefix} open"));
-        assert_eq!(*calls.lock().unwrap(), vec!["get config".to_string()]);
+        let mut calls = calls.lock().unwrap().clone();
+        calls.sort();
+        assert_eq!(
+            calls,
+            ["get config", "get keys/repokey", "get keys/repokey.2"],
+            "{prefix}: open reads only these, writes nothing"
+        );
 
         let err = commands::upgrade::run(&fx.config(), None).unwrap_err();
         assert_refused(&err, &format!("{prefix} upgrade"));

@@ -113,11 +113,33 @@ enum CopyRead {
     Unreadable(VykarError),
 }
 
-fn read_copy(storage: &dyn StorageBackend, storage_key: &str) -> CopyRead {
-    match storage.get(storage_key) {
-        Ok(Some(bytes)) => CopyRead::Present(bytes),
-        Ok(None) => CopyRead::Absent,
-        Err(e) => CopyRead::Unreadable(e),
+impl CopyRead {
+    fn from_get(got: Result<Option<Vec<u8>>>) -> Self {
+        match got {
+            Ok(Some(bytes)) => Self::Present(bytes),
+            Ok(None) => Self::Absent,
+            Err(e) => Self::Unreadable(e),
+        }
+    }
+}
+
+/// Both key copies as GET returned them, fetched by a caller that overlaps
+/// the reads with others (`Repo::open` reads them beside `config`).
+pub(super) struct KeyCopies {
+    primary: CopyRead,
+    secondary: CopyRead,
+}
+
+impl KeyCopies {
+    /// From the results of GET [`KEY_PRIMARY`] and GET [`KEY_SECONDARY`].
+    pub(super) fn from_gets(
+        primary: Result<Option<Vec<u8>>>,
+        secondary: Result<Option<Vec<u8>>>,
+    ) -> Self {
+        Self {
+            primary: CopyRead::from_get(primary),
+            secondary: CopyRead::from_get(secondary),
+        }
     }
 }
 
@@ -178,10 +200,20 @@ pub(super) fn load_master_key(
     ctx: &KeyProofCtx,
     backfill: bool,
 ) -> Result<LoadedKey> {
-    match (
-        read_copy(storage, KEY_PRIMARY),
-        read_copy(storage, KEY_SECONDARY),
-    ) {
+    let copies = KeyCopies::from_gets(storage.get(KEY_PRIMARY), storage.get(KEY_SECONDARY));
+    load_master_key_with(storage, passphrase, ctx, backfill, copies)
+}
+
+/// [`load_master_key`] on copies the caller already fetched. `storage` is
+/// still used for the proof reads and the backfill.
+pub(super) fn load_master_key_with(
+    storage: &dyn StorageBackend,
+    passphrase: Option<&str>,
+    ctx: &KeyProofCtx,
+    backfill: bool,
+    copies: KeyCopies,
+) -> Result<LoadedKey> {
+    match (copies.primary, copies.secondary) {
         (CopyRead::Present(a), CopyRead::Present(b)) => {
             let pass = require_passphrase(passphrase)?;
             if a != b {

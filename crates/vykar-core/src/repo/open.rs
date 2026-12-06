@@ -539,10 +539,18 @@ impl Repo {
     ) -> Result<(Self, Option<FileCacheLoad>)> {
         #[cfg(any(test, feature = "testing"))]
         REPO_OPENS.with(|c| c.set(c.get() + 1));
-        // Read config
-        let config_data = storage
-            .get("config")?
-            .ok_or_else(|| VykarError::RepoNotFound("config not found".into()))?;
+        // Read config, and on a backend that serves requests in parallel
+        // both key copies beside it: three round trips become one. The
+        // results are still handled in order, so a missing config wins over
+        // any key error. A width-1 backend keeps the sequential reads.
+        let (config_get, key_copies) = if storage.profile().request_width > 1 {
+            let (config_get, copies) = fetch_config_and_keys(storage.as_ref());
+            (config_get, Some(copies))
+        } else {
+            (storage.get("config"), None)
+        };
+        let config_data =
+            config_get?.ok_or_else(|| VykarError::RepoNotFound("config not found".into()))?;
         let decoded = RepoConfig::decode(&config_data)?;
         let format = decoded.validate()?;
         if format.is_upgrade_only() {
@@ -577,8 +585,13 @@ impl Repo {
             },
             cache_dir: cache_dir.as_deref(),
         };
-        let loaded =
-            key::load_master_key(storage.as_ref(), passphrase, &ctx, !opts.skip_key_backfill)?;
+        let backfill = !opts.skip_key_backfill;
+        let loaded = match key_copies {
+            Some(copies) => {
+                key::load_master_key_with(storage.as_ref(), passphrase, &ctx, backfill, copies)?
+            }
+            None => key::load_master_key(storage.as_ref(), passphrase, &ctx, backfill)?,
+        };
         let crypto: Arc<dyn CryptoEngine> =
             key::build_engine(&repo_config.encryption, format, &loaded.master_key)?;
         let key_blob = loaded.blob;
@@ -690,6 +703,30 @@ impl Repo {
     }
 }
 
+/// GET `config` on this thread while both key copies are fetched on
+/// scoped threads. A thread that cannot be spawned reads inline instead.
+fn fetch_config_and_keys(
+    storage: &dyn StorageBackend,
+) -> (Result<Option<Vec<u8>>>, key::KeyCopies) {
+    std::thread::scope(|scope| {
+        let spawn = |name: &str, key: &'static str| {
+            std::thread::Builder::new()
+                .name(name.into())
+                .spawn_scoped(scope, move || storage.get(key))
+                .ok()
+        };
+        let primary = spawn("key-fetch-1", KEY_PRIMARY);
+        let secondary = spawn("key-fetch-2", KEY_SECONDARY);
+        let config = storage.get("config");
+        let join = |handle: Option<std::thread::ScopedJoinHandle<'_, _>>, key: &str| {
+            handle.map_or_else(|| storage.get(key), super::machine::join_scoped)
+        };
+        let primary = join(primary, KEY_PRIMARY);
+        let secondary = join(secondary, KEY_SECONDARY);
+        (config, key::KeyCopies::from_gets(primary, secondary))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -727,6 +764,100 @@ mod tests {
         repo.request_index_fold();
         repo.unchecked_writer().save_state().unwrap();
         (inner, repo)
+    }
+
+    /// MemoryBackend reporting a request width of 1: open reads config and
+    /// the key copies one after another.
+    struct SerialBackend(Arc<dyn StorageBackend>);
+
+    impl vykar_storage::InnerBackend for SerialBackend {
+        fn inner_backend(&self) -> &dyn StorageBackend {
+            self.0.as_ref()
+        }
+    }
+
+    vykar_storage::delegate_storage_backend! {
+        for SerialBackend;
+        except [profile];
+
+        fn profile(&self) -> vykar_storage::BackendProfile {
+            vykar_storage::BackendProfile {
+                request_width: 1,
+                ..self.0.profile()
+            }
+        }
+    }
+
+    /// Config and the key copies are read together when the backend is
+    /// wide, but handled in order: a missing config is `RepoNotFound`
+    /// whatever the keys look like, and missing keys under a present config
+    /// are the missing-key error. The same on a width-1 backend.
+    #[test]
+    fn open_error_precedence_of_config_and_keys() {
+        crate::testutil::init_test_environment();
+        let open = |inner: &Arc<dyn StorageBackend>, serial: bool| {
+            let storage: Box<dyn StorageBackend> = if serial {
+                Box::new(SerialBackend(Arc::clone(inner)))
+            } else {
+                Box::new(Arc::clone(inner))
+            };
+            assert_eq!(storage.profile().request_width > 1, !serial);
+            Repo::open(
+                storage,
+                Some(crate::testing::TEST_PASSPHRASE),
+                None,
+                OpenOptions::new(),
+            )
+            .map(|_| ())
+        };
+        for serial in [false, true] {
+            let inner: Arc<dyn StorageBackend> = Arc::new(MemoryBackend::new());
+            Repo::init(
+                Box::new(Arc::clone(&inner)),
+                EncryptionMode::Aes256Gcm,
+                ChunkerParams::default(),
+                Some(crate::testing::TEST_PASSPHRASE),
+                None,
+                None,
+            )
+            .unwrap();
+            open(&inner, serial).expect("an intact repository opens");
+            let config = inner.get("config").unwrap().unwrap();
+            let keys = [KEY_PRIMARY, KEY_SECONDARY]
+                .map(|k| (k, inner.get(k).unwrap().expect("init writes both copies")));
+
+            // Config missing, keys present.
+            inner.delete("config").unwrap();
+            let err = open(&inner, serial).unwrap_err();
+            assert!(
+                matches!(err, VykarError::RepoNotFound(_)),
+                "serial {serial}: {err}"
+            );
+
+            // Config and keys missing: the config wins.
+            for (k, _) in &keys {
+                inner.delete(k).unwrap();
+            }
+            let err = open(&inner, serial).unwrap_err();
+            assert!(
+                matches!(err, VykarError::RepoNotFound(_)),
+                "serial {serial}: {err}"
+            );
+
+            // Config present, keys missing.
+            inner.put("config", &config).unwrap();
+            let err = open(&inner, serial).unwrap_err();
+            assert!(
+                err.to_string().contains("the repository key is missing"),
+                "serial {serial}: {err}"
+            );
+
+            // Both back: opens again.
+            for (k, bytes) in &keys {
+                inner.put(k, bytes).unwrap();
+            }
+            open(&inner, serial).expect("restored repository opens");
+        }
     }
 
     #[test]

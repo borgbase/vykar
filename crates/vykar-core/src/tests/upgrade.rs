@@ -1547,8 +1547,15 @@ fn legacy_none_fixtures_are_refused_without_a_write() {
                 && err.contains("new repository"),
             "{prefix}: {err}"
         );
-        let calls = calls.lock().unwrap().clone();
-        assert_eq!(calls, ["get config"], "{prefix}");
+        // The config, and the key copies open reads beside it (order
+        // varies): no write.
+        let mut calls = calls.lock().unwrap().clone();
+        calls.sort();
+        assert_eq!(
+            calls,
+            ["get config", "get keys/repokey", "get keys/repokey.2"],
+            "{prefix}"
+        );
     }
 }
 

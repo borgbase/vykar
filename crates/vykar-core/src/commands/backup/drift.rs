@@ -53,7 +53,7 @@ pub(super) fn open_checked(
     path: &Path,
     walk_meta: &fs::MetadataSummary,
 ) -> Result<(BackupSource, fs::MetadataSummary)> {
-    let source = BackupSource::open(path).map_err(VykarError::Io)?;
+    let source = BackupSource::open(path, walk_meta.uid).map_err(VykarError::Io)?;
     let pre_meta = fs::fstat_summary(source.file()).map_err(VykarError::Io)?;
     // Walk-to-open drift check — catches pre-open mutation and rename-atop
     // (device+inode differ).

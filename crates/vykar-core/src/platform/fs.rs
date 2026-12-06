@@ -684,6 +684,47 @@ pub(crate) fn xattr_set(path: &Path, name: &str, value: &[u8]) -> io::Result<()>
     }
 }
 
+// ---- Backup reads -------------------------------------------------------
+
+/// Open a backup source file for reading. On Linux, with `O_NOATIME` when
+/// the kernel allows it (the caller owns the file or is root), so reading
+/// the source does not turn into an inode write per file. Elsewhere, or when
+/// the flag is refused (`EPERM`: root without `CAP_FOWNER`, an ownership
+/// change since the walk), a plain open. `owner_uid` is the walk-time owner;
+/// it only decides whether the flag is worth trying, saving a failed
+/// `openat` per file the caller does not own.
+pub(crate) fn open_backup_source(path: &Path, owner_uid: u32) -> io::Result<File> {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: geteuid takes no arguments, reads no memory and cannot fail.
+        let euid = unsafe { libc::geteuid() };
+        if euid == 0 || euid == owner_uid {
+            use std::os::unix::fs::OpenOptionsExt;
+            let first = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOATIME)
+                .open(path);
+            return retry_without_noatime(first, || File::open(path));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = owner_uid;
+    File::open(path)
+}
+
+/// Fall back to `plain` when the `O_NOATIME` attempt was refused with
+/// `EPERM`; any other outcome stands.
+#[cfg(target_os = "linux")]
+fn retry_without_noatime(
+    first: io::Result<File>,
+    plain: impl FnOnce() -> io::Result<File>,
+) -> io::Result<File> {
+    match first {
+        Err(e) if e.raw_os_error() == Some(libc::EPERM) => plain(),
+        other => other,
+    }
+}
+
 // ---- Restore writes -----------------------------------------------------
 
 /// Refuse to follow a symlink at the final component when opening
@@ -812,6 +853,55 @@ pub(crate) fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use std::time::SystemTime;
+
+    #[test]
+    fn open_backup_source_reads_owned_and_foreign_files() {
+        use std::io::Read;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f");
+        std::fs::write(&path, b"payload").unwrap();
+        let owner = summarize_metadata(
+            &std::fs::metadata(&path).unwrap(),
+            &std::fs::metadata(&path).unwrap().file_type(),
+        )
+        .uid;
+        // The walk-time owner (flag tried) and some other uid (plain open
+        // unless root).
+        for uid in [owner, owner.wrapping_add(1)] {
+            let mut buf = Vec::new();
+            open_backup_source(&path, uid)
+                .unwrap()
+                .read_to_end(&mut buf)
+                .unwrap();
+            assert_eq!(buf, b"payload");
+        }
+        let err = open_backup_source(&dir.path().join("missing"), owner).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn retry_without_noatime_only_on_eperm() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f");
+        std::fs::write(&path, b"x").unwrap();
+
+        // EPERM: falls back to the plain open.
+        let r = retry_without_noatime(Err(io::Error::from_raw_os_error(libc::EPERM)), || {
+            File::open(&path)
+        });
+        assert!(r.is_ok());
+
+        // Any other error stands; the plain open is not tried.
+        let r = retry_without_noatime(Err(io::Error::from_raw_os_error(libc::ENOENT)), || {
+            panic!("must not retry")
+        });
+        assert_eq!(r.unwrap_err().raw_os_error(), Some(libc::ENOENT));
+
+        // Success passes through.
+        let r = retry_without_noatime(File::open(&path), || panic!("must not retry"));
+        assert!(r.is_ok());
+    }
 
     /// The fast paths must agree with std on every shape, including roots that
     /// are byte prefixes of each other, `/`, trailing separators, `.`/`..`

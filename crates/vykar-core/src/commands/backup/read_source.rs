@@ -16,6 +16,8 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
+use crate::platform::fs;
+
 /// Wraps an open `File` so reads can be observed by a test hook.
 ///
 /// Production builds compile `read` as a thin passthrough.
@@ -30,8 +32,10 @@ pub(crate) struct BackupSource {
 }
 
 impl BackupSource {
-    pub(crate) fn open(path: &Path) -> io::Result<Self> {
-        let file = File::open(path)?;
+    /// Open `path`; `owner_uid` is its walk-time owner (see
+    /// [`fs::open_backup_source`]).
+    pub(crate) fn open(path: &Path, owner_uid: u32) -> io::Result<Self> {
+        let file = fs::open_backup_source(path, owner_uid)?;
         #[cfg(test)]
         let hook_generation = test_hooks::is_instrumented_path(path);
         #[cfg(not(test))]

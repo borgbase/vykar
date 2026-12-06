@@ -249,7 +249,7 @@ impl CommitInProgress {
 }
 
 /// A panic payload's message (`panic!` with a literal or a format string).
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
+pub(super) fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
     payload
         .downcast_ref::<&str>()
         .copied()

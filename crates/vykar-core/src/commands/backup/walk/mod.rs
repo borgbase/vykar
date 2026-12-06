@@ -14,6 +14,7 @@ use super::source::ResolvedSource;
 
 mod cache;
 mod inode_walk;
+mod prefetch;
 pub(super) use inode_walk::{InodeSortedWalk, WalkEvent, WalkedEntry};
 
 pub(crate) fn build_explicit_excludes(
@@ -489,7 +490,19 @@ impl Iterator for WalkItems {
     }
 }
 
-/// Walk a single resolved source using the inode-sorted walker.
+/// Walk events per batch from the stat thread (see `walk_source_inode_sorted`).
+const STAT_BATCH: usize = 256;
+/// Batches the stat thread may run ahead of the walk thread. Kept small on
+/// purpose: while the walk thread waits on the memory budget or the work
+/// channel the stat thread fills the channel, and a file statted long before
+/// it is opened is more likely to fail `open_checked`'s comparison of the
+/// open-time and walk-time stat, which skips it and makes the backup partial.
+/// Depth 2 bounds that extra lookahead at `(2 + 2) * 256 = 1024` events.
+const STAT_CHANNEL_DEPTH: usize = 2;
+
+/// Walk a single resolved source using the inode-sorted walker. The walker
+/// (readdir, stat, filters) runs on a helper thread and arrives in batches;
+/// materialising entries stays on the calling thread.
 #[allow(clippy::too_many_arguments)]
 fn walk_source_inode_sorted<'a>(
     source: &'a ResolvedSource,
@@ -513,33 +526,63 @@ fn walk_source_inode_sorted<'a>(
         Err(e) => return Box::new(std::iter::once(Err(e))),
     };
 
-    let walk_entries = inode_walk.flat_map(move |event_result| -> WalkItems {
-        let event = match event_result {
-            Ok(e) => e,
-            Err(e) => {
-                return WalkItems::One(Some(Err(e)));
-            }
-        };
+    // readdir/stat/filter run on their own thread; materialising (readlink,
+    // xattrs, cache lookup) stays on this one. One producer, one consumer,
+    // so the order is unchanged.
+    let inode_walk = match prefetch::PrefetchIter::spawn(
+        "vykar-walk-stat",
+        inode_walk,
+        STAT_BATCH,
+        STAT_CHANNEL_DEPTH,
+    ) {
+        Ok(it) => it,
+        Err(e) => return Box::new(std::iter::once(Err(e))),
+    };
 
-        match event {
-            WalkEvent::Skipped { path, reason } => WalkItems::One(Some(Ok(WalkEntry::Skipped {
-                path: path.to_string_lossy().into_owned(),
-                reason,
-            }))),
-            WalkEvent::SkippedDataless { kind, .. } => {
-                WalkItems::One(Some(Ok(WalkEntry::SkippedDataless { kind })))
-            }
-            WalkEvent::Entry(walked) => walked_entry_to_walk_items(
-                walked,
-                xattrs_enabled,
-                file_cache,
-                segment_size,
-                parent_reuse_index,
-            ),
-        }
+    let walk_entries = inode_walk.flat_map(move |event_result| {
+        event_to_walk_items(
+            event_result,
+            xattrs_enabled,
+            file_cache,
+            segment_size,
+            parent_reuse_index,
+        )
     });
-
     Box::new(walk_entries)
+}
+
+/// Convert one inode-walk event into pipeline `WalkItems` (materialise and
+/// cache lookup for entries). Runs on the pipeline walk thread.
+fn event_to_walk_items(
+    event_result: Result<WalkEvent>,
+    xattrs_enabled: bool,
+    file_cache: &RwLock<FileCache>,
+    segment_size: u64,
+    parent_reuse_index: Option<&ParentReuseIndex>,
+) -> WalkItems {
+    let event = match event_result {
+        Ok(e) => e,
+        Err(e) => {
+            return WalkItems::One(Some(Err(e)));
+        }
+    };
+
+    match event {
+        WalkEvent::Skipped { path, reason } => WalkItems::One(Some(Ok(WalkEntry::Skipped {
+            path: path.to_string_lossy().into_owned(),
+            reason,
+        }))),
+        WalkEvent::SkippedDataless { kind, .. } => {
+            WalkItems::One(Some(Ok(WalkEntry::SkippedDataless { kind })))
+        }
+        WalkEvent::Entry(walked) => walked_entry_to_walk_items(
+            walked,
+            xattrs_enabled,
+            file_cache,
+            segment_size,
+            parent_reuse_index,
+        ),
+    }
 }
 
 /// Convert a `WalkedEntry` (pre-statted) into pipeline `WalkItems`.
@@ -1301,5 +1344,93 @@ mod tests {
             actual.contains('\u{FFFD}'),
             "should contain replacement char"
         );
+    }
+
+    /// A comparable form of one walk output item.
+    fn walk_key(entry: Result<WalkEntry>) -> String {
+        match entry {
+            Ok(WalkEntry::File { item, .. }) => format!("file {}", item.path),
+            Ok(WalkEntry::FileSegment {
+                abs_path,
+                segment_index,
+                ..
+            }) => format!("segment {} {segment_index}", abs_path.display()),
+            Ok(WalkEntry::CacheHit { item, .. }) => format!("hit {}", item.path),
+            Ok(WalkEntry::NonFile { item }) => format!("nonfile {}", item.path),
+            Ok(WalkEntry::Skipped { path, reason }) => format!("skipped {path}: {reason}"),
+            Ok(WalkEntry::SkippedDataless { kind }) => format!("dataless {kind:?}"),
+            Ok(WalkEntry::SkippedUnsupported { path, file_type }) => {
+                format!("unsupported {path} {file_type}")
+            }
+            Ok(WalkEntry::SourceStarted { path, .. }) => format!("started {path}"),
+            Ok(WalkEntry::SourceFinished { path }) => format!("finished {path}"),
+            Err(e) => format!("err {e}"),
+        }
+    }
+
+    /// The threaded walk yields exactly what the inline walk does, in the
+    /// same order, on a tree larger than one stat batch.
+    #[test]
+    fn walk_split_matches_single_thread_walk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("src");
+        for d in 0..3 {
+            let dir = root.join(format!("d{d}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            for f in 0..120 {
+                std::fs::write(dir.join(format!("f{f}")), b"x").unwrap();
+            }
+            std::fs::write(dir.join("drop.skip"), b"x").unwrap();
+        }
+        let nested = root.join("d0").join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        for f in 0..50 {
+            std::fs::write(nested.join(format!("n{f}")), b"x").unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("d0/f0", root.join("link")).unwrap();
+        // Unreadable directory: a Skipped event when not running as root.
+        #[cfg(unix)]
+        let locked = {
+            use std::os::unix::fs::PermissionsExt;
+            let locked = root.join("locked");
+            std::fs::create_dir_all(&locked).unwrap();
+            std::fs::write(locked.join("hidden"), b"x").unwrap();
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+            locked
+        };
+
+        let source = ResolvedSource::resolve(&root.to_string_lossy(), false).unwrap();
+        let excludes = vec!["*.skip".to_string()];
+        let cache = RwLock::new(FileCache::new());
+
+        let reference: Vec<String> = InodeSortedWalk::new(&source, &excludes, &[], false, false)
+            .unwrap()
+            .flat_map(|ev| event_to_walk_items(ev, false, &cache, u64::MAX, None))
+            .map(walk_key)
+            .collect();
+        let threaded: Vec<String> = walk_source_inode_sorted(
+            &source,
+            &excludes,
+            &[],
+            false,
+            false,
+            false,
+            &cache,
+            u64::MAX,
+            None,
+        )
+        .map(walk_key)
+        .collect();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        assert!(reference.len() > STAT_BATCH, "{} items", reference.len());
+        assert!(!reference.iter().any(|k| k.contains(".skip")));
+        assert_eq!(threaded, reference);
     }
 }

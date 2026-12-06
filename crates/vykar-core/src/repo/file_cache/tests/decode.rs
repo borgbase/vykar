@@ -122,6 +122,41 @@ fn round_trip_serialization() {
     );
 }
 
+/// `save` (at FILE_CACHE_ZSTD_LEVEL) and `load` through the encrypted
+/// on-disk file: the reader does not depend on the writer's zstd level.
+#[test]
+fn save_load_round_trip_on_disk() {
+    let mut cache = FileCache::new();
+    cache.begin_sections(&roots(&["/tmp"]), &[0]);
+    for i in 0..10 {
+        cache.insert(
+            &format!("/tmp/file_{i}.txt"),
+            1,
+            1000 + i as u64,
+            1234567890,
+            1234567890,
+            4096,
+            sample_chunk_refs(),
+        );
+    }
+    cache.finalize_sections(SnapshotId::from_bytes([0xDD; 32]));
+
+    let dir = tempfile::tempdir().unwrap();
+    let crypto = vykar_crypto::testing::DeterministicEngine::new(
+        crate::testutil::chunk_hasher_for([0xAA; 32]),
+    );
+    let repo_id = [0x42u8; 32];
+    cache.save(&repo_id, &crypto, Some(dir.path())).unwrap();
+
+    let loaded = FileCache::load(&repo_id, &crypto, Some(dir.path()));
+    assert_eq!(loaded.section_keys(), vec!["/tmp".to_string()]);
+    assert_eq!(loaded.len(), 10);
+    assert_eq!(
+        loaded.section_anchor("/tmp"),
+        Some(SnapshotId::from_bytes([0xDD; 32]))
+    );
+}
+
 #[test]
 fn v1_blob_yields_empty_cache() {
     // v1-shape plaintext: raw msgpack, no FORMAT_VERSION_BYTE prefix.

@@ -35,8 +35,9 @@ pub const DEFAULT_ZSTD_LEVEL: i32 = 3;
 
 /// zstd level of the metadata objects vykar compresses itself, whatever the
 /// configured chunk compression: index bases, segments and sweep records,
-/// pack maps, the pending-index journal and the file cache. Readers do not
-/// depend on it; changing it changes the bytes written, not their format.
+/// pack maps and the pending-index journal (the local file cache uses its
+/// own level). Readers do not depend on it; changing it changes the bytes
+/// written, not their format.
 pub(crate) const METADATA_ZSTD_LEVEL: i32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

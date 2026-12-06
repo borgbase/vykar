@@ -35,6 +35,11 @@ pub(super) const FORMAT_VERSION_BYTE: u8 = 0x11;
 /// The BLAKE2b-128-keyed predecessor of [`FORMAT_VERSION_BYTE`].
 pub(super) const LEGACY_BLAKE2B_FORMAT_BYTE: u8 = 0x10;
 
+/// zstd level of the file cache. It is local-only and rewritten after every
+/// backup, so save CPU matters more than a few percent of size; the reader
+/// does not depend on the level.
+pub(super) const FILE_CACHE_ZSTD_LEVEL: i32 = 1;
+
 /// Identity of the on-disk file cache as this process read or wrote it:
 /// enough to tell whether another process replaced it since.
 /// [`atomic_write`]'s rename gives every save a new inode on Unix.
@@ -496,7 +501,7 @@ impl FileCache {
             crypto,
             |buf| {
                 buf.push(FORMAT_VERSION_BYTE);
-                compress::compress_stream_zstd(buf, compress::METADATA_ZSTD_LEVEL, |encoder| {
+                compress::compress_stream_zstd(buf, FILE_CACHE_ZSTD_LEVEL, |encoder| {
                     rmp_serde::encode::write(encoder, self)?;
                     Ok(())
                 })

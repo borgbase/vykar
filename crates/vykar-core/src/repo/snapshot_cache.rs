@@ -176,13 +176,19 @@ impl SnapshotListCache {
         crypto: &dyn CryptoEngine,
         cache_dir_override: Option<&Path>,
     ) -> Self {
-        let Some(path) = Self::cache_path(repo_id, cache_dir_override) else {
-            return Self::default();
-        };
-        let data = match std::fs::read(&path) {
-            Ok(d) => d,
-            Err(_) => return Self::default(),
-        };
+        Self::try_load(repo_id, crypto, cache_dir_override).unwrap_or_default()
+    }
+
+    /// [`Self::load`], with `None` when there is no usable cache file
+    /// (absent, unreadable or corrupt), so the caller knows disk does not
+    /// hold what it starts from.
+    fn try_load(
+        repo_id: &[u8],
+        crypto: &dyn CryptoEngine,
+        cache_dir_override: Option<&Path>,
+    ) -> Option<Self> {
+        let path = Self::cache_path(repo_id, cache_dir_override)?;
+        let data = std::fs::read(&path).ok()?;
         let plaintext = match unpack_object_expect_with_context(
             &data,
             ObjectType::SnapshotCache,
@@ -192,14 +198,14 @@ impl SnapshotListCache {
             Ok(pt) => pt,
             Err(_) => {
                 debug!("snapshot list cache: failed to decrypt, starting fresh");
-                return Self::default();
+                return None;
             }
         };
         match rmp_serde::from_slice(&plaintext) {
-            Ok(cache) => cache,
+            Ok(cache) => Some(cache),
             Err(e) => {
                 debug!("snapshot list cache: failed to deserialize: {e}, starting fresh");
-                Self::default()
+                None
             }
         }
     }
@@ -265,8 +271,12 @@ pub fn refresh_snapshot_cache(
 ) -> Result<SnapshotRefresh> {
     let mut skipped: Vec<SkippedSnapshot> = Vec::new();
 
-    // Load existing local cache
-    let mut cache = SnapshotListCache::load(repo_id, crypto, cache_dir_override);
+    // Load existing local cache. `changed`: disk no longer matches `cache`,
+    // so it is saved at the end; true from the start when no cache file
+    // was usable.
+    let loaded = SnapshotListCache::try_load(repo_id, crypto, cache_dir_override);
+    let mut changed = loaded.is_none();
+    let mut cache = loaded.unwrap_or_default();
 
     // List all snapshot keys on storage
     let remote_keys = storage.list("snapshots/")?;
@@ -283,27 +293,40 @@ pub fn refresh_snapshot_cache(
     }
 
     // Remove stale entries (in cache but not on remote)
+    let cached = cache.entries.len();
     cache
         .entries
         .retain(|id_hex, _| remote_ids.contains_key(id_hex));
+    changed |= cache.entries.len() != cached;
 
-    // Load new entries (on remote but not in cache)
+    // New entries (on remote but not in cache), in ID order so a strict
+    // refresh fails on the same snapshot whatever the fetch order.
+    let mut missing: Vec<(&String, &String, SnapshotId)> = Vec::new();
     for (id_hex, storage_key) in &remote_ids {
         if cache.entries.contains_key(id_hex) {
             continue;
         }
+        match SnapshotId::from_hex(id_hex) {
+            Ok(id) => missing.push((id_hex, storage_key, id)),
+            Err(e) => warn!("skipping snapshot with invalid ID {id_hex}: {e}"),
+        }
+    }
+    missing.sort_by(|a, b| a.0.cmp(b.0));
 
-        // Parse the snapshot ID
-        let snapshot_id = match SnapshotId::from_hex(id_hex) {
-            Ok(id) => id,
-            Err(e) => {
-                warn!("skipping snapshot with invalid ID {id_hex}: {e}");
-                continue;
-            }
+    // Download the blobs, up to the backend's request width at once.
+    let keys: Vec<&str> = missing.iter().map(|m| m.1.as_str()).collect();
+    let width = storage.profile().request_width;
+    let fetched = fetch_snapshot_blobs(storage, &keys, width, strict_io);
+
+    for ((id_hex, _, snapshot_id), got) in missing.into_iter().zip(fetched) {
+        let Some(got) = got else {
+            // Not fetched because an earlier key failed under strict I/O,
+            // which returned below before reaching this one.
+            return Err(vykar_types::error::VykarError::Other(format!(
+                "snapshot fetch stopped before {id_hex} (strict I/O mode)"
+            )));
         };
-
-        // Download and decrypt the snapshot blob
-        let blob = match storage.get(storage_key) {
+        let blob = match got {
             Ok(Some(b)) => b,
             Ok(None) => {
                 if strict_io {
@@ -380,10 +403,12 @@ pub fn refresh_snapshot_cache(
         };
 
         cache.entries.insert(id_hex.to_string(), entry);
+        changed = true;
     }
 
-    // Persist updated cache (best-effort)
-    if let Err(e) = cache.save(repo_id, crypto, cache_dir_override) {
+    // Persist updated cache (best-effort). An unchanged list is not
+    // rewritten: the save encrypts and fsyncs on every open.
+    if changed && let Err(e) = cache.save(repo_id, crypto, cache_dir_override) {
         warn!("failed to save snapshot list cache: {e}");
     }
 
@@ -394,6 +419,60 @@ pub fn refresh_snapshot_cache(
         entries: cache.to_entries(),
         skipped,
     })
+}
+
+/// One GET result per key of [`fetch_snapshot_blobs`]; `None`: not fetched.
+type BlobSlot = Option<Result<Option<Vec<u8>>>>;
+
+/// GET each of `keys` with up to `width` requests in flight, results in key
+/// order. With `stop_on_failure`, an error or absence stops dispatching, so
+/// the keys after it may be left `None` (dispatch is in key order, so every
+/// `None` lies after a failed key).
+fn fetch_snapshot_blobs(
+    storage: &dyn StorageBackend,
+    keys: &[&str],
+    width: usize,
+    stop_on_failure: bool,
+) -> Vec<BlobSlot> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let width = width.clamp(1, keys.len().max(1));
+    if width == 1 {
+        let mut out: Vec<BlobSlot> = Vec::with_capacity(keys.len());
+        for key in keys {
+            let r = storage.get(key);
+            let failed = !matches!(r, Ok(Some(_)));
+            out.push(Some(r));
+            if failed && stop_on_failure {
+                break;
+            }
+        }
+        out.resize_with(keys.len(), || None);
+        return out;
+    }
+    let next = AtomicUsize::new(0);
+    let results: Mutex<Vec<BlobSlot>> = Mutex::new((0..keys.len()).map(|_| None).collect());
+    std::thread::scope(|scope| {
+        for _ in 0..width {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(key) = keys.get(i) else { break };
+                    let r = storage.get(key);
+                    let failed = !matches!(r, Ok(Some(_)));
+                    if let Some(slot) = results.lock().unwrap_or_else(|e| e.into_inner()).get_mut(i)
+                    {
+                        *slot = Some(r);
+                    }
+                    if failed && stop_on_failure {
+                        next.store(keys.len(), Ordering::Relaxed);
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    results.into_inner().unwrap_or_else(|e| e.into_inner())
 }
 
 #[cfg(test)]
@@ -702,6 +781,194 @@ mod tests {
                 }]
             ),
             "a garbage blob is a decrypt failure, not a version skew: {:?}",
+            refresh.skipped
+        );
+    }
+
+    fn cache_file(dir: &Path, repo_id: &[u8]) -> PathBuf {
+        SnapshotListCache::cache_path(repo_id, Some(dir)).unwrap()
+    }
+
+    fn mtime(path: &Path) -> std::time::SystemTime {
+        std::fs::metadata(path).unwrap().modified().unwrap()
+    }
+
+    /// Backdate `path`, so a rewrite shows as a newer mtime.
+    fn backdate(path: &Path) -> std::time::SystemTime {
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        old
+    }
+
+    #[test]
+    fn unchanged_refresh_does_not_rewrite_the_cache() {
+        let crypto = test_crypto();
+        let storage = MemoryBackend::new();
+        let cache_dir = tempfile::tempdir().unwrap();
+        let repo_id = [0xC3; 16];
+        let refresh = |strict| {
+            refresh_snapshot_cache(&storage, &crypto, &repo_id, Some(cache_dir.path()), strict)
+                .unwrap()
+        };
+
+        let first = store_snapshot(&storage, &crypto, "one");
+        assert_eq!(refresh(false).entries.len(), 1);
+        let path = cache_file(cache_dir.path(), &repo_id);
+        let old = backdate(&path);
+
+        assert_eq!(refresh(false).entries.len(), 1);
+        assert_eq!(refresh(true).entries.len(), 1);
+        assert_eq!(mtime(&path), old, "an unchanged list must not be rewritten");
+
+        // An added snapshot is saved.
+        store_snapshot(&storage, &crypto, "two");
+        assert_eq!(refresh(false).entries.len(), 2);
+        assert_ne!(mtime(&path), old, "an added snapshot must be saved");
+        let cached = SnapshotListCache::try_load(&repo_id, &crypto, Some(cache_dir.path()));
+        assert_eq!(cached.unwrap().entries.len(), 2);
+
+        // A removed snapshot is saved.
+        let old = backdate(&path);
+        storage.delete(&first.storage_key()).unwrap();
+        assert_eq!(refresh(false).entries.len(), 1);
+        assert_ne!(mtime(&path), old, "a removed snapshot must be saved");
+        let cached = SnapshotListCache::try_load(&repo_id, &crypto, Some(cache_dir.path()));
+        assert_eq!(cached.unwrap().entries.len(), 1);
+    }
+
+    /// A cache file that is absent or does not decode is written even when
+    /// the refresh adds and removes nothing.
+    #[test]
+    fn unusable_cache_is_rewritten_without_changes() {
+        let crypto = test_crypto();
+        let storage = MemoryBackend::new();
+        let cache_dir = tempfile::tempdir().unwrap();
+        let repo_id = [0xC4; 16];
+        let path = cache_file(cache_dir.path(), &repo_id);
+
+        refresh_snapshot_cache(&storage, &crypto, &repo_id, Some(cache_dir.path()), false).unwrap();
+        assert!(path.exists(), "an absent cache must be written");
+
+        std::fs::write(&path, b"garbage").unwrap();
+        refresh_snapshot_cache(&storage, &crypto, &repo_id, Some(cache_dir.path()), false).unwrap();
+        assert!(
+            SnapshotListCache::try_load(&repo_id, &crypto, Some(cache_dir.path())).is_some(),
+            "a corrupt cache must be replaced"
+        );
+    }
+
+    /// MemoryBackend with a request width that counts the snapshot GETs in
+    /// flight and fails the GET of one key.
+    struct WidthProbeBackend {
+        inner: MemoryBackend,
+        width: usize,
+        in_flight: std::sync::atomic::AtomicUsize,
+        max_in_flight: std::sync::atomic::AtomicUsize,
+        fail_key: Option<String>,
+    }
+
+    impl WidthProbeBackend {
+        fn new(width: usize) -> Self {
+            Self {
+                inner: MemoryBackend::new(),
+                width,
+                in_flight: Default::default(),
+                max_in_flight: Default::default(),
+                fail_key: None,
+            }
+        }
+    }
+
+    impl vykar_storage::InnerBackend for WidthProbeBackend {
+        fn inner_backend(&self) -> &dyn StorageBackend {
+            &self.inner
+        }
+    }
+
+    vykar_storage::delegate_storage_backend! {
+        for WidthProbeBackend;
+        except [get, profile];
+
+        fn get(&self, key: &str) -> vykar_types::error::Result<Option<Vec<u8>>> {
+            use std::sync::atomic::Ordering;
+            if !key.starts_with("snapshots/") {
+                return self.inner.get(key);
+            }
+            let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_in_flight.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            let result = if self.fail_key.as_deref() == Some(key) {
+                Err(vykar_types::error::VykarError::Other("simulated I/O error".into()))
+            } else {
+                self.inner.get(key)
+            };
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            result
+        }
+
+        fn profile(&self) -> vykar_storage::BackendProfile {
+            vykar_storage::BackendProfile {
+                request_width: self.width,
+                ..self.inner.profile()
+            }
+        }
+    }
+
+    #[test]
+    fn missing_snapshots_are_fetched_within_the_request_width() {
+        use std::sync::atomic::Ordering;
+        let crypto = test_crypto();
+        for width in [1, 3] {
+            let storage = WidthProbeBackend::new(width);
+            for i in 0..12 {
+                store_snapshot(&storage, &crypto, &format!("snap-{i}"));
+            }
+            let refresh =
+                refresh_snapshot_cache(&storage, &crypto, &[0xC5; 16], None, true).unwrap();
+            assert_eq!(refresh.entries.len(), 12);
+            let max = storage.max_in_flight.load(Ordering::SeqCst);
+            assert!(max <= width, "width {width}: {max} GETs in flight");
+            if width > 1 {
+                assert!(max > 1, "width {width}: the GETs must overlap");
+            }
+        }
+    }
+
+    /// One failing GET in the middle of a parallel batch: strict I/O fails
+    /// the refresh, non-strict skips that snapshot and loads the rest.
+    #[test]
+    fn get_error_mid_batch_is_strict_fatal_and_otherwise_skipped() {
+        let crypto = test_crypto();
+        let mut storage = WidthProbeBackend::new(3);
+        let mut ids: Vec<SnapshotId> = (0..9)
+            .map(|i| store_snapshot(&storage, &crypto, &format!("snap-{i}")))
+            .collect();
+        ids.sort_by_key(SnapshotId::to_hex);
+        let failing = ids[4];
+        storage.fail_key = Some(failing.storage_key());
+
+        let err = refresh_snapshot_cache(&storage, &crypto, &[0xC6; 16], None, true)
+            .expect_err("strict I/O must fail on a GET error");
+        assert!(
+            err.to_string().contains(&failing.to_hex()),
+            "the error names the failing snapshot: {err}"
+        );
+
+        let refresh = refresh_snapshot_cache(&storage, &crypto, &[0xC6; 16], None, false)
+            .expect("non-strict skips a GET error");
+        assert_eq!(refresh.entries.len(), 8);
+        assert!(
+            matches!(
+                refresh.skipped.as_slice(),
+                [SkippedSnapshot { id_hex, reason: SkipReason::Unavailable(_) }]
+                    if *id_hex == failing.to_hex()
+            ),
+            "{:?}",
             refresh.skipped
         );
     }

@@ -266,6 +266,11 @@ pub(in crate::commands::backup) struct InodeSortedWalk {
     source_dev: u64,
     one_file_system: bool,
     excludes: Gitignore,
+    /// Whether an explicit exclude matches the empty path, the source root
+    /// itself (e.g. `*/`). The parent walk of
+    /// `matched_path_or_any_parents` ends at that path, so such patterns
+    /// keep the parent walk; see [`Self::is_filtered_out`].
+    excludes_match_root: bool,
     markers: Vec<String>,
     gitignore_enabled: bool,
     /// Stack of (depth, Gitignore) matchers. Depth is the DFS stack depth
@@ -334,6 +339,7 @@ impl InodeSortedWalk {
         let source_dev = source_summary.device;
 
         let excludes = build_explicit_excludes(&abs_source, exclude_patterns)?;
+        let excludes_match_root = excludes.matched(Path::new(""), true).is_ignore();
 
         let inode_sort_for_source =
             inode_sort_override.unwrap_or_else(|| inode_sort_beneficial(&abs_source));
@@ -376,6 +382,7 @@ impl InodeSortedWalk {
             source_dev,
             one_file_system,
             excludes,
+            excludes_match_root,
             markers,
             gitignore_enabled: git_ignore,
             gitignore_stack,
@@ -443,11 +450,22 @@ impl InodeSortedWalk {
         let Some(rel) = fs::strip_path_prefix(path, &self.abs_source) else {
             return true;
         };
-        if self
-            .excludes
-            .matched_path_or_any_parents(rel, is_dir)
-            .is_ignore()
-        {
+        // `matched`, not `matched_path_or_any_parents`: an entry is only
+        // reached by descending through directories that each passed this
+        // same check as directories (the pre-stat check on a directory hint,
+        // or the post-stat re-check), so no ancestor matches an ignore and
+        // the parent walk could only find a whitelist or nothing. The one
+        // ancestor never checked is the root (the empty path), where the
+        // parent walk ends; a pattern matching it keeps the parent walk so
+        // results do not change. The gitignore stack keeps its parent walk:
+        // its matchers are pushed per directory and never saw the ancestors
+        // above their own root.
+        let excluded = if self.excludes_match_root {
+            self.excludes.matched_path_or_any_parents(rel, is_dir)
+        } else {
+            self.excludes.matched(rel, is_dir)
+        };
+        if excluded.is_ignore() {
             debug!(path = %path.display(), reason = "exclude pattern", "excluded");
             return true;
         }
@@ -828,6 +846,140 @@ mod tests {
 
         paths.sort();
         assert_eq!(paths, vec!["keep.txt"]);
+    }
+
+    /// The explicit excludes check each entry with `matched` only, relying on
+    /// the walk never reaching an entry below an excluded directory. Compare
+    /// the walk against an oracle that checks every entry and all its
+    /// ancestors with `matched_path_or_any_parents`.
+    #[test]
+    fn explicit_excludes_match_parent_walk_oracle() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for d in ["foo/bar/deep", "foo/other", "dir/sub/x/y", "a/dir", "keep"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        for f in [
+            "top.txt",
+            "foo/f.txt",
+            "foo/bar/file.txt",
+            "foo/bar/deep/z.txt",
+            "foo/other/o.txt",
+            "dir/d.txt",
+            "dir/sub/x/y/deep.txt",
+            "a/dir/n.txt",
+            "a/a.txt",
+            "keep/dir",
+        ] {
+            fs::write(root.join(f), "x").unwrap();
+        }
+
+        fn oracle(
+            gi: &ignore::gitignore::Gitignore,
+            base: &Path,
+            dir: &Path,
+            out: &mut Vec<String>,
+        ) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                let is_dir = fs::symlink_metadata(&path).unwrap().is_dir();
+                let rel = path.strip_prefix(base).unwrap();
+                if gi.matched_path_or_any_parents(rel, is_dir).is_ignore() {
+                    continue;
+                }
+                out.push(rel.to_string_lossy().into_owned());
+                if is_dir {
+                    oracle(gi, base, &path, out);
+                }
+            }
+        }
+
+        let cases: &[(&[&str], Option<&[&str]>)] = &[
+            // A whitelist under an excluded directory cannot re-include it.
+            (
+                &["foo/", "!foo/bar"],
+                Some(&[
+                    "a",
+                    "a/a.txt",
+                    "a/dir",
+                    "a/dir/n.txt",
+                    "dir",
+                    "dir/d.txt",
+                    "dir/sub",
+                    "dir/sub/x",
+                    "dir/sub/x/y",
+                    "dir/sub/x/y/deep.txt",
+                    "keep",
+                    "keep/dir",
+                    "top.txt",
+                ]),
+            ),
+            // ...but one for a sibling of excluded children can.
+            (
+                &["/foo/*", "!/foo/bar"],
+                Some(&[
+                    "a",
+                    "a/a.txt",
+                    "a/dir",
+                    "a/dir/n.txt",
+                    "dir",
+                    "dir/d.txt",
+                    "dir/sub",
+                    "dir/sub/x",
+                    "dir/sub/x/y",
+                    "dir/sub/x/y/deep.txt",
+                    "foo",
+                    "foo/bar",
+                    "foo/bar/deep",
+                    "foo/bar/deep/z.txt",
+                    "foo/bar/file.txt",
+                    "keep",
+                    "keep/dir",
+                    "top.txt",
+                ]),
+            ),
+            (&["dir/"], None),
+            (&["dir"], None),
+            (&["dir/**"], None),
+            (&["/dir"], None),
+            (&["/a/dir"], None),
+            (&["foo/bar"], None),
+            (&["foo/**/z.txt"], None),
+            (&["*.txt", "!foo/**"], None),
+            (&["*", "!foo", "!foo/**"], None),
+            // These match the empty path (the root), like `*` above, so
+            // the parent walk stays in use for them.
+            (&["*/"], None),
+            (&["**/"], None),
+            (&["*/", "!top.txt"], None),
+        ];
+
+        let mut root_matching = 0;
+        for (patterns, expected) in cases {
+            let patterns: Vec<String> = patterns.iter().map(|s| s.to_string()).collect();
+            let walk =
+                InodeSortedWalk::new(&resolve_dir(root), &patterns, &[], false, false).unwrap();
+            let abs_source = walk.abs_source().to_owned();
+            let mut got: Vec<String> = walk
+                .filter_map(|ev| match ev {
+                    Ok(WalkEvent::Entry(e)) => Some(rel_path_from_abs(&abs_source, &e.abs_path)),
+                    _ => None,
+                })
+                .collect();
+            got.sort();
+
+            let gi = build_explicit_excludes(&abs_source, &patterns).unwrap();
+            root_matching += usize::from(gi.matched(Path::new(""), true).is_ignore());
+            let mut want = Vec::new();
+            oracle(&gi, &abs_source, &abs_source, &mut want);
+            want.sort();
+            assert_eq!(got, want, "patterns {patterns:?}");
+            if let Some(expected) = expected {
+                assert_eq!(got, *expected, "patterns {patterns:?}");
+            }
+        }
+        // Both branches of `is_filtered_out` are covered.
+        assert!(root_matching > 0 && root_matching < cases.len());
     }
 
     #[test]

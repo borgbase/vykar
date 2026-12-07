@@ -29,6 +29,8 @@ pub mod conformance;
 mod delegate;
 mod http_util;
 mod retry;
+#[cfg(test)]
+mod test_http;
 
 #[doc(hidden)]
 pub use delegate::__macro_support;

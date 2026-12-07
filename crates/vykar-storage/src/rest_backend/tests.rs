@@ -1786,3 +1786,48 @@ fn list_meta_requests_and_parses_mtime() {
     let listed = backend.list_meta("locks").unwrap();
     assert_eq!((listed[0].size, listed[0].mtime), (None, None));
 }
+
+#[test]
+fn rest_get_range_reuses_the_connection() {
+    use crate::test_http::{KeepAliveServer, pattern, range_response};
+    let object = pattern(4096);
+    let served = object.clone();
+    let server = KeepAliveServer::start(move |req| range_response(req, &served));
+    let backend = RestBackend::new(&server.url, None, no_retry(), None).unwrap();
+    for (offset, length) in [
+        (0u64, 100u64),
+        (100, 1000),
+        (1100, 1),
+        (1101, 2995),
+        (0, 4096),
+    ] {
+        let got = backend.get_range("packs/ab/obj", offset, length).unwrap();
+        let (a, b) = (offset as usize, (offset + length) as usize);
+        assert_eq!(
+            got.as_deref(),
+            Some(&object[a..b]),
+            "range {offset}+{length}"
+        );
+    }
+    assert_eq!(server.connections(), 1);
+}
+
+#[test]
+fn rest_whole_get_head_and_list_reuse_the_connection() {
+    use crate::test_http::{KeepAliveServer, ok_response, pattern};
+    let object = pattern(1000);
+    let served = object.clone();
+    let server = KeepAliveServer::start(move |req| {
+        if req.target.contains("?list") {
+            ok_response(req, br#"["packs/a","packs/b"]"#)
+        } else {
+            ok_response(req, &served)
+        }
+    });
+    let backend = RestBackend::new(&server.url, None, no_retry(), None).unwrap();
+    assert_eq!(backend.get("obj").unwrap(), Some(object.clone()));
+    assert_eq!(backend.size("obj").unwrap(), Some(1000));
+    assert_eq!(backend.list("packs").unwrap(), ["packs/a", "packs/b"]);
+    assert_eq!(backend.get("obj").unwrap(), Some(object));
+    assert_eq!(server.connections(), 1);
+}

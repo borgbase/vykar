@@ -33,6 +33,12 @@ pub fn range_header(label: &str, key: &str, offset: u64, length: u64) -> Result<
 /// `BodyIo(UnexpectedEof)`, which the retry layer treats as transient, so a
 /// connection dropped mid-body is retried rather than returning partial data.
 ///
+/// After the range it reads once more, so ureq sees the body end and returns
+/// the connection to the agent's pool; without that read every range request
+/// opens a new connection. A body longer than the range still yields exactly
+/// `length` bytes, but its connection is not reused. At most `length + 1`
+/// body bytes are read.
+///
 /// # Errors
 ///
 /// Returns `Permanent` when `length` exceeds the platform's `usize`, and
@@ -49,9 +55,12 @@ pub fn read_range_body(
             "{label} GET_RANGE {key}: length {length} exceeds platform usize"
         ))
     })?;
+    // Read before borrowing the body: ureq keeps Content-Length unless it
+    // decompresses.
+    let declared = declared_content_length(resp.headers());
     let mut buf = Vec::with_capacity(cap);
-    resp.body_mut()
-        .as_reader()
+    let mut reader = resp.body_mut().as_reader();
+    (&mut reader)
         .take(length)
         .read_to_end(&mut buf)
         .map_err(HttpRetryError::BodyIo)?;
@@ -64,7 +73,56 @@ pub fn read_range_body(
             ),
         )));
     }
+    // A body that declares more than the range cannot end here: return the
+    // range without waiting for the rest, and let the connection close.
+    if let Some(n) = declared.filter(|&n| n > length) {
+        tracing::debug!(
+            "{label} GET_RANGE {key}: body declares {n} bytes for a {length}-byte range; connection not reused"
+        );
+        return Ok(buf);
+    }
+    // The range is complete either way; a failure here only costs the
+    // connection.
+    match finish_body(&mut reader) {
+        Ok(true) => {}
+        Ok(false) => tracing::debug!(
+            "{label} GET_RANGE {key}: body longer than {length} bytes; connection not reused"
+        ),
+        Err(e) => tracing::debug!(
+            "{label} GET_RANGE {key}: reading the end of the body failed ({e}); connection not reused"
+        ),
+    }
     Ok(buf)
+}
+
+/// The response's `Content-Length`, when present and numeric. ureq has
+/// already rejected malformed or conflicting values, and ignores the header
+/// for a chunked body, which this does not distinguish: a chunked body with a
+/// stray Content-Length larger than the range only loses pooling.
+fn declared_content_length(headers: &http::HeaderMap) -> Option<u64> {
+    headers
+        .get(http::header::CONTENT_LENGTH)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// Make the one read past the end of a range body that lets ureq see the body
+/// end and return the connection to the agent's pool (ureq pools only when a
+/// read observes the end; `Take` stops before that read). Reads at most one
+/// byte. `Ok(true)`: the body ended; `Ok(false)`: it had more bytes (the
+/// connection is then dropped, not pooled).
+fn finish_body(reader: &mut impl Read) -> std::io::Result<bool> {
+    let mut probe = [0u8; 1];
+    loop {
+        match reader.read(&mut probe) {
+            Ok(n) => return Ok(n == 0),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// Extract and parse the `Content-Length` header from HTTP response headers.
@@ -516,6 +574,180 @@ mod tests {
         assert_eq!(result, Ok(()));
         let max = max.load(Ordering::SeqCst);
         assert!((1..=3).contains(&max), "max in flight {max}");
+    }
+
+    fn range_get(
+        agent: &ureq::Agent,
+        url: &str,
+        offset: u64,
+        length: u64,
+    ) -> std::result::Result<Vec<u8>, HttpRetryError> {
+        let range = range_header("TEST", "k", offset, length).unwrap();
+        let mut resp = agent.get(url).header("Range", &range).call().unwrap();
+        read_range_body(&mut resp, "TEST", "k", offset, length)
+    }
+
+    fn ok_or_panic(r: std::result::Result<Vec<u8>, HttpRetryError>) -> Vec<u8> {
+        r.unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// `req`'s requested `bytes=a-b` as `(start, end_exclusive)`.
+    fn requested(req: &crate::test_http::Request) -> (usize, usize) {
+        let (a, b) = req
+            .header("range")
+            .and_then(|r| r.strip_prefix("bytes="))
+            .and_then(|r| r.split_once('-'))
+            .unwrap();
+        (a.parse().unwrap(), b.parse::<usize>().unwrap() + 1)
+    }
+
+    /// A chunked 206 (no Content-Length) carrying `body` in two chunks.
+    fn chunked_206(body: &[u8]) -> Vec<u8> {
+        let mut out =
+            b"HTTP/1.1 206 Partial Content\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+        let (first, second) = body.split_at(body.len() / 2);
+        for chunk in [first, second] {
+            if !chunk.is_empty() {
+                out.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
+                out.extend_from_slice(chunk);
+                out.extend_from_slice(b"\r\n");
+            }
+        }
+        out.extend_from_slice(b"0\r\n\r\n");
+        out
+    }
+
+    /// A 206 declaring `declared` bytes and sending `body`.
+    fn raw_206(declared: usize, body: &[u8]) -> Vec<u8> {
+        let mut out = format!("HTTP/1.1 206 Partial Content\r\nContent-Length: {declared}\r\n\r\n")
+            .into_bytes();
+        out.extend_from_slice(body);
+        out
+    }
+
+    #[test]
+    fn read_range_body_reuses_the_connection() {
+        use crate::test_http::{KeepAliveServer, pattern, range_response};
+        let object = pattern(4096);
+        let served = object.clone();
+        let server = KeepAliveServer::start(move |req| range_response(req, &served));
+        let agent = build_agent(&HttpTimeouts::default(), 4);
+        let url = format!("{}/obj", server.url);
+        for (offset, length) in [
+            (0u64, 100u64),
+            (100, 1000),
+            (1100, 1),
+            (1101, 2995),
+            (0, 4096),
+        ] {
+            let got = ok_or_panic(range_get(&agent, &url, offset, length));
+            let (a, b) = (offset as usize, (offset + length) as usize);
+            assert_eq!(got, object[a..b], "range {offset}+{length}");
+        }
+        assert_eq!(server.connections(), 1);
+    }
+
+    #[test]
+    fn read_range_body_reuses_a_chunked_connection() {
+        use crate::test_http::{KeepAliveServer, pattern};
+        let object = pattern(4096);
+        let served = object.clone();
+        let server = KeepAliveServer::start(move |req| {
+            let (a, b) = requested(req);
+            chunked_206(&served[a..b])
+        });
+        let agent = build_agent(&HttpTimeouts::default(), 4);
+        let url = format!("{}/obj", server.url);
+        for (offset, length) in [(0u64, 100u64), (100, 1000), (7, 1)] {
+            let got = ok_or_panic(range_get(&agent, &url, offset, length));
+            let (a, b) = (offset as usize, (offset + length) as usize);
+            assert_eq!(got, object[a..b], "range {offset}+{length}");
+        }
+        assert_eq!(server.connections(), 1);
+    }
+
+    #[test]
+    fn read_range_body_short_body_is_unexpected_eof() {
+        use crate::test_http::{KeepAliveServer, pattern};
+        let object = pattern(4096);
+        let server = KeepAliveServer::start(move |req| {
+            let (a, b) = requested(req);
+            raw_206(b - a - 5, &object[a..b - 5])
+        });
+        let agent = build_agent(&HttpTimeouts::default(), 4);
+        match range_get(&agent, &format!("{}/obj", server.url), 10, 100) {
+            Err(HttpRetryError::BodyIo(e)) => {
+                assert_eq!(e.kind(), std::io::ErrorKind::UnexpectedEof);
+                assert!(e.to_string().contains("short read"), "got: {e}");
+            }
+            Err(e) => panic!("expected BodyIo, got: {e}"),
+            Ok(buf) => panic!("expected a short-read error, got {} bytes", buf.len()),
+        }
+    }
+
+    #[test]
+    fn read_range_body_over_long_body_returns_the_range_unpooled() {
+        use crate::test_http::{KeepAliveServer, pattern, range_response};
+        let object = pattern(4096);
+        let served = object.clone();
+        let server = KeepAliveServer::start(move |req| {
+            if req.target == "/long" {
+                let (a, b) = requested(req);
+                raw_206(b - a + 8, &served[a..b + 8])
+            } else {
+                range_response(req, &served)
+            }
+        });
+        let agent = build_agent(&HttpTimeouts::default(), 4);
+        let got = ok_or_panic(range_get(&agent, &format!("{}/long", server.url), 10, 100));
+        assert_eq!(got, object[10..110]);
+        let got = ok_or_panic(range_get(&agent, &format!("{}/ok", server.url), 0, 50));
+        assert_eq!(got, object[..50]);
+        assert_eq!(server.connections(), 2);
+    }
+
+    #[test]
+    fn read_range_body_over_long_chunked_body_returns_the_range_unpooled() {
+        use crate::test_http::{KeepAliveServer, pattern, range_response};
+        let object = pattern(4096);
+        let served = object.clone();
+        let server = KeepAliveServer::start(move |req| {
+            if req.target == "/long" {
+                let (a, b) = requested(req);
+                chunked_206(&served[a..b + 8])
+            } else {
+                range_response(req, &served)
+            }
+        });
+        let agent = build_agent(&HttpTimeouts::default(), 4);
+        let got = ok_or_panic(range_get(&agent, &format!("{}/long", server.url), 10, 100));
+        assert_eq!(got, object[10..110]);
+        let got = ok_or_panic(range_get(&agent, &format!("{}/ok", server.url), 0, 50));
+        assert_eq!(got, object[..50]);
+        assert_eq!(server.connections(), 2);
+    }
+
+    #[test]
+    fn read_range_body_reads_no_more_than_the_range_from_a_huge_body() {
+        use crate::test_http::{KeepAliveServer, pattern};
+        let object = pattern(4096);
+        let served = object.clone();
+        // Declares 1 GiB, sends exactly the range, then stalls with the socket
+        // open: a read past the range would block for the body timeout.
+        let server = KeepAliveServer::start(move |req| {
+            let (a, b) = requested(req);
+            raw_206(1 << 30, &served[a..b])
+        });
+        let url = format!("{}/obj", server.url);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let agent = build_agent(&HttpTimeouts::default(), 4);
+            let _ = tx.send(range_get(&agent, &url, 10, 100).map_err(|e| e.to_string()));
+        });
+        let got = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("range read must not wait for the rest of the body");
+        assert_eq!(got.unwrap(), object[10..110]);
     }
 
     #[test]

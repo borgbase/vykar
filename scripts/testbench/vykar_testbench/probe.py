@@ -28,6 +28,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from . import config as cfg
+from .backends import ensure_s3_bucket
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_S3_URL = "s3+http://127.0.0.1:9000/vykar-probe/runs"
@@ -208,7 +209,7 @@ def main(argv: list[str] | None = None) -> int:
         probe_bin = default_probe_bin()
 
     if "s3" in targets:
-        cfg.ensure_backend_ready("s3", args.s3_url, defaults)
+        ensure_s3_bucket(args.s3_url, defaults)
 
     day = datetime.date.today().isoformat()
     scratch = Path(tempfile.mkdtemp(prefix="vykar-probe-"))

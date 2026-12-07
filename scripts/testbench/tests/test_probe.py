@@ -33,7 +33,7 @@ class ProbeTests(unittest.TestCase):
         with (
             mock.patch.dict("os.environ", env),
             mock.patch("vykar_testbench.probe.subprocess.run", side_effect=fake_run),
-            mock.patch("vykar_testbench.probe.cfg.ensure_backend_ready") as ready,
+            mock.patch("vykar_testbench.probe.ensure_s3_bucket") as ready,
             mock.patch("vykar_testbench.probe.find_sftp_server", return_value="/usr/lib/openssh/sftp-server"),
             mock.patch("sys.stderr"),
             mock.patch("sys.stdout"),
@@ -78,7 +78,7 @@ class ProbeTests(unittest.TestCase):
         for argv in cases:
             with (
                 mock.patch("vykar_testbench.probe.subprocess.run") as run,
-                mock.patch("vykar_testbench.probe.cfg.ensure_backend_ready") as ready,
+                mock.patch("vykar_testbench.probe.ensure_s3_bucket") as ready,
                 mock.patch("vykar_testbench.probe.cfg.load_defaults") as defaults,
                 mock.patch("sys.stderr"),
             ):

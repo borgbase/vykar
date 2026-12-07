@@ -1,15 +1,25 @@
-"""Scenario runner: YAML-driven end-to-end testing for vykar.
+"""Scenario runner: YAML-driven end-to-end correctness testing for vykar.
 
-Merges and replaces:
-- scripts/scenarios/scenario_runner/cli.py
-- scripts/scenarios/scenario_runner/runner.py
-- scripts/scenarios/scenario_runner/report.py
+Each run gets its own repository on the backend (`backends`, namespace
+`scenario`) and executes the YAML's phases through the shared
+`phases.PhaseRunner`; the repository is removed after every run.
+
+The YAML's `corpus` (generator spec, see `corpus.normalize_spec`) and
+`churn` sections define a corpus with one generation per `churn` phase.
+By default it lives in the corpus store (`store`), keyed by the spec and
+seed, so a repeated scenario reuses it; `--ephemeral` builds it with a
+random seed in a temporary directory and deletes it afterwards. Every run
+starts at gen-0; `churn` switches the backed-up path to the next
+generation, and `verify` diffs the restore against the generation the
+snapshot backed up.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import random
+import re
 import shutil
 import statistics
 import sys
@@ -18,10 +28,13 @@ from datetime import datetime, timezone
 
 import yaml
 
+from . import backends as bk
 from . import config as cfg
-from . import corpus
-from . import vykar as vykar_cmd
-from .corpus import CorpusDependencyError
+from . import corpus as gen
+from . import host
+from . import store
+from . import tools as tl
+from .phases import PhaseRunner
 
 
 # ---------------------------------------------------------------------------
@@ -147,7 +160,8 @@ def build_summary(summaries: list[dict]) -> dict:
 
     return {
         "run_totals": run_totals,
-        "note": "Runs reused a shared corpus; compare backup/verify/churn by normalized data size metrics.",
+        "note": "Every run backs up the same corpus generations; compare backup/verify/churn by normalized data "
+                "size metrics.",
         "phases": phases,
     }
 
@@ -254,249 +268,149 @@ def _log(msg: str) -> None:
     print(f"[scenario] {msg}", file=sys.stderr, flush=True)
 
 
-def _summarize_list_output(stdout: str) -> str:
-    lines = [line for line in stdout.splitlines() if line.strip()]
-    if not lines:
-        return "no snapshots listed"
-    return f"captured {len(lines)} list lines"
+def make_backend(backend: str, defaults: cfg.Defaults, run_id: str) -> bk.Backend:
+    """Scenario repositories: one per run, under the `scenario` namespace of each backend."""
+    return bk.make_backend(backend, defaults=defaults, run_id=run_id, namespace="scenario",
+                           local_root=os.path.join(defaults.repo_root, "scenario", run_id),
+                           s3_bucket="vykar-scenario")
 
 
-def _run_phase(phase: dict, *, ctx: dict) -> dict:
-    """Execute a single phase. Returns a result dict."""
-    action = phase["action"]
-    label = phase.get("label", "")
-    t0 = time.monotonic()
-    result = {"action": action, "label": label, "passed": False, "detail": ""}
+def scenario_spec(scenario: dict, seed: int | None) -> dict:
+    """The normalized corpus spec of a scenario: its `corpus` and `churn` sections, one generation per churn
+    phase, and `seed` (if given) over the spec's own."""
+    raw = dict(scenario.get("corpus") or {})
+    raw["churn"] = {**(raw.get("churn") or {}), **(scenario.get("churn") or {})}
+    raw["generations"] = sum(1 for p in scenario.get("phases", []) if p.get("action") == "churn")
+    if seed is not None:
+        raw["seed"] = seed
+    return gen.normalize_spec(raw)
 
-    vykar_bin = ctx["vykar_bin"]
-    config_path = ctx["config_path"]
-    repo_label = ctx["repo_label"]
 
-    if action in {"backup", "verify", "churn"}:
-        result["corpus_bytes_at_phase_start"] = corpus.dir_size_bytes(ctx["corpus_dir"])
-
-    if action == "init":
-        r = vykar_cmd.vykar_init(vykar_bin, config_path, repo_label)
-        result["passed"] = r.returncode == 0
-        result["detail"] = r.stderr[-500:] if r.returncode != 0 else "ok"
-
-    elif action == "backup":
-        snap_label = label or f"snap-{int(time.time())}"
-        r, snap_id = vykar_cmd.vykar_backup(vykar_bin, config_path, repo_label, snap_label)
-        result["passed"] = r.returncode == 0 and snap_id is not None
-        if snap_id:
-            ctx["latest_snapshot"] = snap_id
-            result["detail"] = f"snapshot={snap_id}"
-        else:
-            result["detail"] = r.stderr[-500:] if r.returncode != 0 else "no snapshot ID parsed"
-
-    elif action == "verify":
-        snap_id = ctx.get("latest_snapshot")
-        if not snap_id:
-            result["detail"] = "no snapshot to verify"
-        else:
-            passed, detail, stop_scenario = vykar_cmd.verify_restore(
-                vykar_bin, config_path, repo_label, snap_id, ctx["corpus_dir"], ctx["work_dir"]
-            )
-            result["passed"] = passed
-            result["detail"] = detail
-            if stop_scenario:
-                result["stop_scenario"] = True
-
-    elif action == "check":
-        r = vykar_cmd.vykar_check(vykar_bin, config_path, repo_label)
-        result["passed"] = r.returncode == 0
-        result["detail"] = r.stderr[-500:] if r.returncode != 0 else "ok"
-
-    elif action == "list":
-        r = vykar_cmd.vykar_list(vykar_bin, config_path, repo_label)
-        result["passed"] = r.returncode == 0
-        if r.returncode == 0:
-            result["detail"] = _summarize_list_output(r.stdout)
-            result["output"] = r.stdout
-        else:
-            result["detail"] = r.stderr[-500:]
-
-    elif action == "prune":
-        r = vykar_cmd.vykar_prune(vykar_bin, config_path, repo_label)
-        result["passed"] = r.returncode == 0
-        result["detail"] = r.stderr[-500:] if r.returncode != 0 else "ok"
-
-    elif action == "compact":
-        r = vykar_cmd.vykar_compact(vykar_bin, config_path, repo_label)
-        result["passed"] = r.returncode == 0
-        result["detail"] = r.stderr[-500:] if r.returncode != 0 else "ok"
-
-    elif action == "delete_snapshot":
-        snap_id = ctx.get("latest_snapshot")
-        if not snap_id:
-            result["detail"] = "no snapshot to delete"
-        else:
-            r = vykar_cmd.vykar_snapshot_delete(vykar_bin, config_path, repo_label, snap_id)
-            result["passed"] = r.returncode == 0
-            result["detail"] = r.stderr[-500:] if r.returncode != 0 else f"deleted {snap_id}"
-
-    elif action == "churn":
-        churn_cfg = ctx["scenario"].get("churn", {})
-        stats = corpus.apply_churn(
-            ctx["corpus_dir"],
-            ctx["corpus_config"],
-            churn_cfg,
-            ctx["initial_corpus_bytes"],
-            ctx["rng"],
-        )
-        result["passed"] = True
-        result["stats"] = stats
-        result["detail"] = (
-            f"added={stats['added']} deleted={stats['deleted']} "
-            f"modified={stats['modified']} dirs={stats['dirs_added']} "
-            f"skipped_files={stats['skipped_add_files']} skipped_dirs={stats['skipped_add_dirs']} "
-            f"size={stats['total_bytes_after'] / 1024**2:.1f}/{stats['max_allowed_bytes'] / 1024**2:.1f} MiB"
-        )
-
-    elif action == "cleanup":
-        vykar_cmd.vykar_delete_repo(vykar_bin, config_path, repo_label)
-        result["passed"] = True
-        result["detail"] = "repo deleted"
-
-    else:
-        result["detail"] = f"unknown action: {action}"
-
-    result["duration_sec"] = round(time.monotonic() - t0, 2)
-    return result
+def store_name(scenario: dict, spec: dict) -> str:
+    """The store name of a scenario's corpus: one per (scenario, spec + seed)."""
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", str(scenario.get("name", "unnamed"))).strip("-") or "unnamed"
+    return f"scenario-{slug}-{hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()[:10]}"
 
 
 def run_scenario(
     scenario: dict,
     *,
+    corpus: store.Corpus,
     backend: str,
     runs: int,
     output_dir: str,
     vykar_bin: str,
-    seed: int,
 ) -> bool:
-    """Run a complete scenario. Returns True if all runs passed."""
+    """Run a complete scenario on an open corpus. Returns True if all runs passed."""
     name = scenario.get("name", "unnamed")
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    work_dir = os.path.join(output_dir, name, timestamp)
+    work_dir = os.path.abspath(os.path.join(output_dir, name, timestamp))
     os.makedirs(work_dir, exist_ok=True)
 
     repo_label = f"scenario-{name}"
-    corpus_config = scenario.get("corpus", {"size_gib": 0.1})
     phases = scenario.get("phases", [])
 
     all_summaries = []
     all_passed = True
-    corpus_dir = os.path.join(work_dir, "corpus")
-    config_path = os.path.join(work_dir, "config.yaml")
 
-    corpus.validate_corpus_mix(corpus_config)
+    defaults = cfg.load_defaults()
+    run_id = f"{timestamp}-{os.getpid()}"
+    repos = make_backend(backend, defaults, run_id)
+    repos.preflight(work_dir)
+    _log(f"  repo: {repos.describe()}")
+    _log(f"  corpus: {corpus.name} ({corpus.generations} generation(s)) at {corpus.live_path}")
+    tool = tl.VykarTool(vykar_bin, defaults=defaults, repo_label=repo_label, minimal_config=False,
+                        source=corpus.live_path)
 
-    _log("Preparing corpus")
-    if os.path.exists(corpus_dir):
-        shutil.rmtree(corpus_dir)
-    os.makedirs(corpus_dir, exist_ok=True)
+    interrupted = False
+    try:
+        for run_idx in range(1, runs + 1):
+            run_id_str = f"{run_idx:03d}"
+            run_dir = os.path.join(work_dir, f"run-{run_id_str}")
+            os.makedirs(run_dir, exist_ok=True)
+            _log(f"Run {run_id_str}/{runs:03d}: from gen-0")
 
-    corpus_stats = corpus.generate_corpus(corpus_dir, corpus_config, random.Random(seed))
-    _log(
-        f"  corpus: {corpus_stats['file_count']} files, "
-        f"{corpus_stats['total_bytes'] / 1024**2:.1f} MiB"
-    )
+            tag = f"run-{run_id_str}"
+            ctx = tl.RepoContext(repos.target(tag), os.path.join(run_dir, "state"), defaults.passphrase)
+            runner = PhaseRunner(tool, ctx, corpus.live_path, work_dir, os.path.join(run_dir, "logs"), corpus=corpus)
 
-    repo_url = cfg.write_vykar_config(
-        config_path, backend=backend, repo_label=repo_label, corpus_path=corpus_dir
-    )
-    cfg.ensure_backend_ready(backend, repo_url)
-    _log(f"  repo: {repo_url}")
+            phase_results = []
+            run_passed = True
+            stop_scenario = False
+            t0 = time.monotonic()
 
-    for run_idx in range(1, runs + 1):
-        run_rng = random.Random(seed + run_idx)
-        run_id = f"{run_idx:03d}"
-        run_dir = os.path.join(work_dir, f"run-{run_id}")
-        os.makedirs(run_dir, exist_ok=True)
-        _log(f"Run {run_id}/{runs:03d}: using existing corpus")
+            try:
+                runner.activate(0)
+                repos.prepare(tag)
+                tool.prepare(ctx)
+                for i, phase in enumerate(phases):
+                    action = phase["action"]
+                    label = phase.get("label", "")
+                    phase_desc = f"{action}" + (f" ({label})" if label else "")
+                    _log(f"  [{run_id_str}] phase {i+1}/{len(phases)}: {phase_desc}")
 
-        ctx = {
-            "vykar_bin": vykar_bin,
-            "config_path": config_path,
-            "repo_label": repo_label,
-            "corpus_dir": corpus_dir,
-            "work_dir": work_dir,
-            "scenario": scenario,
-            "corpus_config": corpus_config,
-            "initial_corpus_bytes": corpus_stats["total_bytes"],
-            "rng": run_rng,
-            "latest_snapshot": None,
-        }
+                    pr = runner.run(phase, name=f"{i + 1:02d}-{action}")
+                    phase_results.append(pr)
 
-        phase_results = []
-        run_passed = True
-        stop_scenario = False
-        t0 = time.monotonic()
+                    status = "ok" if pr["passed"] else "FAILED"
+                    _log(f"  [{run_id_str}]   -> {status} ({pr['duration_sec']}s) {pr['detail'][:120]}")
 
-        try:
-            vykar_cmd.vykar_delete_repo(vykar_bin, config_path, repo_label)
+                    if not pr["passed"]:
+                        run_passed = False
+                        if pr.get("stop_scenario"):
+                            stop_scenario = True
+                            _log(f"  [{run_id_str}] repeated verify diff mismatch; full diff follows")
+                            print(pr["detail"], file=sys.stderr, flush=True)
+                        break
 
-            for i, phase in enumerate(phases):
-                action = phase["action"]
-                label = phase.get("label", "")
-                phase_desc = f"{action}" + (f" ({label})" if label else "")
-                _log(f"  [{run_id}] phase {i+1}/{len(phases)}: {phase_desc}")
+            except KeyboardInterrupt:
+                _log(f"  [{run_id_str}] interrupted — cleaning up")
+                run_passed = False
+                interrupted = True
+            finally:
+                # Every run's repository is removed (the YAML's `cleanup`
+                # phase deletes it first via vykar on a passing run).
+                with host.shielded():
+                    try:
+                        repos.cleanup(tag, lambda: runner.delete_repo("cleanup-delete-repo"))
+                    except Exception as exc:  # noqa: BLE001 - report, keep going
+                        _log(f"  [{run_id_str}] repository cleanup failed: {exc}")
 
-                pr = _run_phase(phase, ctx=ctx)
-                phase_results.append(pr)
+            duration = round(time.monotonic() - t0, 2)
+            failed_phases = [
+                f"{p['action']}({p.get('label','')}): {p['detail'][:80]}"
+                for p in phase_results
+                if not p["passed"]
+            ]
 
-                status = "ok" if pr["passed"] else "FAILED"
-                _log(f"  [{run_id}]   -> {status} ({pr['duration_sec']}s) {pr['detail'][:120]}")
+            run_summary = {
+                "run_id": run_id_str,
+                "passed": run_passed,
+                "duration_sec": duration,
+                "phases_passed": sum(1 for p in phase_results if p["passed"]),
+                "phases_total": len(phase_results),
+                "failed_phases": failed_phases,
+                "phases": phase_results,
+            }
+            all_summaries.append(run_summary)
+            write_run_summary(run_dir, phase_results)
 
-                if not pr["passed"]:
-                    run_passed = False
-                    if pr.get("stop_scenario"):
-                        stop_scenario = True
-                        _log(f"  [{run_id}] repeated verify diff mismatch; full diff follows")
-                        print(pr["detail"], file=sys.stderr, flush=True)
-                    break
-
-        except KeyboardInterrupt:
-            _log(f"  [{run_id}] interrupted — cleaning up")
-            run_passed = False
-        finally:
             if not run_passed:
-                try:
-                    vykar_cmd.vykar_delete_repo(vykar_bin, config_path, repo_label)
-                except Exception:
-                    pass
+                all_passed = False
 
-        duration = round(time.monotonic() - t0, 2)
-        failed_phases = [
-            f"{p['action']}({p.get('label','')}): {p['detail'][:80]}"
-            for p in phase_results
-            if not p["passed"]
-        ]
-
-        run_summary = {
-            "run_id": run_id,
-            "passed": run_passed,
-            "duration_sec": duration,
-            "phases_passed": sum(1 for p in phase_results if p["passed"]),
-            "phases_total": len(phase_results),
-            "failed_phases": failed_phases,
-            "phases": phase_results,
-        }
-        all_summaries.append(run_summary)
-        write_run_summary(run_dir, phase_results)
-
-        if not run_passed:
-            all_passed = False
-
-        _log(f"  Run {run_id}: {'PASS' if run_passed else 'FAIL'} ({duration}s)")
-        if stop_scenario:
-            _log(f"Stopping scenario after run {run_id} due to repeated verify diff mismatch")
-            break
-
-    corpus_dir = os.path.join(work_dir, "corpus")
-    if os.path.exists(corpus_dir):
-        shutil.rmtree(corpus_dir, ignore_errors=True)
+            _log(f"  Run {run_id_str}: {'PASS' if run_passed else 'FAIL'} ({duration}s)")
+            if interrupted:
+                _log(f"Stopping scenario after run {run_id_str}: interrupted")
+                break
+            if stop_scenario:
+                _log(f"Stopping scenario after run {run_id_str} due to repeated verify diff mismatch")
+                break
+    finally:
+        with host.shielded():
+            try:
+                repos.finish()
+            except Exception as exc:  # noqa: BLE001
+                _log(f"backend cleanup failed: {exc}")
 
     write_aggregate_report(work_dir, all_summaries)
     print_summary(all_summaries)
@@ -510,7 +424,7 @@ def run_scenario(
 # ---------------------------------------------------------------------------
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="scenario",
         description="YAML-driven scenario testing for vykar",
@@ -525,15 +439,23 @@ def main() -> None:
     parser.add_argument("--runs", type=int, default=1, help="number of runs (default: 1)")
     parser.add_argument("--output-dir", default="./output", help="output directory (default: ./output)")
     parser.add_argument("--vykar-bin", default=None, help="path to vykar binary (default: from PATH)")
-    parser.add_argument("--seed", type=int, default=None, help="RNG seed (default: random)")
+    parser.add_argument("--seed", type=int, default=None,
+                        help="corpus seed (default: the YAML's corpus.seed, else 0; random with --ephemeral)")
+    parser.add_argument("--ephemeral", action="store_true",
+                        help="generate the corpus (random seed unless --seed) in a temporary directory under "
+                             "$CORPUS_ROOT and delete it afterwards, instead of keeping it in the corpus store")
     parser.add_argument(
         "--corpus-gb",
         type=float,
         default=None,
-        help="override corpus size in GiB (default: scenario YAML)",
+        help="override the corpus size (gen-0) in GiB (default: scenario YAML)",
     )
+    return parser
 
-    args = parser.parse_args()
+
+def main(argv: list[str] | None = None) -> None:
+    parser = build_parser()
+    args = parser.parse_args(argv)
 
     if args.corpus_gb is not None and args.corpus_gb <= 0:
         parser.error("--corpus-gb must be greater than 0")
@@ -545,38 +467,53 @@ def main() -> None:
             print("error: vykar binary not found on PATH; use --vykar-bin", file=sys.stderr)
             sys.exit(1)
 
-    seed = args.seed if args.seed is not None else random.randint(0, 2**31)
-
     with open(args.scenario) as f:
         scenario = yaml.safe_load(f)
     if scenario is None:
         scenario = {}
 
     if args.corpus_gb is not None:
-        corpus_cfg = scenario.setdefault("corpus", {})
-        corpus_cfg["size_gib"] = args.corpus_gb
+        scenario.setdefault("corpus", {})["size"] = f"{args.corpus_gb}gb"
 
+    seed = args.seed
+    if seed is None and args.ephemeral:
+        seed = random.randint(0, 2**31)
     backends = [args.backend] if args.backend else ["local", "rest", "s3", "sftp"]
     all_passed = True
 
     try:
-        for backend in backends:
-            if len(backends) > 1:
-                print(f"\n{'='*60}", file=sys.stderr)
-                print(f"  Backend: {backend}", file=sys.stderr)
-                print(f"{'='*60}", file=sys.stderr, flush=True)
+        spec = scenario_spec(scenario, seed)
+        if args.ephemeral:
+            _log(f"Ephemeral corpus, seed {spec['seed']}")
+            held = store.ephemeral_corpus(spec, name=f"scenario-{spec['seed']}")
+        else:
+            held = store.open_corpus(spec=spec, name=store_name(scenario, spec))
+        with held as corpus:
+            for backend in backends:
+                if len(backends) > 1:
+                    print(f"\n{'='*60}", file=sys.stderr)
+                    print(f"  Backend: {backend}", file=sys.stderr)
+                    print(f"{'='*60}", file=sys.stderr, flush=True)
 
-            passed = run_scenario(
-                scenario,
-                backend=backend,
-                runs=args.runs,
-                output_dir=args.output_dir,
-                vykar_bin=vykar_bin,
-                seed=seed,
-            )
-            if not passed:
-                all_passed = False
-    except CorpusDependencyError as exc:
+                try:
+                    passed = run_scenario(
+                        scenario,
+                        corpus=corpus,
+                        backend=backend,
+                        runs=args.runs,
+                        output_dir=args.output_dir,
+                        vykar_bin=vykar_bin,
+                    )
+                except store.CorpusError:
+                    raise
+                except (RuntimeError, ValueError) as exc:
+                    # A backend that is not set up (service down, root-owned
+                    # /mnt/repos, a non-empty REST server) fails only itself.
+                    print(f"error: {backend}: {exc}", file=sys.stderr)
+                    passed = False
+                if not passed:
+                    all_passed = False
+    except (store.CorpusError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         sys.exit(1)
 

@@ -1,55 +1,54 @@
-"""Interleaved A/B peak-RSS comparison of `vykar backup` across binaries.
+"""Interleaved A/B peak-RSS comparison of vykar binaries (a thin frontend over `sweep`).
 
 Peak RSS on a single host drifts between sweeps and is bimodal within one, so
 a candidate may only be compared against a baseline measured in the same
-sweep. This tool runs every variant once per round, rotates the order each
-round, and restores an identical repository + cache snapshot before every
-run, then reports per-variant medians and round-paired deltas.
+sweep. Every variant runs once per round in a rotated order, and before every
+run the identical repository + cache snapshot is restored from a template
+(`TemplateRepos`), then the sweep reports per-variant medians and
+round-paired deltas against the first variant.
 
-Workloads:
-- ``full``: the repo holds a seed backup of ``<source>/snapshot-1``; the
-  measured command backs up the whole ``<source>`` (mostly new data).
-- ``incremental``: the repo already holds a backup of the whole ``<source>``;
-  the measured command backs it up again (nothing changed).
-- ``restore``: the repo holds one backup of the whole ``<source>``; the
-  measured command restores ``latest`` into an empty destination directory.
-  Restore does not modify the repository, so the repo is seeded once (and can
-  be reused across sweeps with ``--reuse-work-dir``); only the cache directory
-  is reset from a template, and the destination is recreated empty before and
-  deleted after every run.
+The data is a generated corpus (`--corpus`, see `store`); every backup reads
+its stable `live/` path. Workloads (`--workload`, comma-separated):
+- `full`: the repo is empty (initialised); the measured command backs up gen-0.
+- `incremental`: the repo holds a backup of gen-0; the measured command backs
+  up gen-1 (changed data, same path).
+- `unchanged`: the repo holds a backup of gen-0; the measured command backs it
+  up again (nothing changed).
+- `both` (the default) = `full,incremental`.
+- `restore` (alone): the repo holds one backup of gen-0; the measured command
+  restores `latest` into an empty destination directory. Restore does not
+  modify the repository, so the repo is seeded once (and can be reused across
+  sweeps with `--reuse-work-dir`); only the cache directory is reset from a
+  template, and the destination is recreated empty before and deleted after
+  every run.
 
-Besides ``ru_maxrss``, every run polls ``/proc/<pid>/status`` and records the
+Besides `ru_maxrss`, every run polls `/proc/<pid>/status` and records the
 peaks of RssAnon / RssFile / RssShmem plus a per-run timeline file, since the
 total alone cannot tell heap from file-backed (mmap'd) pages.
 """
 
+from __future__ import annotations
+
 import argparse
-import fcntl
 import json
 import os
 import shutil
-import statistics
-import subprocess
 import sys
-import threading
 import time
-from collections.abc import Callable
 from dataclasses import dataclass, field
 
-import yaml
-
 from . import config as cfg
-from . import vykar as vykar_cmd
+from . import host
+from . import store
+from . import sweep as sw
+from . import tools as tl
+from .backends import LocalBackend, Target
+from .workloads import FULL, INCREMENTAL, RESTORE, UNCHANGED, Dataset, Workload, parse_workloads
 
-LOCK_PATH = "/tmp/vykar-mem-ab.lock"
 REPO_LABEL = "mem-ab"
 SNAPSHOT_LABEL = "corpus"
-BACKUP_WORKLOADS = ("full", "incremental")
-WORKLOADS = (*BACKUP_WORKLOADS, "restore")
+DEFAULT_WORKLOAD = "both"
 RESTORE_SEED_MARKER = "restore-seed.json"
-# /proc/<pid>/status fields sampled by the poller, all in kB except Threads.
-STATUS_FIELDS = ("VmRSS", "RssAnon", "RssFile", "RssShmem", "VmHWM", "Threads")
-POLL_INTERVAL_S = 0.05
 
 
 @dataclass
@@ -57,33 +56,8 @@ class Variant:
     name: str
     binary: str
     env: dict[str, str] = field(default_factory=dict)
-
-
-@dataclass
-class RunResult:
-    workload: str
-    round: int
-    variant: str
-    maxrss_kb: int
-    wall_s: float
-    user_s: float
-    sys_s: float
-    returncode: int
-    # Peaks seen by the /proc poller (kB); 0 when no sample was taken.
-    peak_vmrss_kb: int = 0
-    peak_anon_kb: int = 0
-    peak_file_kb: int = 0
-    peak_shmem_kb: int = 0
-    peak_threads: int = 0
-
-
-def _log(msg: str) -> None:
-    print(msg, flush=True)
-
-
-def _die(msg: str) -> None:
-    print(f"ERROR: {msg}", file=sys.stderr)
-    sys.exit(1)
+    connections: int | None = None
+    threads: int | None = None
 
 
 def parse_variants(specs: list[str], env_specs: list[str]) -> list[Variant]:
@@ -95,6 +69,8 @@ def parse_variants(specs: list[str], env_specs: list[str]) -> list[Variant]:
             raise ValueError(f"--variant must be NAME=BINARY, got: {spec}")
         if any(v.name == name for v in variants):
             raise ValueError(f"duplicate variant name: {name}")
+        if "/" in name or name in (".", ".."):
+            raise ValueError(f"variant name must not be path-like: {name}")
         variants.append(Variant(name=name, binary=os.path.abspath(os.path.expanduser(binary))))
     if len(variants) < 1:
         raise ValueError("at least one --variant is required")
@@ -110,276 +86,106 @@ def parse_variants(specs: list[str], env_specs: list[str]) -> list[Variant]:
     return variants
 
 
-def round_order(variants: list[Variant], round_index: int) -> list[Variant]:
-    """Rotate the variant order so each one runs first equally often."""
-    shift = round_index % len(variants)
-    return variants[shift:] + variants[:shift]
+def variant_subjects(variants: list[Variant], defaults: cfg.Defaults, *, repo_label: str,
+                     http_trace: bool = False) -> list[sw.Subject]:
+    """One vykar adapter per variant: an A/B variant is just another vykar instance."""
+    return [sw.Subject(v.name, tl.VykarTool(v.binary, defaults=defaults, repo_label=repo_label,
+                                            snapshot_label=SNAPSHOT_LABEL, threads=v.threads,
+                                            connections=v.connections, env=v.env, minimal_config=False,
+                                            http_trace=http_trace),
+                       meta={"env": v.env, "threads": v.threads, "connections": v.connections})
+            for v in variants]
 
 
-def parse_proc_status(text: str) -> dict[str, int]:
-    """Extract `STATUS_FIELDS` from a /proc/<pid>/status dump (kB / counts)."""
-    out: dict[str, int] = {}
-    for line in text.splitlines():
-        key, sep, rest = line.partition(":")
-        if sep and key in STATUS_FIELDS:
-            parts = rest.split()
-            if parts:
-                out[key] = int(parts[0])
-    return out
-
-
-def peak_of(samples: list[dict[str, int]]) -> dict[str, int]:
-    """Per-field maximum over poller samples (fields may be missing in some)."""
-    peaks: dict[str, int] = {}
-    for sample in samples:
-        for key, value in sample.items():
-            if key != "t_ms" and value > peaks.get(key, 0):
-                peaks[key] = value
-    return peaks
-
-
-class ProcPoller:
-    """Sample /proc/<pid>/status every `interval` seconds into a timeline TSV.
-
-    Peaks are only as fine as the interval; ru_maxrss stays the exact total.
-    """
-
-    def __init__(
-        self,
-        pid: int,
-        timeline_path: str | None,
-        interval: float = POLL_INTERVAL_S,
-        extra: Callable[[], dict[str, int]] | None = None,
-        extra_fields: tuple[str, ...] = (),
-    ) -> None:
-        self.pid = pid
-        self.interval = interval
-        self.timeline_path = timeline_path
-        # Optional extra per-sample probe (e.g. a network byte counter); its
-        # keys are listed in `extra_fields` so the timeline gets columns for them.
-        self.extra = extra
-        self.fields = (*STATUS_FIELDS, *extra_fields)
-        self.samples: list[dict[str, int]] = []
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._run, daemon=True)
-
-    def start(self) -> None:
-        self._start = time.monotonic()
-        self._thread.start()
-
-    def _run(self) -> None:
-        path = f"/proc/{self.pid}/status"
-        while not self._stop.is_set():
-            try:
-                with open(path) as f:
-                    sample = parse_proc_status(f.read())
-            except OSError:
-                break
-            if not sample:  # zombie: the status file no longer carries memory fields
-                break
-            if self.extra is not None:
-                sample.update(self.extra())
-            sample["t_ms"] = int((time.monotonic() - self._start) * 1000)
-            self.samples.append(sample)
-            self._stop.wait(self.interval)
-
-    def stop(self) -> dict[str, int]:
-        self._stop.set()
-        self._thread.join()
-        if self.timeline_path:
-            with open(self.timeline_path, "w") as f:
-                f.write("t_ms\t" + "\t".join(self.fields) + "\n")
-                for s in self.samples:
-                    f.write(f"{s['t_ms']}\t" + "\t".join(str(s.get(k, "")) for k in self.fields) + "\n")
-        return peak_of(self.samples)
-
-
-def run_measured(
-    argv: list[str],
-    env: dict[str, str],
-    log_path: str,
-    timeline_path: str | None = None,
-    *,
-    interval: float = POLL_INTERVAL_S,
-    extra: Callable[[], dict[str, int]] | None = None,
-    extra_fields: tuple[str, ...] = (),
-    samples_out: list[dict[str, int]] | None = None,
-) -> tuple[int, int, float, float, float, dict[str, int]]:
-    """Run `argv`, returning (returncode, maxrss_kb, wall_s, user_s, sys_s, poller peaks).
-
-    Uses `wait4` so the figures cover exactly this child, not earlier ones.
-    The poller reads the still-unreaped child, so it never races a reused pid.
-    `extra`/`extra_fields` add probe columns to every sample (see `ProcPoller`);
-    `samples_out`, if given, receives the raw samples. If this process is
-    interrupted (Ctrl-C, SIGTERM -> SystemExit) the child is killed and reaped
-    before the exception propagates, so cleanup never races a live backup.
-    """
-    with open(log_path, "w") as log:
-        start = time.monotonic()
-        proc = subprocess.Popen(argv, env=env, stdout=log, stderr=subprocess.STDOUT)
-        poller = ProcPoller(proc.pid, timeline_path, interval, extra, extra_fields)
-        poller.start()
-        try:
-            # Wait for exit without reaping, so the poller can never read a
-            # recycled pid; then reap with wait4 for the rusage.
-            os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)
-        except BaseException:
-            proc.kill()
-            proc.wait()
-            poller.stop()
-            raise
-        peaks = poller.stop()
-        if samples_out is not None:
-            samples_out.extend(poller.samples)
-        _, status, usage = os.wait4(proc.pid, 0)
-        wall = time.monotonic() - start
-    proc.returncode = os.waitstatus_to_exitcode(status)
-    return proc.returncode, usage.ru_maxrss, wall, usage.ru_utime, usage.ru_stime, peaks
-
-
-def summarize(results: list[RunResult], variants: list[str]) -> str:
-    """Render per-workload tables: per-variant medians and paired deltas vs the first variant."""
-    lines: list[str] = []
-    mib = 1024.0
-    for workload in WORKLOADS:
-        rows = [r for r in results if r.workload == workload and r.returncode == 0]
-        if not rows:
-            continue
-        lines.append(f"== {workload} ==")
-        lines.append(
-            f"{'variant':<16} {'n':>2} {'rss med':>9} {'rss min':>9} {'rss max':>9} "
-            f"{'wall med':>9} {'cpu med':>8} {'d rss med':>10} {'lower':>6} {'d wall':>7} "
-            f"{'anon med':>9} {'file med':>9}"
-        )
-        base_by_round = {r.round: r for r in rows if r.variant == variants[0]}
-        for name in variants:
-            mine = [r for r in rows if r.variant == name]
-            if not mine:
-                continue
-            rss = [r.maxrss_kb / mib for r in mine]
-            wall = [r.wall_s for r in mine]
-            cpu = [r.user_s + r.sys_s for r in mine]
-            anon = [r.peak_anon_kb / mib for r in mine]
-            filed = [(r.peak_file_kb + r.peak_shmem_kb) / mib for r in mine]
-            paired = [(r, base_by_round[r.round]) for r in mine if r.round in base_by_round]
-            if name == variants[0] or not paired:
-                delta, lower, dwall = "-", "-", "-"
-            else:
-                deltas = [(r.maxrss_kb - b.maxrss_kb) / mib for r, b in paired]
-                delta = f"{statistics.median(deltas):+.1f}"
-                lower = f"{sum(1 for d in deltas if d < 0)}/{len(deltas)}"
-                dwall = f"{statistics.median([(r.wall_s / b.wall_s - 1) * 100 for r, b in paired]):+.1f}%"
-            lines.append(
-                f"{name:<16} {len(mine):>2} {statistics.median(rss):>9.1f} {min(rss):>9.1f} {max(rss):>9.1f} "
-                f"{statistics.median(wall):>9.2f} {statistics.median(cpu):>8.1f} {delta:>10} {lower:>6} {dwall:>7} "
-                f"{statistics.median(anon):>9.1f} {statistics.median(filed):>9.1f}"
-            )
-        lines.append("")
-    lines.append("rss in MiB, wall/cpu in seconds; d = round-paired median delta vs the first variant")
-    lines.append("anon/file = peak RssAnon and peak RssFile+RssShmem from the /proc poller (sampled, MiB)")
-    return "\n".join(lines)
-
-
-def _copy_tree(src: str, dst: str) -> None:
-    if os.path.exists(dst):
-        shutil.rmtree(dst)
-    subprocess.run(["cp", "-a", "--reflink=auto", src, dst], check=True)
-
-
-def write_bench_config(
-    path: str,
-    *,
-    backend: str,
-    repo_label: str,
-    repo_url: str,
-    cache_dir: str,
-    source: str,
-    threads: int | None,
-    connections: int | None,
-    defaults: cfg.Defaults | None = None,
-) -> None:
-    """`config.write_vykar_config` plus an explicit cache dir and limits overrides."""
-    defaults = defaults or cfg.load_defaults()
-    cfg.write_vykar_config(path, backend=backend, repo_label=repo_label, corpus_path=source,
-                           repo_url=repo_url, defaults=defaults)
-    with open(path) as f:
-        data = yaml.safe_load(f)
-    data["cache_dir"] = cache_dir
-    limits: dict = dict(data.get("limits") or {})
-    if threads is not None:
-        limits["threads"] = threads
-    if connections is not None:
-        limits["connections"] = connections
-    if limits:
-        data["limits"] = limits
-    with open(path, "w") as f:
-        yaml.safe_dump(data, f, default_flow_style=False, sort_keys=False)
-
-
-def selected_workloads(choice: str) -> list[str]:
-    """`both` keeps meaning the two backup workloads; `restore` is opt-in."""
-    return list(BACKUP_WORKLOADS) if choice == "both" else [choice]
+def selected_workloads(choice: str) -> list[Workload]:
+    """`both` = full + incremental; otherwise a comma-separated list; `restore` only on its own."""
+    workloads = [FULL, INCREMENTAL] if choice == "both" else parse_workloads(choice)
+    if RESTORE in workloads and len(workloads) > 1:
+        raise ValueError("--workload restore cannot be combined with backup workloads")
+    return workloads
 
 
 def check_restore_dest(dest: str, protected: list[str]) -> None:
-    """Refuse a restore destination that overlaps the corpus or the work dir.
+    """The restore destination is deleted before and after every run."""
+    host.check_disjoint(dest, protected, "restore destination")
 
-    The destination is deleted before and after every run, so it must not be
-    (inside) a protected directory, nor contain one.
+
+class TemplateRepos(sw.Repos):
+    """Every run restores the same repository + cache snapshot (made once, by the first variant).
+
+    All variants run against one repository path (`<work>/run/repo`) and one
+    cache path (`<work>/run/cache`), so the snapshot is used at the path it
+    was created at; each variant only has its own config file. Templates:
+    `full` = the initialised empty repository, `base` = it plus a backup of
+    gen-0 (for `incremental` and `unchanged`), `restore` = the cache after
+    that backup.
     """
-    d = os.path.realpath(dest)
-    if d == "/":
-        raise ValueError("restore destination must not be /")
-    for p in protected:
-        p = os.path.realpath(p)
-        if d == p or d.startswith(p.rstrip("/") + "/") or p.startswith(d.rstrip("/") + "/"):
-            raise ValueError(f"restore destination {dest} overlaps {p}")
+
+    def __init__(self, work: str, workloads: list[Workload], out_dir: str, reuse: bool) -> None:
+        self.work = work
+        self.run_dir = os.path.join(work, "run")
+        self.repo_dir = os.path.join(self.run_dir, "repo")
+        self.cache_dir = os.path.join(self.run_dir, "cache")
+        self.workloads = workloads
+        self.setup_log = os.path.join(out_dir, "setup.log")
+        self.reuse = reuse
+        self.templates: dict[str, tuple[str, int | None]] = {}  # workload -> (template dir, latest generation)
+
+    def context(self, sweep: sw.Sweep, name: str) -> tl.RepoContext:
+        return tl.RepoContext(Target("local", self.repo_dir, path=self.repo_dir), os.path.join(self.work, "state", name),
+                              sweep.passphrase, cache_dir=self.cache_dir)
+
+    def meta_context(self, sweep: sw.Sweep, subject: sw.Subject) -> tl.RepoContext:
+        return self.context(sweep, subject.name)
+
+    def seed(self, sweep: sw.Sweep) -> None:
+        """Create the templates with the first variant (restore: only if not reused)."""
+        first = sweep.subjects[0]
+        chain = sw.Chain(0, 0, first, "repo", self.context(sweep, first.name), self.setup_log)
+        for s in sweep.subjects:
+            s.tool.prepare(self.context(sweep, s.name))  # every variant's config, rewritten per sweep
+
+        def run(cmd: tl.Command, what: str) -> None:
+            host.log(f"[setup] {what}")
+            if not sweep.run_untimed(chain, cmd, self.setup_log, what):
+                raise RuntimeError(f"setup failed ({what}); see {self.setup_log}")
+
+        def backup_gen0(what: str) -> None:
+            sweep.dataset.activate(0)
+            run(first.tool.backup(chain.ctx, sweep.dataset.root, "setup"), what)
+
+        if self.workloads == [RESTORE]:
+            self.templates["restore"] = (os.path.join(self.work, "template-restore-cache"), 0)
+            if self.reuse:
+                return
+            os.makedirs(self.repo_dir)
+            run(first.tool.init(chain.ctx)[0], "init repo")
+            backup_gen0("backup of gen-0 (restore seed)")
+            host.copy_tree(self.cache_dir, self.templates["restore"][0])
+            return
+        os.makedirs(self.repo_dir)
+        run(first.tool.init(chain.ctx)[0], "init repo")
+        if FULL in self.workloads:
+            self.templates["full"] = (os.path.join(self.work, "template-full"), None)
+            host.copy_tree(self.run_dir, self.templates["full"][0])
+        if INCREMENTAL in self.workloads or UNCHANGED in self.workloads:
+            backup_gen0("backup of gen-0 (base template)")
+            base = (os.path.join(self.work, "template-base"), 0)
+            host.copy_tree(self.run_dir, base[0])
+            self.templates["incremental"] = self.templates["unchanged"] = base
+
+    def open(self, sweep: sw.Sweep, rnd: int, slot: int, subject: sw.Subject) -> sw.Chain:
+        return sw.Chain(rnd, slot, subject, "repo", self.context(sweep, subject.name), self.setup_log)
+
+    def prepare(self, sweep: sw.Sweep, chain: sw.Chain, workload: Workload) -> bool:
+        template, latest = self.templates[workload.name]
+        host.copy_tree(template, self.cache_dir if workload.name == "restore" else self.run_dir)
+        chain.latest = latest
+        chain.ctx.last_source = sweep.dataset.root
+        return True
 
 
-def free_bytes(path: str) -> int:
-    """Free bytes on the filesystem holding `path` (or its nearest existing parent)."""
-    while not os.path.exists(path):
-        path = os.path.dirname(path)
-    st = os.statvfs(path)
-    return st.f_bavail * st.f_frsize
-
-
-def _device(path: str) -> int:
-    while not os.path.exists(path):
-        path = os.path.dirname(path)
-    return os.stat(path).st_dev
-
-
-def space_shortfall(needs: dict[str, int], margin: float = 1.1,
-                    free=free_bytes, device=_device) -> str:
-    """Return a message if the paths' filesystems lack room for `needs` (bytes), else "".
-
-    Needs of paths on the same filesystem add up.
-    """
-    by_dev: dict[int, tuple[list[str], int]] = {}
-    for path, need in needs.items():
-        paths, total = by_dev.get(device(path), ([], 0))
-        by_dev[device(path)] = ([*paths, path], total + need)
-    problems = []
-    for paths, total in by_dev.values():
-        have = free(paths[0])
-        if have < total * margin:
-            problems.append(f"{', '.join(paths)}: need ~{total * margin / 2**30:.1f} GiB, have {have / 2**30:.1f} GiB")
-    return "; ".join(problems)
-
-
-def tree_bytes(path: str) -> int:
-    out = subprocess.run(["du", "-sb", path], check=True, capture_output=True, text=True).stdout
-    return int(out.split()[0])
-
-
-def _reset_dir(path: str) -> None:
-    if os.path.exists(path):
-        shutil.rmtree(path)
-    os.makedirs(path)
-
-
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mem-ab",
         description="Interleaved A/B peak-RSS comparison of `vykar backup` / `vykar restore` between binaries.",
@@ -388,10 +194,13 @@ def main() -> None:
                         help="a vykar binary to measure; repeat. The first is the baseline.")
     parser.add_argument("--variant-env", action="append", default=[], metavar="NAME:KEY=VALUE",
                         help="extra environment variable for one variant; repeat")
-    parser.add_argument("--workload", choices=[*WORKLOADS, "both"], default="both",
-                        help="both = full + incremental (backup); restore must be selected explicitly")
+    parser.add_argument("--workload", default=DEFAULT_WORKLOAD,
+                        help="comma-separated, of full, incremental, unchanged; or restore alone; "
+                             "both = full,incremental (default: both)")
     parser.add_argument("--rounds", type=int, default=8, help="runs per variant per workload (default: 8)")
-    parser.add_argument("--source", default=None, help="corpus with a snapshot-1 subdirectory (default: $CORPUS_LOCAL)")
+    parser.add_argument("--corpus", default=store.DEFAULT_CORPUS,
+                        help=f"generated corpus to back up: a spec name in scripts/corpora/ or a spec YAML "
+                             f"(default: {store.DEFAULT_CORPUS}; built under $CORPUS_ROOT if missing)")
     parser.add_argument("--threads", type=int, default=None, help="limits.threads (default: vykar's auto)")
     parser.add_argument("--connections", type=int, default=None,
                         help="limits.connections (default: vykar's default; also the restore reader thread count)")
@@ -404,176 +213,107 @@ def main() -> None:
     parser.add_argument("--restore-dest", default=None,
                         help="restore only: destination directory, recreated per run "
                              "(default: $RUNTIME_ROOT/mem-ab-restore-dest, i.e. a different disk than /mnt/repos)")
-    args = parser.parse_args()
+    return parser
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = build_parser().parse_args(argv)
 
     try:
         variants = parse_variants(args.variant, args.variant_env)
+        workloads = selected_workloads(args.workload)
     except ValueError as exc:
-        _die(str(exc))
+        host.die(str(exc))
     for v in variants:
         if not os.path.isfile(v.binary):
-            _die(f"binary not found for variant {v.name}: {v.binary}")
+            host.die(f"binary not found for variant {v.name}: {v.binary}")
+        v.threads, v.connections = args.threads, args.connections
     if args.rounds < 1:
-        _die("--rounds must be >= 1")
-    workloads = selected_workloads(args.workload)
-    restore_mode = workloads == ["restore"]
+        host.die("--rounds must be >= 1")
+    restore_mode = workloads == [RESTORE]
     if args.reuse_work_dir and not restore_mode:
-        _die("--reuse-work-dir is only supported with --workload restore")
+        host.die("--reuse-work-dir is only supported with --workload restore")
     keep = args.keep or args.reuse_work_dir
 
     defaults = cfg.load_defaults()
-    source = os.path.abspath(os.path.expanduser(args.source or defaults.corpus_local))
-    seed = os.path.join(source, "snapshot-1")
-    if not restore_mode and not os.path.isdir(seed):
-        _die(f"seed source not found: {seed}")
-    if not os.path.isdir(source):
-        _die(f"source not found: {source}")
-
     work = os.path.abspath(args.work_dir or os.path.join(defaults.repo_root, "mem-ab"))
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    out_dir = args.out_dir or os.path.join(defaults.runtime_root, "mem-ab", stamp)
-    os.makedirs(out_dir, exist_ok=True)
+    out_dir = os.path.abspath(args.out_dir or os.path.join(defaults.runtime_root, "mem-ab", stamp))
     restore_dest = os.path.abspath(os.path.expanduser(
         args.restore_dest or os.path.join(defaults.runtime_root, "mem-ab-restore-dest")))
-    if restore_mode:
+
+    host.install_exit_signals()
+    with host.host_locks((host.MEM_LOCK_PATH,)), store.open_corpus(args.corpus) as corpus:
+        if max(w.max_gen for w in workloads) >= corpus.generations:
+            host.die(f"corpus {corpus.name} has no gen-1 (generations: 0 in its spec); the incremental workload "
+                     "needs one")
+        source = corpus.dir
+        os.makedirs(out_dir, exist_ok=True)
         try:
-            check_restore_dest(restore_dest, [source, work, out_dir])
+            host.check_disjoint(work, [source, out_dir, *defaults.service_data_dirs()], "work directory")
+            if restore_mode:
+                check_restore_dest(restore_dest, [source, work, out_dir])
         except ValueError as exc:
-            _die(str(exc))
-
-    # One sweep at a time per host: concurrent sweeps would perturb each other.
-    lock = open(LOCK_PATH, "w")
-    _log(f"waiting for {LOCK_PATH} ...")
-    fcntl.flock(lock, fcntl.LOCK_EX)
-
-    run_dir = os.path.join(work, "run")
-    repo_dir = os.path.join(run_dir, "repo")
-    cache_dir = os.path.join(run_dir, "cache")
-    config_path = os.path.join(work, "vykar.yaml")
-    marker_path = os.path.join(work, RESTORE_SEED_MARKER)
-    reuse = False
-    if args.reuse_work_dir and os.path.isfile(marker_path):
-        with open(marker_path) as f:
-            marker = json.load(f)
-        if marker.get("source") != source:
-            _die(f"{work} was seeded from {marker.get('source')}, not {source}")
-        reuse = True
-        _log(f"[setup] reusing seeded work dir {work} (seeded {marker.get('seeded_at')})")
-    else:
-        if os.path.exists(work):
-            shutil.rmtree(work)
-        os.makedirs(work)
-    # Rewritten every sweep so --threads/--connections apply to a reused repo too.
-    write_bench_config(config_path, backend="local", repo_label=REPO_LABEL, repo_url=repo_dir, cache_dir=cache_dir,
-                       source=source, threads=args.threads, connections=args.connections, defaults=defaults)
-
-    base_env = os.environ.copy()
-    base_env["VYKAR_PASSPHRASE"] = defaults.passphrase
-    setup_bin = variants[0].binary
-
-    def setup(argv: list[str], desc: str) -> None:
-        _log(f"[setup] {desc}")
-        with open(os.path.join(out_dir, "setup.log"), "a") as log:
-            log.write(f"[setup] {desc}\n")
-            log.flush()
-            rc = subprocess.run([setup_bin, "--config", config_path, *argv], env=base_env,
-                                stdout=log, stderr=subprocess.STDOUT, check=False).returncode
-        if rc != 0:
-            _die(f"setup failed ({desc}); see {out_dir}/setup.log")
-
-    templates: dict[str, str] = {}
-    if restore_mode:
-        # Restore leaves the repo alone but may touch the local cache, so only
-        # the (small) cache directory is reset from a template before each run.
-        templates["restore"] = os.path.join(work, "template-restore-cache")
-        if not reuse:
-            source_bytes = tree_bytes(source)
-            # Repo ~ corpus size worst case (incompressible), destination = corpus size.
-            shortfall = space_shortfall({work: source_bytes, restore_dest: source_bytes})
-            if shortfall:
-                _die(f"not enough free space: {shortfall}")
-            os.makedirs(repo_dir)
-            os.makedirs(cache_dir)
-            setup(["init", "-R", REPO_LABEL], "init repo")
-            setup(["backup", "-R", REPO_LABEL, "-l", SNAPSHOT_LABEL, source], "full backup (restore seed)")
-            _copy_tree(cache_dir, templates["restore"])
-            with open(marker_path, "w") as f:
-                json.dump({"source": source, "source_bytes": source_bytes, "seed_binary": setup_bin,
-                           "seeded_at": stamp}, f, indent=2)
-        with open(marker_path) as f:
-            source_bytes = json.load(f)["source_bytes"]
-        shutil.rmtree(restore_dest, ignore_errors=True)  # leftover of an aborted sweep
-        shortfall = space_shortfall({restore_dest: source_bytes})
-        if shortfall:
-            _die(f"not enough free space: {shortfall}")
-        measured = ["--config", config_path, "restore", "-R", REPO_LABEL, "latest", restore_dest]
-    else:
-        # Templates are created at the run path and snapshotted, so every measured
-        # run sees the repository and its caches at the path they were created at.
-        os.makedirs(repo_dir)
-        os.makedirs(cache_dir)
-        setup(["init", "-R", REPO_LABEL], "init repo")
-        setup(["backup", "-R", REPO_LABEL, "-l", SNAPSHOT_LABEL, seed], "seed backup (snapshot-1)")
-        templates["full"] = os.path.join(work, "template-full")
-        _copy_tree(run_dir, templates["full"])
-        if "incremental" in workloads:
-            setup(["backup", "-R", REPO_LABEL, "-l", SNAPSHOT_LABEL, source], "full backup (for incremental template)")
-            templates["incremental"] = os.path.join(work, "template-incremental")
-            _copy_tree(run_dir, templates["incremental"])
-        measured = ["--config", config_path, "backup", "-R", REPO_LABEL, "-l", SNAPSHOT_LABEL, source]
-
-    def prepare(workload: str) -> None:
-        if workload == "restore":
-            _copy_tree(templates["restore"], cache_dir)
-            _reset_dir(restore_dest)
+            host.die(str(exc))
+        identity = {"corpus": corpus.name, "spec_hash": corpus.hash, "source": corpus.live_path}
+        marker_path = os.path.join(work, RESTORE_SEED_MARKER)
+        reuse = False
+        if args.reuse_work_dir and os.path.isfile(marker_path):
+            with open(marker_path) as f:
+                marker = json.load(f)
+            if {k: marker.get(k) for k in identity} != identity:
+                host.die(f"{work} was seeded from corpus {marker.get('corpus')} (spec {marker.get('spec_hash')}), "
+                         f"not {corpus.name} ({corpus.hash})")
+            reuse = True
+            host.log(f"[setup] reusing seeded work dir {work} (seeded {marker.get('seeded_at')})")
         else:
-            _copy_tree(templates[workload], run_dir)
+            if os.path.exists(work):
+                shutil.rmtree(work)
+            os.makedirs(work)
 
-    results: list[RunResult] = []
-    tsv_path = os.path.join(out_dir, "results.tsv")
-    try:
-        with open(tsv_path, "w") as tsv:
-            tsv.write("workload\tround\tvariant\tmaxrss_kb\twall_s\tuser_s\tsys_s\treturncode\t"
-                      "peak_vmrss_kb\tpeak_anon_kb\tpeak_file_kb\tpeak_shmem_kb\tpeak_threads\n")
-            for workload in workloads:
-                for rnd in range(args.rounds):
-                    for variant in round_order(variants, rnd):
-                        prepare(workload)
-                        subprocess.run(["sync"], check=False)
-                        if args.drop_caches:
-                            vykar_cmd.drop_caches()
-                        env = {**base_env, **variant.env}
-                        stem = os.path.join(out_dir, f"{workload}.r{rnd}.{variant.name}")
-                        rc, rss, wall, user, sys_s, peaks = run_measured(
-                            [variant.binary, *measured], env, stem + ".log", stem + ".timeline.tsv")
-                        if workload == "restore":
-                            shutil.rmtree(restore_dest, ignore_errors=True)
-                        result = RunResult(workload, rnd, variant.name, rss, wall, user, sys_s, rc,
-                                           peaks.get("VmRSS", 0), peaks.get("RssAnon", 0), peaks.get("RssFile", 0),
-                                           peaks.get("RssShmem", 0), peaks.get("Threads", 0))
-                        results.append(result)
-                        tsv.write(f"{workload}\t{rnd}\t{variant.name}\t{rss}\t{wall:.3f}\t{user:.3f}\t{sys_s:.3f}\t{rc}\t"
-                                  f"{result.peak_vmrss_kb}\t{result.peak_anon_kb}\t{result.peak_file_kb}\t"
-                                  f"{result.peak_shmem_kb}\t{result.peak_threads}\n")
-                        tsv.flush()
-                        status = "" if rc == 0 else f"  FAILED rc={rc}"
-                        _log(f"[{workload} r{rnd}] {variant.name:<16} rss={rss / 1024:.1f} MiB "
-                             f"anon={result.peak_anon_kb / 1024:.1f} file={result.peak_file_kb / 1024:.1f} "
-                             f"wall={wall:.2f}s cpu={user + sys_s:.1f}s{status}")
-    finally:
-        if restore_mode:
-            shutil.rmtree(restore_dest, ignore_errors=True)
+        repos = TemplateRepos(work, workloads, out_dir, reuse)
+        backend = LocalBackend(os.path.join(work, "run"), defaults)
+        subjects = variant_subjects(variants, defaults, repo_label=REPO_LABEL)
+        sweep = sw.Sweep(subjects=subjects, workloads=workloads, rounds=args.rounds, backend=backend,
+                         dataset=Dataset.of_corpus(corpus), out_dir=out_dir, state_root=os.path.join(work, "state"),
+                         passphrase=defaults.passphrase, restore_dest=restore_dest, repos=repos,
+                         meta={"kind": "mem-ab", "work_dir": work},
+                         cold_restore=False, collect_repo_bytes=False, drop_caches=args.drop_caches)
+        try:
+            source_bytes = corpus.stats(0)["bytes"]
+            if restore_mode and not reuse:
+                # Repo ~ corpus size worst case (incompressible), destination = corpus size.
+                shortfall = host.space_shortfall({work: source_bytes, restore_dest: source_bytes})
+                if shortfall:
+                    host.die(f"not enough free space: {shortfall}")
+            repos.seed(sweep)
+            if restore_mode:
+                if not reuse:
+                    with open(marker_path, "w") as f:
+                        json.dump({**identity, "source_bytes": source_bytes, "seed_binary": variants[0].binary,
+                                   "seeded_at": stamp}, f, indent=2)
+                shutil.rmtree(restore_dest, ignore_errors=True)  # leftover of an aborted sweep
+                shortfall = host.space_shortfall({restore_dest: source_bytes})
+                if shortfall:
+                    host.die(f"not enough free space: {shortfall}")
+            sweep.run(on_record=lambda _r: sw.write_results(out_dir, sweep.meta, sweep.records))
+        except RuntimeError as exc:
+            host.die(str(exc))
+        finally:
+            sw.write_results(out_dir, sweep.meta, sweep.records)
+            if restore_mode:
+                shutil.rmtree(restore_dest, ignore_errors=True)
+            if not keep:
+                shutil.rmtree(work, ignore_errors=True)
 
-    if not keep:
-        shutil.rmtree(work, ignore_errors=True)
-
-    summary = summarize(results, [v.name for v in variants])
+    summary = sw.summarize(sweep.records, [v.name for v in variants], [w.name for w in workloads],
+                           sw.MEM_COLUMNS, sw.MEM_DELTAS, sw.MEM_NOTES)
     with open(os.path.join(out_dir, "summary.txt"), "w") as f:
         f.write(summary + "\n")
     print()
     print(summary)
-    print(f"\nresults: {tsv_path}")
-    if any(r.returncode != 0 for r in results):
+    print(f"\nresults: {out_dir}/results.json")
+    if any(r.get("rc") != 0 for r in sweep.records):
         sys.exit(1)
 
 

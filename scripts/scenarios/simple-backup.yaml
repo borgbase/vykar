@@ -1,25 +1,12 @@
 name: "simple-backup"
 description: "Basic backup-verify-check cycle with a small corpus"
 
+# Generator spec (see scripts/README.md, "Corpora"); kept in the corpus store
+# under $CORPUS_ROOT, keyed by this spec and the seed.
 corpus:
-  size_gib: 10
-  mix:
-    - type: txt
-      weight: 3
-      file_size: 100kb
-    - type: bin
-      weight: 2
-      file_size: 1mb
-    - type: csv
-      weight: 1
-      file_size: 500kb
-    - type: docx
-      weight: 1
-      file_size: 100kb
-    - type: xml
-      weight: 1
-      file_size: 200kb
-  max_depth: 2
+  size: 512mb
+  mix: {text: 3, source: 2, binary: 2, structured: 1, mixed: 1}
+  tree: {files_per_dir: 20, max_depth: 4}
 
 phases:
   - action: init

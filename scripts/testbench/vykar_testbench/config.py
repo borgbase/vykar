@@ -1,47 +1,44 @@
-"""Shared defaults, config generation, and backend setup.
+"""Shared defaults and the vykar config writer.
 
-Merges and replaces:
-- scripts/lib/defaults.sh
-- scripts/lib/vykar-repo.sh (write_vykar_config, resolve_repo_url, reset_minio, ensure_s3_bucket)
-- scripts/scenarios/scenario_runner/config.py
+Environment variables override every default (see `load_defaults`). Local
+repositories always live under /mnt/repos (or `$REPO_ROOT` inside it) and
+generated corpora under `$CORPUS_ROOT` (default ~/corpora, never under
+/mnt/repos; see `store`), so the data and the repository stay on separate SSDs.
 """
 
 import os
-import subprocess
-import time
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlparse
 
 import yaml
-
 
 LOCAL_REPO_ROOT = Path("/mnt/repos")
 
 
 @dataclass(frozen=True)
 class Defaults:
-    """Environment-based defaults matching scripts/lib/defaults.sh."""
+    """Environment-based defaults."""
 
     # Paths
     repo_root: str
-    corpus_local: str
-    corpus_remote: str
+    corpus_root: str
     runtime_root: str
     passphrase: str
 
     # REST backend
     rest_url: str
     rest_token: str
+    # Where vykar-server keeps its data. Informational: the testbench never
+    # deletes it, and refuses work directories that overlap it.
     rest_data_dir: str
 
     # S3 / MinIO
+    s3_endpoint: str
     s3_region: str
     s3_access_key: str
     s3_secret_key: str
-    minio_service: str
+    # Where MinIO keeps its data; same rule as rest_data_dir.
     minio_data_dir: str
-    minio_health_url: str
 
     # SFTP
     sftp_host: str
@@ -52,13 +49,16 @@ class Defaults:
     sftp_known_hosts: str
     sftp_max_connections: str
 
+    def service_data_dirs(self) -> list[str]:
+        """Directories holding backend service data, which no run may touch."""
+        return [d for d in (self.rest_data_dir, self.minio_data_dir) if d]
+
 
 def load_defaults() -> Defaults:
     """Load defaults from environment variables with hardcoded fallbacks."""
     return Defaults(
         repo_root=str(resolve_local_repo_root()),
-        corpus_local=os.environ.get("CORPUS_LOCAL", os.path.expanduser("~/corpus-local")),
-        corpus_remote=os.environ.get("CORPUS_REMOTE", os.path.expanduser("~/corpus-remote")),
+        corpus_root=os.environ.get("CORPUS_ROOT", os.path.expanduser("~/corpora")),
         runtime_root=os.environ.get("RUNTIME_ROOT", os.path.expanduser("~/runtime")),
         passphrase=os.environ.get("PASSPHRASE", "123"),
         rest_url=os.environ.get("REST_URL", "http://127.0.0.1:8585"),
@@ -72,13 +72,12 @@ def load_defaults() -> Defaults:
                 ),
             ),
         ),
-        rest_data_dir=os.environ.get("REST_DATA_DIR", "/mnt/repos/bench-vykar/vykar-server-data"),
+        rest_data_dir=os.environ.get("REST_DATA_DIR", "/mnt/repos/bench-vger/vger-server-data"),
+        s3_endpoint=os.environ.get("S3_ENDPOINT", "http://127.0.0.1:9000"),
         s3_region=os.environ.get("AWS_REGION", os.environ.get("AWS_DEFAULT_REGION", "us-east-1")),
         s3_access_key=os.environ.get("AWS_ACCESS_KEY_ID", "minioadmin"),
         s3_secret_key=os.environ.get("AWS_SECRET_ACCESS_KEY", "minioadmin"),
-        minio_service=os.environ.get("MINIO_SERVICE", "minio.service"),
-        minio_data_dir=os.environ.get("MINIO_DATA_DIR", "/mnt/repos/bench-vykar/minio-data"),
-        minio_health_url=os.environ.get("MINIO_HEALTH_URL", "http://127.0.0.1:9000/minio/health/live"),
+        minio_data_dir=os.environ.get("MINIO_DATA_DIR", "/mnt/repos/bench-vger/minio-data"),
         sftp_host=os.environ.get("SFTP_HOST", "127.0.0.1"),
         sftp_port=os.environ.get("SFTP_PORT", "22"),
         sftp_user=os.environ.get("SFTP_USER", os.environ.get("USER", "root")),
@@ -107,163 +106,72 @@ def resolve_local_repo_root() -> Path:
     return _normalize_local_repo_root(os.environ.get("REPO_ROOT"))
 
 
-def resolve_local_repo_path(default_name: str, env_var: str | None = None) -> str:
-    """Return a local repository path constrained under /mnt/repos."""
-    raw_value = os.environ.get(env_var) if env_var else None
-    base = resolve_local_repo_root()
-    if not raw_value:
-        return str(base / default_name)
-
-    candidate = Path(raw_value).expanduser()
-    if not candidate.is_absolute():
-        return str(base / candidate)
-    if candidate == LOCAL_REPO_ROOT:
-        return str(base / default_name)
-    if LOCAL_REPO_ROOT in candidate.parents:
-        return str(candidate)
-    return str(base / candidate.name)
-
-
-def resolve_repo_url(backend: str, repo_label: str, defaults: Defaults | None = None) -> str:
-    """Compute the repository URL for the given backend."""
-    if defaults is None:
-        defaults = load_defaults()
-
-    if backend == "local":
-        return resolve_local_repo_path("scenario-repo", "REPO_URL")
-    elif backend == "rest":
-        return defaults.rest_url
-    elif backend == "s3":
-        return f"s3+http://127.0.0.1:9000/vykar-scenario/{repo_label}"
-    elif backend == "sftp":
-        base = defaults.sftp_base_dir.rstrip("/")
-        return f"sftp://{defaults.sftp_user}@{defaults.sftp_host}:{defaults.sftp_port}{base}/{repo_label}"
-    else:
-        raise ValueError(f"unknown backend: {backend}")
-
-
 def write_vykar_config(
     out_path: str,
     *,
     backend: str,
+    repo_url: str,
     repo_label: str,
-    corpus_path: str,
-    repo_url: str | None = None,
     defaults: Defaults | None = None,
-) -> str:
-    """Write a vykar YAML config file. Returns the repo URL used."""
+    source: str | None = None,
+    cache_dir: str | None = None,
+    threads: int | None = None,
+    connections: int | None = None,
+    minimal: bool = False,
+) -> None:
+    """Write a vykar YAML config for one repository.
+
+    The default (testbench) config pins zstd level 3, `keep_last: 1`
+    retention, no git-ignore handling and no xattrs, with `source` as the
+    configured source. `minimal` writes only the repository, zstd at vykar's
+    default level, and the cache/limits overrides, so vykar runs with its own
+    defaults like the other tools in the comparative benchmark.
+    """
     if defaults is None:
         defaults = load_defaults()
-    if repo_url is None:
-        repo_url = resolve_repo_url(backend, repo_label, defaults)
 
-    repo_entry: dict = {
-        "label": repo_label,
-        "url": repo_url,
-    }
-
+    repo_entry: dict = {"label": repo_label, "url": repo_url}
     if repo_url.startswith("http://") or repo_url.startswith("s3+http://"):
         repo_entry["allow_insecure_http"] = True
-
     if backend == "rest":
         repo_entry["access_token"] = defaults.rest_token
-
     if backend == "s3":
         repo_entry["region"] = defaults.s3_region
         repo_entry["access_key_id"] = defaults.s3_access_key
         repo_entry["secret_access_key"] = defaults.s3_secret_key
-
     if backend == "sftp":
         if defaults.sftp_key:
             repo_entry["sftp_key"] = defaults.sftp_key
         if defaults.sftp_known_hosts:
             repo_entry["sftp_known_hosts"] = defaults.sftp_known_hosts
 
-    config: dict = {
-        "repositories": [repo_entry],
-        "encryption": {
-            "mode": "auto",
-            "passphrase": defaults.passphrase,
-        },
-        "compression": {
-            "algorithm": "zstd",
-            "zstd_level": 3,
-        },
-        "retention": {
-            "keep_last": 1,
-        },
-        "git_ignore": False,
-        "xattrs": {
-            "enabled": False,
-        },
-        "sources": [
-            {
-                "path": corpus_path,
-                "label": "corpus",
-            }
-        ],
-    }
+    config: dict = {"repositories": [repo_entry]}
+    if minimal:
+        config["compression"] = {"algorithm": "zstd"}
+    else:
+        config.update({
+            "encryption": {"mode": "auto", "passphrase": defaults.passphrase},
+            "compression": {"algorithm": "zstd", "zstd_level": 3},
+            "retention": {"keep_last": 1},
+            "git_ignore": False,
+            "xattrs": {"enabled": False},
+        })
+    if source is not None:
+        config["sources"] = [{"path": source, "label": "corpus"}]
+    if cache_dir is not None:
+        config["cache_dir"] = cache_dir
 
+    limits: dict = {}
     if backend == "sftp" and defaults.sftp_max_connections:
-        config["limits"] = {"connections": int(defaults.sftp_max_connections)}
+        limits["connections"] = int(defaults.sftp_max_connections)
+    if threads is not None:
+        limits["threads"] = threads
+    if connections is not None:
+        limits["connections"] = connections
+    if limits:
+        config["limits"] = limits
 
-    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
     with open(out_path, "w") as f:
         yaml.safe_dump(config, f, default_flow_style=False, sort_keys=False)
-
-    return repo_url
-
-
-def ensure_backend_ready(backend: str, repo_url: str, defaults: Defaults | None = None) -> None:
-    """Prepare backend prerequisites required before vykar init."""
-    if backend != "s3":
-        return
-
-    if defaults is None:
-        defaults = load_defaults()
-
-    try:
-        from minio import Minio
-    except ImportError as exc:
-        raise RuntimeError("minio package is not installed; required for S3 bucket setup") from exc
-
-    parsed = urlparse(repo_url.replace("s3+http://", "http://", 1).replace("s3://", "https://", 1))
-    bucket = parsed.path.lstrip("/").split("/", 1)[0]
-    if not parsed.netloc or not bucket:
-        raise ValueError(f"unable to parse S3 bucket from URL: {repo_url}")
-
-    client = Minio(
-        parsed.netloc,
-        access_key=defaults.s3_access_key,
-        secret_key=defaults.s3_secret_key,
-        secure=parsed.scheme == "https",
-        region=defaults.s3_region,
-    )
-    if not client.bucket_exists(bucket):
-        client.make_bucket(bucket)
-
-
-def reset_minio(defaults: Defaults | None = None) -> None:
-    """Reset MinIO service and data dir, then wait for health."""
-    if defaults is None:
-        defaults = load_defaults()
-
-    subprocess.run(["systemctl", "--user", "stop", defaults.minio_service], check=True)
-    subprocess.run(["rm", "-rf", defaults.minio_data_dir], check=True)
-    os.makedirs(defaults.minio_data_dir, exist_ok=True)
-    subprocess.run(["systemctl", "--user", "start", defaults.minio_service], check=True)
-
-    for attempt in range(30):
-        try:
-            result = subprocess.run(
-                ["curl", "-fsS", defaults.minio_health_url],
-                capture_output=True,
-                check=False,
-            )
-            if result.returncode == 0:
-                return
-        except FileNotFoundError:
-            raise RuntimeError("curl is required for MinIO health check")
-        time.sleep(1)
-
-    raise RuntimeError(f"MinIO did not become healthy at {defaults.minio_health_url} after reset")
+    os.chmod(out_path, 0o600)

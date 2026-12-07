@@ -1,158 +1,48 @@
+"""Benchmark report: summary tables and the comparison chart from results.json.
+
+Reads `<root>/results.json` (written by `benchmark`; one record per run) and
+aggregates per tool and workload (mean and standard deviation over rounds):
+wall time, throughput (dataset size / wall), CPU, peak RSS (ru_maxrss),
+context switches, block I/O, repository size and, for shaped S3 runs, the
+bytes on the wire. Ops are named `<tool>_<phase>`: `backup` (the `full`
+workload), `incremental`, `unchanged` and `restore`.
+"""
+
 from __future__ import annotations
 
 import argparse
 import datetime
 import json
 import math
-import os
 import pathlib
 import re
 import statistics
-import subprocess
 import sys
-from typing import Dict, List
+from typing import List
 
-
-OPS: List[str] = [
-    "vykar_backup",
-    "vykar_restore",
-    "restic_backup",
-    "restic_restore",
-    "rustic_backup",
-    "rustic_restore",
-    "borg_backup",
-    "borg_restore",
-    "kopia_backup",
-    "kopia_restore",
-]
+from . import sweep as sw
 
 TOOLS: List[str] = ["vykar", "restic", "rustic", "borg", "kopia"]
+PHASE_OF = {"full": "backup", "incremental": "incremental", "unchanged": "unchanged", "restore": "restore"}
+PHASE_ORDER = ["backup", "incremental", "unchanged", "restore"]
 
-TIMEV_FIELDS = {
-    "elapsed": "Elapsed (wall clock) time (h:mm:ss or m:ss)",
-    "cpu_pct": "Percent of CPU this job got",
-    "user_s": "User time (seconds)",
-    "sys_s": "System time (seconds)",
-    "max_rss_kb": "Maximum resident set size (kbytes)",
-    "voluntary_ctx_switches": "Voluntary context switches",
-    "involuntary_ctx_switches": "Involuntary context switches",
-    "fs_in": "File system inputs",
-    "fs_out": "File system outputs",
-    "exit_status": "Exit status",
-}
-
-
-def parse_kv_file(path: pathlib.Path) -> Dict[str, str]:
-    out: Dict[str, str] = {}
-    if not path.exists():
-        return out
-    for line in path.read_text(errors="replace").splitlines():
-        if ": " not in line:
-            continue
-        k, v = line.split(": ", 1)
-        out[k.strip()] = v.strip()
-    return out
-
-
-def parse_timev(path: pathlib.Path) -> Dict[str, str]:
-    raw = parse_kv_file(path)
-    out: Dict[str, str] = {}
-    for key, label in TIMEV_FIELDS.items():
-        out[key] = raw.get(label, "NA")
-    return out
-
-
-def parse_repo_sizes(path: pathlib.Path) -> Dict[str, str]:
-    out: Dict[str, str] = {}
-    if not path.exists():
-        return out
-    tool_map = {
-        "bench-vykar": "vykar",
-        "bench-restic": "restic",
-        "bench-rustic": "rustic",
-        "bench-borg": "borg",
-        "bench-kopia": "kopia",
-    }
-    for line in path.read_text(errors="replace").splitlines():
-        parts = line.split()
-        if len(parts) < 2:
-            continue
-        size = parts[0]
-        repo_path = parts[1]
-        for suffix, tool in tool_map.items():
-            if repo_path.endswith(suffix):
-                out[tool] = size
-                break
-    return out
-
-
-def parse_size_to_bytes(s: str) -> int | None:
-    if not s or s == "NA":
-        return None
-    clean = s.strip()
-    if clean.isdigit():
-        return int(clean)
-
-    match = re.match(r"^([0-9]+(?:\.[0-9]+)?)([KMGTP]?)(?:i?B?)?$", clean, re.IGNORECASE)
-    if not match:
-        return None
-    value = float(match.group(1))
-    suffix = match.group(2).upper()
-    scale = {
-        "": 1,
-        "K": 1024,
-        "M": 1024**2,
-        "G": 1024**3,
-        "T": 1024**4,
-        "P": 1024**5,
-    }.get(suffix)
-    if scale is None:
-        return None
-    return int(value * scale)
-
-
-def parse_elapsed_seconds(s: str) -> float | None:
-    if not s or s == "NA":
-        return None
-    parts = s.split(":")
-    try:
-        if len(parts) == 2:
-            mins = int(parts[0])
-            secs = float(parts[1])
-            return mins * 60.0 + secs
-        if len(parts) == 3:
-            hours = int(parts[0])
-            mins = int(parts[1])
-            secs = float(parts[2])
-            return hours * 3600.0 + mins * 60.0 + secs
-    except ValueError:
-        return None
-    return None
-
-
-def parse_float(s: str) -> float | None:
-    if not s or s == "NA":
-        return None
-    try:
-        return float(s)
-    except ValueError:
-        return None
-
-
-def parse_int(s: str) -> int | None:
-    if not s or s == "NA":
-        return None
-    try:
-        return int(s)
-    except ValueError:
-        return None
-
-
-def parse_cpu_pct_value(s: str) -> float | None:
-    if not s or s == "NA":
-        return None
-    clean = s.strip().replace("%", "")
-    return parse_float(clean)
+# (header, record key, digits; None = integer/str formatting)
+TABLE_COLUMNS = [
+    ("op", "op", "s"), ("runs", "run_count", "i"), ("failed_runs", "failed_runs", "i"),
+    ("duration_s", "duration_s", 2), ("duration_s_std", "duration_s_std", 2),
+    ("throughput_mib_s", "throughput_mib_s", 1), ("throughput_mib_s_std", "throughput_mib_s_std", 1),
+    ("cpu%", "cpu_pct_raw", "s"), ("cpu_pct_std", "cpu_pct_std", 1),
+    ("user_s", "user_s", 2), ("user_s_std", "user_s_std", 2), ("sys_s", "sys_s", 2), ("sys_s_std", "sys_s_std", 2),
+    ("maxrss_kb", "maxrss_kb", 0), ("maxrss_kb_std", "maxrss_kb_std", 0),
+    ("fs_in", "fs_in", 0), ("fs_in_std", "fs_in_std", 0), ("fs_out", "fs_out", 0), ("fs_out_std", "fs_out_std", 0),
+    ("vol_ctx_sw", "voluntary_ctx_switches", 0), ("vol_ctx_sw_std", "voluntary_ctx_switches_std", 0),
+    ("invol_ctx_sw", "involuntary_ctx_switches", 0), ("invol_ctx_sw_std", "involuntary_ctx_switches_std", 0),
+    ("repo_size_bytes", "repo_size_bytes", 0), ("repo_size_bytes_std", "repo_size_bytes_std", 0),
+    ("net_bytes", "net_bytes", 0), ("net_bytes_std", "net_bytes_std", 0),
+    ("repo_size", "repo_size", "s"), ("exit", "exit_status", "i"),
+]
+METRICS = ["duration_s", "throughput_mib_s", "cpu_pct_value", "user_s", "sys_s", "cpu_s", "maxrss_kb",
+           "voluntary_ctx_switches", "involuntary_ctx_switches", "fs_in", "fs_out", "repo_size_bytes", "net_bytes"]
 
 
 def mean_std(values: List[float | None]) -> tuple[float | None, float | None]:
@@ -165,92 +55,104 @@ def mean_std(values: List[float | None]) -> tuple[float | None, float | None]:
     return mean, float(statistics.stdev(clean))
 
 
-def parse_run_rc(timev_path: pathlib.Path) -> int | None:
-    rc_file = pathlib.Path(str(timev_path).replace(".timev.txt", ".rc"))
-    if not rc_file.exists():
-        return None
-    try:
-        return int(rc_file.read_text(errors="replace").strip())
-    except ValueError:
-        return None
-
-
-def parse_run_repo_size_bytes(timev_path: pathlib.Path) -> int | None:
-    repo_size_file = pathlib.Path(str(timev_path).replace(".timev.txt", ".repo-size-bytes.txt"))
-    if not repo_size_file.exists():
-        return None
-    return parse_int(repo_size_file.read_text(errors="replace").strip())
-
-
-def list_timev_files(op_dir: pathlib.Path) -> List[pathlib.Path]:
-    runs_dir = op_dir / "runs"
-    if runs_dir.is_dir():
-        return sorted(runs_dir.glob("run-*.timev.txt"))
-    single = op_dir / "timev.txt"
-    if single.exists():
-        return [single]
-    return []
+def fmt_size(n: float | None) -> str:
+    """du -h style size (1024-based, one decimal below 10)."""
+    if n is None:
+        return "NA"
+    for unit in ("", "K", "M", "G", "T"):
+        if n < 1024 or unit == "T":
+            return f"{n:.0f}{unit}" if unit == "" or n >= 10 else f"{n:.1f}{unit}"
+        n /= 1024
+    return "NA"
 
 
 def fmt_cpu_pct(v: float | None) -> str:
-    if v is None:
-        return "NA"
-    return f"{v:.1f}%"
+    return "NA" if v is None else f"{v:.1f}%"
 
 
-def _dataset_path_from_meta(meta: pathlib.Path) -> str | None:
-    if not meta.exists():
-        return None
-    dataset: str | None = None
-    benchmark_root: str | None = None
-    benchmark_dataset: str | None = None
-    for line in meta.read_text(errors="replace").splitlines():
-        if line.startswith("dataset_benchmark="):
-            benchmark_root = line.split("=", 1)[1].strip()
-            break
-        if line.startswith("dataset_snapshot_2="):
-            benchmark_dataset = line.split("=", 1)[1].strip()
-            continue
-        if line.startswith("dataset="):
-            dataset = line.split("=", 1)[1].strip()
-    dataset_path = benchmark_root or benchmark_dataset or dataset
-    return dataset_path
+def op_phase(workload: str) -> str:
+    return PHASE_OF.get(workload, workload)
 
 
-def find_dataset_path(root: pathlib.Path) -> str | None:
-    dataset_path: str | None = None
-    for op in OPS:
-        dataset_path = _dataset_path_from_meta(root / f"profile.{op}" / "meta.txt")
-        if dataset_path:
-            break
-    return dataset_path
-
-
-def get_dataset_bytes(root: pathlib.Path) -> int | None:
-    dataset_path = find_dataset_path(root)
-    if not dataset_path:
-        return None
+def load_meta(root: pathlib.Path) -> dict:
     try:
-        out = subprocess.check_output(["du", "-sb", dataset_path], text=True).strip()
-        return int(out.split()[0])
-    except Exception:
-        return None
+        meta, _runs = sw.load_results(str(root / "results.json"))
+    except (OSError, ValueError):
+        return {}
+    return meta
 
 
-def get_dataset_file_count(root: pathlib.Path) -> int | None:
-    dataset_path = find_dataset_path(root)
-    if not dataset_path:
-        return None
-    try:
-        total = 0
-        for _root, _dirs, files in os.walk(dataset_path):
-            total += len(files)
-        return total
-    except Exception:
-        return None
+def _run_metrics(run: dict, dataset_mib: float | None) -> dict:
+    wall = run.get("wall_s")
+    cpu = run.get("cpu_s")
+    return {
+        "duration_s": wall,
+        "throughput_mib_s": dataset_mib / wall if dataset_mib is not None and wall else None,
+        "cpu_pct_value": 100.0 * cpu / wall if wall and cpu is not None else None,
+        "user_s": run.get("user_s"),
+        "sys_s": run.get("sys_s"),
+        "cpu_s": cpu,
+        "maxrss_kb": run.get("maxrss_kb"),
+        "voluntary_ctx_switches": run.get("voluntary_ctx_switches"),
+        "involuntary_ctx_switches": run.get("involuntary_ctx_switches"),
+        "fs_in": run.get("fs_in"),
+        "fs_out": run.get("fs_out"),
+        "repo_size_bytes": run.get("repo_bytes"),
+        "net_bytes": run.get("net_bytes"),
+    }
 
 
-def infer_run_timestamp_utc(root: pathlib.Path) -> str | None:
+def records_from_results(meta: dict, runs: List[dict]) -> List[dict]:
+    """One aggregate record per (tool, workload), in the run's tool and workload order."""
+    dataset_bytes = meta.get("dataset_bytes")
+    dataset_mib = dataset_bytes / 2**20 if dataset_bytes else None
+    subjects = [s["name"] for s in meta.get("subjects", [])] or sorted({r["subject"] for r in runs})
+    workloads = [w["name"] for w in meta.get("workloads", [])] or sorted({r["workload"] for r in runs})
+    records: List[dict] = []
+    for subject in subjects:
+        for workload in workloads:
+            rows = [r for r in runs if r["subject"] == subject and r["workload"] == workload]
+            measured = [_run_metrics(r, dataset_mib) for r in rows if r.get("rc") == 0]
+            rec: dict = {"op": f"{subject}_{op_phase(workload)}", "tool": subject, "phase": op_phase(workload),
+                         "workload": workload}
+            for metric in METRICS:
+                rec[metric], rec[f"{metric}_std"] = mean_std(
+                    [None if m[metric] is None else float(m[metric]) for m in measured])
+            rec["cpu_pct_raw"] = fmt_cpu_pct(rec["cpu_pct_value"])
+            rec["cpu_pct_std"] = rec.pop("cpu_pct_value_std")
+            rec["repo_size"] = fmt_size(rec["repo_size_bytes"])
+            failed = [r.get("rc") for r in rows if r.get("rc") != 0]
+            rec["run_count"] = len(rows)
+            rec["failed_runs"] = len(failed)
+            nonzero = [rc for rc in failed if rc]
+            rec["exit_status"] = None if not rows else (max(nonzero) if nonzero else (1 if failed else 0))
+            records.append(rec)
+    return records
+
+
+def build_records(root: pathlib.Path) -> tuple[List[dict], int | None, int | None]:
+    meta, runs = sw.load_results(str(root / "results.json"))
+    return records_from_results(meta, runs), meta.get("dataset_bytes"), meta.get("dataset_files")
+
+
+def _record_has_data(record: dict | None) -> bool:
+    if not record:
+        return False
+    return int(record.get("run_count", 0) or 0) - int(record.get("failed_runs", 0) or 0) > 0
+
+
+def backend_label(meta: dict) -> str:
+    if meta.get("backend") != "s3":
+        return ""
+    label = "  ·  S3 (MinIO)"
+    if meta.get("rtt_ms"):
+        label += f", {meta['rtt_ms']:g} ms RTT"
+    if meta.get("rate"):
+        label += f", {meta['rate']}"
+    return label
+
+
+def infer_run_timestamp_utc(root: pathlib.Path, meta: dict | None = None) -> str | None:
     m = re.match(r"^(\d{8}T\d{6}Z)$", root.name)
     if m:
         try:
@@ -258,321 +160,31 @@ def infer_run_timestamp_utc(root: pathlib.Path) -> str | None:
             return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
         except ValueError:
             pass
-
-    for op in OPS:
-        meta = root / f"profile.{op}" / "meta.txt"
-        if not meta.exists():
-            continue
-        for line in meta.read_text(errors="replace").splitlines():
-            if line.startswith("timestamp_utc="):
-                ts = line.split("=", 1)[1].strip()
-                if ts:
-                    return ts
-    return None
+    return (meta or {}).get("started_utc")
 
 
-def build_records(root: pathlib.Path) -> tuple[List[dict], int | None, int | None]:
-    repo_sizes = parse_repo_sizes(root / "repo-sizes.txt")
-    repo_sizes_bytes = {tool: parse_size_to_bytes(size) for tool, size in repo_sizes.items()}
-    dataset_bytes = get_dataset_bytes(root)
-    dataset_files = get_dataset_file_count(root)
-    dataset_mib = (dataset_bytes / (1024.0 * 1024.0)) if dataset_bytes else None
-
-    records: List[dict] = []
-    for op in OPS:
-        tool, phase = op.split("_", 1)
-        op_dir = root / f"profile.{op}"
-        run_files = list_timev_files(op_dir)
-        run_metrics: List[dict] = []
-        for run_file in run_files:
-            t = parse_timev(run_file)
-            duration_s = parse_elapsed_seconds(t.get("elapsed", "NA"))
-            throughput_mib_s: float | None = None
-            user_s = parse_float(t.get("user_s", "NA"))
-            sys_s = parse_float(t.get("sys_s", "NA"))
-            if dataset_mib is not None and duration_s and duration_s > 0:
-                throughput_mib_s = dataset_mib / duration_s
-            exit_status = parse_int(t.get("exit_status", "NA"))
-            if exit_status is None:
-                exit_status = parse_run_rc(run_file)
-            run_metrics.append(
-                {
-                    "duration_s": duration_s,
-                    "throughput_mib_s": throughput_mib_s,
-                    "cpu_pct_value": parse_cpu_pct_value(t.get("cpu_pct", "NA")),
-                    "user_s": user_s,
-                    "sys_s": sys_s,
-                    "cpu_s": user_s + sys_s if user_s is not None and sys_s is not None else None,
-                    "maxrss_kb": parse_int(t.get("max_rss_kb", "NA")),
-                    "voluntary_ctx_switches": parse_int(t.get("voluntary_ctx_switches", "NA")),
-                    "involuntary_ctx_switches": parse_int(t.get("involuntary_ctx_switches", "NA")),
-                    "fs_in": parse_int(t.get("fs_in", "NA")),
-                    "fs_out": parse_int(t.get("fs_out", "NA")),
-                    "repo_size_bytes": parse_run_repo_size_bytes(run_file),
-                    "exit_status": exit_status,
-                }
-            )
-
-        duration_s, duration_s_std = mean_std([r["duration_s"] for r in run_metrics])
-        throughput_mib_s, throughput_mib_s_std = mean_std([r["throughput_mib_s"] for r in run_metrics])
-        cpu_pct_value, cpu_pct_std = mean_std([r["cpu_pct_value"] for r in run_metrics])
-        user_s, user_s_std = mean_std([r["user_s"] for r in run_metrics])
-        sys_s, sys_s_std = mean_std([r["sys_s"] for r in run_metrics])
-        cpu_s, cpu_s_std = mean_std([r["cpu_s"] for r in run_metrics])
-        maxrss_kb, maxrss_kb_std = mean_std(
-            [float(r["maxrss_kb"]) if r["maxrss_kb"] is not None else None for r in run_metrics]
-        )
-        voluntary_ctx_switches, voluntary_ctx_switches_std = mean_std(
-            [
-                float(r["voluntary_ctx_switches"]) if r["voluntary_ctx_switches"] is not None else None
-                for r in run_metrics
-            ]
-        )
-        involuntary_ctx_switches, involuntary_ctx_switches_std = mean_std(
-            [
-                float(r["involuntary_ctx_switches"]) if r["involuntary_ctx_switches"] is not None else None
-                for r in run_metrics
-            ]
-        )
-        fs_in, fs_in_std = mean_std([float(r["fs_in"]) if r["fs_in"] is not None else None for r in run_metrics])
-        fs_out, fs_out_std = mean_std(
-            [float(r["fs_out"]) if r["fs_out"] is not None else None for r in run_metrics]
-        )
-        repo_size_bytes, repo_size_bytes_std = mean_std(
-            [float(r["repo_size_bytes"]) if r["repo_size_bytes"] is not None else None for r in run_metrics]
-        )
-        if repo_size_bytes is None:
-            fallback_bytes = repo_sizes_bytes.get(tool)
-            if fallback_bytes is not None:
-                repo_size_bytes = float(fallback_bytes)
-                repo_size_bytes_std = 0.0
-        run_count = len(run_metrics)
-        failed_runs = 0
-        nonzero_exits: List[int] = []
-        for r in run_metrics:
-            ex = r["exit_status"]
-            if ex is None or ex != 0:
-                failed_runs += 1
-            if ex not in (None, 0):
-                nonzero_exits.append(ex)
-        if run_count == 0:
-            exit_status = None
-        elif nonzero_exits:
-            exit_status = max(nonzero_exits)
-        elif failed_runs > 0:
-            exit_status = 1
-        else:
-            exit_status = 0
-        records.append(
-            {
-                "op": op,
-                "tool": tool,
-                "phase": phase,
-                "duration_s": duration_s,
-                "duration_s_std": duration_s_std,
-                "throughput_mib_s": throughput_mib_s,
-                "throughput_mib_s_std": throughput_mib_s_std,
-                "cpu_pct_raw": fmt_cpu_pct(cpu_pct_value),
-                "cpu_pct_value": cpu_pct_value,
-                "cpu_pct_std": cpu_pct_std,
-                "user_s": user_s,
-                "user_s_std": user_s_std,
-                "sys_s": sys_s,
-                "sys_s_std": sys_s_std,
-                "cpu_s": cpu_s,
-                "cpu_s_std": cpu_s_std,
-                "maxrss_kb": maxrss_kb,
-                "maxrss_kb_std": maxrss_kb_std,
-                "voluntary_ctx_switches": voluntary_ctx_switches,
-                "voluntary_ctx_switches_std": voluntary_ctx_switches_std,
-                "involuntary_ctx_switches": involuntary_ctx_switches,
-                "involuntary_ctx_switches_std": involuntary_ctx_switches_std,
-                "fs_in": fs_in,
-                "fs_in_std": fs_in_std,
-                "fs_out": fs_out,
-                "fs_out_std": fs_out_std,
-                "repo_size_bytes": repo_size_bytes,
-                "repo_size_bytes_std": repo_size_bytes_std,
-                "repo_size": repo_sizes.get(tool, "NA"),
-                "run_count": run_count,
-                "failed_runs": failed_runs,
-                "exit_status": exit_status,
-            }
-        )
-    return records, dataset_bytes, dataset_files
+def _cell(record: dict, key: str, fmt) -> str:
+    v = record.get(key)
+    if fmt == "s":
+        return "NA" if v is None else str(v)
+    if fmt == "i":
+        return "NA" if v is None else str(int(v))
+    return "NA" if v is None else f"{v:.{fmt}f}"
 
 
-def _record_has_data(record: dict | None) -> bool:
-    if not record:
-        return False
-    return int(record.get("run_count", 0) or 0) > 0
-
-
-def merge_records(
-    current_records: List[dict],
-    backfill_records: List[dict],
-    mode: str,
-    selected_tool: str | None = None,
-) -> List[dict]:
-    current_map = {r["op"]: r for r in current_records}
-    backfill_map = {r["op"]: r for r in backfill_records}
-    merged: List[dict] = []
-
-    for op in OPS:
-        current = current_map.get(op)
-        backfill = backfill_map.get(op)
-        chosen = current
-        tool = op.split("_", 1)[0]
-
-        if mode == "nonselected":
-            if selected_tool is None:
-                raise ValueError("selected_tool is required for nonselected backfill mode")
-            if tool != selected_tool and not _record_has_data(current) and backfill is not None:
-                chosen = backfill
-        elif mode == "missing":
-            if not _record_has_data(current) and backfill is not None:
-                chosen = backfill
-        else:
-            raise ValueError(f"unsupported backfill mode: {mode}")
-
-        if chosen is not None:
-            merged.append(chosen)
-
-    return merged
-
-
-def apply_backfill_records(
-    records: List[dict],
-    backfill_roots: List[str],
-    backfill_mode: str,
-    selected_tool_arg: str,
-) -> tuple[List[dict], List[str], str]:
-    if not backfill_roots:
-        return records, [], selected_tool_arg
-
-    selected_tool: str | None = None
-    if backfill_mode == "nonselected":
-        if selected_tool_arg not in TOOLS:
-            raise ValueError(f"--selected-tool must be one of: {', '.join(TOOLS)}")
-        selected_tool = selected_tool_arg
-
-    applied_roots: List[str] = []
-    merged = records
-    for root_str in backfill_roots:
-        backfill_root = pathlib.Path(root_str).expanduser()
-        if not backfill_root.is_dir():
-            raise ValueError(f"backfill root dir not found: {backfill_root}")
-        backfill_records, _backfill_dataset_bytes, _backfill_dataset_files = build_records(backfill_root)
-        merged = merge_records(merged, backfill_records, backfill_mode, selected_tool)
-        applied_roots.append(str(backfill_root))
-
-    return merged, applied_roots, selected_tool_arg
-
-
-def fmt_float(v: float | None, digits: int) -> str:
-    if v is None:
-        return "NA"
-    return f"{v:.{digits}f}"
-
-
-def fmt_int(v: int | None) -> str:
-    if v is None:
-        return "NA"
-    return str(v)
+def _rows(records: List[dict]) -> List[List[str]]:
+    return [[_cell(r, key, fmt) for _h, key, fmt in TABLE_COLUMNS] for r in records]
 
 
 def records_tsv(records: List[dict]) -> str:
-    lines = [
-        (
-            "op\truns\tfailed_runs\tduration_s\tduration_s_std\tthroughput_mib_s\tthroughput_mib_s_std\tcpu%"
-            "\tcpu_pct_std\tuser_s\tuser_s_std\tsys_s\tsys_s_std\tmaxrss_kb\tmaxrss_kb_std\tfs_in\tfs_in_std"
-            "\tfs_out\tfs_out_std\tvol_ctx_sw\tvol_ctx_sw_std\tinvol_ctx_sw\tinvol_ctx_sw_std"
-            "\trepo_size_bytes\trepo_size_bytes_std\trepo_size\texit"
-        )
-    ]
-    for r in records:
-        lines.append(
-            "\t".join(
-                [
-                    r["op"],
-                    fmt_int(r["run_count"]),
-                    fmt_int(r["failed_runs"]),
-                    fmt_float(r["duration_s"], 2),
-                    fmt_float(r["duration_s_std"], 2),
-                    fmt_float(r["throughput_mib_s"], 1),
-                    fmt_float(r["throughput_mib_s_std"], 1),
-                    r["cpu_pct_raw"],
-                    fmt_float(r["cpu_pct_std"], 1),
-                    fmt_float(r["user_s"], 2),
-                    fmt_float(r["user_s_std"], 2),
-                    fmt_float(r["sys_s"], 2),
-                    fmt_float(r["sys_s_std"], 2),
-                    fmt_float(r["maxrss_kb"], 0),
-                    fmt_float(r["maxrss_kb_std"], 0),
-                    fmt_float(r["fs_in"], 0),
-                    fmt_float(r["fs_in_std"], 0),
-                    fmt_float(r["fs_out"], 0),
-                    fmt_float(r["fs_out_std"], 0),
-                    fmt_float(r["voluntary_ctx_switches"], 0),
-                    fmt_float(r["voluntary_ctx_switches_std"], 0),
-                    fmt_float(r["involuntary_ctx_switches"], 0),
-                    fmt_float(r["involuntary_ctx_switches_std"], 0),
-                    fmt_float(r["repo_size_bytes"], 0),
-                    fmt_float(r["repo_size_bytes_std"], 0),
-                    r["repo_size"],
-                    fmt_int(r["exit_status"]),
-                ]
-            )
-        )
+    lines = ["\t".join(h for h, _k, _f in TABLE_COLUMNS)] + ["\t".join(row) for row in _rows(records)]
     return "\n".join(lines) + "\n"
 
 
 def records_markdown(records: List[dict]) -> str:
-    lines = [
-        (
-            "| op | runs | failed_runs | duration_s | duration_s_std | throughput_mib_s | throughput_mib_s_std | "
-            "cpu% | cpu_pct_std | user_s | user_s_std | sys_s | sys_s_std | maxrss_kb | maxrss_kb_std | fs_in | "
-            "fs_in_std | fs_out | fs_out_std | vol_ctx_sw | vol_ctx_sw_std | invol_ctx_sw | invol_ctx_sw_std | "
-            "repo_size_bytes | repo_size_bytes_std | repo_size | exit |"
-        ),
-        "|---|" + "---:|" * 26,
-    ]
-    for r in records:
-        lines.append(
-            "| "
-            + " | ".join(
-                [
-                    r["op"],
-                    fmt_int(r["run_count"]),
-                    fmt_int(r["failed_runs"]),
-                    fmt_float(r["duration_s"], 2),
-                    fmt_float(r["duration_s_std"], 2),
-                    fmt_float(r["throughput_mib_s"], 1),
-                    fmt_float(r["throughput_mib_s_std"], 1),
-                    r["cpu_pct_raw"],
-                    fmt_float(r["cpu_pct_std"], 1),
-                    fmt_float(r["user_s"], 2),
-                    fmt_float(r["user_s_std"], 2),
-                    fmt_float(r["sys_s"], 2),
-                    fmt_float(r["sys_s_std"], 2),
-                    fmt_float(r["maxrss_kb"], 0),
-                    fmt_float(r["maxrss_kb_std"], 0),
-                    fmt_float(r["fs_in"], 0),
-                    fmt_float(r["fs_in_std"], 0),
-                    fmt_float(r["fs_out"], 0),
-                    fmt_float(r["fs_out_std"], 0),
-                    fmt_float(r["voluntary_ctx_switches"], 0),
-                    fmt_float(r["voluntary_ctx_switches_std"], 0),
-                    fmt_float(r["involuntary_ctx_switches"], 0),
-                    fmt_float(r["involuntary_ctx_switches_std"], 0),
-                    fmt_float(r["repo_size_bytes"], 0),
-                    fmt_float(r["repo_size_bytes_std"], 0),
-                    r["repo_size"],
-                    fmt_int(r["exit_status"]),
-                ]
-            )
-            + " |"
-        )
+    lines = ["| " + " | ".join(h for h, _k, _f in TABLE_COLUMNS) + " |",
+             "|---|" + "---:|" * (len(TABLE_COLUMNS) - 1)]
+    lines += ["| " + " | ".join(row) + " |" for row in _rows(records)]
     return "\n".join(lines) + "\n"
 
 
@@ -586,11 +198,7 @@ def write_summary_outputs(
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "summary.tsv").write_text(records_tsv(records))
     (out_dir / "summary.md").write_text(records_markdown(records))
-    payload = {
-        "dataset_bytes": dataset_bytes,
-        "dataset_files": dataset_files,
-        "records": records,
-    }
+    payload = {"dataset_bytes": dataset_bytes, "dataset_files": dataset_files, "records": records}
     if summary_meta:
         payload.update(summary_meta)
     (out_dir / "summary.json").write_text(json.dumps(payload, indent=2))
@@ -602,55 +210,21 @@ def print_summary(root: pathlib.Path, records: List[dict], dataset_bytes: int | 
         print(f"dataset_bytes: {dataset_bytes}")
     if dataset_files is not None:
         print(f"dataset_files: {dataset_files}")
-    print(
-        (
-            "op\truns\tfailed_runs\tduration_s\tduration_s_std\tthroughput_mib_s\tthroughput_mib_s_std\tcpu%"
-            "\tcpu_pct_std\tuser_s\tuser_s_std\tsys_s\tsys_s_std\tmaxrss_kb\tmaxrss_kb_std\tfs_in\tfs_in_std"
-            "\tfs_out\tfs_out_std\tvol_ctx_sw\tvol_ctx_sw_std\tinvol_ctx_sw\tinvol_ctx_sw_std"
-            "\trepo_size_bytes\trepo_size_bytes_std\trepo_size\texit"
-        )
-    )
-    for r in records:
-        print(
-            "\t".join(
-                [
-                    r["op"],
-                    fmt_int(r["run_count"]),
-                    fmt_int(r["failed_runs"]),
-                    fmt_float(r["duration_s"], 2),
-                    fmt_float(r["duration_s_std"], 2),
-                    fmt_float(r["throughput_mib_s"], 1),
-                    fmt_float(r["throughput_mib_s_std"], 1),
-                    r["cpu_pct_raw"],
-                    fmt_float(r["cpu_pct_std"], 1),
-                    fmt_float(r["user_s"], 2),
-                    fmt_float(r["user_s_std"], 2),
-                    fmt_float(r["sys_s"], 2),
-                    fmt_float(r["sys_s_std"], 2),
-                    fmt_float(r["maxrss_kb"], 0),
-                    fmt_float(r["maxrss_kb_std"], 0),
-                    fmt_float(r["fs_in"], 0),
-                    fmt_float(r["fs_in_std"], 0),
-                    fmt_float(r["fs_out"], 0),
-                    fmt_float(r["fs_out_std"], 0),
-                    fmt_float(r["voluntary_ctx_switches"], 0),
-                    fmt_float(r["voluntary_ctx_switches_std"], 0),
-                    fmt_float(r["involuntary_ctx_switches"], 0),
-                    fmt_float(r["involuntary_ctx_switches_std"], 0),
-                    fmt_float(r["repo_size_bytes"], 0),
-                    fmt_float(r["repo_size_bytes_std"], 0),
-                    r["repo_size"],
-                    fmt_int(r["exit_status"]),
-                ]
-            )
-        )
+    print(records_tsv(records), end="")
 
 
-def _chart_values(records: List[dict], metric: str) -> dict:
-    by_tool_phase: dict = {(r["tool"], r["phase"]): r for r in records}
+def chart_tools(records: List[dict]) -> List[str]:
+    """Tools with data, in the canonical order (others after); all of TOOLS when none has data."""
+    present = [r["tool"] for r in records if _record_has_data(r)]
+    ordered = [t for t in TOOLS if t in present] + sorted({t for t in present if t not in TOOLS})
+    return ordered or list(TOOLS)
+
+
+def _chart_values(records: List[dict], metric: str, tools: List[str] | None = None) -> dict:
+    by_tool_phase: dict = {(r["tool"], r["phase"]): r for r in records if _record_has_data(r)}
     backup: List[float] = []
     restore: List[float] = []
-    for tool in TOOLS:
+    for tool in tools or TOOLS:
         b = by_tool_phase.get((tool, "backup"))
         r = by_tool_phase.get((tool, "restore"))
         bv = b.get(metric) if b else None
@@ -664,9 +238,7 @@ def generate_chart_with_deps(
     root: pathlib.Path,
     out_file: pathlib.Path,
     records: List[dict],
-    backfill_roots: List[str] | None = None,
-    backfill_mode: str = "nonselected",
-    selected_tool: str = "",
+    meta: dict | None = None,
 ) -> int:
     try:
         import matplotlib.gridspec as gridspec
@@ -678,13 +250,15 @@ def generate_chart_with_deps(
         print(f"chart dependencies missing: {e}", file=sys.stderr)
         return 2
 
-    tools_display = ["Vykar", "Restic", "Rustic", "Borg", "Kopia"]
-    duration = _chart_values(records, "duration_s")
-    cpu_seconds = _chart_values(records, "cpu_s")
-    user_seconds = _chart_values(records, "user_s")
-    sys_seconds = _chart_values(records, "sys_s")
-    memory = _chart_values(records, "maxrss_kb")
-    repo_size_gb = _chart_values(records, "repo_size_bytes")
+    meta = meta if meta is not None else load_meta(root)
+    tools = chart_tools(records)
+    tools_display = [t.capitalize() for t in tools]
+    duration = _chart_values(records, "duration_s", tools)
+    cpu_seconds = _chart_values(records, "cpu_s", tools)
+    user_seconds = _chart_values(records, "user_s", tools)
+    sys_seconds = _chart_values(records, "sys_s", tools)
+    memory = _chart_values(records, "maxrss_kb", tools)
+    repo_size_gb = _chart_values(records, "repo_size_bytes", tools)
     memory["backup"] = [v / 1024.0 if not math.isnan(v) else v for v in memory["backup"]]
     memory["restore"] = [v / 1024.0 if not math.isnan(v) else v for v in memory["restore"]]
     repo_size_gb["backup"] = [v / 1_000_000_000.0 if not math.isnan(v) else v for v in repo_size_gb["backup"]]
@@ -709,7 +283,7 @@ def generate_chart_with_deps(
         }
     )
 
-    x = np.arange(len(TOOLS))
+    x = np.arange(len(tools))
     w = 0.32
 
     backup_colors = [VYKAR if t == "Vykar" else OTHER for t in tools_display]
@@ -924,97 +498,8 @@ def generate_chart_with_deps(
         ax_top.spines["bottom"].set_visible(False)
         ax_bot.spines["top"].set_visible(False)
 
-    def draw_ctx_switches_broken_panel(ax_top, ax_bot, vals: dict) -> None:
-        backup_vals = np.array(vals["backup"], dtype=float)
-        restore_vals = np.array(vals["restore"], dtype=float)
-
-        for ax in (ax_top, ax_bot):
-            ax.bar(x - w / 2, backup_vals, w, color=backup_colors, zorder=3)
-            ax.bar(x + w / 2, restore_vals, w, color=restore_colors, zorder=3)
-
-        finite = np.concatenate([backup_vals[np.isfinite(backup_vals)], restore_vals[np.isfinite(restore_vals)]])
-        if not finite.size:
-            max_val = 1.0
-            lower_cap = 1.0
-            upper_min = 1.0
-            upper_max = 2.0
-        else:
-            sorted_vals = np.sort(finite)
-            max_val = float(sorted_vals[-1])
-            second_max = float(sorted_vals[-2]) if sorted_vals.size > 1 else max_val
-            lower_cap = max(second_max * 1.15, max_val * 0.18)
-            lower_cap = min(lower_cap, max_val * 0.75)
-            upper_min = max(lower_cap * 1.10, max_val * 0.88)
-            upper_max = max(upper_min + max_val * 0.06, max_val * 1.06)
-
-        ax_bot.set_ylim(0, lower_cap)
-        ax_top.set_ylim(upper_min, upper_max)
-
-        ax_top.spines["bottom"].set_visible(False)
-        ax_bot.spines["top"].set_visible(False)
-        ax_top.tick_params(bottom=False, labelbottom=False)
-
-        zigzag_n = 12
-        zx = np.linspace(-0.6, len(tools_display) - 0.4, zigzag_n * 2 + 1)
-        zy_amp_b = (ax_bot.get_ylim()[1] - ax_bot.get_ylim()[0]) * 0.018
-        zy_bot = [ax_bot.get_ylim()[1] + (zy_amp_b if i % 2 == 0 else -zy_amp_b) for i in range(len(zx))]
-        ax_bot.plot(zx, zy_bot, color="#78909c", linewidth=0.7, clip_on=False, zorder=10)
-
-        zy_amp_t = (ax_top.get_ylim()[1] - ax_top.get_ylim()[0]) * 0.018
-        zy_top = [ax_top.get_ylim()[0] + (zy_amp_t if i % 2 == 0 else -zy_amp_t) for i in range(len(zx))]
-        ax_top.plot(zx, zy_top, color="#78909c", linewidth=0.7, clip_on=False, zorder=10)
-
-        for i in range(len(tools_display)):
-            for values, x_off in ((backup_vals, -w / 2), (restore_vals, w / 2)):
-                v = float(values[i])
-                if not np.isfinite(v):
-                    continue
-                label = f"{int(round(v / 1000.0))}k"
-                if v > lower_cap:
-                    ax_top.text(
-                        x[i] + x_off,
-                        v + (upper_max - upper_min) * 0.03,
-                        label,
-                        ha="center",
-                        va="bottom",
-                        fontsize=7.5,
-                        color="#ff6666",
-                        fontweight="bold",
-                    )
-                else:
-                    ax_bot.text(
-                        x[i] + x_off,
-                        v + lower_cap * 0.012,
-                        label,
-                        ha="center",
-                        va="bottom",
-                        fontsize=7.5,
-                        color="#b0bec5",
-                        fontweight="bold",
-                    )
-
-        ax_bot.set_xticks(x)
-        ax_bot.set_xticklabels(tools_display, fontsize=10)
-        for label in ax_bot.get_xticklabels():
-            if "Vykar" in label.get_text():
-                label.set_color(VYKAR)
-                label.set_fontweight("bold")
-        ax_top.set_xticks([])
-        ax_top.set_title("I/O Wait Events  (↓ lower is better)", fontsize=10, color="#cfd8dc", pad=10)
-
-        for ax in (ax_top, ax_bot):
-            ax.yaxis.set_major_formatter(FuncFormatter(lambda y, _pos: f"{int(round(y / 1000.0))}k"))
-            ax.set_axisbelow(True)
-            ax.grid(axis="y", color="#2e3d44", linewidth=0.5)
-            ax.spines["top"].set_visible(False)
-            ax.spines["right"].set_visible(False)
-            ax.spines["left"].set_color("#2a2a40")
-            ax.spines["bottom"].set_color("#2a2a40")
-        ax_top.spines["bottom"].set_visible(False)
-        ax_bot.spines["top"].set_visible(False)
-
-    dataset_bytes = get_dataset_bytes(root)
-    dataset_files = get_dataset_file_count(root)
+    dataset_bytes = meta.get("dataset_bytes")
+    dataset_files = meta.get("dataset_files")
     dataset_gib = (dataset_bytes / (1024.0 ** 3)) if dataset_bytes else None
     if dataset_files is None:
         files_label = None
@@ -1033,7 +518,7 @@ def generate_chart_with_deps(
 
     fig = plt.figure(figsize=(12.5, 8.5))
     fig.suptitle(
-        f"Backup Tool Benchmark  ·  {dataset_label}",
+        f"Backup Tool Benchmark  ·  {dataset_label}{backend_label(meta)}",
         fontsize=16,
         fontweight="bold",
         color="#e8e8f0",
@@ -1076,7 +561,7 @@ def generate_chart_with_deps(
         bbox_to_anchor=(0.5, 0.005),
     )
 
-    run_timestamp_utc = infer_run_timestamp_utc(root)
+    run_timestamp_utc = infer_run_timestamp_utc(root, meta)
     if run_timestamp_utc:
         fig.text(
             0.995,
@@ -1095,12 +580,23 @@ def generate_chart_with_deps(
     return 0
 
 
-def cmd_summary(args: argparse.Namespace) -> int:
+def _load(args: argparse.Namespace) -> tuple[pathlib.Path, tuple] | int:
     root = pathlib.Path(args.root).expanduser()
     if not root.is_dir():
         print(f"root dir not found: {root}", file=sys.stderr)
         return 2
-    records, dataset_bytes, dataset_files = build_records(root)
+    try:
+        return root, build_records(root)
+    except (OSError, ValueError) as exc:
+        print(f"cannot read {root / 'results.json'}: {exc}", file=sys.stderr)
+        return 2
+
+
+def cmd_summary(args: argparse.Namespace) -> int:
+    loaded = _load(args)
+    if isinstance(loaded, int):
+        return loaded
+    root, (records, dataset_bytes, dataset_files) = loaded
     print_summary(root, records, dataset_bytes, dataset_files)
     if args.write_files:
         out_dir = pathlib.Path(args.out_dir).expanduser()
@@ -1110,66 +606,27 @@ def cmd_summary(args: argparse.Namespace) -> int:
 
 
 def cmd_chart(args: argparse.Namespace) -> int:
-    root = pathlib.Path(args.root).expanduser()
-    if not root.is_dir():
-        print(f"root dir not found: {root}", file=sys.stderr)
-        return 2
-    out_file = pathlib.Path(args.chart_file).expanduser()
-    records, _dataset_bytes, _dataset_files = build_records(root)
-    try:
-        records, _applied_backfill_roots, _selected_tool = apply_backfill_records(
-            records, args.backfill_root, args.backfill_mode, args.selected_tool
-        )
-    except ValueError as e:
-        print(str(e), file=sys.stderr)
-        return 2
-
-    return generate_chart_with_deps(
-        root,
-        out_file,
-        records,
-        backfill_roots=args.backfill_root,
-        backfill_mode=args.backfill_mode,
-        selected_tool=args.selected_tool,
-    )
+    loaded = _load(args)
+    if isinstance(loaded, int):
+        return loaded
+    root, (records, _dataset_bytes, _dataset_files) = loaded
+    return generate_chart_with_deps(root, pathlib.Path(args.chart_file).expanduser(), records)
 
 
 def cmd_all(args: argparse.Namespace) -> int:
-    root = pathlib.Path(args.root).expanduser()
-    if not root.is_dir():
-        print(f"root dir not found: {root}", file=sys.stderr)
-        return 2
-
+    loaded = _load(args)
+    if isinstance(loaded, int):
+        return loaded
+    root, (records, dataset_bytes, dataset_files) = loaded
     out_dir = pathlib.Path(args.out_dir).expanduser()
     out_dir.mkdir(parents=True, exist_ok=True)
-    chart_file = pathlib.Path(args.chart_file).expanduser()
-
-    records, dataset_bytes, dataset_files = build_records(root)
-    summary_meta: dict = {}
-    if args.backfill_root:
-        try:
-            records, applied_backfill_roots, selected_tool_arg = apply_backfill_records(
-                records, args.backfill_root, args.backfill_mode, args.selected_tool
-            )
-        except ValueError as e:
-            print(str(e), file=sys.stderr)
-            return 2
-        summary_meta["backfill_roots"] = applied_backfill_roots
-        summary_meta["selected_tool"] = selected_tool_arg
-        summary_meta["backfill_mode"] = args.backfill_mode
-
+    meta = load_meta(root)
     print_summary(root, records, dataset_bytes, dataset_files)
-    write_summary_outputs(out_dir, records, dataset_bytes, dataset_files, summary_meta=summary_meta)
+    write_summary_outputs(out_dir, records, dataset_bytes, dataset_files,
+                          summary_meta={"backend": meta.get("backend"), "rtt_ms": meta.get("rtt_ms"),
+                                        "rate": meta.get("rate"), "rounds": meta.get("rounds")})
     print(f"summary files: {out_dir}")
-
-    rc = generate_chart_with_deps(
-        root,
-        chart_file,
-        records,
-        backfill_roots=args.backfill_root,
-        backfill_mode=args.backfill_mode,
-        selected_tool=args.selected_tool,
-    )
+    rc = generate_chart_with_deps(root, pathlib.Path(args.chart_file).expanduser(), records, meta)
     if rc != 0:
         (out_dir / "chart_error.txt").write_text("failed to generate chart\n")
         return rc
@@ -1177,7 +634,7 @@ def cmd_all(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Benchmark summary/chart reporter")
+    p = argparse.ArgumentParser(prog="bench-report", description="Benchmark summary/chart reporter (reads <root>/results.json)")
     sub = p.add_subparsers(dest="command", required=True)
 
     ps = sub.add_parser("summary", help="print and optionally write summary tables")
@@ -1188,47 +645,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     pc = sub.add_parser("chart", help="generate chart PNG")
     pc.add_argument("root", help="benchmark root directory")
-    pc.add_argument(
-        "--chart-file",
-        default="",
-        help="output chart path (default: <root>/reports/benchmark.summary.png)",
-    )
-    pc.add_argument(
-        "--backfill-root",
-        action="append",
-        default=[],
-        help="previous benchmark root used for backfill (repeatable; newest first)",
-    )
-    pc.add_argument(
-        "--backfill-mode",
-        default="nonselected",
-        choices=["nonselected", "missing"],
-        help="record backfill policy",
-    )
-    pc.add_argument("--selected-tool", default="", help="tool selected in current run")
+    pc.add_argument("--chart-file", default="", help="output chart path (default: <root>/reports/benchmark.summary.png)")
     pc.set_defaults(func=cmd_chart)
 
     pa = sub.add_parser("all", help="summary + chart")
     pa.add_argument("root", help="benchmark root directory")
     pa.add_argument("--out-dir", default="", help="output dir for report files")
-    pa.add_argument(
-        "--chart-file",
-        default="",
-        help="output chart path (default: <out-dir>/benchmark.summary.png)",
-    )
-    pa.add_argument(
-        "--backfill-root",
-        action="append",
-        default=[],
-        help="previous benchmark root used for backfill (repeatable; newest first)",
-    )
-    pa.add_argument(
-        "--backfill-mode",
-        default="nonselected",
-        choices=["nonselected", "missing"],
-        help="record backfill policy",
-    )
-    pa.add_argument("--selected-tool", default="", help="tool selected in current run")
+    pa.add_argument("--chart-file", default="", help="output chart path (default: <out-dir>/benchmark.summary.png)")
     pa.set_defaults(func=cmd_all)
 
     return p

@@ -1,0 +1,23 @@
+# A small corpus for smoke runs (--corpus small): same shape as the default
+# one at ~1/40 of the size.
+description: "~256 MiB gen-0, ~4k files, 3 churn generations"
+seed: 1
+generations: 3
+size: 256mb
+files:
+  median: 3kb
+  sigma: 2.0
+  max: 16mb
+large:
+  count: 1
+  min: 32mb
+  max: 64mb
+  kinds: [mixed]
+tree:
+  files_per_dir: 20
+  max_depth: 7
+churn:
+  new_dirs: 3
+  rename_dirs: 2
+  delete_dirs: 1
+  large_modify: 1

@@ -1,18 +1,32 @@
-"""Autonomous vykar stress test.
+"""Autonomous vykar stress test: a repeat loop of correctness phases.
 
-Python rewrite of scripts/stress.sh with the same CLI flags.
+Every iteration runs `backup -> list -> restore + verify -> delete previous
+snapshot -> compact -> prune` (plus a periodic `check` / `check
+--verify-data`) through the same `phases.PhaseRunner` as `scenario`, on one
+repository owned by this run (`backends`, namespace `stress`). Format v6
+compact refuses to sweep a repository to empty (no snapshot listed while the
+index holds chunks), so each iteration deletes the previous iteration's
+snapshot and keeps the new one. The first failing phase stops the run and
+preserves every artifact for debugging; a passing run removes them.
+
+The data is a generated corpus (`--corpus`, see `store`): iteration i backs
+up generation (i - 1) mod N of it through the same `live/` path, so every
+iteration after the first backs up changed data (gen-N -> gen-0 included).
 """
 
 import argparse
 import os
 import shutil
-import subprocess
 import sys
 import time
 from datetime import datetime, timezone
 
+from . import backends as bk
 from . import config as cfg
-from . import vykar as vykar_cmd
+from . import host
+from . import store
+from . import tools as tl
+from .phases import PhaseRunner
 
 
 def _log(msg: str) -> None:
@@ -20,422 +34,150 @@ def _log(msg: str) -> None:
     print(f"[{ts}] {msg}", file=sys.stderr, flush=True)
 
 
-def _die(msg: str) -> None:
-    print(f"ERROR: {msg}", file=sys.stderr)
-    sys.exit(1)
+def iteration_phases(i: int, *, backend: str, check_every: int, verify_data_every: int) -> list[tuple[str, dict]]:
+    """(log name, phase) for iteration `i` (1-based)."""
+    backup: dict = {"action": "backup"}
+    if backend == "rest":
+        backup["args"] = ["--connections", "6"]
+    phases: list[tuple[str, dict]] = [
+        ("backup", backup),
+        ("list", {"action": "list", "last": 20, "expect_latest": True}),
+        ("restore", {"action": "verify"}),
+        ("delete", {"action": "delete_snapshot", "snapshot": "previous"}),
+        ("compact", {"action": "compact", "threshold": "0"}),
+        ("prune", {"action": "prune"}),
+    ]
+    if check_every > 0 and i % check_every == 0:
+        phases.append(("check", {"action": "check"}))
+    if verify_data_every > 0 and i % verify_data_every == 0:
+        phases.append(("check-data", {"action": "check", "verify_data": True}))
+    return phases
 
 
-def _run_vykar_logged(
-    vykar_bin: str,
-    config_path: str,
-    args: list[str],
-    *,
-    env: dict[str, str],
-    log_file: str,
-    time_v: bool = False,
-    timeout: int | None = None,
-) -> tuple[int, str]:
-    """Run vykar, capturing output to log_file. Returns (rc, log_file)."""
-    cmd = [vykar_bin, "--config", config_path] + args
-    resolved_timeout = timeout if timeout is not None else vykar_cmd.timeout_for_args(args)
-    if time_v:
-        time_file = log_file.replace(".log", ".timev")
-        full_cmd = ["/usr/bin/time", "-v", "-o", time_file] + cmd
-    else:
-        full_cmd = cmd
-
-    with open(log_file, "w") as f:
-        try:
-            result = subprocess.run(
-                full_cmd,
-                env=env,
-                stdout=f,
-                stderr=subprocess.STDOUT,
-                timeout=resolved_timeout,
-                check=False,
-            )
-        except subprocess.TimeoutExpired:
-            print(
-                f"Command timed out after {resolved_timeout} seconds: {' '.join(cmd)}",
-                file=f,
-                flush=True,
-            )
-            return 124, log_file
-
-    return result.returncode, log_file
+def iteration_gen(i: int, generations: int) -> int:
+    """The corpus generation iteration `i` (1-based) backs up."""
+    return (i - 1) % generations
 
 
-def _extract_snapshot_id_from_file(log_file: str) -> str | None:
-    """Parse snapshot ID from backup log output."""
-    with open(log_file) as f:
-        content = f.read()
-    return vykar_cmd.extract_snapshot_id(content)
+def counter_key(name: str, phase: dict, result: dict) -> str | None:
+    """The summary counter a passed phase adds to (None for a skipped delete)."""
+    if result.get("skipped"):
+        return None
+    return {"backup": "backups", "list": "lists", "restore": "restores", "delete": "deletes",
+            "compact": "compacts", "prune": "prunes", "check": "checks", "check-data": "verify_checks"}.get(name)
 
 
-def _verify_restore_matches(corpus_dir: str, restored_dir: str) -> bool:
-    """Diff corpus against restored directory."""
-    result = subprocess.run(
-        ["diff", "-qr", corpus_dir, restored_dir],
-        capture_output=True,
-        text=True,
-    )
-    return result.returncode == 0
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(
-        prog="stress",
-        description="Autonomous vykar stress test against a corpus dataset.",
-    )
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="stress", description="Autonomous vykar stress test against a generated "
+                                                                 "corpus, cycling through its generations.")
     parser.add_argument("--iterations", type=int, default=1000, help="loop count (default: 1000)")
-    parser.add_argument(
-        "--check-every",
-        type=int,
-        default=50,
-        help="run 'check' every N iterations; 0 disables (default: 50)",
-    )
-    parser.add_argument(
-        "--verify-data-every",
-        type=int,
-        default=0,
-        help="run 'check --verify-data' every N iters; 0 disables (default: 0)",
-    )
-    parser.add_argument(
-        "--backend",
-        choices=["local", "rest", "s3", "sftp"],
-        default="local",
-        help="storage backend (default: local)",
-    )
-    parser.add_argument(
-        "--drop-caches",
-        action="store_true",
-        help="drop OS file caches before backup and restore",
-    )
-    parser.add_argument(
-        "--time-v",
-        action="store_true",
-        help="capture /usr/bin/time -v per vykar step into logs",
-    )
+    parser.add_argument("--check-every", type=int, default=50,
+                        help="run 'check' every N iterations; 0 disables (default: 50)")
+    parser.add_argument("--verify-data-every", type=int, default=0,
+                        help="run 'check --verify-data' every N iters; 0 disables (default: 0)")
+    parser.add_argument("--backend", choices=list(bk.BACKENDS), default="local", help="storage backend (default: local)")
+    parser.add_argument("--drop-caches", action="store_true", help="drop OS file caches before backup and restore")
+    parser.add_argument("--time-v", action="store_true",
+                        help="write each step's wall/CPU/maxrss (wait4) next to its log and keep the logs")
+    parser.add_argument("--vykar-bin", default=None, help="vykar binary (default: from PATH)")
+    parser.add_argument("--corpus", default=store.DEFAULT_CORPUS,
+                        help=f"generated corpus: a spec name in scripts/corpora/ or a spec YAML "
+                             f"(default: {store.DEFAULT_CORPUS}; built under $CORPUS_ROOT if missing)")
+    args = parser.parse_args(argv)
+    vykar_bin = args.vykar_bin or shutil.which("vykar")
+    if not vykar_bin or not os.path.isfile(vykar_bin):
+        host.die("vykar binary not found on PATH; use --vykar-bin")
+    with store.open_corpus(args.corpus) as corpus:
+        run(args, corpus, os.path.abspath(vykar_bin))
 
-    args = parser.parse_args()
 
-    if args.time_v and not os.path.isfile("/usr/bin/time"):
-        _die("/usr/bin/time is required when --time-v is enabled")
-
+def run(args: argparse.Namespace, corpus: store.Corpus, vykar_bin: str) -> None:
     defaults = cfg.load_defaults()
+    corpus_dir = corpus.live_path
 
-    vykar_bin = shutil.which("vykar")
-    if not vykar_bin:
-        _die("vykar binary not found on PATH")
-    vykar_bin = os.path.abspath(vykar_bin)
-
-    corpus_dir = os.path.abspath(defaults.corpus_local)
-    if not os.path.isdir(corpus_dir):
-        _die(f"corpus directory not found: {corpus_dir}")
-    if not os.listdir(corpus_dir):
-        _die(f"corpus is empty: {corpus_dir}")
-
-    repo_label = f"stress-{args.backend}"
-
-    # Work directories
-    stress_root = os.environ.get(
-        "STRESS_ROOT",
-        os.path.join(defaults.runtime_root, "stress", args.backend),
-    )
+    stress_root = os.environ.get("STRESS_ROOT", os.path.join(defaults.runtime_root, "stress", args.backend))
     work_dir = os.path.join(stress_root, "work")
-    repo_dir = cfg.resolve_local_repo_path(f"{repo_label}-repo", "REPO_URL")
-    restore_dir = os.path.join(work_dir, "restore")
-    runtime_dir = os.path.join(work_dir, "runtime")
-    config_path = os.path.join(work_dir, "vykar.stress.yaml")
     log_dir = os.path.join(work_dir, "logs")
-    home_dir = os.path.join(runtime_dir, "home")
-    xdg_cache_dir = os.path.join(runtime_dir, "xdg-cache")
+    host.reset_dir(work_dir)
 
-    # State tracking
-    run_ok = False
-    current_iter = 0
-    current_step = "startup"
-    current_snapshot = ""
-
-    def cleanup() -> None:
-        if args.backend == "local" and os.path.exists(repo_dir):
-            shutil.rmtree(repo_dir, ignore_errors=True)
-        for d in [restore_dir, runtime_dir]:
-            if os.path.exists(d):
-                shutil.rmtree(d, ignore_errors=True)
-        if os.path.exists(config_path):
-            os.unlink(config_path)
-        if args.time_v and os.path.isdir(log_dir):
-            _log(f"Preserving logs (--time-v enabled): {log_dir}")
-        elif os.path.exists(log_dir):
-            shutil.rmtree(log_dir, ignore_errors=True)
-
-    def print_failure_context(exit_code: int) -> None:
-        print("Failure context:", file=sys.stderr)
-        print(f"  exit_code:      {exit_code}", file=sys.stderr)
-        print(f"  iteration:      {current_iter}", file=sys.stderr)
-        print(f"  step:           {current_step}", file=sys.stderr)
-        print(f"  snapshot:       {current_snapshot or '<none>'}", file=sys.stderr)
-        print(f"  repository_url: {repo_url}", file=sys.stderr)
-        if args.backend == "local":
-            print(f"  repository_dir: {repo_dir}", file=sys.stderr)
-
-    # Clean ephemeral state
-    cleanup()
-    for d in [restore_dir, log_dir, home_dir, xdg_cache_dir]:
-        os.makedirs(d, exist_ok=True)
-    if args.backend == "local":
-        os.makedirs(repo_dir, exist_ok=True)
-
-    # Resolve repo URL. Local backends are always kept under /mnt/repos so
-    # the source corpus and repository stay on separate drives.
-    env_repo_url = os.environ.get("REPO_URL")
-    if args.backend == "local":
-        repo_url = repo_dir
-    elif env_repo_url:
-        repo_url = env_repo_url
-    else:
-        repo_url = cfg.resolve_repo_url(args.backend, repo_label, defaults)
-
-    # Backend setup
-    if args.backend == "s3":
-        cfg.reset_minio(defaults)
-        cfg.ensure_backend_ready("s3", repo_url, defaults)
-
-    # Write config
-    cfg.write_vykar_config(
-        config_path,
-        backend=args.backend,
-        repo_label=repo_label,
-        corpus_path=corpus_dir,
-        repo_url=repo_url,
-        defaults=defaults,
-    )
-
-    # Build env
-    env = os.environ.copy()
-    env["VYKAR_PASSPHRASE"] = defaults.passphrase
-    env["HOME"] = home_dir
-    env["XDG_CACHE_HOME"] = xdg_cache_dir
-
-    _log(f"Stress backend={args.backend} repo_url={repo_url}")
-
+    run_id = f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{os.getpid()}"
     try:
-        # Delete + init repo
-        _log("Deleting repository before init")
-        current_step = "delete-repo"
-        rc, _ = _run_vykar_logged(
-            vykar_bin, config_path,
-            ["delete", "-R", repo_label, "--yes-delete-this-repo"],
-            env=env,
-            log_file=os.path.join(log_dir, "iter-000000-delete-repo.log"),
-        )
-        # Tolerate failure (repo may not exist)
+        repos = bk.make_backend(args.backend, defaults=defaults, run_id=run_id, namespace="stress",
+                                local_root=os.path.join(defaults.repo_root, "stress", run_id),
+                                s3_bucket="vykar-stress")
+        repos.preflight(work_dir)
+    except (RuntimeError, ValueError) as exc:
+        host.die(str(exc))
+    tag = "repo"
+    tool = tl.VykarTool(vykar_bin, defaults=defaults, repo_label=f"stress-{args.backend}", minimal_config=False,
+                        source=corpus_dir)
+    ctx = tl.RepoContext(repos.target(tag), os.path.join(work_dir, "state"), defaults.passphrase)
+    runner = PhaseRunner(tool, ctx, corpus_dir, work_dir, log_dir, drop_caches=args.drop_caches,
+                         write_timing=args.time_v, corpus=corpus)
+    _log(f"Stress backend={args.backend} repo_url={ctx.target.url} corpus={corpus.name} "
+         f"({corpus.generations} generations)")
 
-        _log("Initializing repository")
-        current_step = "init"
-        rc, _ = _run_vykar_logged(
-            vykar_bin, config_path,
-            ["init", "-R", repo_label],
-            env=env,
-            log_file=os.path.join(log_dir, "iter-000000-init.log"),
-            time_v=args.time_v,
-        )
-        if rc != 0:
-            _die("init failed")
+    current = {"iteration": 0, "step": "startup"}
 
-        _log(f"Starting stress run iterations={args.iterations}")
+    def fail(msg: str) -> None:
+        print("Failure context:", file=sys.stderr)
+        print(f"  iteration:      {current['iteration']}", file=sys.stderr)
+        print(f"  step:           {current['step']}", file=sys.stderr)
+        print(f"  snapshot:       {runner.latest_snapshot or '<none>'}", file=sys.stderr)
+        print(f"  repository_url: {ctx.target.url}", file=sys.stderr)
+        print(f"  logs:           {log_dir}", file=sys.stderr)
+        _log("Run failed; preserving artifacts for debugging")
+        host.die(msg)
 
-        # Counters
-        backups = lists = restores = deletes = compacts = prunes = checks = verify_checks = 0
-        start_ts = time.time()
+    def step(name: str, phase: dict, i: int) -> dict:
+        current["step"] = name
+        runner.log_prefix = f"iter-{i:06d}-"
+        result = runner.run(phase, name)
+        if not result["passed"]:
+            fail(f"{name} failed at iteration {i}: {result['detail'][:2000]}")
+        return result
 
-        for i in range(1, args.iterations + 1):
-            current_iter = i
-            current_snapshot = ""
-            iter_prefix = os.path.join(log_dir, f"iter-{i:06d}")
+    counts = dict.fromkeys(("backups", "lists", "restores", "deletes", "compacts", "prunes", "checks",
+                            "verify_checks"), 0)
+    repos.prepare(tag)
+    tool.prepare(ctx)
+    _log("Initializing repository")
+    step("init", {"action": "init"}, 0)
+    _log(f"Starting stress run iterations={args.iterations}")
+    start_ts = time.time()
+    for i in range(1, args.iterations + 1):
+        current["iteration"] = i
+        runner.activate(iteration_gen(i, corpus.generations))
+        for name, phase in iteration_phases(i, backend=args.backend, check_every=args.check_every,
+                                            verify_data_every=args.verify_data_every):
+            _log(f"[{i}/{args.iterations}] {name}" + (f" gen-{runner.gen}" if name == "backup" else ""))
+            result = step(name, phase, i)
+            key = counter_key(name, phase, result)
+            if key:
+                counts[key] += 1
+        _log(f"[{i}/{args.iterations}] done ({int(time.time() - start_ts)}s elapsed)")
 
-            # Optional cache drop pre-backup
-            if args.drop_caches:
-                _log(f"[{i}/{args.iterations}] drop caches (pre-backup)")
-                current_step = "drop-caches-pre-backup"
-                vykar_cmd.drop_caches()
+    elapsed = int(time.time() - start_ts)
+    _log("Stress run complete")
+    print("Summary:")
+    print(f"  iterations:          {args.iterations}")
+    for key, label in (("backups", "backups"), ("lists", "lists"), ("restores", "restores"), ("deletes", "deletes"),
+                       ("compacts", "compacts"), ("prunes", "prunes"), ("checks", "check"),
+                       ("verify_checks", "check --verify-data")):
+        print(f"  {label + ':':<21}{counts[key]}")
+    print(f"  elapsed_sec:         {elapsed}")
 
-            # Backup
-            _log(f"[{i}/{args.iterations}] backup")
-            current_step = "backup"
-            backup_args = ["backup", "-R", repo_label]
-            if args.backend == "rest":
-                backup_args.extend(["--connections", "6"])
-            rc, backup_log = _run_vykar_logged(
-                vykar_bin, config_path,
-                backup_args,
-                env=env,
-                log_file=f"{iter_prefix}-backup.log",
-                time_v=args.time_v,
-                timeout=3600,
-            )
-            if rc != 0:
-                _die(f"backup failed at iteration {i}")
-            snapshot = _extract_snapshot_id_from_file(backup_log)
-            if not snapshot:
-                _die(f"failed to parse snapshot ID at iteration {i}")
-            current_snapshot = snapshot
-            backups += 1
-
-            # List
-            _log(f"[{i}/{args.iterations}] list (snapshot {snapshot})")
-            current_step = "list"
-            rc, list_log = _run_vykar_logged(
-                vykar_bin, config_path,
-                ["list", "-R", repo_label, "--last", "20"],
-                env=env,
-                log_file=f"{iter_prefix}-list.log",
-                time_v=args.time_v,
-            )
-            if rc != 0:
-                _die(f"list failed at iteration {i}")
-            with open(list_log) as f:
-                if snapshot not in f.read():
-                    _die(f"snapshot '{snapshot}' missing from list output at iteration {i}")
-            lists += 1
-
-            # Restore
-            restore_target = os.path.join(restore_dir, "current")
-            if os.path.exists(restore_target):
-                shutil.rmtree(restore_target)
-            os.makedirs(restore_target, exist_ok=True)
-
-            if args.drop_caches:
-                _log(f"[{i}/{args.iterations}] drop caches (pre-restore)")
-                current_step = "drop-caches-pre-restore"
-                vykar_cmd.drop_caches()
-
-            _log(f"[{i}/{args.iterations}] restore")
-            current_step = "restore"
-            rc, _ = _run_vykar_logged(
-                vykar_bin, config_path,
-                ["restore", "-R", repo_label, snapshot, restore_target],
-                env=env,
-                log_file=f"{iter_prefix}-restore.log",
-                time_v=args.time_v,
-                timeout=3600,
-            )
-            if rc != 0:
-                _die(f"restore failed at iteration {i}")
-
-            # Verify
-            _log(f"[{i}/{args.iterations}] verify")
-            current_step = "verify"
-            if not _verify_restore_matches(corpus_dir, restore_target):
-                _die(f"restore verification failed at iteration {i}")
-            restores += 1
-
-            # Delete snapshot
-            _log(f"[{i}/{args.iterations}] delete")
-            current_step = "delete"
-            rc, _ = _run_vykar_logged(
-                vykar_bin, config_path,
-                ["snapshot", "delete", snapshot, "-R", repo_label],
-                env=env,
-                log_file=f"{iter_prefix}-delete.log",
-                time_v=args.time_v,
-            )
-            if rc != 0:
-                _die(f"snapshot delete failed at iteration {i}")
-            deletes += 1
-
-            # Compact
-            _log(f"[{i}/{args.iterations}] compact")
-            current_step = "compact"
-            rc, _ = _run_vykar_logged(
-                vykar_bin, config_path,
-                ["compact", "-R", repo_label, "--threshold", "0"],
-                env=env,
-                log_file=f"{iter_prefix}-compact.log",
-                time_v=args.time_v,
-            )
-            if rc != 0:
-                _die(f"compact failed at iteration {i}")
-            compacts += 1
-
-            # Prune
-            _log(f"[{i}/{args.iterations}] prune")
-            current_step = "prune"
-            rc, _ = _run_vykar_logged(
-                vykar_bin, config_path,
-                ["prune", "-R", repo_label],
-                env=env,
-                log_file=f"{iter_prefix}-prune.log",
-                time_v=args.time_v,
-            )
-            if rc != 0:
-                _die(f"prune failed at iteration {i}")
-            prunes += 1
-
-            # Periodic check
-            if args.check_every > 0 and i % args.check_every == 0:
-                _log(f"[{i}/{args.iterations}] check")
-                current_step = "check"
-                rc, _ = _run_vykar_logged(
-                    vykar_bin, config_path,
-                    ["check", "-R", repo_label],
-                    env=env,
-                    log_file=f"{iter_prefix}-check.log",
-                    time_v=args.time_v,
-                    timeout=3600,
-                )
-                if rc != 0:
-                    _die(f"check failed at iteration {i}")
-                checks += 1
-
-            # Periodic check --verify-data
-            if args.verify_data_every > 0 and i % args.verify_data_every == 0:
-                _log(f"[{i}/{args.iterations}] check --verify-data")
-                current_step = "check-verify-data"
-                rc, _ = _run_vykar_logged(
-                    vykar_bin, config_path,
-                    ["check", "-R", repo_label, "--verify-data"],
-                    env=env,
-                    log_file=f"{iter_prefix}-check-data.log",
-                    time_v=args.time_v,
-                    timeout=3600,
-                )
-                if rc != 0:
-                    _die(f"check --verify-data failed at iteration {i}")
-                verify_checks += 1
-
-            elapsed = int(time.time() - start_ts)
-            _log(f"[{i}/{args.iterations}] done ({elapsed}s elapsed)")
-
-        elapsed = int(time.time() - start_ts)
-        _log("Stress run complete")
-        print("Summary:")
-        print(f"  iterations:          {args.iterations}")
-        print(f"  backups:             {backups}")
-        print(f"  lists:               {lists}")
-        print(f"  restores:            {restores}")
-        print(f"  deletes:             {deletes}")
-        print(f"  compacts:            {compacts}")
-        print(f"  prunes:              {prunes}")
-        print(f"  check:               {checks}")
-        print(f"  check --verify-data: {verify_checks}")
-        print(f"  elapsed_sec:         {elapsed}")
-
-        current_step = "complete"
-        run_ok = True
-
-    except SystemExit:
-        raise
-    except Exception as exc:
-        print_failure_context(1)
-        _log(f"Run failed: {exc}")
-        _log("Preserving artifacts for debugging")
-        sys.exit(1)
-    finally:
-        if run_ok:
-            cleanup()
+    with host.shielded():
+        repos.cleanup(tag, lambda: runner.delete_repo("cleanup-delete-repo"))
+        repos.finish()
+        if args.time_v:
+            _log(f"Preserving logs (--time-v enabled): {log_dir}")
+            for name in os.listdir(work_dir):
+                if name != "logs":
+                    shutil.rmtree(os.path.join(work_dir, name), ignore_errors=True)
         else:
-            if current_step != "complete":
-                print_failure_context(1)
-                _log("Run failed; preserving artifacts for debugging")
+            shutil.rmtree(work_dir, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

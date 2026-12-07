@@ -1,0 +1,37 @@
+# The default corpus: benchmark, mem-ab, net-ab, profile and stress use it unless
+# given --corpus. Built once under $CORPUS_ROOT (default ~/corpora) by
+# `corpus build` or the first run that needs it; see scripts/README.md.
+# Changing anything here (or the generator version) makes the built corpus
+# stale: runs refuse it until `corpus build default --force`.
+description: "~10 GiB gen-0, ~100k files, 3 churn generations"
+seed: 1
+generations: 3
+size: 10gb
+files:
+  median: 3kb
+  sigma: 2.0
+  max: 64mb
+large:
+  count: 6
+  min: 256mb
+  max: 1gb
+  kinds: [binary, mixed, sparse]
+tree:
+  files_per_dir: 20
+  max_depth: 9
+duplicates:
+  copies: 0.02
+  shared: 0.5
+churn:
+  add: 0.02
+  delete: 0.01
+  append: 0.01
+  insert: 0.005
+  overwrite: 0.005
+  truncate: 0.002
+  touch: 0.005
+  rename: 0.005
+  new_dirs: 20
+  rename_dirs: 3
+  delete_dirs: 2
+  large_modify: 1

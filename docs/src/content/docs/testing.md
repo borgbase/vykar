@@ -236,12 +236,14 @@ Corpus seeds are committed and deterministic. `.github/workflows/fuzz.yml` runs 
 
 ## Scenario & Stress Tests
 
-The YAML-driven testbench (`scripts/testbench`) runs multi-phase workflows against all four real storage backends (**local**, **REST**, **S3/MinIO**, and **SFTP**) so storage-abstraction bugs cannot hide behind the local filesystem.
+The YAML-driven testbench (`scripts/testbench`) runs multi-phase workflows against all four real storage backends (**local**, **REST**, **S3/MinIO**, and **SFTP**) so storage-abstraction bugs cannot hide behind the local filesystem. Every run works on a repository of its own (a fresh directory or S3 prefix per run) and removes only that; scenarios and stress share one phase executor, so `verify` (restore + `diff --no-dereference`) means the same in both.
 
 | Mode | Workflow & coverage |
 |---|---|
-| Scenarios | Configurable corpus (mixed file types, up to 2 GB) through `init → backup → verify (restore + diff) → check → churn → prune → compact → cleanup`. Churn applies configurable adds, deletes, and edits with growth caps to verify incremental backup and deduplication |
-| Stress mode | Up to 1,000 iterations of `backup → list → restore → verify → delete → compact → prune` with periodic `check` (and optional `check --verify-data`). Catches state-accumulation bugs (leaking index entries, index bloat, stale caches) |
+| Scenarios | A generated corpus defined in the scenario YAML through `init → backup → verify (restore + diff) → check → churn → prune → compact → cleanup`. Each `churn` switches to the next generation of the corpus (adds, deletes, appends, mid-file inserts and overwrites, truncations, touches, file and directory renames), so incremental backup and deduplication see realistic change; `--ephemeral` generates the corpus from a random seed for broader coverage |
+| Stress mode | Up to 1,000 iterations of `backup → list → restore → verify → delete previous snapshot → compact → prune` with periodic `check` (and optional `check --verify-data`), cycling through the corpus generations so every iteration backs up changed data. Catches state-accumulation bugs (leaking index entries, index bloat, stale caches) |
+
+All of them back up generated corpora: deterministic from a spec and a seed (long-tailed file sizes, a deep tree, text, structured, incompressible, partially compressible and sparse content, controlled duplication), built once under `~/corpora` by `uv run corpus build`, with successive generations sharing unchanged files through hardlinks and switched in under one stable path so successive backups are real incrementals. The same package holds the measuring tools: `benchmark` (vykar vs restic, rustic, borg and kopia, on local disk or S3/MinIO at a simulated 40 ms RTT), `mem-ab` and `net-ab` (interleaved A/B comparisons of vykar binaries) and `profile` (heaptrack/perf). They share one sweep engine that runs every subject once per round in a rotated order, since measurements are only comparable within one sweep, and one `results.json` format; see `scripts/README.md`.
 
 ### Put-if-Absent Probe
 

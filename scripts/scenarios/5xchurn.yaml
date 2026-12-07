@@ -1,42 +1,29 @@
 name: "5xchurn"
 description: "5 churn rounds with mixed file types"
 
+# Generator spec (see scripts/README.md, "Corpora"); one generation per churn
+# phase, kept in the corpus store under $CORPUS_ROOT.
 corpus:
-  size_gib: 25
-  mix:
-    - type: txt
-      weight: 3
-      file_size: 500kb
-    - type: csv
-      weight: 2
-      file_size: 2mb
-    - type: bin
-      weight: 1
-      file_size: 2gb
-    - type: png
-      weight: 2
-      file_size: 200kb
-      options: { size: [800, 600] }
-    - type: docx
-      weight: 2
-      file_size: 300kb
-    - type: xlsx
-      weight: 1
-      file_size: 1mb
-    - type: xml
-      weight: 1
-      file_size: 500kb
-    - type: zip
-      weight: 1
-      file_size: 2mb
-      options: { inner_size: 50000 }
-  max_depth: 3
+  size: 2gb
+  mix: {text: 3, structured: 3, binary: 2, mixed: 2, archive: 1, sparse: 1}
+  large: {count: 1, min: 256mb, max: 512mb, kinds: [binary]}
+  tree: {files_per_dir: 25, max_depth: 5}
 
+# Per churn phase, as fractions of the files (counts for the directory and
+# large-file operations).
 churn:
-  add_files: 150
-  delete_files: 50
-  modify_files: 12
-  add_dirs: 6
+  add: 0.03
+  delete: 0.01
+  append: 0.005
+  insert: 0.005
+  overwrite: 0.005
+  truncate: 0.002
+  touch: 0.002
+  rename: 0.005
+  new_dirs: 6
+  rename_dirs: 2
+  delete_dirs: 1
+  large_modify: 1
 
 phases:
   - action: init

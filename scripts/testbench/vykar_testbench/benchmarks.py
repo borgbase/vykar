@@ -1,37 +1,53 @@
-"""Benchmark harness comparing vykar with restic, rustic, borg, kopia.
+"""Comparative benchmark: vykar vs restic, rustic, borg and kopia.
 
-Merges and replaces:
-- scripts/benchmarks/benchmark_runner/cli.py
-- scripts/benchmarks/benchmark_runner/defaults.py
-- scripts/benchmarks/benchmark_runner/runner.py
-- scripts/benchmarks/benchmark_runner/host.py
-- scripts/benchmarks/benchmark_runner/tools.py
+Every round runs each tool once, in an order rotated per round (the host
+drifts ~10% between sweeps, so tools are only compared side by side). Per
+tool and round the selected workloads run as a chain on a fresh repository,
+all backing up the stable `live/` path of a generated corpus (`--corpus`,
+see `store`): by default `full` (timed backup of gen-0 into the empty
+repository), `incremental` (timed backup of gen-1 on top of it) and
+`restore` (timed restore of the latest snapshot with the tool's cache
+wiped); each backup runs once per chain. Before every timed step storage is
+settled (sync, fstrim, nvme flush, 20 s cooldown) and the page cache dropped.
+
+`--backend local` keeps repositories under `<REPO_ROOT>/bench/<run-id>/`;
+`--backend s3` uses MinIO on loopback (one bucket, a prefix per tool and
+round) with netem latency on the endpoint port only (default 20 ms each way,
+40 ms RTT). borg 1.4 has no S3 support and is skipped there.
+
+Outputs (`$RUNTIME_ROOT/benchmarks/<stamp>/`): results.json (every run, tool
+versions and exact commands), summary.txt (medians + round-paired deltas vs
+vykar), commands.txt, repo-sizes.txt and <tool>.stats.txt (taken before the
+repositories are removed), per-run logs under runs/, and reports/ from
+`bench-report all`.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
-import random
 import shutil
-import subprocess
 import sys
 import time
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from dataclasses import dataclass
 from pathlib import Path
 
+from . import backends as bk
 from . import bench_report as report
 from . import config as cfg
-from .vykar import drop_caches as _drop_caches_shared
+from . import host
+from . import store
+from . import sweep as sw
+from . import tools as tl
+from .workloads import Dataset, Workload, parse_workloads
 
-
-# ---------------------------------------------------------------------------
-# Defaults / Config
-# ---------------------------------------------------------------------------
-
-TOOLS = ("vykar", "restic", "rustic", "borg", "kopia")
-PHASES = ("backup", "restore")
+TOOLS = tl.TOOL_NAMES
+BACKENDS = ("local", "s3")
+DEFAULT_WORKLOADS = {"local": "full,incremental,restore", "s3": "full,incremental,restore"}
+DEFAULT_S3_DELAY_MS = 20.0
+DEFAULT_BUCKET = "vykar-bench"
+NAMESPACE = "bench"
 
 
 class ConfigError(ValueError):
@@ -41,800 +57,270 @@ class ConfigError(ValueError):
 @dataclass(frozen=True)
 class BenchmarkConfig:
     runs: int
-    dataset_dir: Path
+    corpus: str
     selected_tools: tuple[str, ...]
     selected_tool_arg: str | None
-    repo_root: Path
-    runtime_root: Path
+    backend: str
+    workloads: tuple[Workload, ...]
+    delay_ms: float
+    rate: str | None
+    s3_bucket: str
+    keep_netem: bool
+    drop_caches: bool
+    settle: bool
+    run_id: str
     out_root: Path
-    logs_dir: Path
-    passphrase: str
-    user: str
-    vykar_repo: Path
-    restic_repo: Path
-    rustic_repo: Path
-    borg_repo: Path
-    kopia_repo: Path
-    kopia_config: Path
-    kopia_cache: Path
-    vykar_config_path: Path
-    restore_dirs: dict[str, Path] = field(default_factory=dict)
+    work_root: Path
+    defaults: cfg.Defaults
 
     @property
-    def dataset_snapshot1(self) -> Path:
-        return self.dataset_dir / "snapshot-1"
+    def restore_dest(self) -> Path:
+        return self.out_root / "restore"
 
     @property
-    def dataset_snapshot2(self) -> Path:
-        return self.dataset_dir / "snapshot-2"
-
-    @property
-    def dataset_benchmark(self) -> Path:
-        return self.dataset_dir
-
-    def repo_dir_for_tool(self, tool: str) -> Path:
-        return {
-            "vykar": self.vykar_repo,
-            "restic": self.restic_repo,
-            "rustic": self.rustic_repo,
-            "borg": self.borg_repo,
-            "kopia": self.kopia_repo,
-        }[tool]
-
-    def restore_dir_for_tool(self, tool: str) -> Path:
-        return self.restore_dirs[tool]
+    def rtt_ms(self) -> float:
+        return 2 * self.delay_ms
 
 
-def default_dataset_dir() -> Path:
-    return Path.home() / "corpus-local"
-
-
-def resolve_selected_tools(tool: str | None) -> tuple[str, ...]:
-    if tool is None:
-        return TOOLS
-    if tool not in TOOLS:
-        raise ConfigError(f"--tool must be one of: {', '.join(TOOLS)}")
-    return (tool,)
+def resolve_selected_tools(tool: str | None, backend: str) -> tuple[str, ...]:
+    if tool is not None:
+        if tool not in TOOLS:
+            raise ConfigError(f"--tool must be one of: {', '.join(TOOLS)}")
+        if not tl.make_tool(tool).supports(backend):
+            raise ConfigError(f"{tool} does not support the {backend} backend")
+        return (tool,)
+    selected = tuple(t for t in TOOLS if tl.make_tool(t).supports(backend))
+    for t in TOOLS:
+        if t not in selected:
+            print(f"[config] skipping {t}: no {backend} backend support", file=sys.stderr)
+    return selected
 
 
 def ensure_required_commands(selected_tools: tuple[str, ...]) -> None:
-    if not Path("/usr/bin/time").exists():
-        raise ConfigError("missing required command: /usr/bin/time")
     for tool in selected_tools:
         if shutil.which(tool) is None:
             raise ConfigError(f"missing required command: {tool}")
 
 
-def build_config(*, runs: int, tool: str | None, dataset: str | None) -> BenchmarkConfig:
+def build_config(
+    *,
+    runs: int,
+    tool: str | None,
+    corpus: str = store.DEFAULT_CORPUS,
+    backend: str = "local",
+    workload: str | None = None,
+    delay_ms: float | None = None,
+    rate: str | None = None,
+    s3_bucket: str = DEFAULT_BUCKET,
+    keep_netem: bool = False,
+    drop_caches: bool = True,
+    settle: bool = True,
+    out: str | None = None,
+) -> BenchmarkConfig:
     if runs <= 0:
         raise ConfigError("--runs must be a positive integer")
+    if backend not in BACKENDS:
+        raise ConfigError(f"--backend must be one of: {', '.join(BACKENDS)}")
+    try:
+        workloads = tuple(parse_workloads(workload or DEFAULT_WORKLOADS[backend]))
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from None
+    if delay_ms is None:
+        delay_ms = DEFAULT_S3_DELAY_MS if backend == "s3" else 0.0
+    if delay_ms < 0:
+        raise ConfigError("--delay-ms must be >= 0")
+    if backend == "local" and (delay_ms or rate):
+        raise ConfigError("--delay-ms/--rate shape the S3 endpoint; the local backend has no network")
 
-    dataset_dir = Path(dataset).expanduser() if dataset else default_dataset_dir()
-    dataset_dir = dataset_dir.resolve()
-    if not dataset_dir.is_dir():
-        raise ConfigError(f"dataset dir not found: {dataset_dir}")
-    if not (dataset_dir / "snapshot-1").is_dir():
-        raise ConfigError(f"missing required seed folder: {dataset_dir / 'snapshot-1'}")
-    if not (dataset_dir / "snapshot-2").is_dir():
-        raise ConfigError(f"missing required benchmark folder: {dataset_dir / 'snapshot-2'}")
+    try:
+        name, spec = store.load_spec(corpus)
+    except store.CorpusError as exc:
+        raise ConfigError(str(exc)) from None
+    need = max(w.max_gen for w in workloads)
+    if need > spec["generations"]:
+        raise ConfigError(f"corpus {name} has no gen-{need}, which the selected workloads need")
 
-    selected_tools = resolve_selected_tools(tool)
+    selected_tools = resolve_selected_tools(tool, backend)
     ensure_required_commands(selected_tools)
 
-    repo_root = cfg.resolve_local_repo_root()
-    runtime_root = Path(os.environ.get("RUNTIME_ROOT", str(Path.home() / "runtime"))).expanduser().resolve()
-    passphrase = os.environ.get("PASSPHRASE", "123")
-    user = os.environ.get("USER", "unknown")
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    out_root = runtime_root / "benchmarks" / stamp
-    logs_dir = out_root / "logs"
-
+    defaults = cfg.load_defaults()
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    run_id = f"{stamp}-{os.getpid()}"
+    out_root = Path(out).expanduser().resolve() if out else \
+        Path(defaults.runtime_root).expanduser().resolve() / "benchmarks" / stamp
+    work_root = Path(defaults.repo_root) / NAMESPACE / run_id
     return BenchmarkConfig(
-        runs=runs,
-        dataset_dir=dataset_dir,
-        selected_tools=selected_tools,
-        selected_tool_arg=tool,
-        repo_root=repo_root,
-        runtime_root=runtime_root,
-        out_root=out_root,
-        logs_dir=logs_dir,
-        passphrase=passphrase,
-        user=user,
-        vykar_repo=repo_root / "bench-vykar",
-        restic_repo=repo_root / "bench-restic",
-        rustic_repo=repo_root / "bench-rustic",
-        borg_repo=repo_root / "bench-borg",
-        kopia_repo=repo_root / "bench-kopia",
-        kopia_config=out_root / "kopia.repository.config",
-        kopia_cache=out_root / "kopia-cache",
-        vykar_config_path=out_root / "vykar.bench.yaml",
-        restore_dirs={
-            "vykar": out_root / "restore-vykar",
-            "restic": out_root / "restore-restic",
-            "rustic": out_root / "restore-rustic",
-            "borg": out_root / "restore-borg",
-            "kopia": out_root / "restore-kopia",
-        },
+        runs=runs, corpus=corpus, selected_tools=selected_tools, selected_tool_arg=tool,
+        backend=backend, workloads=workloads, delay_ms=delay_ms, rate=rate, s3_bucket=s3_bucket,
+        keep_netem=keep_netem, drop_caches=drop_caches, settle=settle, run_id=run_id, out_root=out_root,
+        work_root=work_root, defaults=defaults,
     )
 
 
-# ---------------------------------------------------------------------------
-# Host helpers
-# ---------------------------------------------------------------------------
+def make_backend(config: BenchmarkConfig) -> bk.Backend:
+    return bk.make_backend(config.backend, defaults=config.defaults, run_id=config.run_id, namespace=NAMESPACE,
+                           local_root=str(config.work_root / "repos"), s3_bucket=config.s3_bucket)
 
 
-def append_log(log_path: Path, message: str) -> None:
-    with log_path.open("a", encoding="utf-8") as handle:
-        handle.write(f"{message}\n")
+def make_subjects(config: BenchmarkConfig) -> list[sw.Subject]:
+    return [sw.Subject(t, tl.make_tool(t, config.defaults)) for t in config.selected_tools]
 
 
-def _capture_text(argv: list[str]) -> str:
-    try:
-        return subprocess.check_output(argv, text=True, stderr=subprocess.DEVNULL).strip()
-    except (FileNotFoundError, subprocess.CalledProcessError):
+def socket_buffer_problem(config: BenchmarkConfig, limits: dict[str, int | None] | None = None) -> str:
+    """The hard-error message when latency is on and socket buffers would cap throughput."""
+    if config.backend != "s3" or config.delay_ms <= 0:
         return ""
+    return host.socket_buffer_error(limits if limits is not None else host.socket_buffer_limits(), config.rtt_ms)
 
 
-def mount_target_for_path(path: Path) -> str | None:
-    if subprocess.run(["bash", "-lc", "command -v findmnt >/dev/null 2>&1"], check=False).returncode == 0:
-        out = _capture_text(["findmnt", "-n", "-o", "TARGET", "--target", str(path)])
-        return out.splitlines()[0] if out else None
-    out = _capture_text(["df", "-P", str(path)])
-    lines = out.splitlines()
-    if len(lines) < 2:
-        return None
-    parts = lines[1].split()
-    return parts[5] if len(parts) >= 6 else None
-
-
-def mount_source_for_path(path: Path) -> str | None:
-    if subprocess.run(["bash", "-lc", "command -v findmnt >/dev/null 2>&1"], check=False).returncode == 0:
-        out = _capture_text(["findmnt", "-n", "-o", "SOURCE", "--target", str(path)])
-        return out.splitlines()[0] if out else None
-    out = _capture_text(["df", "-P", str(path)])
-    lines = out.splitlines()
-    if len(lines) < 2:
-        return None
-    parts = lines[1].split()
-    return parts[0] if parts else None
-
-
-def nvme_namespace_for_source(source: str | None) -> str | None:
-    if not source:
-        return None
-    if source.startswith("/dev/nvme") and "p" in source:
-        return source.rsplit("p", 1)[0]
-    if source.startswith("/dev/nvme"):
-        return source
-    return None
-
-
-def build_storage_settle_targets(paths: list[Path]) -> tuple[list[str], list[str]]:
-    trim_mounts: list[str] = []
-    nvme_devices: list[str] = []
-    for path in paths:
-        mount = mount_target_for_path(path)
-        if mount and mount not in trim_mounts:
-            trim_mounts.append(mount)
-        source = mount_source_for_path(path)
-        nvme_device = nvme_namespace_for_source(source)
-        if nvme_device and nvme_device not in nvme_devices:
-            nvme_devices.append(nvme_device)
-    return trim_mounts, nvme_devices
-
-
-def _run_logged(argv: list[str], log_path: Path) -> bool:
-    with log_path.open("a", encoding="utf-8") as handle:
-        rc = subprocess.run(argv, stdout=handle, stderr=handle, check=False).returncode
-    return rc == 0
-
-
-def run_storage_settle(log_path: Path, trim_mounts: list[str], nvme_devices: list[str]) -> None:
-    append_log(log_path, "[measure-prepare] sync storage")
-    _run_logged(["sync"], log_path)
-
-    if trim_mounts:
-        for mount in trim_mounts:
-            if not _run_logged(["sudo", "-n", "fstrim", "-v", mount], log_path):
-                append_log(log_path, f"[measure-prepare] fstrim skipped/failed mount={mount}")
-    else:
-        append_log(log_path, "[measure-prepare] fstrim skipped (no mount targets resolved)")
-
-    if subprocess.run(["bash", "-lc", "command -v nvme >/dev/null 2>&1"], check=False).returncode == 0:
-        if nvme_devices:
-            for dev in nvme_devices:
-                if not _run_logged(["sudo", "-n", "nvme", "flush", dev], log_path):
-                    append_log(log_path, f"[measure-prepare] nvme flush skipped/failed device={dev}")
-        else:
-            append_log(log_path, "[measure-prepare] nvme flush skipped (no nvme devices resolved)")
-    else:
-        append_log(log_path, "[measure-prepare] nvme cli missing; skipping nvme flush")
-
-    append_log(log_path, "[measure-prepare] cooldown sleep 20s")
-    time.sleep(20)
-
-
-def drop_caches(log_path: Path) -> None:
-    _run_logged(["sync"], log_path)
-    if not Path("/proc/sys/vm/drop_caches").exists():
-        return
-    if subprocess.run(["sudo", "-n", "true"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
-        append_log(log_path, "drop_caches: passwordless sudo unavailable; skipping")
-        return
-    with log_path.open("a", encoding="utf-8") as handle:
-        subprocess.run(
-            ["sudo", "-n", "tee", "/proc/sys/vm/drop_caches"],
-            input="3\n",
-            text=True,
-            stdout=subprocess.DEVNULL,
-            stderr=handle,
-            check=False,
-        )
-
-
-# ---------------------------------------------------------------------------
-# Tool-specific commands
-# ---------------------------------------------------------------------------
-
-
-@dataclass
-class CommandSpec:
-    argv: list[str]
-    cwd: Path | None = None
-    env_overrides: dict[str, str] = field(default_factory=dict)
-
-
-@dataclass
-class RunState:
-    vykar_restore_snapshot: str = ""
-    borg_backup_archive: str = ""
-    borg_restore_archive: str = ""
-
-
-def write_vykar_config(config: BenchmarkConfig) -> None:
-    config.vykar_config_path.write_text(
-        "\n".join(
-            [
-                "repositories:",
-                f'  - url: "{config.vykar_repo}"',
-                "    label: bench",
-                "compression:",
-                "  algorithm: zstd",
-                "",
-            ]
-        ),
-        encoding="utf-8",
-    )
-    os.chmod(config.vykar_config_path, 0o600)
-
-
-def make_base_env(config: BenchmarkConfig) -> dict[str, str]:
-    env = os.environ.copy()
-    env.update(
-        {
-            "VYKAR_CONFIG": str(config.vykar_config_path),
-            "VYKAR_PASSPHRASE": config.passphrase,
-            "RESTIC_REPOSITORY": str(config.restic_repo),
-            "RESTIC_PASSWORD": config.passphrase,
-            "RUSTIC_REPOSITORY": str(config.rustic_repo),
-            "RUSTIC_PASSWORD": config.passphrase,
-            "BORG_REPO": str(config.borg_repo),
-            "BORG_PASSPHRASE": config.passphrase,
-            "KOPIA_PASSWORD": config.passphrase,
-        }
-    )
-    return env
-
-
-def _run(argv: list[str], env: dict[str, str], log_path: Path | None = None, cwd: Path | None = None) -> int:
-    stdout = stderr = subprocess.DEVNULL
-    if log_path is not None:
-        handle = log_path.open("a", encoding="utf-8")
-        try:
-            return subprocess.run(argv, env=env, cwd=cwd, stdout=handle, stderr=handle, check=False).returncode
-        finally:
-            handle.close()
-    return subprocess.run(argv, env=env, cwd=cwd, stdout=stdout, stderr=stderr, check=False).returncode
-
-
-def clear_dir_contents(path: Path, log_path: Path) -> bool:
-    path.mkdir(parents=True, exist_ok=True)
-    okay = True
-    for child in path.iterdir():
-        try:
-            if child.is_dir() and not child.is_symlink():
-                shutil.rmtree(child)
-            else:
-                child.unlink()
-        except FileNotFoundError:
-            continue
-        except OSError:
-            okay = False
-    if not okay:
-        with log_path.open("a", encoding="utf-8") as handle:
-            handle.write(f"[measure-prepare] failed to clean restore dir: {path}\n")
-    return okay
-
-
-def reset_repo_for_tool(tool: str, config: BenchmarkConfig, log_path: Path) -> int:
-    repo = config.repo_dir_for_tool(tool)
-    if _run(["sudo", "-n", "rm", "-rf", str(repo)], os.environ.copy(), log_path) != 0:
-        return 1
-    if _run(["sudo", "-n", "mkdir", "-p", str(repo)], os.environ.copy(), log_path) != 0:
-        return 1
-    if _run(["sudo", "-n", "chown", "-R", f"{config.user}:{config.user}", str(repo)], os.environ.copy(), log_path) != 0:
-        return 1
-    if tool == "kopia":
-        if config.kopia_config.exists():
-            config.kopia_config.unlink()
-        if config.kopia_cache.exists():
-            shutil.rmtree(config.kopia_cache)
-        config.kopia_cache.mkdir(parents=True, exist_ok=True)
-    return 0
-
-
-def cleanup_repo_for_tool(tool: str, config: BenchmarkConfig, log_path: Path | None = None) -> int:
-    repo = config.repo_dir_for_tool(tool)
-    env = os.environ.copy()
-    if _run(["sudo", "-n", "rm", "-rf", str(repo)], env, log_path) != 0:
-        return 1
-    if _run(["sudo", "-n", "mkdir", "-p", str(repo)], env, log_path) != 0:
-        return 1
-    return _run(["sudo", "-n", "chown", "-R", f"{config.user}:{config.user}", str(repo)], env, log_path)
-
-
-def cleanup_restore_for_tool(tool: str, config: BenchmarkConfig) -> None:
-    restore_dir = config.restore_dir_for_tool(tool)
-    if restore_dir.exists():
-        shutil.rmtree(restore_dir)
-    restore_dir.mkdir(parents=True, exist_ok=True)
-
-
-def init_repo_for_tool(tool: str, config: BenchmarkConfig) -> CommandSpec:
-    if tool == "vykar":
-        return CommandSpec(["vykar", "init", "-R", "bench"])
-    if tool == "restic":
-        return CommandSpec(["restic", "init"])
-    if tool == "rustic":
-        return CommandSpec(["rustic", "init"])
-    if tool == "borg":
-        return CommandSpec(["borg", "init", "--encryption=repokey-blake2"])
-    return CommandSpec(
-        [
-            "kopia", "--config-file", str(config.kopia_config),
-            "repository", "create", "filesystem",
-            f"--path={config.kopia_repo}",
-            f"--cache-directory={config.kopia_cache}",
-        ]
-    )
-
-
-def post_init_for_tool(tool: str, config: BenchmarkConfig) -> CommandSpec | None:
-    if tool != "kopia":
-        return None
-    return CommandSpec(
-        [
-            "kopia", "--config-file", str(config.kopia_config),
-            "policy", "set", "--global", "--compression=zstd",
-        ]
-    )
-
-
-def seed_backup_for_tool(tool: str, config: BenchmarkConfig) -> CommandSpec:
-    src = str(config.dataset_snapshot1)
-    if tool == "vykar":
-        return CommandSpec(["vykar", "backup", "-R", "bench", "-l", "bench", src])
-    if tool == "restic":
-        return CommandSpec(["restic", "backup", src])
-    if tool == "rustic":
-        return CommandSpec(["rustic", "backup", src])
-    if tool == "borg":
-        return CommandSpec(["borg", "create", "--compression", "zstd,3", "::bench-seed", src])
-    return CommandSpec(["kopia", "--config-file", str(config.kopia_config), "snapshot", "create", src])
-
-
-def resolve_latest_vykar_snapshot(config: BenchmarkConfig, env: dict[str, str]) -> str | None:
-    proc = subprocess.run(
-        ["vykar", "list", "-R", "bench", "--last", "1"],
-        env=env, text=True, capture_output=True, check=False,
-    )
-    if proc.returncode != 0:
-        return None
-    lines = [line for line in proc.stdout.splitlines() if line.strip()]
-    if len(lines) < 2:
-        return None
-    return lines[1].split()[0]
-
-
-def resolve_latest_borg_archive(env: dict[str, str]) -> str | None:
-    proc = subprocess.run(
-        ["borg", "list", "--short"],
-        env=env, text=True, capture_output=True, check=False,
-    )
-    if proc.returncode != 0:
-        return None
-    lines = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
-    return lines[-1] if lines else None
-
-
-def measurement_command(tool: str, phase: str, config: BenchmarkConfig, state: RunState) -> CommandSpec:
-    dataset = str(config.dataset_benchmark)
-    restore_dir = str(config.restore_dir_for_tool(tool))
-    if tool == "vykar" and phase == "backup":
-        return CommandSpec(["vykar", "backup", "-R", "bench", "-l", "bench", dataset])
-    if tool == "vykar" and phase == "restore":
-        return CommandSpec(["vykar", "restore", "-R", "bench", state.vykar_restore_snapshot, restore_dir])
-    if tool == "restic" and phase == "backup":
-        return CommandSpec(["restic", "backup", dataset])
-    if tool == "restic" and phase == "restore":
-        return CommandSpec(["restic", "restore", "latest", "--target", restore_dir])
-    if tool == "rustic" and phase == "backup":
-        return CommandSpec(["rustic", "backup", dataset])
-    if tool == "rustic" and phase == "restore":
-        return CommandSpec(["rustic", "restore", "latest", restore_dir])
-    if tool == "borg" and phase == "backup":
-        return CommandSpec(["borg", "create", "--compression", "zstd,3", f"::{state.borg_backup_archive}", dataset])
-    if tool == "borg" and phase == "restore":
-        return CommandSpec(["borg", "extract", f"::{state.borg_restore_archive}"], cwd=config.restore_dir_for_tool(tool))
-    if tool == "kopia" and phase == "backup":
-        return CommandSpec(["kopia", "--config-file", str(config.kopia_config), "snapshot", "create", dataset])
-    return CommandSpec(
-        [
-            "kopia", "--config-file", str(config.kopia_config),
-            "snapshot", "restore", dataset, restore_dir,
-            "--snapshot-time", "latest",
-        ]
-    )
-
-
-def commands_manifest_entries(config: BenchmarkConfig) -> list[str]:
-    entries: list[str] = []
-    for tool in config.selected_tools:
-        for phase in ("backup", "restore"):
-            op = f"{tool}_{phase}"
-            entries.append(f"{op}: {' '.join(measurement_command(tool, phase, config, RunState()).argv)}")
-    return entries
-
-
-# ---------------------------------------------------------------------------
-# Runner
-# ---------------------------------------------------------------------------
-
-
-@dataclass
-class RunResult:
-    failed_runs: int = 0
-
-
-def _run_command(spec_argv: list[str], *, env: dict[str, str], stdout_path: Path | None = None, stderr_path: Path | None = None, cwd: Path | None = None) -> int:
-    stdout = subprocess.DEVNULL
-    stderr = subprocess.DEVNULL
-    stdout_handle = None
-    stderr_handle = None
-    try:
-        if stdout_path is not None:
-            stdout_handle = stdout_path.open("w", encoding="utf-8")
-            stdout = stdout_handle
-        if stderr_path is not None:
-            stderr_handle = stderr_path.open("w", encoding="utf-8")
-            stderr = stderr_handle
-        return subprocess.run(spec_argv, env=env, cwd=cwd, stdout=stdout, stderr=stderr, check=False).returncode
-    finally:
-        if stdout_handle is not None:
-            stdout_handle.close()
-        if stderr_handle is not None:
-            stderr_handle.close()
-
-
-def _append_command(spec_argv: list[str], *, env: dict[str, str], log_path: Path, cwd: Path | None = None) -> int:
-    with log_path.open("a", encoding="utf-8") as handle:
-        return subprocess.run(spec_argv, env=env, cwd=cwd, stdout=handle, stderr=handle, check=False).returncode
-
-
-def _ensure_out_dirs(config: BenchmarkConfig) -> None:
-    config.logs_dir.mkdir(parents=True, exist_ok=True)
-    config.out_root.mkdir(parents=True, exist_ok=True)
-    for restore_dir in config.restore_dirs.values():
-        restore_dir.mkdir(parents=True, exist_ok=True)
-
-
-def _write_commands_manifest(config: BenchmarkConfig) -> None:
-    lines = [
-        "workflow: per run => reset repo + init + untimed backup snapshot-1 + storage settle(sync/fstrim/nvme flush + 20s) + drop caches",
-        "restore workflow: no repo prep; restore uses state from preceding timed <tool>_backup op",
-    ]
-    lines.extend(commands_manifest_entries(config))
+def _write_commands(config: BenchmarkConfig, meta: dict) -> None:
+    lines = [f"backend: {meta['backend_location']}",
+             "workflow per round: tools in rotated order; per tool a fresh repository running the workloads as a chain:"]
+    for w in meta["workloads"]:
+        lines.append(f"  {w['name']}: {w['description']}")
+    lines.append("before every timed step: " + ", ".join(
+        [*(["storage settle (sync/fstrim/nvme flush + 20s)"] if config.settle else []),
+         *(["drop caches"] if config.drop_caches else [])]) if (config.settle or config.drop_caches) else
+        "before every timed step: nothing (--no-settle --no-drop-caches)")
+    for s in meta["subjects"]:
+        lines.append("")
+        lines.append(f"[{s['name']}] {s['version']}")
+        for c in s["commands"]["init"]:
+            lines.append(f"  init:    {c}")
+        lines.append(f"  backup:  {s['commands']['backup']}")
+        if "restore" in s["commands"]:
+            lines.append(f"  restore: {s['commands']['restore']}")
     (config.out_root / "commands.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def _write_readme(config: BenchmarkConfig) -> None:
-    selected_tool = config.selected_tool_arg or "all"
-    (config.out_root / "README.txt").write_text(
-        "\n".join(
-            [
-                f"Benchmark run: {config.out_root.name}",
-                f"Dataset root: {config.dataset_dir}",
-                f"Seed snapshot (untimed): {config.dataset_snapshot1}",
-                f"Benchmark dataset (timed): {config.dataset_benchmark}",
-                f"Runs per benchmark: {config.runs}",
-                f"Selected tool: {selected_tool}",
-                "",
-                "Workflow per run:",
-                "1) reset/init tool repo",
-                "2) untimed backup of snapshot-1",
-                "3) storage settle (sync + fstrim + nvme flush + cooldown) + drop caches",
-                "4) timed benchmark step:",
-                "   - backup ops: backup top-level dataset (snapshot-1 + snapshot-2)",
-                "   - restore ops: timed restore of latest from preceding timed backup op state",
-                "",
-                "Outputs:",
-                "- commands.txt / repo-sizes.txt",
-                "- profile.<op>/runs/run-*.timev.txt",
-                "- profile.<op>/runs/run-*.repo-size-bytes.txt",
-                "- reports/summary.{tsv,md,json}",
-                "- reports/benchmark.summary.png",
-                "",
-            ]
-        ),
-        encoding="utf-8",
-    )
-
-
-def _write_meta(config: BenchmarkConfig, op_dir: Path, tool: str, phase: str, timed_argv: list[str]) -> None:
-    op_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.strptime(config.out_root.name, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
-    meta = [
-        f"name={tool}_{phase}",
-        f"dataset={config.dataset_dir}",
-        f"dataset_snapshot_1={config.dataset_snapshot1}",
-        f"dataset_snapshot_2={config.dataset_snapshot2}",
-        f"dataset_benchmark={config.dataset_benchmark}",
-        f"timed_cmd={' '.join(timed_argv)}",
-        f"runs={config.runs}",
-        "warmup_runs=0",
-        f"timestamp_utc={stamp.strftime('%Y-%m-%dT%H:%M:%SZ')}",
-    ]
-    (op_dir / "meta.txt").write_text("\n".join(meta) + "\n", encoding="utf-8")
-
-
-def _write_repo_size_bytes(config: BenchmarkConfig, tool: str, out_file: Path) -> None:
-    repo = config.repo_dir_for_tool(tool)
-    value = "NA"
-    if repo.exists():
-        proc = subprocess.run(["du", "-sb", str(repo)], text=True, capture_output=True, check=False)
-        if proc.returncode == 0:
-            first = proc.stdout.split()
-            if first and first[0].isdigit():
-                value = first[0]
-    out_file.write_text(f"{value}\n", encoding="utf-8")
-
-
-def _prepare_backup(tool: str, config: BenchmarkConfig, env: dict[str, str], prep_log: Path) -> bool:
-    append_log(prep_log, f"[prepare] op={tool}_backup")
-    append_log(prep_log, "[prepare] reset repo")
-    if reset_repo_for_tool(tool, config, prep_log) != 0:
-        return False
-    append_log(prep_log, "[prepare] init repo")
-    if _append_command(init_repo_for_tool(tool, config).argv, env=env, log_path=prep_log) != 0:
-        return False
-    post_init = post_init_for_tool(tool, config)
-    if post_init is not None:
-        append_log(prep_log, "[prepare] post-init config")
-        if _append_command(post_init.argv, env=env, log_path=prep_log) != 0:
-            return False
-    append_log(prep_log, "[prepare] seed backup snapshot-1 (untimed)")
-    return _append_command(seed_backup_for_tool(tool, config).argv, env=env, log_path=prep_log) == 0
-
-
-def _prepare_measurement(tool: str, phase: str, config: BenchmarkConfig, env: dict[str, str], log_path: Path, trim_mounts: list[str], nvme_devices: list[str], state: RunState) -> bool:
-    append_log(log_path, f"[measure-prepare] op={tool}_{phase}")
-    state.vykar_restore_snapshot = ""
-    state.borg_backup_archive = ""
-    state.borg_restore_archive = ""
-
-    if phase == "restore":
-        restore_dir = config.restore_dir_for_tool(tool)
-        append_log(log_path, f"[measure-prepare] clean restore dir: {restore_dir}")
-        cleanup_restore_for_tool(tool, config)
-        if tool == "vykar":
-            snapshot = resolve_latest_vykar_snapshot(config, env)
-            if not snapshot:
-                append_log(log_path, "[measure-prepare] failed to resolve latest vykar snapshot")
-                return False
-            state.vykar_restore_snapshot = snapshot
-            append_log(log_path, f"[measure-prepare] vykar snapshot={snapshot}")
-        elif tool == "borg":
-            archive = resolve_latest_borg_archive(env)
-            if not archive:
-                append_log(log_path, "[measure-prepare] failed to resolve latest borg archive")
-                return False
-            state.borg_restore_archive = archive
-            append_log(log_path, f"[measure-prepare] borg archive={archive}")
-    elif tool == "borg":
-        state.borg_backup_archive = f"bench-{config.out_root.name}-{random.randint(1000, 999999)}"
-        append_log(log_path, f"[measure-prepare] borg archive={state.borg_backup_archive}")
-
-    run_storage_settle(log_path, trim_mounts, nvme_devices)
-    append_log(log_path, "[measure-prepare] drop caches")
-    drop_caches(log_path)
-    return True
-
-
-def _timed_run(tool: str, phase: str, config: BenchmarkConfig, env: dict[str, str], op_dir: Path, run_idx: int, trim_mounts: list[str], nvme_devices: list[str]) -> int:
-    run_label = f"{run_idx:03d}"
-    runs_dir = op_dir / "runs"
-    runs_dir.mkdir(parents=True, exist_ok=True)
-
-    prep_log = runs_dir / f"run-{run_label}.prep.log"
-    measure_prep_log = runs_dir / f"run-{run_label}.measure-prep.log"
-    stdout_path = runs_dir / f"run-{run_label}.stdout.txt"
-    timev_path = runs_dir / f"run-{run_label}.timev.txt"
-    rc_path = runs_dir / f"run-{run_label}.rc"
-    repo_size_path = runs_dir / f"run-{run_label}.repo-size-bytes.txt"
-    state = RunState()
-
-    if phase == "backup" and not _prepare_backup(tool, config, env, prep_log):
-        timev_path.write_text("", encoding="utf-8")
-        rc_path.write_text("1\n", encoding="utf-8")
-        _write_repo_size_bytes(config, tool, repo_size_path)
-        return 1
-
-    if not _prepare_measurement(tool, phase, config, env, measure_prep_log, trim_mounts, nvme_devices, state):
-        timev_path.write_text("", encoding="utf-8")
-        rc_path.write_text("1\n", encoding="utf-8")
-        _write_repo_size_bytes(config, tool, repo_size_path)
-        return 1
-
-    command = measurement_command(tool, phase, config, state)
-    argv = ["/usr/bin/time", "-v", *command.argv]
-    rc = _run_command(argv, env=env, stdout_path=stdout_path, stderr_path=timev_path, cwd=command.cwd)
-    rc_path.write_text(f"{rc}\n", encoding="utf-8")
-    _write_repo_size_bytes(config, tool, repo_size_path)
-    return rc
-
-
-def _write_status(op_dir: Path, config: BenchmarkConfig, failures: int) -> None:
-    status_path = op_dir / "status.txt"
-    if failures == 0:
-        text = f"OK (time -v runs={config.runs} warmups=0 failed_warmups=0)\n"
-    else:
-        text = f"FAILED (time -v failed_runs={failures}/{config.runs} failed_warmups=0/0)\n"
-    status_path.write_text(text, encoding="utf-8")
-
-
-def _collect_repo_sizes(config: BenchmarkConfig) -> None:
-    lines: list[str] = []
-    for tool in ("vykar", "restic", "rustic", "borg", "kopia"):
-        repo = config.repo_dir_for_tool(tool)
-        proc = subprocess.run(["du", "-sh", str(repo)], text=True, capture_output=True, check=False)
-        output = proc.stdout.strip() if proc.returncode == 0 else f"NA\t{repo}"
-        lines.append(output)
-    (config.out_root / "repo-sizes.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-
-def _write_tool_stats(config: BenchmarkConfig, env: dict[str, str]) -> None:
-    commands = {
-        "vykar.info.txt": [["vykar", "info", "-R", "bench"]],
-        "restic.stats.txt": [["restic", "snapshots"], ["restic", "stats", "--mode", "raw-data"]],
-        "rustic.stats.txt": [["rustic", "snapshots"], ["rustic", "stats"]],
-        "borg.stats.txt": [["borg", "info"], ["borg", "list"]],
-        "kopia.stats.txt": [
-            ["kopia", "--config-file", str(config.kopia_config), "repository", "status"],
-            ["kopia", "--config-file", str(config.kopia_config), "snapshot", "list"],
-            ["kopia", "--config-file", str(config.kopia_config), "content", "stats"],
-        ],
-    }
-    for filename, groups in commands.items():
-        out_path = config.out_root / filename
-        with out_path.open("w", encoding="utf-8") as handle:
-            for argv in groups:
-                handle.write(f"== {' '.join(argv)} ==\n")
-                proc = subprocess.run(argv, env=env, text=True, capture_output=True, check=False)
-                if proc.stdout:
-                    handle.write(proc.stdout)
-                    if not proc.stdout.endswith("\n"):
-                        handle.write("\n")
-                if proc.stderr:
-                    handle.write(proc.stderr)
-                    if not proc.stderr.endswith("\n"):
-                        handle.write("\n")
-                handle.write("\n")
-
-
-def list_previous_run_roots(config: BenchmarkConfig) -> list[str]:
-    base = config.runtime_root / "benchmarks"
-    if not base.is_dir():
-        return []
-    roots: list[str] = []
-    for child in sorted(base.iterdir(), reverse=True):
-        if not child.is_dir():
-            continue
-        name = child.name
-        if len(name) != 16 or name[8] != "T" or not name.endswith("Z"):
-            continue
-        if name >= config.out_root.name:
-            continue
-        roots.append(str(child))
-    return roots
-
-
-def _run_report(config: BenchmarkConfig) -> int:
-    argv: list[str] = ["all", str(config.out_root), "--out-dir", str(config.out_root / "reports")]
-    if config.selected_tool_arg is not None:
-        previous = list_previous_run_roots(config)
-        for root in previous:
-            argv.extend(["--backfill-root", root])
-        if previous:
-            argv.extend(["--backfill-mode", "nonselected", "--selected-tool", config.selected_tool_arg])
-    return report.main(argv)
-
-
-def _cleanup_transient_dirs(config: BenchmarkConfig) -> None:
-    for restore_dir in config.restore_dirs.values():
-        if restore_dir.exists():
-            shutil.rmtree(restore_dir, ignore_errors=True)
-    if config.kopia_cache.exists():
-        shutil.rmtree(config.kopia_cache, ignore_errors=True)
+def _write_readme(config: BenchmarkConfig, meta: dict) -> None:
+    (config.out_root / "README.txt").write_text("\n".join([
+        f"Benchmark run: {config.out_root.name} (run id {config.run_id})",
+        f"Corpus: {meta['corpus']['name']} ({meta['corpus']['path']}), gen-0 {meta['dataset_files']} files / "
+        f"{meta['dataset_bytes'] / 2**30:.2f} GiB",
+        f"Backend: {config.backend}" + (f", {config.rtt_ms:g} ms RTT" if config.backend == "s3" else "")
+        + (f", rate {config.rate}" if config.rate else ""),
+        f"Rounds: {config.runs}; tools: {', '.join(config.selected_tools)}",
+        f"Workloads: {', '.join(w.name for w in config.workloads)}",
+        "",
+        "Outputs:",
+        "- results.json: every run (wall, user/sys CPU, maxrss from wait4, /proc peaks, repo bytes, wire bytes),",
+        "  tool versions and exact commands; results.tsv: the same, flat",
+        "- summary.txt: medians and round-paired deltas vs the first tool",
+        "- commands.txt, repo-sizes.txt, <tool>.stats.txt (collected before cleanup)",
+        "- runs/<workload>.r<N>.<tool>.{log,timeline.tsv}, runs/r<N>.<tool>.setup.log",
+        "- reports/summary.{tsv,md,json}, reports/benchmark.summary.png",
+        "",
+    ]), encoding="utf-8")
 
 
 def run_benchmarks(config: BenchmarkConfig) -> int:
-    _ensure_out_dirs(config)
-    write_vykar_config(config)
-    env = make_base_env(config)
-    trim_mounts, nvme_devices = build_storage_settle_targets([config.repo_root, config.out_root])
-    _write_commands_manifest(config)
-    _write_readme(config)
+    problem = socket_buffer_problem(config)
+    if problem:
+        print(f"error: {problem}", file=sys.stderr)
+        return 2
+    backend = make_backend(config)
+    endpoint = backend.endpoint()
+    if endpoint is not None and not host.is_ipv4_loopback(endpoint[0]):
+        print(f"error: S3 endpoint {endpoint[0]} is not an IPv4 loopback address; only lo is shaped", file=sys.stderr)
+        return 2
+    settle = None
+    if config.settle:
+        mounts, devices = host.storage_settle_targets([str(config.defaults.repo_root), str(config.out_root)])
 
-    print(f"[config] dataset={config.dataset_dir} runs={config.runs} tool={config.selected_tool_arg or 'all'}")
-    print(f"[dataset] seed={config.dataset_snapshot1}")
-    print(f"[dataset] benchmark={config.dataset_benchmark}")
+        def settle_storage(log_path: str) -> None:
+            host.storage_settle(log_path, mounts, devices)
 
+        settle = settle_storage
+
+    host.install_exit_signals()
+    sweep: sw.Sweep | None = None
     try:
-        for tool in config.selected_tools:
-            for phase in ("backup", "restore"):
-                op_dir = config.out_root / f"profile.{tool}_{phase}"
-                timed_preview = measurement_command(tool, phase, config, RunState()).argv
-                _write_meta(config, op_dir, tool, phase, timed_preview)
-
-                failures = 0
-                for run_idx in range(1, config.runs + 1):
-                    if phase == "restore":
-                        print(f"[run] {tool}_{phase} {run_idx}/{config.runs} (no prep; uses preceding timed backup state)")
-                    else:
-                        print(f"[run] {tool}_{phase} {run_idx}/{config.runs}")
-                    rc = _timed_run(tool, phase, config, env, op_dir, run_idx, trim_mounts, nvme_devices)
-                    if rc != 0:
-                        failures += 1
-
-                _write_status(op_dir, config, failures)
-                if phase == "restore":
-                    cleanup_repo_for_tool(tool, config)
-                    cleanup_restore_for_tool(tool, config)
-
-        _collect_repo_sizes(config)
-        _write_tool_stats(config, env)
-        rc = _run_report(config)
+        with host.host_locks(), contextlib.ExitStack() as stack:
+            corpus = stack.enter_context(store.open_corpus(config.corpus))
+            host.check_disjoint(str(config.restore_dest), [corpus.dir], "restore destination")
+            dataset = Dataset.of_corpus(corpus)
+            gen0 = corpus.stats(0)
+            meta = {"kind": "benchmark", "run_id": config.run_id, "dataset_bytes": gen0["bytes"],
+                    "dataset_files": gen0["files"], "delay_ms": config.delay_ms if config.backend == "s3" else None,
+                    "rtt_ms": config.rtt_ms if config.backend == "s3" else None, "rate": config.rate,
+                    "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+            runs_dir = config.out_root / "runs"
+            runs_dir.mkdir(parents=True, exist_ok=True)
+            _write_readme(config, {**meta, "corpus": dataset.info})
+            print(f"[config] corpus={corpus.name} ({corpus.live_path}) rounds={config.runs} "
+                  f"tools={','.join(config.selected_tools)} backend={config.backend} "
+                  f"workloads={','.join(w.name for w in config.workloads)}")
+            backend.preflight(str(config.out_root))
+            stack.callback(backend.finish)
+            if config.backend == "s3":
+                stack.enter_context(host.shaped(host.Shaping((endpoint[1],), config.delay_ms, config.rate),
+                                                keep=config.keep_netem))
+            state_root = config.work_root / "state"
+            state_root.mkdir(parents=True, exist_ok=True)
+            stack.callback(shutil.rmtree, str(config.work_root), True)
+            sweep = sw.Sweep(
+                subjects=make_subjects(config), workloads=list(config.workloads), rounds=config.runs,
+                backend=backend, dataset=dataset, out_dir=str(config.out_root), log_dir=str(runs_dir),
+                state_root=str(state_root), passphrase=config.defaults.passphrase,
+                restore_dest=str(config.restore_dest), meta=meta, cold_restore=True, collect_stats=True,
+                drop_caches=config.drop_caches, settle=settle,
+                wire_counter=host.leaf_bytes if config.backend == "s3" else None,
+                poll_interval=0.1 if config.backend == "s3" else host.POLL_INTERVAL_S)
+            _write_commands(config, sweep.meta)
+            sw.write_results(str(config.out_root), sweep.meta, [])
+            sweep.run(on_record=lambda _r: sw.write_results(str(config.out_root), sweep.meta, sweep.records))
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     finally:
-        _cleanup_transient_dirs(config)
+        shutil.rmtree(config.restore_dest, ignore_errors=True)
+        if sweep is not None:
+            sw.write_results(str(config.out_root), sweep.meta, sweep.records)
 
+    records = sweep.records
+    summary = sw.summarize(records, [s.name for s in sweep.subjects], [w.name for w in config.workloads],
+                           sw.BENCH_COLUMNS, sw.BENCH_DELTAS, sw.BENCH_NOTES)
+    (config.out_root / "summary.txt").write_text(summary + "\n", encoding="utf-8")
+    print()
+    print(summary)
+    rc = report.main(["all", str(config.out_root), "--out-dir", str(config.out_root / "reports")])
+    failed = sum(1 for r in records if r.get("rc") != 0)
+    if failed:
+        print(f"WARNING: {failed} run(s) failed; see results.json", file=sys.stderr)
     if rc == 0:
         print(f"OK: results in {config.out_root}")
-    return rc
-
-
-# ---------------------------------------------------------------------------
-# CLI
-# ---------------------------------------------------------------------------
+    return rc if rc else (1 if failed else 0)
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="benchmark",
-        description="Reproducible benchmark harness for vykar vs restic vs rustic vs borg vs kopia.",
+        description="Interleaved benchmark of vykar vs restic vs rustic vs borg vs kopia, on local disk or "
+                    "S3 (MinIO) over a netem-shaped loopback port.",
     )
-    parser.add_argument("--runs", type=int, required=True, help="timed runs per operation")
+    parser.add_argument("--runs", type=int, required=True, help="rounds: timed runs per tool and workload")
     parser.add_argument("--tool", choices=TOOLS, default=None, help="limit to a single tool")
-    parser.add_argument("--dataset", default=None, help="dataset directory (default: ~/corpus-local)")
+    parser.add_argument("--corpus", default=store.DEFAULT_CORPUS,
+                        help=f"generated corpus to back up: a spec name in scripts/corpora/ or a spec YAML "
+                             f"(default: {store.DEFAULT_CORPUS}; built under $CORPUS_ROOT if missing)")
+    parser.add_argument("--backend", choices=BACKENDS, default="local",
+                        help="local repositories under <REPO_ROOT>/bench/<run-id>, or s3 = MinIO (default: local)")
+    parser.add_argument("--workload", default=None,
+                        help="comma-separated, of full, incremental, unchanged, restore "
+                             "(default: full,incremental,restore)")
+    parser.add_argument("--delay-ms", type=float, default=None,
+                        help="s3: one-way delay on the endpoint port (RTT = 2x; default 20 = 40 ms RTT); "
+                             "0 = count-only, no delay")
+    parser.add_argument("--rate", default=None, help="s3: optional netem rate, e.g. 1gbit")
+    parser.add_argument("--s3-bucket", default=DEFAULT_BUCKET,
+                        help=f"s3: bucket (default {DEFAULT_BUCKET}; created if missing, removed at the end if "
+                             "created by this run and empty)")
+    parser.add_argument("--keep-netem", action="store_true", help="s3: leave the shaping in place on exit")
+    parser.add_argument("--no-drop-caches", action="store_true", help="do not drop the page cache before timed steps")
+    parser.add_argument("--no-settle", action="store_true",
+                        help="skip the storage settle (sync/fstrim/nvme flush + 20 s cooldown) before timed steps")
+    parser.add_argument("--out", default=None, help="results directory (default: $RUNTIME_ROOT/benchmarks/<stamp>)")
     return parser
 
 
@@ -842,7 +328,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        config = build_config(runs=args.runs, tool=args.tool, dataset=args.dataset)
+        config = build_config(runs=args.runs, tool=args.tool, corpus=args.corpus, backend=args.backend,
+                              workload=args.workload, delay_ms=args.delay_ms, rate=args.rate,
+                              s3_bucket=args.s3_bucket, keep_netem=args.keep_netem,
+                              drop_caches=not args.no_drop_caches, settle=not args.no_settle, out=args.out)
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

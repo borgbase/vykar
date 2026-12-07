@@ -1,6 +1,10 @@
+import os
+import tempfile
 import unittest
-from unittest import mock
 from pathlib import Path
+from unittest import mock
+
+import yaml
 
 from vykar_testbench import config
 
@@ -14,55 +18,58 @@ class ConfigTests(unittest.TestCase):
         with mock.patch.dict("os.environ", {"REPO_ROOT": "/tmp/bench-root"}, clear=True):
             self.assertEqual(config.resolve_local_repo_root(), Path("/mnt/repos/bench-root"))
 
-    def test_resolve_repo_url_local_defaults_under_mnt_repos(self) -> None:
+    def test_resolve_local_repo_root_preserves_in_tree_override(self) -> None:
+        with mock.patch.dict("os.environ", {"REPO_ROOT": "/mnt/repos/custom/root"}, clear=True):
+            self.assertEqual(config.resolve_local_repo_root(), Path("/mnt/repos/custom/root"))
+
+    def test_corpus_root(self) -> None:
+        with mock.patch.dict("os.environ", {"HOME": "/home/u"}, clear=True):
+            self.assertEqual(config.load_defaults().corpus_root, "/home/u/corpora")
+        with mock.patch.dict("os.environ", {"CORPUS_ROOT": "/data/c"}, clear=True):
+            self.assertEqual(config.load_defaults().corpus_root, "/data/c")
+
+    def test_service_data_defaults_are_outside_testbench_namespaces(self) -> None:
         with mock.patch.dict("os.environ", {}, clear=True):
-            self.assertEqual(config.resolve_repo_url("local", "scenario-simple"), "/mnt/repos/scenario-repo")
+            d = config.load_defaults()
+        for path in d.service_data_dirs():
+            for namespace in ("bench", "bench-vykar", "scenario", "stress", "net-ab", "mem-ab"):
+                self.assertFalse(path.startswith(f"/mnt/repos/{namespace}/"), path)
 
-    def test_resolve_repo_url_local_sanitizes_repo_url_override(self) -> None:
-        with mock.patch.dict("os.environ", {"REPO_URL": "/tmp/custom-repo"}, clear=True):
-            self.assertEqual(config.resolve_repo_url("local", "scenario-simple"), "/mnt/repos/custom-repo")
 
-    def test_resolve_repo_url_local_preserves_in_tree_override(self) -> None:
-        with mock.patch.dict("os.environ", {"REPO_URL": "/mnt/repos/custom/repo"}, clear=True):
-            self.assertEqual(config.resolve_repo_url("local", "scenario-simple"), "/mnt/repos/custom/repo")
+class WriteVykarConfigTests(unittest.TestCase):
+    def write(self, **kw) -> dict:
+        with mock.patch.dict("os.environ", {}, clear=True):
+            defaults = config.load_defaults()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "sub", "vykar.yaml")
+            config.write_vykar_config(path, defaults=defaults, **kw)
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            with open(path) as f:
+                return yaml.safe_load(f)
 
-    def test_ensure_backend_ready_skips_non_s3(self) -> None:
-        with mock.patch.dict("sys.modules", {}):
-            config.ensure_backend_ready("local", "/mnt/repos/scenario-repo")
+    def test_testbench_config(self) -> None:
+        data = self.write(backend="local", repo_url="/mnt/repos/x", repo_label="scenario-a", source="/corpus")
+        self.assertEqual(data["repositories"], [{"label": "scenario-a", "url": "/mnt/repos/x"}])
+        self.assertEqual(data["compression"], {"algorithm": "zstd", "zstd_level": 3})
+        self.assertEqual(data["sources"], [{"path": "/corpus", "label": "corpus"}])
+        self.assertFalse(data["xattrs"]["enabled"])
+        self.assertNotIn("limits", data)
 
-    def test_ensure_backend_ready_creates_missing_s3_bucket(self) -> None:
-        client = mock.Mock()
-        client.bucket_exists.return_value = False
+    def test_backend_credentials(self) -> None:
+        rest = self.write(backend="rest", repo_url="http://127.0.0.1:8585", repo_label="r")["repositories"][0]
+        self.assertTrue(rest["allow_insecure_http"])
+        self.assertEqual(rest["access_token"], "vger-e2e-local-token")
+        s3 = self.write(backend="s3", repo_url="s3+http://127.0.0.1:9000/b/p", repo_label="r")["repositories"][0]
+        self.assertEqual((s3["region"], s3["access_key_id"], s3["secret_access_key"]),
+                         ("us-east-1", "minioadmin", "minioadmin"))
 
-        minio_module = mock.Mock()
-        minio_module.Minio.return_value = client
+    def test_minimal_config_with_overrides(self) -> None:
+        data = self.write(backend="local", repo_url="/r", repo_label="bench", minimal=True, cache_dir="/c",
+                          threads=4, connections=2)
+        self.assertEqual(set(data), {"repositories", "compression", "cache_dir", "limits"})
+        self.assertEqual(data["compression"], {"algorithm": "zstd"})
+        self.assertEqual(data["limits"], {"threads": 4, "connections": 2})
 
-        with mock.patch.dict("sys.modules", {"minio": minio_module}):
-            config.ensure_backend_ready("s3", "s3+http://127.0.0.1:9000/vykar-scenario/scenario-simple")
 
-        minio_module.Minio.assert_called_once_with(
-            "127.0.0.1:9000",
-            access_key="minioadmin",
-            secret_key="minioadmin",
-            secure=False,
-            region="us-east-1",
-        )
-        client.bucket_exists.assert_called_once_with("vykar-scenario")
-        client.make_bucket.assert_called_once_with("vykar-scenario")
-
-    def test_ensure_backend_ready_skips_create_when_bucket_exists(self) -> None:
-        client = mock.Mock()
-        client.bucket_exists.return_value = True
-
-        minio_module = mock.Mock()
-        minio_module.Minio.return_value = client
-
-        with mock.patch.dict("sys.modules", {"minio": minio_module}):
-            config.ensure_backend_ready("s3", "s3+http://127.0.0.1:9000/vykar-scenario/scenario-simple")
-
-        client.make_bucket.assert_not_called()
-
-    def test_ensure_backend_ready_raises_when_minio_missing(self) -> None:
-        with mock.patch.dict("sys.modules", {"minio": None}):
-            with self.assertRaisesRegex(RuntimeError, "minio package is not installed"):
-                config.ensure_backend_ready("s3", "s3+http://127.0.0.1:9000/vykar-scenario/scenario-simple")
+if __name__ == "__main__":
+    unittest.main()

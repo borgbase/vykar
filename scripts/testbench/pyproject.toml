@@ -9,12 +9,7 @@ description = "Testing, benchmarking, profiling, and stress tooling for vykar"
 requires-python = ">=3.12"
 dependencies = [
     "PyYAML>=6.0",
-    "faker>=18.0",
-    "faker-file>=0.17",
-    "imgkit>=1.2",
     "minio>=7.2",
-    "python-docx>=1.0",
-    "tablib[xlsx]>=3.5",
     "matplotlib>=3.9,<4",
     "numpy>=2.0,<3",
 ]
@@ -31,3 +26,4 @@ profile = "vykar_testbench.profiler:main"
 mem-ab = "vykar_testbench.memab:main"
 net-ab = "vykar_testbench.netab:main"
 probe = "vykar_testbench.probe:main"
+corpus = "vykar_testbench.store:main"

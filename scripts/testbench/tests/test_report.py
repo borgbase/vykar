@@ -139,7 +139,7 @@ class ScenarioReportTests(unittest.TestCase):
 
         printed = out.getvalue()
         self.assertIn("Performance Summary", printed)
-        self.assertIn("note: Runs reused a shared corpus", printed)
+        self.assertIn("note: Every run backs up the same corpus generations", printed)
         self.assertIn("total run: samples=1 avg=2.00s stdev=0.00s min=2.00s max=2.00s", printed)
         self.assertIn("init: samples=2 avg=0.55s", printed)
         self.assertIn("backup (baseline): samples=1 avg=1.50 sec/GiB", printed)

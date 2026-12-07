@@ -1,87 +1,138 @@
-"""Profiling orchestration for vykar CLI.
+"""Profile one vykar command with heaptrack and/or perf.
 
-Python rewrite of scripts/profile.sh with the same CLI flags.
+One subject per profiler: the profiler wraps only the timed step of the
+workload (`sweep.Subject.wrapper`), and every profiler gets a fresh
+repository with the workload's untimed setup, so e.g. `perf record` of
+`backup` profiles the same backup as heaptrack did. Repositories live in
+the shared backends: local under the run dir, `rest` on vykar-server (which
+must be empty), `s3` under `vykar-profile/profile/<run-id>/` (only that
+prefix is removed afterwards).
+
+The data is a generated corpus (`--corpus`, see `store`). Modes: `backup`
+(the `full` workload: gen-0 into an empty repository), `backup-incremental`
+(gen-1 on top of a gen-0 backup), `backup-unchanged` (no-change backup),
+`restore`, and the vykar-only `compact`, `prune` and `check`.
 """
 
 import argparse
+import contextlib
 import glob
 import os
 import shutil
 import subprocess
 import sys
-import time
 from datetime import datetime, timezone
 
+from . import backends as bk
 from . import config as cfg
-from . import vykar as vykar_cmd
+from . import host
+from . import store
+from . import sweep as sw
+from . import tools as tl
+from .workloads import FULL, INCREMENTAL, RESTORE, UNCHANGED, Dataset, vykar_maintenance
 
-
-def _log(msg: str) -> None:
-    print(msg, flush=True)
-
-
-def _die(msg: str) -> None:
-    print(f"ERROR: {msg}", file=sys.stderr)
-    sys.exit(1)
+MODES = ("backup", "backup-incremental", "backup-unchanged", "restore", "compact", "prune", "check")
+MODE_WORKLOADS = {"backup": FULL, "backup-incremental": INCREMENTAL, "backup-unchanged": UNCHANGED, "restore": RESTORE}
+PERF_RECORD_FREQ = 99
+COST_TYPE = "peak"
 
 
 def _need(cmd: str) -> None:
     if shutil.which(cmd) is None:
-        _die(f"missing required command: {cmd}")
+        host.die(f"missing required command: {cmd}")
+
+
+def mode_workload(mode: str, args: argparse.Namespace):
+    if mode in MODE_WORKLOADS:
+        return MODE_WORKLOADS[mode]
+    return vykar_maintenance(mode, compact_threshold=args.compact_threshold, dry_run=args.dry_run,
+                             verify_data=args.verify_data)
+
+
+def profiler_subjects(profiler: str, tool: tl.VykarTool, run_dir: str, stamp: str,
+                      perf_events: str = "") -> list[sw.Subject]:
+    """heaptrack, perf stat and perf record as wrappers around the timed step."""
+    subjects = []
+    if profiler in ("heaptrack", "both"):
+        template = os.path.join(run_dir, f"heaptrack.vykar.{stamp}.%p.gz")
+        subjects.append(sw.Subject("heaptrack", tool, ("heaptrack", "-o", template)))
+    if profiler in ("perf", "both"):
+        stat = ["perf", "stat", "-d", "-r", "1", "-o", os.path.join(run_dir, "perf.stat.txt")]
+        if perf_events:
+            stat += ["-e", perf_events]
+        subjects.append(sw.Subject("perf-stat", tool, (*stat, "--")))
+        subjects.append(sw.Subject("perf-record", tool, ("perf", "record", "-F", str(PERF_RECORD_FREQ), "-g",
+                                                         "--output", os.path.join(run_dir, "perf.data"))))
+    return subjects
+
+
+def resolve_heaptrack_data_file(run_dir: str, stamp: str) -> str:
+    for pattern in (f"heaptrack.vykar.{stamp}.*.gz.zst", f"heaptrack.vykar.{stamp}.*.gz"):
+        files = sorted(glob.glob(os.path.join(run_dir, pattern)), key=os.path.getmtime, reverse=True)
+        if files:
+            return files[0]
+    host.die(f"could not find heaptrack output in: {run_dir}")
+    return ""  # unreachable
+
+
+def render_heaptrack_reports(run_dir: str, stamp: str, mode: str) -> str:
+    heaptrack_file = resolve_heaptrack_data_file(run_dir, stamp)
+    analysis_txt = os.path.join(run_dir, "heaptrack.analysis.txt")
+    stacks_txt = os.path.join(run_dir, "heaptrack.stacks.txt")
+    flamegraph_svg = os.path.join(run_dir, "heaptrack.flamegraph.svg")
+    host.log("[report] heaptrack text analysis and stacks")
+    with open(analysis_txt, "w") as f:
+        subprocess.run(["heaptrack_print", "-f", heaptrack_file], stdout=f, check=True)
+    subprocess.run(["heaptrack_print", "-f", heaptrack_file, "--flamegraph-cost-type", COST_TYPE, "-F", stacks_txt],
+                   stdout=subprocess.DEVNULL, check=True)
+    flamegraph_pl = shutil.which("flamegraph.pl")
+    if not flamegraph_pl:
+        fg_dir = "/tmp/FlameGraph"
+        flamegraph_pl = os.path.join(fg_dir, "flamegraph.pl")
+        if not os.path.isfile(flamegraph_pl):
+            if os.path.exists(fg_dir):
+                shutil.rmtree(fg_dir)
+            subprocess.run(["git", "clone", "--depth", "1", "https://github.com/brendangregg/FlameGraph.git", fg_dir],
+                           capture_output=True, check=True)
+    host.log("[report] flamegraph SVG")
+    with open(stacks_txt) as stacks_in, open(flamegraph_svg, "w") as svg_out:
+        subprocess.run(["perl", flamegraph_pl, "--title", f"heaptrack: {COST_TYPE} (vykar-cli profiling, mode={mode})",
+                        "--colors", "mem", "--countname", COST_TYPE], stdin=stacks_in, stdout=svg_out, check=True)
+    return heaptrack_file
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
         prog="profile",
-        description="Build vykar with profiling profile and run heaptrack/perf profiling.",
+        description="Build vykar with the profiling profile and run heaptrack/perf around one workload's timed step.",
     )
-    parser.add_argument(
-        "--mode",
-        required=True,
-        choices=["backup", "backup-incremental", "restore", "compact", "prune", "check"],
-        help="profiling mode (backup-incremental re-runs a backup of an unchanged source)",
-    )
-    parser.add_argument(
-        "--backend",
-        choices=["local", "rest", "s3"],
-        default="local",
-        help="storage backend (default: local)",
-    )
-    parser.add_argument("--source", default=None, help="source path to back up (default: $CORPUS_LOCAL)")
-    parser.add_argument(
-        "--profiler",
-        choices=["heaptrack", "perf", "both"],
-        default="heaptrack",
-        help="profiler to use (default: heaptrack)",
-    )
+    parser.add_argument("--mode", required=True, choices=MODES,
+                        help="profiling mode: backup = gen-0 into an empty repository, backup-incremental = gen-1 "
+                             "after gen-0, backup-unchanged = a no-change backup")
+    parser.add_argument("--backend", choices=["local", "rest", "s3"], default="local",
+                        help="storage backend (default: local)")
+    parser.add_argument("--corpus", default=store.DEFAULT_CORPUS,
+                        help=f"generated corpus to back up: a spec name in scripts/corpora/ or a spec YAML "
+                             f"(default: {store.DEFAULT_CORPUS}; built under $CORPUS_ROOT if missing)")
+    parser.add_argument("--profiler", choices=["heaptrack", "perf", "both"], default="heaptrack",
+                        help="profiler to use (default: heaptrack)")
     parser.add_argument("--skip-build", action="store_true", help="skip cargo build")
+    parser.add_argument("--vykar-bin", default=None,
+                        help="profile this binary instead of target/profiling/vykar (implies --skip-build)")
     parser.add_argument("--no-drop-caches", action="store_true", help="do not drop caches before profiling")
     parser.add_argument("--dry-run", action="store_true", help="enable dry-run for compact/prune")
     parser.add_argument("--verify-data", action="store_true", help="include --verify-data for check")
-    parser.add_argument(
-        "--compact-threshold",
-        default="10",
-        help="compact threshold percentage (default: 10)",
-    )
-
+    parser.add_argument("--compact-threshold", default="10", help="compact threshold percentage (default: 10)")
     args = parser.parse_args()
 
     defaults = cfg.load_defaults()
-    source_path = args.source or defaults.corpus_local
-    if not os.path.isdir(source_path):
-        _die(f"source not found: {source_path}")
+    workload = mode_workload(args.mode, args)
 
-    seed_source_path = os.path.join(source_path, "snapshot-1")
-    if args.mode in ("backup", "compact") and not os.path.isdir(seed_source_path):
-        _die(f"seed source not found: {seed_source_path}")
-
-    # Repo root for cargo build
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    # Walk up from vykar_testbench/ -> testbench/ -> scripts/ -> repo_root
-    repo_root = os.path.dirname(os.path.dirname(os.path.dirname(script_dir)))
-
-    # Tool checks
-    _need("cargo")
+    # vykar_testbench/ -> testbench/ -> scripts/ -> repository root
+    repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    skip_build = args.skip_build or args.vykar_bin is not None
+    if not skip_build:
+        _need("cargo")
     _need("perl")
     _need("git")
     if args.profiler in ("heaptrack", "both"):
@@ -90,367 +141,82 @@ def main() -> None:
     if args.profiler in ("perf", "both"):
         _need("perf")
 
-    # Constants
-    repo_label = f"profile-{args.backend}"
-    snapshot_label = "corpus-profile"
-    perf_events = os.environ.get("PERF_EVENTS", "")
-    perf_record_freq = 99
-    cost_type = "peak"
-
-    # Output layout
-    out_root = os.path.join(defaults.runtime_root, "heaptrack", "reports")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    run_root = os.path.join(out_root, stamp)
-    run_dir = os.path.join(run_root, args.mode)
+    run_id = f"{stamp}-{os.getpid()}"
+    run_dir = os.path.join(defaults.runtime_root, "heaptrack", "reports", stamp, args.mode)
     os.makedirs(run_dir, exist_ok=True)
+    work_dir = os.path.join(run_dir, "work")
+    vykar_bin = os.path.abspath(args.vykar_bin) if args.vykar_bin else os.path.join(repo_root, "target", "profiling", "vykar")
 
-    heaptrack_data_template = os.path.join(run_dir, f"heaptrack.vykar.{stamp}.%p.gz")
-    analysis_txt = os.path.join(run_dir, "heaptrack.analysis.txt")
-    stacks_txt = os.path.join(run_dir, "heaptrack.stacks.txt")
-    flamegraph_svg = os.path.join(run_dir, "heaptrack.flamegraph.svg")
-    perf_stat_txt = os.path.join(run_dir, "perf.stat.txt")
-    perf_stdout_txt = os.path.join(run_dir, "perf.stdout.txt")
-    perf_data = os.path.join(run_dir, "perf.data")
-    perf_record_txt = os.path.join(run_dir, "perf.record.txt")
-    perf_report_txt = os.path.join(run_dir, "perf.report.txt")
-    profile_log = os.path.join(run_dir, "profile.log")
-    setup_log = os.path.join(run_dir, "setup.log")
-    drop_caches_log = os.path.join(run_dir, "drop-caches.log")
-    meta_txt = os.path.join(run_dir, "meta.txt")
-
-    vykar_bin = os.path.join(repo_root, "target", "profiling", "vykar")
-    cleanup_dirs: list[str] = []
-    setup_steps: list[str] = []
-    heaptrack_file = ""
-
-    config_generated = False
-    config_path = os.environ.get("VYKAR_CONFIG", "")
-    repo_url = ""
-
-    # Generate config if not explicitly provided
-    if not config_path:
-        config_generated = True
-        config_path = os.path.join(run_dir, "vykar.profile.yaml")
-        work_dir = os.path.join(run_dir, "work")
-        os.makedirs(work_dir, exist_ok=True)
-
-        if args.backend == "local":
-            profile_repo_dir = os.path.join(work_dir, "repository")
-            os.makedirs(profile_repo_dir, exist_ok=True)
-            repo_url = profile_repo_dir
-            cleanup_dirs.append(profile_repo_dir)
-        elif args.backend == "rest":
-            repo_url = defaults.rest_url
-        elif args.backend == "s3":
-            repo_url = f"s3+http://127.0.0.1:9000/vykar-profile/{repo_label}"
-            cfg.reset_minio(defaults)
-            cfg.ensure_backend_ready("s3", repo_url, defaults)
-
-        cfg.write_vykar_config(
-            config_path,
-            backend=args.backend,
-            repo_label=repo_label,
-            corpus_path=source_path,
-            repo_url=repo_url,
-            defaults=defaults,
-        )
-        os.environ["VYKAR_PASSPHRASE"] = defaults.passphrase
+    if not skip_build:
+        host.log("[build] vykar-cli with the profiling profile")
+        subprocess.run(["cargo", "build", "-p", "vykar-cli", "--profile", "profiling"], cwd=repo_root, check=True)
     else:
-        if not os.path.isfile(config_path):
-            _die(f"config not found: {config_path}")
-
-    env = os.environ.copy()
-    env.setdefault("VYKAR_PASSPHRASE", defaults.passphrase)
-
-    def cleanup_on_exit() -> None:
-        for d in cleanup_dirs:
-            if d and os.path.exists(d):
-                shutil.rmtree(d, ignore_errors=True)
-
-    # Build
-    if not args.skip_build:
-        _log("[1/6] Building vykar-cli with profiling profile...")
-        subprocess.run(
-            ["cargo", "build", "-p", "vykar-cli", "--profile", "profiling"],
-            cwd=repo_root,
-            check=True,
-        )
-    else:
-        _log("[1/6] Skipping build (--skip-build)")
-
+        host.log("[build] skipped")
     if not os.path.isfile(vykar_bin):
-        cleanup_on_exit()
-        _die(f"built binary not found: {vykar_bin}")
+        host.die(f"vykar binary not found: {vykar_bin}")
 
-    # Setup
-    _log(f"[2/6] Running setup for mode: {args.mode}")
-    with open(setup_log, "w") as f:
-        f.write("")
+    backend = bk.make_backend(args.backend, defaults=defaults, run_id=run_id, namespace="profile",
+                              local_root=os.path.join(work_dir, "repos"), s3_bucket="vykar-profile")
+    tool = tl.VykarTool(vykar_bin, defaults=defaults, repo_label=f"profile-{args.backend}",
+                        snapshot_label="corpus-profile", minimal_config=False)
+    subjects = profiler_subjects(args.profiler, tool, run_dir, stamp, os.environ.get("PERF_EVENTS", ""))
 
-    def run_setup_cmd(cmd: list[str], desc: str) -> None:
-        setup_steps.append(desc)
-        with open(setup_log, "a") as f:
-            f.write(f"[setup] {desc}\n")
-            result = subprocess.run(cmd, env=env, stdout=f, stderr=subprocess.STDOUT, check=False)
-            if result.returncode != 0:
-                cleanup_on_exit()
-                _die(f"setup failed: {desc}")
-
-    def setup_reset_and_init() -> None:
-        setup_steps.append(f"delete+init repo ({repo_label}, backend={args.backend})")
-        # Delete (tolerate failure)
-        subprocess.run(
-            [vykar_bin, "--config", config_path, "delete", "-R", repo_label, "--yes-delete-this-repo"],
-            env=env,
-            capture_output=True,
-            check=False,
-        )
-        run_setup_cmd(
-            [vykar_bin, "--config", config_path, "init", "-R", repo_label],
-            f"init repo ({repo_label})",
-        )
-
-    def setup_backup(label: str, src: str) -> None:
-        run_setup_cmd(
-            [vykar_bin, "--config", config_path, "backup", "-R", repo_label, "-l", label, src],
-            f"backup ({src}, label={label})",
-        )
-
-    # Build profile command based on mode
-    profile_cmd: list[str] = []
-    restore_dest = ""
-
-    if args.mode == "backup":
-        setup_reset_and_init()
-        setup_backup(snapshot_label, seed_source_path)
-        profile_cmd = [vykar_bin, "--config", config_path, "backup", "-R", repo_label, "-l", snapshot_label, source_path]
-
-    elif args.mode == "backup-incremental":
-        # Same source, nothing changed: profiles repo open, the cache-hit walk
-        # and the commit rather than chunking and pack writes.
-        setup_reset_and_init()
-        setup_backup(snapshot_label, source_path)
-        profile_cmd = [vykar_bin, "--config", config_path, "backup", "-R", repo_label, "-l", snapshot_label, source_path]
-
-    elif args.mode == "restore":
-        setup_reset_and_init()
-        setup_backup(snapshot_label, source_path)
-        restore_dest = os.path.join(run_dir, "restore-target")
-        if os.path.exists(restore_dest):
-            shutil.rmtree(restore_dest)
-        os.makedirs(restore_dest, exist_ok=True)
-        cleanup_dirs.append(restore_dest)
-        setup_steps.append(f"prepare restore destination ({restore_dest})")
-        profile_cmd = [vykar_bin, "--config", config_path, "restore", "-R", repo_label, "latest", restore_dest]
-
-    elif args.mode == "compact":
-        seed_label = f"{snapshot_label}-seed"
-        setup_reset_and_init()
-        setup_backup(seed_label, seed_source_path)
-        setup_backup(snapshot_label, source_path)
-        # Resolve and delete seed snapshot
-        result = subprocess.run(
-            [vykar_bin, "--config", config_path, "list", "-R", repo_label, "-S", seed_label, "--last", "1"],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        lines = result.stdout.strip().splitlines()
-        if len(lines) < 2:
-            cleanup_on_exit()
-            _die("could not resolve seed snapshot for compact setup")
-        seed_snapshot = lines[1].split()[0]
-        _log(f"[setup] Deleting seed snapshot: {seed_snapshot}")
-        setup_steps.append(f"delete seed snapshot ({seed_snapshot})")
-        run_setup_cmd(
-            [vykar_bin, "--config", config_path, "snapshot", "delete", seed_snapshot, "-R", repo_label],
-            f"delete seed snapshot ({seed_snapshot})",
-        )
-        profile_cmd = [vykar_bin, "--config", config_path, "compact", "-R", repo_label, "--threshold", args.compact_threshold]
-        if args.dry_run:
-            profile_cmd.append("-n")
-
-    elif args.mode == "prune":
-        setup_reset_and_init()
-        setup_backup(snapshot_label, source_path)
-        profile_cmd = [vykar_bin, "--config", config_path, "prune", "-R", repo_label]
-        if args.dry_run:
-            profile_cmd.append("-n")
-
-    elif args.mode == "check":
-        setup_reset_and_init()
-        setup_backup(snapshot_label, source_path)
-        profile_cmd = [vykar_bin, "--config", config_path, "check", "-R", repo_label]
-        if args.verify_data:
-            profile_cmd.append("--verify-data")
-
-    # Drop caches
-    _log("[3/6] Dropping caches before measured command...")
-    setup_steps.append("drop_caches before profile")
-    if not args.no_drop_caches:
-        vykar_cmd.drop_caches()
-        with open(drop_caches_log, "w") as f:
-            f.write("caches dropped\n")
-    else:
-        with open(drop_caches_log, "w") as f:
-            f.write("skipped: drop_caches (--no-drop-caches)\n")
-
-    # Resolve heaptrack data file
-    def resolve_heaptrack_data_file() -> str:
-        patterns = [
-            os.path.join(run_dir, f"heaptrack.vykar.{stamp}.*.gz.zst"),
-            os.path.join(run_dir, f"heaptrack.vykar.{stamp}.*.gz"),
-        ]
-        for pattern in patterns:
-            files = sorted(glob.glob(pattern), key=os.path.getmtime, reverse=True)
-            if files:
-                return files[0]
-        _die(f"could not find heaptrack output in: {run_dir}")
-        return ""  # unreachable
-
-    # Profiling functions
-    def run_heaptrack_profile() -> None:
-        _log(f"[4/6] Running heaptrack for mode: {args.mode}")
-        if args.mode == "restore" and restore_dest:
-            if os.path.exists(restore_dest):
-                shutil.rmtree(restore_dest)
-            os.makedirs(restore_dest, exist_ok=True)
-        with open(profile_log, "w") as f:
-            subprocess.run(
-                ["heaptrack", "-o", heaptrack_data_template] + profile_cmd,
-                stdout=f,
-                stderr=subprocess.STDOUT,
-                check=True,
-            )
-
-    def run_perf_profile() -> None:
-        _log(f"[4/6] Running perf stat for mode: {args.mode}")
-        if args.mode == "restore" and restore_dest:
-            if os.path.exists(restore_dest):
-                shutil.rmtree(restore_dest)
-            os.makedirs(restore_dest, exist_ok=True)
-
-        perf_stat_cmd = ["perf", "stat", "-d", "-r", "1"]
-        if perf_events:
-            perf_stat_cmd.extend(["-e", perf_events])
-        perf_stat_cmd.extend(["--"] + profile_cmd)
-
-        with open(perf_stdout_txt, "w") as out, open(perf_stat_txt, "w") as err:
-            subprocess.run(perf_stat_cmd, stdout=out, stderr=err, check=False)
-        _log(f"[4/6] perf stat complete -> {perf_stat_txt}")
-
-        # Second run: restore needs clean target
-        if args.mode == "restore" and restore_dest:
-            if os.path.exists(restore_dest):
-                shutil.rmtree(restore_dest)
-            os.makedirs(restore_dest, exist_ok=True)
-
-        _log(f"[4/6] Running perf record for mode: {args.mode}")
-        with open(perf_record_txt, "w") as f:
-            subprocess.run(
-                ["perf", "record", "-F", str(perf_record_freq), "-g", "--output", perf_data] + profile_cmd,
-                stdout=f,
-                stderr=subprocess.STDOUT,
-                check=False,
-            )
-        _log(f"[4/6] perf record complete -> {perf_data}")
-
-        _log("[5/6] Generating perf report...")
-        with open(perf_report_txt, "w") as f:
-            subprocess.run(
-                ["perf", "report", "--stdio", "--input", perf_data],
-                stdout=f,
-                stderr=subprocess.STDOUT,
-                check=False,
-            )
-
-    def render_heaptrack_reports() -> None:
-        nonlocal heaptrack_file
-        _log("[5/6] Generating text analysis and stacks...")
-        heaptrack_file = resolve_heaptrack_data_file()
-        with open(analysis_txt, "w") as f:
-            subprocess.run(["heaptrack_print", "-f", heaptrack_file], stdout=f, check=True)
-        subprocess.run(
-            ["heaptrack_print", "-f", heaptrack_file, "--flamegraph-cost-type", cost_type, "-F", stacks_txt],
-            stdout=subprocess.DEVNULL,
-            check=True,
-        )
-
-        flamegraph_pl = shutil.which("flamegraph.pl")
-        if not flamegraph_pl:
-            fg_dir = "/tmp/FlameGraph"
-            fg_script = os.path.join(fg_dir, "flamegraph.pl")
-            if not os.path.isfile(fg_script):
-                if os.path.exists(fg_dir):
-                    shutil.rmtree(fg_dir)
-                subprocess.run(
-                    ["git", "clone", "--depth", "1", "https://github.com/brendangregg/FlameGraph.git", fg_dir],
-                    capture_output=True,
-                    check=True,
-                )
-            flamegraph_pl = fg_script
-
-        _log("[6/6] Rendering flamegraph SVG...")
-        with open(stacks_txt) as stacks_in, open(flamegraph_svg, "w") as svg_out:
-            subprocess.run(
-                [
-                    "perl",
-                    flamegraph_pl,
-                    "--title",
-                    f"heaptrack: {cost_type} (vykar-cli profiling, mode={args.mode})",
-                    "--colors",
-                    "mem",
-                    "--countname",
-                    cost_type,
-                ],
-                stdin=stacks_in,
-                stdout=svg_out,
-                check=True,
-            )
-
+    host.install_exit_signals()
+    os.makedirs(work_dir, exist_ok=True)
+    sweep = None
+    held = contextlib.ExitStack()
     try:
-        if args.profiler == "heaptrack":
-            run_heaptrack_profile()
-            render_heaptrack_reports()
-        elif args.profiler == "perf":
-            run_perf_profile()
-        else:  # both
-            run_heaptrack_profile()
-            render_heaptrack_reports()
-            if not args.no_drop_caches:
-                _log("[7/7] Dropping caches before perf run...")
-                setup_steps.append("drop_caches before perf profile")
-                vykar_cmd.drop_caches()
-            run_perf_profile()
+        corpus = held.enter_context(store.open_corpus(args.corpus))
+        source_path = corpus.live_path
+        if workload.max_gen >= corpus.generations:
+            raise RuntimeError(f"corpus {corpus.name} has no gen-{workload.max_gen}; mode {args.mode} needs it")
+        backend.preflight(run_dir)
+        sweep = sw.Sweep(subjects=subjects, workloads=[workload], rounds=1, backend=backend,
+                         dataset=Dataset.of_corpus(corpus),
+                         out_dir=run_dir, state_root=work_dir, passphrase=defaults.passphrase,
+                         restore_dest=os.path.join(run_dir, "restore-target"),
+                         meta={"kind": "profile", "mode": args.mode, "profiler": args.profiler},
+                         cold_restore=False, collect_repo_bytes=False, drop_caches=not args.no_drop_caches)
+        sweep.run()
+    except RuntimeError as exc:
+        host.die(str(exc))
     finally:
-        cleanup_on_exit()
+        with host.shielded():
+            if sweep is not None:
+                sw.write_results(run_dir, sweep.meta, sweep.records)
+            try:
+                backend.finish()
+            except Exception as exc:  # noqa: BLE001
+                host.warn(f"backend cleanup failed: {exc}")
+            shutil.rmtree(work_dir, ignore_errors=True)
+            held.close()
 
-    # Meta
-    with open(meta_txt, "w") as f:
-        f.write(f"mode={args.mode}\n")
-        f.write(f"backend={args.backend}\n")
+    failed = [r for r in sweep.records if r.get("rc") != 0]
+    for r in failed:
+        host.warn(f"{r['subject']}: {r.get('failed_step')} step failed (rc={r.get('rc')}), see {r.get('log')}")
+    heaptrack_file = ""
+    by_subject = {r["subject"]: r for r in sweep.records}
+    if "heaptrack" in by_subject and by_subject["heaptrack"].get("rc") == 0:
+        heaptrack_file = render_heaptrack_reports(run_dir, stamp, args.mode)
+    perf_data = os.path.join(run_dir, "perf.data")
+    if os.path.exists(perf_data):
+        host.log("[report] perf report")
+        with open(os.path.join(run_dir, "perf.report.txt"), "w") as f:
+            subprocess.run(["perf", "report", "--stdio", "--input", perf_data], stdout=f,
+                           stderr=subprocess.STDOUT, check=False)
+
+    with open(os.path.join(run_dir, "meta.txt"), "w") as f:
+        f.write(f"mode={args.mode}\nbackend={args.backend}\n")
         f.write(f"timestamp_utc={datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}\n")
-        f.write(f"vykar_bin={vykar_bin}\n")
-        f.write(f"config={config_path}\n")
-        f.write(f"config_generated={1 if config_generated else 0}\n")
-        f.write(f"repo={repo_label}\n")
-        f.write(f"source={source_path}\n")
-        f.write(f"profiler={args.profiler}\n")
-        f.write(f"skip_build={1 if args.skip_build else 0}\n")
-        f.write(f"drop_caches={0 if args.no_drop_caches else 1}\n")
-        f.write(f"profile_cmd={' '.join(profile_cmd)}\n")
-        f.write("setup_steps<<EOF\n")
-        for step in setup_steps:
-            f.write(f"{step}\n")
-        f.write("EOF\n")
+        f.write(f"vykar_bin={vykar_bin}\nsource={source_path}\nprofiler={args.profiler}\n")
+        f.write(f"skip_build={1 if skip_build else 0}\ndrop_caches={0 if args.no_drop_caches else 1}\n")
+        f.write(f"workload={workload.name}: {workload.description}\n")
+        for r in sweep.records:
+            f.write(f"profile_cmd[{r['subject']}]={r.get('command', '')}\n")
         if heaptrack_file:
             f.write(f"heaptrack_data={heaptrack_file}\n")
-        if args.profiler in ("perf", "both"):
-            f.write(f"perf_stat_txt={perf_stat_txt}\n")
-            f.write(f"perf_data={perf_data}\n")
 
-    # Summary
     print()
     print("Run complete. Outputs:")
     print(f"  mode:      {args.mode}")
@@ -458,8 +224,10 @@ def main() -> None:
     print(f"  profiler:  {args.profiler}")
     print(f"  run_dir:   {run_dir}")
     if heaptrack_file:
-        print(f"  flamegraph: {flamegraph_svg}")
+        print(f"  flamegraph: {os.path.join(run_dir, 'heaptrack.flamegraph.svg')}")
     if args.profiler in ("perf", "both"):
-        print(f"  perf_stat: {perf_stat_txt}")
+        print(f"  perf_stat: {os.path.join(run_dir, 'perf.stat.txt')}")
         print(f"  perf_data: {perf_data}")
-    print(f"  meta:      {meta_txt}")
+    print(f"  results:   {os.path.join(run_dir, 'results.json')}")
+    if failed:
+        sys.exit(1)

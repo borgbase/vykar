@@ -326,6 +326,18 @@ pub(crate) fn run_parallel_pipeline(
         crate::compress::compressed_size_bound(compression, chunker_config.max_size as usize)
             .saturating_add(1 + 12 + 16);
     memory.begin_pipeline(pipeline_buffer_bytes, max_blob);
+    // Upload-bound backups (LendHalf, i.e. remote): hold one segment of the
+    // pipeline back, only when at least two segments remain for the workers
+    // (P >= 3 segments; the default threads 4 gives P = 4 segments). See
+    // `MemoryBudget::set_busy_lend`.
+    let segment_bytes = usize::try_from(segment_size).unwrap_or(usize::MAX);
+    memory.set_busy_lend(
+        if pipeline_buffer_bytes >= segment_bytes.saturating_mul(3) {
+            segment_bytes
+        } else {
+            0
+        },
+    );
 
     // Channel capacities.
     // work_cap: scheduling slack between walk and workers.

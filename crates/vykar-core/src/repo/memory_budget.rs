@@ -92,6 +92,14 @@ struct State {
     open_data: usize,
     open_tree: usize,
     sealed: usize,
+    /// Number of sealed packs held (in an upload slot or queued behind one).
+    sealed_count: usize,
+    /// Pipeline capacity lent while the backup is upload-bound (LendHalf
+    /// only); see [`MemoryBudget::set_busy_lend`].
+    busy_lend: usize,
+    /// Set when every upload slot holds a sealed pack, cleared when no
+    /// sealed pack is left (the uploads ran dry).
+    upload_bound: bool,
     poisoned: bool,
     peak_pipeline: usize,
     peak_open: usize,
@@ -104,9 +112,15 @@ impl State {
     fn lent(&self) -> usize {
         match self.pack_policy {
             PackPolicy::LendHalf => {
-                self.sealed
+                let half = self
+                    .sealed
                     .saturating_sub(self.slots.saturating_mul(self.pack_target))
-                    / 2
+                    / 2;
+                if self.upload_bound {
+                    half.saturating_add(self.busy_lend)
+                } else {
+                    half
+                }
             }
             PackPolicy::CapAtTarget => 0,
         }
@@ -190,6 +204,9 @@ impl MemoryBudget {
                 open_data: 0,
                 open_tree: 0,
                 sealed: 0,
+                sealed_count: 0,
+                busy_lend: 0,
+                upload_bound: false,
                 poisoned: false,
                 peak_pipeline: 0,
                 peak_open: 0,
@@ -228,14 +245,33 @@ impl MemoryBudget {
         }
     }
 
-    /// Set `P` and `B` for one pipeline run; clears the poison of an
-    /// earlier run.
+    /// Set `P` and `B` for one pipeline run; clears the poison and the
+    /// busy lend of an earlier run.
     pub(crate) fn begin_pipeline(&self, pipeline_cap: usize, max_blob: usize) {
         let mut st = self.lock();
         debug_assert_eq!(st.pipeline, 0, "pipeline bytes held at pipeline start");
         st.pipeline_cap = pipeline_cap;
         st.max_blob = max_blob;
+        st.busy_lend = 0;
         st.poisoned = false;
+    }
+
+    /// LendHalf: pipeline capacity lent, on top of the half of the sealed
+    /// bytes beyond the slots, while the backup is upload-bound:
+    /// from the moment every upload slot holds a sealed pack until no sealed
+    /// pack is left. The consumer then soon waits for upload room, so
+    /// pipeline bytes beyond what it takes before the next slot frees only
+    /// add to the peak. Once the uploads run dry nothing extra is lent, so
+    /// a backup that is not upload-bound keeps every worker busy.
+    ///
+    /// Call after [`Self::begin_pipeline`], which resets it to 0. Raising
+    /// the lend needs no wake-up (it only shrinks the room), and the floor
+    /// of [`Self::acquire_pipeline`] still admits an entry when the
+    /// pipeline is empty, so it can throttle the walk but never stall it.
+    pub(crate) fn set_busy_lend(&self, bytes: usize) {
+        let mut st = self.lock();
+        st.busy_lend = bytes;
+        self.changed.notify_all();
     }
 
     /// Walk thread: block until `n` pipeline bytes may be held, then hold
@@ -306,6 +342,10 @@ impl MemoryBudget {
         }
         let mut st = self.lock();
         st.sealed = st.sealed.saturating_add(bytes);
+        st.sealed_count += 1;
+        if st.sealed_count >= st.slots.max(1) {
+            st.upload_bound = true;
+        }
         st.update_peaks();
         drop(st);
         HeldBytes {
@@ -322,6 +362,10 @@ impl MemoryBudget {
             st.sealed
         );
         st.sealed = st.sealed.saturating_sub(bytes);
+        st.sealed_count = st.sealed_count.saturating_sub(1);
+        if st.sealed_count == 0 {
+            st.upload_bound = false;
+        }
         self.changed.notify_all();
     }
 
@@ -636,6 +680,42 @@ mod tests {
         assert_eq!(budget.lent(), 0);
         drop((p2, p3, p4));
         assert_eq!(budget.snapshot().sealed_packs, 0);
+    }
+
+    /// W = 2, busy lend 50: nothing extra before both slots hold a pack,
+    /// 50 on top of half beyond the slots from then until no sealed pack is
+    /// left; CapAtTarget never lends.
+    #[test]
+    fn busy_lend_while_upload_bound() {
+        let t = 100;
+        let budget = MemoryBudget::new(2, t, 10);
+        budget.begin_pipeline(200, 0);
+        budget.set_busy_lend(50);
+        let p1 = budget.hold_sealed(t);
+        assert_eq!(budget.lent(), 0);
+        let p2 = budget.hold_sealed(t);
+        assert_eq!(budget.lent(), 50);
+        // 150 held, room 150: 1 more must wait until the uploads run dry.
+        assert_eq!(budget.acquire_pipeline(150).unwrap(), 150);
+        let waiter = blocked(&budget, 1);
+        assert!(
+            !waiter.is_finished(),
+            "busy lend must hold the request back"
+        );
+        drop(p1);
+        assert_eq!(budget.lent(), 50, "still upload-bound with one pack left");
+        assert!(!waiter.is_finished());
+        drop(p2);
+        assert_eq!(budget.lent(), 0);
+        assert_eq!(waiter.join().unwrap(), 1);
+        budget.release_pipeline(151);
+        let p3 = budget.hold_sealed(t);
+        assert_eq!(budget.lent(), 0, "one pack does not fill the slots");
+        let p4 = budget.hold_sealed(5 * t);
+        assert_eq!(budget.lent(), 2 * t + 50);
+        budget.configure(PackPolicy::CapAtTarget, true);
+        assert_eq!(budget.lent(), 0);
+        drop((p3, p4));
     }
 
     #[test]

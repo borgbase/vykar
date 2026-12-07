@@ -13,6 +13,17 @@ const MMAP_THRESHOLD_BYTES: libc::c_int = 1024 * 1024;
 pub(super) fn configure() {
     configure_arena_max();
     configure_mmap_threshold();
+    vykar_core::platform::memory::set_release_free_memory(trim);
+}
+
+/// Return free arena memory to the kernel; the backup calls this,
+/// rate-limited, when it blocks for an upload slot (see
+/// `vykar_core::platform::memory`).
+#[allow(unsafe_code)]
+fn trim() {
+    // SAFETY: Linux/glibc only; malloc_trim takes no pointers and locks each
+    // arena itself, so it is safe to call from any thread at any time.
+    let _ = unsafe { libc::malloc_trim(0) };
 }
 
 /// Cap the number of per-thread arenas.

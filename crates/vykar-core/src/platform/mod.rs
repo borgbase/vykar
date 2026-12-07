@@ -3,6 +3,7 @@
 #![allow(unsafe_code)]
 
 pub mod fs;
+pub mod memory;
 pub use vykar_common::paths;
 pub mod shell;
 

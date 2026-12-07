@@ -313,6 +313,8 @@ impl UploadQueue {
             return Ok(false);
         }
         // All slots + headroom taken: wait for the first one to finish.
+        // Buffered bytes peak here, so hand free allocator memory back first.
+        crate::platform::memory::release_free_memory();
         if let Some(confirmed) = self.finish_any()? {
             on_confirmed(confirmed);
         }

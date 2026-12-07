@@ -290,7 +290,8 @@ pub(crate) fn part_concurrency(env_name: &str, max_connections: Option<usize>) -
 /// pays a fresh TLS handshake per request. Idle connections are a reuse cache
 /// rather than a concurrency cap, so sizing to the worst-case consumer only
 /// costs a few idle sockets. A repository is a single host, so the per-host
-/// and total limits are the same number.
+/// and total limits are the same number. Restore readers
+/// ([`crate::remote_restore_width`]) never exceed it for 1-16 connections.
 pub(crate) fn http_idle_pool_size(max_connections: Option<usize>) -> usize {
     remote_request_width(max_connections).max(4)
 }

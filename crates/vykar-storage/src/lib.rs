@@ -583,10 +583,14 @@ pub struct BackendProfile {
     /// connection.
     pub request_width: usize,
     /// Whole-object transfers worth running at once: pack uploads during a
-    /// backup (a writer may queue [`UPLOAD_HEADROOM`] more), read groups
-    /// during a restore. An HTTP backend may split each transfer into
-    /// parallel parts. At least 1.
+    /// backup (a writer may queue [`UPLOAD_HEADROOM`] more). An HTTP backend
+    /// may split each transfer into parallel parts. At least 1.
     pub transfer_width: usize,
+    /// Read groups a restore fetches at once: one reader thread each, every
+    /// one holding a coalesced range (up to 16 MiB, buffered whole by the
+    /// HTTP backends), its decode buffers and up to 16 open output files.
+    /// At least 1.
+    pub restore_width: usize,
 }
 
 /// One entry of [`StorageBackend::list_sized`] and
@@ -812,6 +816,21 @@ pub(crate) fn transfer_width(max_connections: Option<usize>) -> usize {
     max_connections.unwrap_or(2).max(1)
 }
 
+/// Cap on [`remote_restore_width`] below which three readers per connection
+/// apply. Measured at 40 ms RTT: 2 -> 6 readers cut a restore by more than
+/// half for about 17-18 MiB peak RSS per reader; 8 -> 24 gained 3-4 s for
+/// +288 MiB.
+const REMOTE_RESTORE_WIDTH_CAP: usize = 8;
+
+/// [`BackendProfile::restore_width`] of the REST and S3 backends: three
+/// readers per configured connection (default 2), capped at
+/// [`REMOTE_RESTORE_WIDTH_CAP`], and never fewer than one per connection,
+/// which is what every connection count got before this width existed.
+pub(crate) fn remote_restore_width(max_connections: Option<usize>) -> usize {
+    let c = transfer_width(max_connections);
+    c.saturating_mul(3).min(REMOTE_RESTORE_WIDTH_CAP).max(c)
+}
+
 /// Sealed packs a writer may hold beyond [`BackendProfile::transfer_width`],
 /// each already handed to an upload thread, so up to
 /// `transfer_width + UPLOAD_HEADROOM` pack uploads run at once and a sealed
@@ -914,6 +933,7 @@ mod tests {
                 staged_put: false,
                 request_width: 1,
                 transfer_width: 1,
+                restore_width: 1,
             }
         }
         unsupported_server_ops!();
@@ -968,6 +988,29 @@ mod tests {
             (Some(16), 16),
         ] {
             assert_eq!(transfer_width(c), w, "transfer {c:?}");
+        }
+    }
+
+    #[test]
+    fn restore_width_by_connections() {
+        for (c, w) in [
+            (None, 6),
+            (Some(0), 3),
+            (Some(1), 3),
+            (Some(2), 6),
+            (Some(3), 8),
+            (Some(4), 8),
+            (Some(8), 8),
+            (Some(9), 9),
+            (Some(16), 16),
+        ] {
+            assert_eq!(remote_restore_width(c), w, "remote restore {c:?}");
+        }
+        for c in std::iter::once(None).chain((1..=16).map(Some)) {
+            // Never fewer readers than one per connection (the old width),
+            // and every concurrent range GET fits in the idle pool.
+            assert!(remote_restore_width(c) >= transfer_width(c), "{c:?}");
+            assert!(http_idle_pool_size(c) >= remote_restore_width(c), "{c:?}");
         }
     }
 

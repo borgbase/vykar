@@ -132,6 +132,7 @@ pub struct RestBackend {
     part_size: usize,
     request_width: usize,
     transfer_width: usize,
+    restore_width: usize,
     /// Cache of the put-if-absent check.
     cond: Verifier,
 }
@@ -217,6 +218,7 @@ impl RestBackend {
             part_size: parts::part_size(),
             request_width: crate::remote_request_width(max_connections),
             transfer_width: crate::transfer_width(max_connections),
+            restore_width: crate::remote_restore_width(max_connections),
             cond: Verifier::new(),
         })
     }
@@ -1004,6 +1006,7 @@ impl StorageBackend for RestBackend {
             staged_put: false,
             request_width: self.request_width,
             transfer_width: self.transfer_width,
+            restore_width: self.restore_width,
         }
     }
 }

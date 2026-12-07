@@ -354,7 +354,8 @@ mod tests {
     use super::*;
     use crate::BackendProfile;
 
-    /// Remote `(c * 3).min(24)`, local `c.min(8)`; transfer width `c` everywhere.
+    /// Remote request `(c * 3).min(24)`, restore `(c * 3).min(8).max(c)`; local
+    /// request `c.min(8)`, restore `c`; transfer width `c` everywhere.
     #[test]
     fn profile_widths_by_backend() {
         let tmp = tempfile::tempdir().unwrap();
@@ -369,6 +370,7 @@ mod tests {
                     staged_put: true,
                     request_width: c.min(8),
                     transfer_width: c,
+                    restore_width: c,
                 },
                 "local c={c}"
             );
@@ -378,6 +380,7 @@ mod tests {
                 staged_put: false,
                 request_width: (c * 3).min(24),
                 transfer_width: c,
+                restore_width: (c * 3).min(8).max(c),
             };
             let mut rest = test_config("https://backup.example.com/repo");
             rest.max_connections = Some(c);
@@ -386,6 +389,9 @@ mod tests {
                 remote,
                 "rest c={c}"
             );
+            if c == 2 {
+                assert_eq!(remote.restore_width, 6, "default: six restore readers");
+            }
 
             let mut s3 = test_config("s3://s3.example.com/my-bucket/vykar");
             s3.access_key_id = Some("test-key".into());

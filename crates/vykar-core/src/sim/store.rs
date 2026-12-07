@@ -114,6 +114,7 @@ impl Default for SimConfig {
                 staged_put: false,
                 request_width: 1,
                 transfer_width: 1,
+                restore_width: 1,
             },
             append_only: false,
             batch_delete: false,

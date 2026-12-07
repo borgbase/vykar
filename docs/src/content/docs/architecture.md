@@ -721,7 +721,7 @@ open repository without index (`open_without_index`)
     → create the batch's files exclusively
     → parallel coalesced range reads by pack/offset
       (merge when gap <= 256 KiB and merged range <= 16 MiB)
-      → `limits.connections` reader workers fetch groups, decrypt + decompress-with-size-hint chunks
+      → reader workers fetch groups (REST/S3: `max(connections, min(3 × connections, 8))`, about 17-18 MiB of peak memory each; local and SFTP: `connections`), decrypt + decompress-with-size-hint chunks
       → validate plaintext size and write to all targets (max 16 open files per worker)
     → apply file metadata (mode, mtime, optional xattrs), then drop the batch
   → apply symlink metadata and relink hard-link groups, still in staging
@@ -1134,8 +1134,8 @@ rounds): both settings together cut peak resident memory from 893 to 677 MiB
 (-24%) on a first backup, from 665 to 491 MiB (-26%) on a no-change backup and
 from 687 to 485 MiB (-29%) on a backup that re-reads every file, for 7%, 7.5%
 and 9.5% more CPU time (user + system; on the first backup 10 s of the 26 s
-are kernel time). A restore peaks at 250 instead of 304 MiB for about 4% more
-CPU time, a `check` at 286 instead of 445-517 MiB. That brings the musl
+are kernel time). A restore with two readers peaks at 250 instead of 304 MiB
+for about 4% more CPU time, a `check` at 286 instead of 445-517 MiB. That brings the musl
 build to the glibc build's level in both: 2% more peak memory and under 1%
 more CPU time on the first backup. A real musl build showed the same in one
 round (-20% and -30% peak memory). The two settings only pay together: THP off

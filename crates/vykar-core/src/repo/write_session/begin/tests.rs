@@ -13,6 +13,7 @@ fn for_backup_derives_from_profile() {
             staged_put: true,
             request_width: 5,
             transfer_width: 7,
+            restore_width: 7,
         },
     );
     assert_eq!(local.session_id, "s");
@@ -27,6 +28,7 @@ fn for_backup_derives_from_profile() {
             staged_put: false,
             request_width: 15,
             transfer_width: 3,
+            restore_width: 3,
         },
     );
     assert_eq!(remote.max_in_flight_uploads, 3);

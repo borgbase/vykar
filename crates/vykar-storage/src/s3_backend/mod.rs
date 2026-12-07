@@ -54,6 +54,7 @@ pub struct S3Backend {
     batch_delete_unsupported: std::sync::atomic::AtomicBool,
     request_width: usize,
     transfer_width: usize,
+    restore_width: usize,
     /// `s3_conditional_writes`; see [`Self::with_conditional_writes`].
     conditional_mode: S3ConditionalWrites,
     /// The known service the endpoint's host belongs to (what `auto`
@@ -121,6 +122,7 @@ impl S3Backend {
             batch_delete_unsupported: std::sync::atomic::AtomicBool::new(false),
             request_width: crate::remote_request_width(max_connections),
             transfer_width: crate::transfer_width(max_connections),
+            restore_width: crate::remote_restore_width(max_connections),
             conditional_mode: S3ConditionalWrites::Auto,
             service: services::s3_service_of(endpoint),
             cond: Verifier::new(),
@@ -486,6 +488,7 @@ impl StorageBackend for S3Backend {
             staged_put: false,
             request_width: self.request_width,
             transfer_width: self.transfer_width,
+            restore_width: self.restore_width,
         }
     }
 

@@ -499,6 +499,7 @@ mod tests {
                     staged_put: false,
                     request_width: 1,
                     transfer_width: 1,
+                    restore_width: 1,
                 }
             }
 
@@ -589,6 +590,7 @@ mod tests {
                     staged_put: false,
                     request_width: 1,
                     transfer_width: 1,
+                    restore_width: 1,
                 }
             }
             vykar_storage::unsupported_server_ops!(except[conditional]);
@@ -696,6 +698,7 @@ mod tests {
                     staged_put: false,
                     request_width: 1,
                     transfer_width: 1,
+                    restore_width: 1,
                 }
             }
 
@@ -743,6 +746,7 @@ mod tests {
                 staged_put: false,
                 request_width: 8,
                 transfer_width: 16,
+                restore_width: 16,
             }
         );
         assert!(wrapped.begin_staged_put("packs").unwrap().is_none());

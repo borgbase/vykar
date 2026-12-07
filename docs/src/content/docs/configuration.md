@@ -583,13 +583,13 @@ limits:
 
 | Field | Default | Values | Description |
 |-------|---------|--------|-------------|
-| `connections` | `2` | integer, 1–16 | Parallel backend operations; also controls upload/restore concurrency |
+| `connections` | `2` | integer, 1–16 | Parallel backend operations; also sets upload concurrency and the number of restore readers (see below) |
 | `threads` | `0` | integer, 0–128 | CPU worker threads. `0` = auto: local repos use ceil(cores/2) clamped to [2, 4], or 1 on a single-core host; remote repos use min(cores, 4). `1` = one transform worker. The walk and the commit stage run on threads of their own; a backup still uses mostly one core; to lower its CPU priority use `nice`. Also available as `--threads` on the `backup` subcommand |
 | `nice` | `0` | integer, -20–19 | Unix process niceness. `0` = unchanged. Applied to every thread of the process and never lowered again (see below). Ignored on Windows |
 | `upload_mib_per_sec` | `0` | integer (MiB/s) | Upload bandwidth cap (average over the run; individual packs go out at link speed). `0` = unlimited |
 | `download_mib_per_sec` | `0` | integer (MiB/s) | Download bandwidth cap (average over the run; individual reads arrive at link speed). `0` = unlimited |
 
-`limits.connections` also controls SFTP connection pool size, backup in-flight uploads, and restore reader concurrency. Internal pipeline knobs are now derived automatically from `connections` and `threads`.
+`limits.connections` also controls SFTP connection pool size, backup in-flight uploads, and restore readers. A restore from REST or S3 runs three readers per connection, at most 8 but never fewer than `connections` (6 at the default, `connections` itself above 8); local and SFTP repositories run one reader per connection. Each reader holds one coalesced read of up to 16 MiB and up to 16 open output files. On REST and S3 every reader adds about 17-18 MiB to a restore's peak memory (measured), so the default six readers use about 70 MiB more than two would. Each reader must also receive its read of up to 16 MiB within the 5-minute body timeout, about 0.45 Mbit/s per reader: a restore from REST or S3 needs roughly 2.7 Mbit/s of downlink at the default and 1.3 Mbit/s at `connections: 1`. Internal pipeline knobs are now derived automatically from `connections` and `threads`.
 
 `limits.nice` is a one-way ratchet. Lowering the nice value again needs
 `CAP_SYS_NICE` or a raised `RLIMIT_NICE` on Linux and root on macOS, which an

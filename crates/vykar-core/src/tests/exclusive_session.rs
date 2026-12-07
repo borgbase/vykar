@@ -125,6 +125,7 @@ impl StorageBackend for MarkerBackend {
             staged_put: false,
             request_width: 1,
             transfer_width: 1,
+            restore_width: 1,
         }
     }
 

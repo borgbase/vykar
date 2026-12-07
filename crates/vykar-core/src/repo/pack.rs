@@ -912,6 +912,7 @@ mod tests {
                 staged_put: true,
                 request_width: 1,
                 transfer_width: 1,
+                restore_width: 1,
             }
         }
 
@@ -1476,6 +1477,7 @@ mod tests {
                     staged_put: false,
                     request_width: 1,
                     transfer_width: 1,
+                    restore_width: 1,
                 }
             }
 
@@ -1575,6 +1577,7 @@ mod tests {
                 staged_put: false,
                 request_width: 1,
                 transfer_width: 1,
+                restore_width: 1,
             }
         }
 

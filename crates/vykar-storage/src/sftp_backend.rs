@@ -622,6 +622,8 @@ impl StorageBackend for SftpBackend {
             request_width: crate::remote_request_width(Some(self.max_connections)),
             // The pool size: each transfer holds one pooled session.
             transfer_width: self.max_connections,
+            // Not measured over SFTP: one reader per pooled session.
+            restore_width: self.max_connections,
         }
     }
 
@@ -759,6 +761,7 @@ mod tests {
                 staged_put: false,
                 request_width: 12,
                 transfer_width: 4,
+                restore_width: 4,
             }
         );
     }

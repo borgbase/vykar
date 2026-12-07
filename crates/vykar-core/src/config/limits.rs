@@ -19,8 +19,10 @@ pub const THREADS_MAX: usize = 128;
 #[serde(deny_unknown_fields)]
 pub struct ResourceLimitsConfig {
     /// Parallel backend operations (SFTP pool, pack uploads, restore readers).
-    /// Pack uploads and restore readers follow the backend's
-    /// `BackendProfile::transfer_width`. Range: 1–16. Default: 2.
+    /// Pack uploads follow the backend's `BackendProfile::transfer_width`,
+    /// restore readers its `BackendProfile::restore_width` (REST/S3: three
+    /// per connection up to 8, never fewer than `connections`). Range: 1–16.
+    /// Default: 2.
     #[serde(default = "default_connections")]
     pub connections: usize,
     /// CPU worker threads for backup transforms.

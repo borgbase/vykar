@@ -277,6 +277,7 @@ impl StorageBackend for MemoryBackend {
             staged_put: false,
             request_width: 2,
             transfer_width: 2,
+            restore_width: 2,
         }
     }
 

@@ -139,9 +139,10 @@ const MAX_RESTORE_WARNINGS: usize = 64;
 /// stays exact past it.
 const MAX_DAMAGED_REPORTED: usize = 10_000;
 
-/// Read-group workers for a restore against a backend with `profile`.
+/// Read-group workers for a restore against a backend with `profile`: its
+/// [`vykar_storage::BackendProfile::restore_width`].
 fn restore_readers(profile: vykar_storage::BackendProfile) -> usize {
-    profile.transfer_width.max(1)
+    profile.restore_width.max(1)
 }
 
 // ---------------------------------------------------------------------------
@@ -1370,12 +1371,13 @@ mod tests {
     }
 
     #[test]
-    fn restore_readers_follow_transfer_width() {
-        let profile = |transfer_width| vykar_storage::BackendProfile {
+    fn restore_readers_follow_restore_width() {
+        let profile = |restore_width| vykar_storage::BackendProfile {
             local: false,
             staged_put: false,
             request_width: 9,
-            transfer_width,
+            transfer_width: 2,
+            restore_width,
         };
         assert_eq!(restore_readers(profile(5)), 5);
         assert_eq!(restore_readers(profile(0)), 1);

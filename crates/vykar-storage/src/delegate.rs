@@ -809,6 +809,7 @@ mod tests {
                 staged_put: false,
                 request_width: 3,
                 transfer_width: 3,
+                restore_width: 4,
             }
         }
     }
@@ -878,6 +879,7 @@ mod tests {
         let p = w.profile();
         assert_eq!(p.request_width, 3);
         assert_eq!(p.transfer_width, 3);
+        assert_eq!(p.restore_width, 4);
 
         // 21 trait methods, 20 of them forwarded.
         assert_eq!(w.inner.calls.load(Ordering::SeqCst), 20);
@@ -945,6 +947,7 @@ mod tests {
                 staged_put: false,
                 request_width: 1,
                 transfer_width: 1,
+                restore_width: 1,
             }
         }
     }

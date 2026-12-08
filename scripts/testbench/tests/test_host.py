@@ -30,6 +30,14 @@ class MeasureTests(unittest.TestCase):
         self.assertGreater(len(m.samples), 3)
         self.assertGreater(m.peaks.get("VmRSS", 0), 0)
 
+    def test_maxrss_is_the_childs_own_peak_not_the_harness_rss(self) -> None:
+        ballast = bytearray(os.urandom(1 << 20) * 256)  # 256 MiB resident in this process
+        m = host.measure(["sleep", "0.3"], log_path=self.log, interval=0.02)
+        self.assertEqual(m.maxrss_kb, m.peaks["VmHWM"])
+        self.assertLess(m.maxrss_kb, 64 * 1024)
+        unpolled = host.measure(["sleep", "0.1"], log_path=self.log, poll=False)
+        self.assertGreater(unpolled.maxrss_kb, len(ballast) // 1024)  # ru_maxrss: inherited floor
+
     def test_timeout_kills_and_returns_124(self) -> None:
         start = time.monotonic()
         m = host.measure(["sleep", "30"], log_path=self.log, timeout=0.3)

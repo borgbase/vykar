@@ -204,7 +204,7 @@ def _write_readme(config: BenchmarkConfig, meta: dict) -> None:
         f"Workloads: {', '.join(w.name for w in config.workloads)}",
         "",
         "Outputs:",
-        "- results.json: every run (wall, user/sys CPU, maxrss from wait4, /proc peaks, repo bytes, wire bytes),",
+        "- results.json: every run (wall, user/sys CPU, peak RSS, /proc peaks, repo bytes, wire bytes),",
         "  tool versions and exact commands; results.tsv: the same, flat",
         "- summary.txt: medians and round-paired deltas vs the first tool",
         "- commands.txt, repo-sizes.txt, <tool>.stats.txt (collected before cleanup)",

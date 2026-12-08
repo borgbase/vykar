@@ -90,7 +90,9 @@ def peak_of(samples: list[dict[str, int]]) -> dict[str, int]:
 class ProcPoller:
     """Sample /proc/<pid>/status every `interval` seconds into a timeline TSV.
 
-    Peaks are only as fine as the interval; ru_maxrss stays the exact total.
+    Peaks are only as fine as the interval. VmHWM is the kernel's own high-water
+    mark of the command's address space, so its last sample misses at most the
+    growth of the final interval.
     """
 
     def __init__(
@@ -195,6 +197,7 @@ def measure(
     """Run `argv` with stdout+stderr in `log_path` and measure it.
 
     Uses `wait4` so the figures cover exactly this child, not earlier ones.
+    `maxrss_kb` is the last polled VmHWM (`ru_maxrss` without a poller).
     The poller reads the still-unreaped child, so it never races a reused pid.
     `extra`/`extra_fields` add probe columns to every sample. On timeout the
     child is killed and the returncode is `TIMEOUT_RC`. If this process is
@@ -270,7 +273,11 @@ def measure(
     result.timed_out = timed_out.is_set()
     result.user_s = usage.ru_utime
     result.sys_s = usage.ru_stime
-    result.maxrss_kb = usage.ru_maxrss
+    # ru_maxrss is not the command's own peak: exec carries over the high-water
+    # mark of the address space the child was forked from, so every command
+    # reports at least this harness's RSS at spawn time. The polled VmHWM starts
+    # at exec; ru_maxrss is only the fallback for an unpolled or unsampled run.
+    result.maxrss_kb = result.peaks.get("VmHWM") or usage.ru_maxrss
     result.voluntary_ctx_switches = usage.ru_nvcsw
     result.involuntary_ctx_switches = usage.ru_nivcsw
     result.fs_in = usage.ru_inblock

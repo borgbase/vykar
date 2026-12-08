@@ -584,7 +584,7 @@ NET_COLUMNS = [
 ]
 NET_DELTAS = [Delta("d_wall%", WALL, 9, True, count_header="faster"), Delta("d_rss%", RSS_MIB, 8, True)]
 NET_NOTES = [
-    "wall/cpu in s, rss/anon in MiB (ru_maxrss / polled peak RssAnon); "
+    "wall/cpu in s, rss/anon in MiB (polled VmHWM / peak RssAnon); "
     "bw_* in MiB/s over 250 ms buckets of the shaped port's byte counter (both directions)",
     "d_wall%/d_rss% = median round-paired delta vs the first subject; faster = rounds with lower wall",
 ]
@@ -595,7 +595,7 @@ BENCH_COLUMNS = [
 ]
 BENCH_DELTAS = [Delta("d_wall%", WALL, 9, True, count_header="faster"), Delta("d_rss%", RSS_MIB, 8, True)]
 BENCH_NOTES = [
-    "medians over rounds; wall/cpu in s, rss = ru_maxrss in MiB, repo = repository size after the run, "
+    "medians over rounds; wall/cpu in s, rss = peak RSS (VmHWM) in MiB, repo = repository size after the run, "
     "net = bytes through the shaped port (both directions)",
     "d_wall%/d_rss% = median round-paired delta vs the first subject; faster = rounds with lower wall",
 ]

@@ -2,7 +2,7 @@
 
 Reads `<root>/results.json` (written by `benchmark`; one record per run) and
 aggregates per tool and workload (mean and standard deviation over rounds):
-wall time, throughput (dataset size / wall), CPU, peak RSS (ru_maxrss),
+wall time, throughput (dataset size / wall), CPU, peak RSS (maxrss_kb),
 context switches, block I/O, repository size and, for shaped S3 runs, the
 bytes on the wire. Ops are named `<tool>_<phase>`: `backup` (the `full`
 workload), `incremental`, `unchanged` and `restore`.

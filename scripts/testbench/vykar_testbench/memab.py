@@ -22,7 +22,7 @@ its stable `live/` path. Workloads (`--workload`, comma-separated):
   template, and the destination is recreated empty before and deleted after
   every run.
 
-Besides `ru_maxrss`, every run polls `/proc/<pid>/status` and records the
+Besides the peak RSS (`maxrss_kb`), every run polls `/proc/<pid>/status` and records the
 peaks of RssAnon / RssFile / RssShmem plus a per-run timeline file, since the
 total alone cannot tell heap from file-backed (mmap'd) pages.
 """

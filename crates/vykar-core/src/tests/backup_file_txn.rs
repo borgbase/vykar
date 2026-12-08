@@ -292,6 +292,53 @@ fn streamed_files_round_trip_at_four_workers() {
     }
 }
 
+/// A streamed file followed by more empty files than the walk-ahead bound
+/// (`MAX_BUFFERED_WALK_ENTRIES`; they go to the consumer in walk batches,
+/// which it may hold back behind the file): the backup completes, checks
+/// and restores, with the same items in the same order as at one worker.
+#[test]
+fn many_walk_entries_behind_a_streamed_file_keep_walk_order() {
+    const EMPTY: usize = 10_600;
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let z = src.join("z");
+    fs::create_dir_all(&z).unwrap();
+    let a_data = pseudo_random(STREAMED, 7);
+    fs::write(src.join("a.bin"), &a_data).unwrap();
+    for i in 0..EMPTY {
+        fs::write(z.join(format!("{i:05}")), b"").unwrap();
+    }
+
+    let backup = |threads: usize, sub: &str| -> (VykarConfig, u64, Vec<String>) {
+        let config = streaming_config_in(&dir.path().join(sub), threads);
+        let outcome = try_backup_single_source(&config, &src, "src", "s1").unwrap();
+        assert!(!outcome.is_partial);
+        check_clean(&config);
+        let paths = items_of(&config, "s1")
+            .into_iter()
+            .map(|i| i.path)
+            .collect();
+        (config, outcome.stats.nfiles, paths)
+    };
+    let (config, nfiles, four) = backup(4, "four");
+    let (_, nfiles_one, one) = backup(1, "one");
+    // Empty files are not counted (they are stored as non-file items).
+    assert_eq!((nfiles, nfiles_one), (1, 1));
+    let in_z = |p: &String| p.rsplit('/').nth(1) == Some("z");
+    assert_eq!(four.iter().filter(|p| in_z(p)).count(), EMPTY);
+    assert!(four == one, "same items in the same order at four workers");
+    let a = four.iter().position(|p| p.ends_with("a.bin")).unwrap();
+    let first_z = four.iter().position(in_z).unwrap();
+    assert!(
+        a < first_z,
+        "the streamed file comes before the empty files"
+    );
+
+    let dest = dir.path().join("restore");
+    restore(&config, "s1", &dest);
+    assert!(restored(&dest, "a.bin") == a_data, "a.bin restored intact");
+}
+
 /// Drift while a streamed file is read skips it after some of its parts
 /// were committed: the file is absent and its share of the stats is gone,
 /// its committed chunks stay unreferenced (as for a later segment's drift),

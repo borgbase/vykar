@@ -2,8 +2,10 @@
 //!
 //! Walk → bounded work channel → N worker threads → bounded result channel
 //! → reorder buffer → sequential consumer. Entries that need no file read
-//! (cache hits, non-file items, skips) skip the workers: the walk thread
-//! sends them straight to the result channel in batches.
+//! (cache hits, non-file items, skips) skip the workers. The walk thread
+//! sends them to the consumer in batches on a walk channel of their own.
+//! The consumer stops taking from it while `MAX_BUFFERED_WALK_ENTRIES`
+//! batched entries wait in its reorder buffer.
 //!
 //! This file is the orchestrator: it owns the `thread::scope`, the channels,
 //! the write session's `MemoryBudget` for this run, and the reorder buffer / skip-drain state machine that
@@ -157,11 +159,10 @@ pub(super) enum ProcessedEntry {
     },
 }
 
-/// Result from the pipeline's internal channels.
+/// A worker's message to the consumer, on the result channel.
 ///
-/// Workers send `Ok` or `WorkerErr` (both carrying a sequence index for
-/// reordering). The walk thread sends `Batch` for runs of entries that need
-/// no file read, and `WalkErr` for fail-fast errors that need no reordering.
+/// Every message carries a sequence index for reordering. The consumer
+/// always takes these, whatever it holds (see [`MAX_BUFFERED_WALK_ENTRIES`]).
 enum PipelineResult {
     /// Successful processing — `(seq_idx, entry)`.
     Ok(usize, Box<ProcessedEntry>),
@@ -172,6 +173,10 @@ enum PipelineResult {
     /// Worker error — `(seq_idx, error)`. Delivered in order via the
     /// reorder buffer so earlier successes are committed first.
     WorkerErr(usize, VykarError),
+}
+
+/// The walk thread's message to the consumer, on the walk channel.
+enum WalkResult {
     /// Consecutive entries converted by the walk thread itself (cache hits,
     /// non-file items, walk-time skips, source markers) — `(first_seq_idx,
     /// entries)`, covering `first_seq_idx..first_seq_idx + entries.len()`.
@@ -183,10 +188,47 @@ enum PipelineResult {
     WalkErr(VykarError),
 }
 
-/// Maximum entries per [`PipelineResult::Batch`]. Bounds both the consumer's
-/// wait for the first entry of a batch and the memory a full result channel
-/// holds (`result_cap` batches).
+/// What [`Inbox::recv`] returns.
+enum Received {
+    Worker(PipelineResult),
+    Walk(WalkResult),
+}
+
+/// Maximum entries per [`WalkResult::Batch`]. Bounds the consumer's wait
+/// for the first entry of a batch and, with the two constants below, the
+/// walk-ahead of entries that need no read.
 const WALK_BATCH_CAP: usize = 128;
+
+/// Capacity of the walk channel, in batches.
+const WALK_BATCH_CHANNEL_CAP: usize = 16;
+
+/// Walk-ahead bound. The consumer takes no walk batch while its reorder
+/// buffer holds this many entries of walk batches it has not begun to
+/// drain (they wait behind an earlier entry: a file still with a worker).
+/// The walk then blocks once the walk channel is full. At most
+/// `MAX_BUFFERED_WALK_ENTRIES + WALK_BATCH_CAP - 1` entries sit in the
+/// reorder buffer (the last batch taken may overshoot),
+/// `WALK_BATCH_CHANNEL_CAP * WALK_BATCH_CAP` in the channel and
+/// `WALK_BATCH_CAP` in the walk's blocked send: at most 10,495 entries
+/// converted by the walk are held ahead of the consumer, whatever the size
+/// of the tree (the stat thread's lookahead of up to 1024 walk events,
+/// `STAT_CHANNEL_DEPTH`, comes on top). Counted in entries, not batches,
+/// so the one-entry batches of a full backup (a directory between two
+/// files) cannot fill it with little data and stall the walk.
+///
+/// Worker results and streamed parts are not counted and are always
+/// taken. The entry the consumer waits for is then always a work item
+/// already sent to the workers (see the consumer loop), so holding batches
+/// back cannot deadlock while that item's worker runs. (If it panics, an
+/// unwinding build hangs with the walk blocked in its batch send instead
+/// of propagating the panic; release builds abort on panic.)
+///
+/// Measured with 8192 on a changed incremental backup (4 workers, 114k
+/// files): peak RssAnon −17 MiB against the same build without the bound,
+/// wall unchanged; unchanged and full backups flat. A prototype without
+/// the streamed pipeline measured −18 MiB there, −32 MiB at 454k files and
+/// −27 MiB on REST at 40 ms RTT, for +1.4..1.9 % wall.
+const MAX_BUFFERED_WALK_ENTRIES: usize = 8192;
 
 /// A reorder-buffer slot: one worker result or one walk-thread batch.
 enum PendingSlot {
@@ -208,6 +250,9 @@ struct ReorderBuffer {
     /// Remaining entries of the batch being drained; the next one has
     /// sequence index `next_expected`.
     current: std::vec::IntoIter<ProcessedEntry>,
+    /// Entries of the walk batches in `pending`: received, not begun.
+    /// Bounded by [`MAX_BUFFERED_WALK_ENTRIES`] (see `takes_walk_batches`).
+    walk_entries: usize,
 }
 
 impl ReorderBuffer {
@@ -217,6 +262,7 @@ impl ReorderBuffer {
             pending: BTreeMap::new(),
             parts: BTreeMap::new(),
             current: Vec::new().into_iter(),
+            walk_entries: 0,
         }
     }
 
@@ -225,12 +271,15 @@ impl ReorderBuffer {
         idx: usize,
         result: std::result::Result<Box<ProcessedEntry>, VykarError>,
     ) {
-        self.pending.insert(idx, PendingSlot::One(result));
+        let prev = self.pending.insert(idx, PendingSlot::One(result));
+        debug_assert!(prev.is_none(), "duplicate sequence index {idx}");
     }
 
     fn insert_batch(&mut self, first_idx: usize, entries: Vec<ProcessedEntry>) {
         if !entries.is_empty() {
-            self.pending.insert(first_idx, PendingSlot::Batch(entries));
+            self.walk_entries += entries.len();
+            let prev = self.pending.insert(first_idx, PendingSlot::Batch(entries));
+            debug_assert!(prev.is_none(), "duplicate sequence index {first_idx}");
         }
     }
 
@@ -260,7 +309,74 @@ impl ReorderBuffer {
                     self.next_expected += 1;
                     return Some((idx, result.map(|entry| *entry)));
                 }
-                PendingSlot::Batch(entries) => self.current = entries.into_iter(),
+                PendingSlot::Batch(entries) => {
+                    self.walk_entries -= entries.len();
+                    self.current = entries.into_iter();
+                }
+            }
+        }
+    }
+
+    /// Whether the consumer may take another walk batch.
+    fn takes_walk_batches(&self) -> bool {
+        self.walk_entries < MAX_BUFFERED_WALK_ENTRIES
+    }
+}
+
+/// The consumer's two receivers. Dropping it unblocks a worker in a result
+/// send and the walk in a batch send.
+struct Inbox {
+    results: crossbeam_channel::Receiver<PipelineResult>,
+    walk: crossbeam_channel::Receiver<WalkResult>,
+    results_open: bool,
+    walk_open: bool,
+}
+
+impl Inbox {
+    fn new(
+        results: crossbeam_channel::Receiver<PipelineResult>,
+        walk: crossbeam_channel::Receiver<WalkResult>,
+    ) -> Self {
+        Self {
+            results,
+            walk,
+            results_open: true,
+            walk_open: true,
+        }
+    }
+
+    /// The next message, or `None` once both channels are closed and empty.
+    /// While `reorder` holds walk batches back
+    /// ([`ReorderBuffer::takes_walk_batches`]) only worker messages are
+    /// taken, as long as any worker is left. A closed channel is not polled
+    /// again.
+    fn recv(&mut self, reorder: &ReorderBuffer) -> Option<Received> {
+        let take_walk = reorder.takes_walk_batches();
+        loop {
+            // With no worker left nothing can release held batches, and the
+            // walk has ended (workers exit only after the work channel
+            // closes), so the walk channel holds a finite rest: take it.
+            let walk = self.walk_open && (take_walk || !self.results_open);
+            match (self.results_open, walk) {
+                (false, false) => return None,
+                (true, false) => match self.results.recv() {
+                    Ok(m) => return Some(Received::Worker(m)),
+                    Err(_) => self.results_open = false,
+                },
+                (false, true) => match self.walk.recv() {
+                    Ok(m) => return Some(Received::Walk(m)),
+                    Err(_) => self.walk_open = false,
+                },
+                (true, true) => crossbeam_channel::select! {
+                    recv(self.results) -> m => match m {
+                        Ok(m) => return Some(Received::Worker(m)),
+                        Err(_) => self.results_open = false,
+                    },
+                    recv(self.walk) -> m => match m {
+                        Ok(m) => return Some(Received::Walk(m)),
+                        Err(_) => self.walk_open = false,
+                    },
+                },
             }
         }
     }
@@ -310,10 +426,13 @@ pub(crate) struct PipelineBuffers<'a> {
 /// Run the parallel file processing pipeline using crossbeam-channel.
 ///
 /// Walk → bounded work channel → N worker threads → bounded result channel
-/// → reorder buffer → sequential consumer.
+/// → reorder buffer → sequential consumer. Entries that need no file read
+/// skip the workers: the walk thread sends them to the consumer in batches
+/// on a walk channel of their own.
 ///
-/// No single thread both feeds work and delivers results, so budget
-/// acquisition in the walk thread cannot block result delivery.
+/// The walk flushes its open batch before it waits for budget or sends a
+/// work item, so neither the budget nor a held-back batch can block the
+/// delivery of the entry the consumer waits for.
 ///
 /// Returns the run's timings, also logged at debug.
 pub(crate) fn run_parallel_pipeline(
@@ -378,15 +497,20 @@ pub(crate) fn run_parallel_pipeline(
         // Stage A → B: walk thread sends pre-budgeted entries to workers.
         let (work_tx, work_rx) = crossbeam_channel::bounded::<(usize, WalkEntry, usize)>(work_cap);
 
-        // Stage B → C: workers send ordered results to consumer.
+        // Stage B → C: workers' results and streamed parts.
         let (result_tx, result_rx) = crossbeam_channel::bounded::<PipelineResult>(result_cap);
+
+        // Stage A → C: the walk's batches of entries that need no read, and
+        // its error. Separate from the result channel so the consumer can
+        // hold batches back while it keeps taking worker results (see
+        // MAX_BUFFERED_WALK_ENTRIES).
+        let (walk_tx, walk_rx) = crossbeam_channel::bounded::<WalkResult>(WALK_BATCH_CHANNEL_CAP);
 
         // Reference so `move` closures capture `&MemoryBudget`, not the Arc.
         let budget_ref: &MemoryBudget = &memory;
         let clocks_ref = &clocks;
 
         // --- Stage A: Walk thread — iterate + acquire budget in walk order ---
-        let walk_result_tx = result_tx.clone();
         s.spawn(move || {
             let _span = tracing::debug_span!("backup_walk").entered();
             let walk_iter = build_walk_iter(
@@ -406,17 +530,29 @@ pub(crate) fn run_parallel_pipeline(
             // the consumer may need before it can release budget, so it MUST
             // be flushed before any `reserve_budget` call (which can block)
             // and before sending a work item; also at walk end / on error.
+            // This is also what keeps holding batches back free of deadlock
+            // (see the consumer loop).
             let mut batch: Vec<ProcessedEntry> = Vec::new();
             let mut batch_start: usize = 0;
+            // Capacity for the next batch: the previous batch's length. The
+            // one-entry batches of a full backup (a directory between two
+            // files) then hold one slot, not WALK_BATCH_CAP, while runs of
+            // cache hits still get a full batch without reallocating.
+            let mut last_batch_len: usize = 1;
             // Returns false if the consumer is gone.
-            let flush = |batch: &mut Vec<ProcessedEntry>, batch_start: usize| -> bool {
+            let flush = |batch: &mut Vec<ProcessedEntry>,
+                         batch_start: usize,
+                         last_batch_len: &mut usize|
+             -> bool {
                 if batch.is_empty() {
                     return true;
                 }
                 let entries = std::mem::take(batch);
-                walk_result_tx
-                    .send(PipelineResult::Batch(batch_start, entries))
-                    .is_ok()
+                *last_batch_len = entries.len();
+                let t = Instant::now();
+                let sent = walk_tx.send(WalkResult::Batch(batch_start, entries));
+                clocks_ref.walk_batch_wait.add(t.elapsed());
+                sent.is_ok()
             };
 
             let mut seq_idx: usize = 0;
@@ -430,11 +566,12 @@ pub(crate) fn run_parallel_pipeline(
                             Ok(processed) => {
                                 if batch.is_empty() {
                                     batch_start = seq_idx;
-                                    batch.reserve_exact(WALK_BATCH_CAP);
+                                    batch.reserve_exact(last_batch_len.clamp(1, WALK_BATCH_CAP));
                                 }
                                 batch.push(processed);
                                 seq_idx += 1;
-                                if batch.len() >= WALK_BATCH_CAP && !flush(&mut batch, batch_start)
+                                if batch.len() >= WALK_BATCH_CAP
+                                    && !flush(&mut batch, batch_start, &mut last_batch_len)
                                 {
                                     return;
                                 }
@@ -442,7 +579,7 @@ pub(crate) fn run_parallel_pipeline(
                             }
                             Err(entry) => entry,
                         };
-                        if !flush(&mut batch, batch_start) {
+                        if !flush(&mut batch, batch_start, &mut last_batch_len) {
                             return;
                         }
                         let t = Instant::now();
@@ -469,15 +606,16 @@ pub(crate) fn run_parallel_pipeline(
                     Err(e) => {
                         // Walk error: fail-fast, no index needed. Deliver
                         // the entries walked before it first.
-                        if flush(&mut batch, batch_start) {
-                            let _ = walk_result_tx.send(PipelineResult::WalkErr(e));
+                        if flush(&mut batch, batch_start, &mut last_batch_len) {
+                            let _ = walk_tx.send(WalkResult::WalkErr(e));
                         }
                         return;
                     }
                 }
             }
-            let _ = flush(&mut batch, batch_start);
-            // work_tx drops here → workers drain remaining items and exit.
+            let _ = flush(&mut batch, batch_start, &mut last_batch_len);
+            // work_tx and walk_tx drop here → workers drain remaining items
+            // and exit; the walk channel closes once drained.
         });
 
         // --- Stage B: N worker threads ---
@@ -531,6 +669,7 @@ pub(crate) fn run_parallel_pipeline(
         // Drop originals — channels now close only when all clones drop.
         drop(work_rx);
         drop(result_tx);
+        let mut inbox = Inbox::new(result_rx, walk_rx);
 
         // --- Stage C: Consumer with reorder buffer ---
         let mut reorder = ReorderBuffer::new();
@@ -551,8 +690,17 @@ pub(crate) fn run_parallel_pipeline(
             // The worker of the entry we wait for may need budget that
             // read-ahead behind it holds; mark it as the head first.
             memory.set_pipeline_head(reorder.next_expected);
+            // Walk batches are held back at MAX_BUFFERED_WALK_ENTRIES
+            // (`Inbox::recv` asks `reorder`). Then the entry we wait for is
+            // a work item the walk sent before the held batches: the walk
+            // flushes its batch before every work item, and batches arrive
+            // in walk order. Its worker always progresses (the head rules
+            // of `MemoryBudget::acquire_stream`), and its messages come on
+            // the result channel, which is always taken, so the hold ends.
             let wait = Instant::now();
-            let Ok(msg) = result_rx.recv() else { break };
+            let Some(msg) = inbox.recv(&reorder) else {
+                break;
+            };
             consumer_recv_wait += wait.elapsed();
             if cancel.is_cancelled() {
                 memory.poison();
@@ -560,13 +708,19 @@ pub(crate) fn run_parallel_pipeline(
                 break;
             }
             match msg {
-                PipelineResult::Ok(idx, entry) => reorder.insert_one(idx, Ok(entry)),
-                PipelineResult::Part(idx, part) => reorder.insert_part(idx, *part),
-                PipelineResult::WorkerErr(idx, e) => reorder.insert_one(idx, Err(e)),
-                PipelineResult::Batch(first_idx, entries) => {
+                Received::Worker(PipelineResult::Ok(idx, entry)) => {
+                    reorder.insert_one(idx, Ok(entry));
+                }
+                Received::Worker(PipelineResult::Part(idx, part)) => {
+                    reorder.insert_part(idx, *part);
+                }
+                Received::Worker(PipelineResult::WorkerErr(idx, e)) => {
+                    reorder.insert_one(idx, Err(e));
+                }
+                Received::Walk(WalkResult::Batch(first_idx, entries)) => {
                     reorder.insert_batch(first_idx, entries);
                 }
-                PipelineResult::WalkErr(e) => {
+                Received::Walk(WalkResult::WalkErr(e)) => {
                     // Soft I/O errors reach the consumer as skip entries
                     // (`WalkEntry::Skipped`). The walk thread has stopped by the
                     // time it sends a `WalkErr`, so continuing would commit a
@@ -739,8 +893,9 @@ pub(crate) fn run_parallel_pipeline(
         consumer_cap_wait = session_cap_wait(ws).saturating_sub(cap_wait_start);
         drop(consumer_span);
 
-        // Drop receiver to unblock any workers stuck on result_tx.send().
-        drop(result_rx);
+        // Drop the receivers: unblocks workers in a result send and the walk
+        // in a batch send.
+        drop(inbox);
 
         // Verify no in-progress segmented file was left incomplete.
         if consume_err.is_none()
@@ -784,6 +939,7 @@ pub(crate) fn run_parallel_pipeline(
         worker_send_wait: clocks.worker_send_wait.total(),
         walk_budget_wait: clocks.walk_budget_wait.total(),
         walk_send_wait: clocks.walk_send_wait.total(),
+        walk_batch_wait: clocks.walk_batch_wait.total(),
     };
     timings.emit();
     result.map(|()| timings)
@@ -1076,18 +1232,16 @@ mod tests {
         std::thread::scope(|s| {
             let (work_tx, work_rx) = crossbeam_channel::bounded::<(usize, u8)>(work_cap);
             let (result_tx, result_rx) = crossbeam_channel::bounded::<PipelineResult>(result_cap);
-
-            let walk_result_tx = result_tx.clone();
+            let (walk_tx, walk_rx) =
+                crossbeam_channel::bounded::<WalkResult>(WALK_BATCH_CHANNEL_CAP);
             let budget_ref = &*budget;
 
-            // Walk thread: send 3 successes, then a walk error.
+            // Walk thread: send 3 work items, then a walk error.
             s.spawn(move || {
                 for i in 0..3 {
                     let _ = work_tx.send((i, 0));
                 }
-                let _ = walk_result_tx.send(PipelineResult::WalkErr(VykarError::Other(
-                    "walk failed".into(),
-                )));
+                let _ = walk_tx.send(WalkResult::WalkErr(VykarError::Other("walk failed".into())));
                 // Drop work_tx to let workers drain.
             });
 
@@ -1107,39 +1261,28 @@ mod tests {
             drop(work_rx);
             drop(result_tx);
 
-            // Consumer: collect results.
-            let mut consumed = Vec::new();
+            // Consumer: collect results until the walk error.
+            let mut inbox = Inbox::new(result_rx, walk_rx);
+            let mut reorder = ReorderBuffer::new();
             let mut walk_err = None;
-            let mut next_expected = 0usize;
-            let mut pending: BTreeMap<usize, ProcessedEntry> = BTreeMap::new();
-
-            for msg in &result_rx {
+            while let Some(msg) = inbox.recv(&reorder) {
                 match msg {
-                    PipelineResult::Ok(idx, entry) => {
-                        pending.insert(idx, *entry);
+                    Received::Worker(PipelineResult::Ok(idx, entry)) => {
+                        reorder.insert_one(idx, Ok(entry));
                     }
-                    PipelineResult::WorkerErr(_, _)
-                    | PipelineResult::Batch(..)
-                    | PipelineResult::Part(..) => {
-                        panic!("not produced in this test")
-                    }
-                    PipelineResult::WalkErr(e) => {
+                    Received::Walk(WalkResult::WalkErr(e)) => {
                         budget_ref.poison();
                         walk_err = Some(e);
                         break;
                     }
+                    _ => panic!("not produced in this test"),
                 }
-
-                while let Some(entry) = pending.remove(&next_expected) {
-                    if let ProcessedEntry::NonFile { item } = &entry {
-                        consumed.push(item.path.clone());
-                    }
-                    next_expected += 1;
-                }
+                while reorder.pop_ready().is_some() {}
             }
+            drop(inbox);
 
-            // Items before the walk error should have been consumed.
-            // (Some or all of items 0-2, depending on channel timing.)
+            // Items before the walk error may or may not have been
+            // consumed, depending on channel timing.
             assert!(walk_err.is_some(), "walk error should have been received");
             assert!(
                 walk_err.unwrap().to_string().contains("walk failed"),
@@ -1256,11 +1399,16 @@ mod tests {
         budget.release_pipeline(200);
     }
 
-    fn source_marker(i: usize) -> ProcessedEntry {
+    /// An entry that carries `label` (as a source marker's path).
+    fn labelled(label: String) -> ProcessedEntry {
         ProcessedEntry::SourceStarted {
-            path: format!("e{i}"),
+            path: label,
             root: Vec::new(),
         }
+    }
+
+    fn source_marker(i: usize) -> ProcessedEntry {
+        labelled(format!("e{i}"))
     }
 
     fn marker_index(r: std::result::Result<ProcessedEntry, VykarError>) -> String {
@@ -1278,23 +1426,30 @@ mod tests {
         let mut r = ReorderBuffer::new();
         // Layout: [0..3) batch, 3 single, 4 error, [5..7) batch, 7 single.
         r.insert_one(7, Ok(Box::new(source_marker(7))));
+        assert_eq!(r.walk_entries, 0);
         r.insert_batch(5, vec![source_marker(5), source_marker(6)]);
+        assert_eq!(r.walk_entries, 2);
         assert!(r.pop_ready().is_none());
         r.insert_one(3, Ok(Box::new(source_marker(3))));
+        assert_eq!(r.walk_entries, 2);
         assert!(r.pop_ready().is_none());
         r.insert_batch(0, (0..3).map(source_marker).collect());
+        assert_eq!(r.walk_entries, 5);
         let got: Vec<String> = std::iter::from_fn(|| r.pop_ready())
             .map(|(_, r)| marker_index(r))
             .collect();
         assert_eq!(got, ["e0", "e1", "e2", "e3"]);
+        assert_eq!(r.walk_entries, 2);
         r.insert_one(4, Err(VykarError::Other("boom".into())));
         let got: Vec<String> = std::iter::from_fn(|| r.pop_ready())
             .map(|(_, r)| marker_index(r))
             .collect();
         assert_eq!(got, ["err:boom", "e5", "e6", "e7"]);
         assert_eq!(r.next_expected, 8);
+        assert_eq!(r.walk_entries, 0);
         // An empty batch covers no index and must not stall the buffer.
         r.insert_batch(8, Vec::new());
+        assert_eq!(r.walk_entries, 0);
         r.insert_one(8, Ok(Box::new(source_marker(8))));
         assert_eq!(
             r.pop_ready().map(|(_, r)| marker_index(r)).as_deref(),
@@ -1317,6 +1472,7 @@ mod tests {
         r.insert_part(1, source_marker(10));
         r.insert_one(0, Ok(Box::new(source_marker(0))));
         r.insert_part(1, source_marker(11));
+        assert_eq!(r.walk_entries, 0, "parts are not counted");
         assert_eq!(
             drain(&mut r),
             [(0, "e0".into()), (1, "e10".into()), (1, "e11".into())]
@@ -1332,6 +1488,326 @@ mod tests {
         );
         assert_eq!(r.next_expected, 2);
         assert!(r.parts.is_empty());
+    }
+
+    /// Walk batches received and not begun count towards the hold; parts,
+    /// worker results and the batch being drained do not.
+    #[test]
+    fn reorder_buffer_holds_walk_batches_at_the_cap() {
+        const MAX: usize = MAX_BUFFERED_WALK_ENTRIES;
+        let mut r = ReorderBuffer::new();
+        r.insert_batch(1, (1..MAX).map(source_marker).collect());
+        assert!(r.takes_walk_batches());
+        r.insert_batch(MAX, vec![source_marker(MAX)]);
+        assert!(!r.takes_walk_batches());
+        r.insert_part(0, labelled("part".into()));
+        assert!(!r.takes_walk_batches(), "parts are not counted");
+        r.insert_one(0, Ok(Box::new(source_marker(0))));
+        let mut pop = || r.pop_ready().map(|(i, e)| (i, marker_index(e)));
+        assert_eq!(pop(), Some((0, "part".into())));
+        assert_eq!(pop(), Some((0, "e0".into())));
+        assert_eq!(pop(), Some((1, "e1".into())));
+        assert_eq!(r.walk_entries, 1, "the batch being drained is not counted");
+        assert!(r.takes_walk_batches());
+        while r.pop_ready().is_some() {}
+        assert_eq!(r.walk_entries, 0);
+        assert_eq!(r.next_expected, MAX + 1);
+    }
+
+    /// While walk batches are held, `Inbox::recv` takes worker messages
+    /// only, until no worker is left; otherwise it takes both channels,
+    /// each in its send order.
+    #[test]
+    fn inbox_takes_only_worker_messages_while_walk_batches_are_held() {
+        use crossbeam_channel::bounded;
+        const N: usize = 32;
+        const MAX: usize = MAX_BUFFERED_WALK_ENTRIES;
+        let mut held = ReorderBuffer::new();
+        held.insert_batch(1, (1..=MAX).map(source_marker).collect());
+        assert!(!held.takes_walk_batches());
+        let open = ReorderBuffer::new();
+
+        let (result_tx, result_rx) = bounded::<PipelineResult>(N);
+        let (walk_tx, walk_rx) = bounded::<WalkResult>(WALK_BATCH_CHANNEL_CAP);
+        for i in 0..N {
+            result_tx
+                .send(PipelineResult::Part(0, Box::new(source_marker(i))))
+                .unwrap();
+        }
+        walk_tx
+            .send(WalkResult::Batch(MAX + 1, vec![source_marker(MAX + 1)]))
+            .unwrap();
+        let mut inbox = Inbox::new(result_rx, walk_rx);
+        for i in 0..N {
+            match inbox.recv(&held) {
+                Some(Received::Worker(PipelineResult::Part(0, p))) => {
+                    assert_eq!(marker_index(Ok(*p)), format!("e{i}"));
+                }
+                _ => panic!("receive {i} while held: not the next worker message"),
+            }
+        }
+        drop(result_tx);
+        assert!(
+            matches!(
+                inbox.recv(&held),
+                Some(Received::Walk(WalkResult::Batch(i, _))) if i == MAX + 1
+            ),
+            "with no worker left the walk's rest is taken"
+        );
+        drop(walk_tx);
+        assert!(inbox.recv(&held).is_none());
+        assert!(inbox.recv(&open).is_none());
+
+        let (result_tx, result_rx) = bounded::<PipelineResult>(N);
+        let (walk_tx, walk_rx) = bounded::<WalkResult>(N);
+        for i in 0..N {
+            result_tx
+                .send(PipelineResult::Ok(i, Box::new(source_marker(i))))
+                .unwrap();
+            walk_tx
+                .send(WalkResult::Batch(i, vec![source_marker(i)]))
+                .unwrap();
+        }
+        drop((result_tx, walk_tx));
+        let mut inbox = Inbox::new(result_rx, walk_rx);
+        let (mut workers, mut batches) = (0, 0);
+        while let Some(msg) = inbox.recv(&open) {
+            match msg {
+                Received::Worker(PipelineResult::Ok(i, _)) => {
+                    assert_eq!(i, workers, "worker messages in send order");
+                    workers += 1;
+                }
+                Received::Walk(WalkResult::Batch(i, _)) => {
+                    assert_eq!(i, batches, "batches in send order");
+                    batches += 1;
+                }
+                _ => panic!("not sent"),
+            }
+        }
+        assert_eq!((workers, batches), (N, N));
+    }
+
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum HeldWalkCase {
+        /// The run completes.
+        Complete,
+        /// The walk ends with a `WalkErr` after its batches.
+        WalkErr,
+        /// The consumer drops its inbox at the hold, as on a consume error.
+        DropInbox,
+    }
+
+    /// What [`run_held_walk`] saw.
+    #[derive(Debug)]
+    struct HeldWalkRun {
+        /// `(seq, label)` in the order `pop_ready` yielded them.
+        drained: Vec<(usize, String)>,
+        walk_err: bool,
+        /// The walk sent everything (no send failed).
+        walk_sent_all: bool,
+    }
+
+    /// Full walk batches sent behind the two gated work items: more than
+    /// the hold, the walk channel and a margin take.
+    const HELD_WALK_BATCHES: usize =
+        MAX_BUFFERED_WALK_ENTRIES / WALK_BATCH_CAP + WALK_BATCH_CHANNEL_CAP + 8;
+
+    /// Walk, two workers and a consumer shaped like `run_parallel_pipeline`'s
+    /// (same `Inbox`, `ReorderBuffer` and walk channel capacity). Items 0
+    /// and 1 are work items held at a gate, then `HELD_WALK_BATCHES` full
+    /// batches, one ungated work item and two more batches. At the hold the
+    /// consumer opens item 1's gate, which streams 64 parts against a result
+    /// channel of 2, and only once item 1 has closed, item 0's gate. Runs
+    /// under a 30 s hang guard.
+    fn run_held_walk(case: HeldWalkCase) -> HeldWalkRun {
+        let (done_tx, done_rx) = crossbeam_channel::bounded::<()>(1);
+        let handle = std::thread::spawn(move || {
+            let run = held_walk_body(case);
+            let _ = done_tx.send(());
+            run
+        });
+        match done_rx.recv_timeout(Duration::from_secs(30)) {
+            Ok(()) => handle.join().unwrap(),
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => panic!("deadlocked"),
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                std::panic::resume_unwind(handle.join().unwrap_err())
+            }
+        }
+    }
+
+    fn held_walk_body(case: HeldWalkCase) -> HeldWalkRun {
+        use crossbeam_channel::{Receiver, Sender, bounded};
+        type WorkItem = (usize, usize, Option<Receiver<()>>);
+
+        fn send_batches(tx: &Sender<WalkResult>, seq: &mut usize, n: usize) -> bool {
+            for _ in 0..n {
+                let batch = (*seq..*seq + WALK_BATCH_CAP).map(source_marker).collect();
+                if tx.send(WalkResult::Batch(*seq, batch)).is_err() {
+                    return false;
+                }
+                *seq += WALK_BATCH_CAP;
+            }
+            true
+        }
+
+        std::thread::scope(|s| {
+            let (work_tx, work_rx) = bounded::<WorkItem>(4);
+            let (result_tx, result_rx) = bounded::<PipelineResult>(2);
+            let (walk_tx, walk_rx) = bounded::<WalkResult>(WALK_BATCH_CHANNEL_CAP);
+            let (gate0_tx, gate0_rx) = bounded::<()>(0);
+            let (gate1_tx, gate1_rx) = bounded::<()>(0);
+
+            let walk = s.spawn(move || {
+                work_tx.send((0, 3, Some(gate0_rx))).unwrap();
+                work_tx.send((1, 64, Some(gate1_rx))).unwrap();
+                let mut seq = 2;
+                if !send_batches(&walk_tx, &mut seq, HELD_WALK_BATCHES) {
+                    return false;
+                }
+                if work_tx.send((seq, 0, None)).is_err() {
+                    return false;
+                }
+                seq += 1;
+                if !send_batches(&walk_tx, &mut seq, 2) {
+                    return false;
+                }
+                if case == HeldWalkCase::WalkErr {
+                    let _ =
+                        walk_tx.send(WalkResult::WalkErr(VykarError::Other("walk failed".into())));
+                }
+                true
+            });
+            for _ in 0..2 {
+                let rx = work_rx.clone();
+                let tx = result_tx.clone();
+                s.spawn(move || {
+                    for (idx, parts, gate) in rx {
+                        if let Some(gate) = gate {
+                            let _ = gate.recv();
+                        }
+                        for p in 0..parts {
+                            let part = labelled(format!("p{idx}.{p}"));
+                            if tx.send(PipelineResult::Part(idx, Box::new(part))).is_err() {
+                                return;
+                            }
+                        }
+                        let entry = labelled(format!("w{idx}"));
+                        if tx.send(PipelineResult::Ok(idx, Box::new(entry))).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+            drop(work_rx);
+            drop(result_tx);
+
+            let mut inbox = Inbox::new(result_rx, walk_rx);
+            let mut reorder = ReorderBuffer::new();
+            let mut gate0 = Some(gate0_tx);
+            let mut gate1 = Some(gate1_tx);
+            let mut drained = Vec::new();
+            let mut walk_err = false;
+            loop {
+                assert!(
+                    reorder.walk_entries < MAX_BUFFERED_WALK_ENTRIES + WALK_BATCH_CAP,
+                    "{} walk entries buffered",
+                    reorder.walk_entries
+                );
+                if !reorder.takes_walk_batches()
+                    && let Some(gate) = gate1.take()
+                {
+                    assert_eq!(reorder.next_expected, 0, "held behind item 0");
+                    if case == HeldWalkCase::DropInbox {
+                        drop(inbox);
+                        drop((gate, gate0.take()));
+                        break;
+                    }
+                    gate.send(()).unwrap();
+                }
+                if gate1.is_none()
+                    && reorder.pending.contains_key(&1)
+                    && let Some(gate) = gate0.take()
+                {
+                    // Item 1's 64 parts and its close came in while held.
+                    assert!(!reorder.takes_walk_batches());
+                    assert_eq!(reorder.parts.get(&1).map(VecDeque::len), Some(64));
+                    gate.send(()).unwrap();
+                }
+                let Some(msg) = inbox.recv(&reorder) else {
+                    break;
+                };
+                match msg {
+                    Received::Worker(PipelineResult::Ok(idx, entry)) => {
+                        reorder.insert_one(idx, Ok(entry));
+                    }
+                    Received::Worker(PipelineResult::Part(idx, part)) => {
+                        reorder.insert_part(idx, *part);
+                    }
+                    Received::Worker(PipelineResult::WorkerErr(..)) => panic!("not sent"),
+                    Received::Walk(WalkResult::Batch(first, entries)) => {
+                        reorder.insert_batch(first, entries);
+                    }
+                    Received::Walk(WalkResult::WalkErr(_)) => {
+                        walk_err = true;
+                        drop(inbox);
+                        break;
+                    }
+                }
+                while let Some((seq, entry)) = reorder.pop_ready() {
+                    drained.push((seq, marker_index(entry)));
+                }
+            }
+            if case == HeldWalkCase::Complete {
+                assert_eq!(reorder.walk_entries, 0);
+                assert!(reorder.parts.is_empty());
+            }
+            HeldWalkRun {
+                drained,
+                walk_err,
+                walk_sent_all: walk.join().unwrap(),
+            }
+        })
+    }
+
+    /// Everything `run_held_walk` sends, in sequence order.
+    fn held_walk_expected() -> Vec<(usize, String)> {
+        let mut out: Vec<(usize, String)> = (0..3).map(|p| (0, format!("p0.{p}"))).collect();
+        out.push((0, "w0".into()));
+        out.extend((0..64).map(|p| (1, format!("p1.{p}"))));
+        out.push((1, "w1".into()));
+        let last = 2 + HELD_WALK_BATCHES * WALK_BATCH_CAP;
+        out.extend((2..last).map(|i| (i, format!("e{i}"))));
+        out.push((last, format!("w{last}")));
+        out.extend((last + 1..last + 1 + 2 * WALK_BATCH_CAP).map(|i| (i, format!("e{i}"))));
+        out
+    }
+
+    /// The consumer holds walk batches behind a work item at the bound,
+    /// keeps taking worker messages (64 parts against a result channel of
+    /// 2) and releases the batches when the item arrives; walk order holds.
+    #[test]
+    fn held_walk_batches_bound_the_walk_and_release_when_the_head_arrives() {
+        let run = run_held_walk(HeldWalkCase::Complete);
+        assert!(run.walk_sent_all && !run.walk_err);
+        assert!(run.drained == held_walk_expected(), "drained out of order");
+    }
+
+    /// A walk error queued behind held batches reaches the consumer once
+    /// the head arrives.
+    #[test]
+    fn walk_error_behind_held_batches_reaches_the_consumer() {
+        let run = run_held_walk(HeldWalkCase::WalkErr);
+        assert!(run.walk_sent_all && run.walk_err);
+        assert!(held_walk_expected().starts_with(&run.drained));
+    }
+
+    /// The consumer stopping at the hold (its inbox dropped) unblocks the
+    /// walk's batch send and the workers.
+    #[test]
+    fn dropping_the_inbox_unblocks_a_held_walk() {
+        let run = run_held_walk(HeldWalkCase::DropInbox);
+        assert!(!run.walk_sent_all, "the walk's batch send failed");
+        assert!(run.drained.is_empty() && !run.walk_err);
     }
 
     /// The walk thread converts every non-read entry itself; File and

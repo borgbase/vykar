@@ -37,7 +37,13 @@ pub(super) struct PipelineClocks {
     pub(super) worker_recv_wait: StageClock,
     pub(super) worker_send_wait: StageClock,
     pub(super) walk_budget_wait: StageClock,
+    /// Walk blocked sending work items to the workers (the work channel is
+    /// full).
     pub(super) walk_send_wait: StageClock,
+    /// Walk blocked sending batches of entries that need no read to the
+    /// consumer: the walk channel is full, because the consumer lags or
+    /// holds batches back at `MAX_BUFFERED_WALK_ENTRIES`.
+    pub(super) walk_batch_wait: StageClock,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -61,7 +67,13 @@ pub(crate) struct PipelineTimings {
     pub(crate) worker_recv_wait: Duration,
     pub(crate) worker_send_wait: Duration,
     pub(crate) walk_budget_wait: Duration,
+    /// Walk blocked sending work items to the workers (the work channel is
+    /// full).
     pub(crate) walk_send_wait: Duration,
+    /// Walk blocked sending batches of entries that need no read to the
+    /// consumer: the walk channel is full, because the consumer lags or
+    /// holds batches back at `MAX_BUFFERED_WALK_ENTRIES`.
+    pub(crate) walk_batch_wait: Duration,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -98,6 +110,7 @@ impl PipelineTimings {
             worker_send_wait_ms = ms(self.worker_send_wait),
             walk_budget_wait_ms = ms(self.walk_budget_wait),
             walk_send_wait_ms = ms(self.walk_send_wait),
+            walk_batch_wait_ms = ms(self.walk_batch_wait),
             "backup pipeline stats"
         );
     }

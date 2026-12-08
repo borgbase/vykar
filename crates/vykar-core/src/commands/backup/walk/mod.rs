@@ -502,10 +502,12 @@ impl Iterator for WalkItems {
 /// Walk events per batch from the stat thread (see `walk_source_inode_sorted`).
 const STAT_BATCH: usize = 256;
 /// Batches the stat thread may run ahead of the walk thread. Kept small on
-/// purpose: while the walk thread waits on the memory budget or the work
-/// channel the stat thread fills the channel, and a file statted long before
-/// it is opened is more likely to fail `open_checked`'s comparison of the
-/// open-time and walk-time stat, which skips it and makes the backup partial.
+/// purpose: while the walk thread waits on the memory budget, the work
+/// channel or the walk-batch channel (the consumer holds batches back at
+/// `MAX_BUFFERED_WALK_ENTRIES` behind a file still being read) the stat
+/// thread fills the channel, and a file statted long before it is opened
+/// is more likely to fail `open_checked`'s comparison of the open-time and
+/// walk-time stat, which skips it and makes the backup partial.
 /// Depth 2 bounds that extra lookahead at `(2 + 2) * 256 = 1024` events.
 const STAT_CHANNEL_DEPTH: usize = 2;
 

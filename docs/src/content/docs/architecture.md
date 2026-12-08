@@ -1056,6 +1056,7 @@ Backup uses a bounded pipeline:
 ```mermaid
 flowchart LR
     walk["Walk<br/>(sequential)"] --> workers["Workers ×N<br/>read / chunk / hash"]
+    walk -- entries needing no read, in batches --> consumer
     workers --> consumer["Consumer<br/>(sequential)<br/>dedup + commit"]
     consumer --> uploads["Uploads<br/>bounded concurrency"]
     budget["MemoryBudget"] -. caps in-flight bytes .-> workers
@@ -1063,7 +1064,7 @@ flowchart LR
     budget -. bounds sealed packs .-> uploads
 ```
 
-1. Sequential walk stage emits file work
+1. Sequential walk stage emits file work. Entries that need no read (cache hits, directories and other non-file items, walk-time skips) bypass the workers: the walk sends them to the consumer in batches of up to 128, on a channel of 16 batches. While 8192 such entries wait in the consumer's reorder buffer behind an earlier file, the consumer takes no more batches (it keeps taking worker results). So the walk converts at most about 10,500 of them ahead of a slow file, whatever the size of the tree (its stat thread looks up to 1024 entries further ahead).
 2. N workers (N = effective threads, at least 1) in a crossbeam-channel pipeline read/chunk/hash files and classify chunks (hash-only vs prepacked)
 3. The write session's `MemoryBudget` keeps three accounts: the pipeline (bytes read ahead of the consumer), the open packs and the sealed packs waiting for upload. A file of up to 16 MiB is charged its raw size by the walk before it is read. A larger file, and every segment of a segmented one, is streamed: its worker hands each chunk to the consumer as soon as it is classified and charges what the chunk keeps resident (its packed bytes; a small fixed amount for a chunk already stored), and the consumer releases it once committed. The consumer takes a streamed entry's chunks while it is the next entry in walk order (the head), so the pipeline only has to hold the read-ahead of the workers behind it, not a whole segment per worker. Read-ahead may fill the pipeline capacity (derived from `limits.threads`) minus what is lent and minus a head reserve of two packed chunks; the head is always admitted while it holds nothing, and up to the reserve or the capacity otherwise, so the consumer never waits on the budget; an entry is always admitted when the pipeline is empty. On a remote repository sealed packs beyond `transfer_width` data-pack targets lend half their bytes out of the pipeline capacity, and while every upload slot holds a sealed pack a further quarter of the capacity is lent. On a local repository nothing is lent, and a pack closes only while the sealed packs plus it fit one data-pack target (or nothing is queued). On both, at most `transfer_width + 2` uploads are queued. The debug summary (`vykar::stats`) reports the peaks of each account and the ceiling these rules imply.
 4. Consumer stage commits chunks and updates dedup/index state sequentially (including segment-order validation for large files)

@@ -35,6 +35,20 @@ class BuildConfigTests(unittest.TestCase):
         self.assertEqual(cfg.rtt_ms, 40)
         self.assertEqual([w.name for w in cfg.workloads], ["full", "incremental", "restore"])
 
+    def test_rest_runs_vykar_alone_with_latency(self) -> None:
+        cfg = self.build(backend="rest")
+        self.assertEqual(cfg.selected_tools, ("vykar",))
+        self.assertEqual(cfg.delay_ms, 20)
+        self.assertTrue(cfg.networked)
+        self.assertEqual([w.name for w in cfg.workloads], ["full", "incremental", "restore"])
+        with self.assertRaisesRegex(benchmarks.ConfigError, "restic does not support the rest backend"):
+            self.build(backend="rest", tool="restic")
+
+    def test_rest_stash_needs_rest(self) -> None:
+        self.assertTrue(self.build(backend="rest", rest_stash_existing=True).rest_stash_existing)
+        with self.assertRaisesRegex(benchmarks.ConfigError, "--rest-stash-existing"):
+            self.build(backend="s3", rest_stash_existing=True)
+
     def test_borg_on_s3_is_an_error(self) -> None:
         with self.assertRaisesRegex(benchmarks.ConfigError, "borg does not support the s3 backend"):
             self.build(backend="s3", tool="borg")
@@ -68,6 +82,18 @@ class S3LayoutTests(unittest.TestCase):
         self.assertEqual(backend.endpoint(), ("127.0.0.1", 9000))
 
 
+class RestLayoutTests(unittest.TestCase):
+    def test_single_server_repository(self) -> None:
+        with mock.patch.dict("os.environ", {"REST_URL": "http://127.0.0.1:8586"}), \
+                mock.patch("vykar_testbench.benchmarks.ensure_required_commands"):
+            cfg = benchmarks.build_config(runs=2, tool=None, backend="rest", rest_stash_existing=True)
+            backend = benchmarks.make_backend(cfg)
+        self.assertEqual(backend.name, "rest")
+        self.assertTrue(backend.stash_existing)
+        self.assertEqual(backend.target("r1.vykar").url, "http://127.0.0.1:8586")
+        self.assertEqual(backend.endpoint(), ("127.0.0.1", 8586))
+
+
 class SocketBufferGateTests(unittest.TestCase):
     LOW = {"net.core.rmem_max": 212992, "net.core.wmem_max": 212992,
            "net.ipv4.tcp_rmem[max]": 6291456, "net.ipv4.tcp_wmem[max]": 4194304}
@@ -81,6 +107,9 @@ class SocketBufferGateTests(unittest.TestCase):
         self.assertIn("sudo sysctl -w net.core.rmem_max=4194304", benchmarks.socket_buffer_problem(cfg, self.LOW))
         self.assertEqual(benchmarks.socket_buffer_problem(self.config(backend="s3", delay_ms=0), self.LOW), "")
         self.assertEqual(benchmarks.socket_buffer_problem(self.config(), self.LOW), "")
+        rest = benchmarks.socket_buffer_problem(self.config(backend="rest"), self.LOW)
+        self.assertIn("restart vykar-server", rest)
+        self.assertNotIn("MinIO", rest)
 
     def test_run_refuses_before_touching_anything(self) -> None:
         cfg = self.config(backend="s3")
@@ -105,6 +134,8 @@ class ParserTests(unittest.TestCase):
         self.assertEqual((args.backend, args.delay_ms, args.rate, args.workload, args.corpus),
                          ("s3", 10.0, "1gbit", "restore", "small"))
         self.assertEqual(benchmarks.build_parser().parse_args(["--runs", "1"]).corpus, "default")
+        args = benchmarks.build_parser().parse_args(["--runs", "1", "--backend", "rest", "--rest-stash-existing"])
+        self.assertEqual((args.backend, args.rest_stash_existing), ("rest", True))
         self.assertEqual(host.SOCKET_BUFFER_MIN, 4 * 2**20)
 
 

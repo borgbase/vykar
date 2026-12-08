@@ -13,7 +13,11 @@ settled (sync, fstrim, nvme flush, 20 s cooldown) and the page cache dropped.
 `--backend local` keeps repositories under `<REPO_ROOT>/bench/<run-id>/`;
 `--backend s3` uses MinIO on loopback (one bucket, a prefix per tool and
 round) with netem latency on the endpoint port only (default 20 ms each way,
-40 ms RTT). borg 1.4 has no S3 support and is skipped there.
+40 ms RTT). borg 1.4 has no S3 support and is skipped there. `--backend rest`
+uses vykar-server on loopback, shaped the same way; only vykar speaks its
+protocol, so it runs alone. vykar-server serves one repository, so the server
+must be empty (or `--rest-stash-existing`, see `backends.RestBackend`); each
+chain's repository is deleted before the next one starts.
 
 Outputs (`$RUNTIME_ROOT/benchmarks/<stamp>/`): results.json (every run, tool
 versions and exact commands), summary.txt (medians + round-paired deltas vs
@@ -43,9 +47,13 @@ from . import tools as tl
 from .workloads import Dataset, Workload, parse_workloads
 
 TOOLS = tl.TOOL_NAMES
-BACKENDS = ("local", "s3")
-DEFAULT_WORKLOADS = {"local": "full,incremental,restore", "s3": "full,incremental,restore"}
-DEFAULT_S3_DELAY_MS = 20.0
+BACKENDS = ("local", "s3", "rest")
+DEFAULT_WORKLOADS = {b: "full,incremental,restore" for b in BACKENDS}
+DEFAULT_NET_DELAY_MS = 20.0
+RESTART_HINTS = {
+    "s3": "restart MinIO (it sizes its sockets at startup): systemctl --user restart minio.service",
+    "rest": "restart vykar-server so it picks up the new limits",
+}
 DEFAULT_BUCKET = "vykar-bench"
 NAMESPACE = "bench"
 
@@ -65,6 +73,7 @@ class BenchmarkConfig:
     delay_ms: float
     rate: str | None
     s3_bucket: str
+    rest_stash_existing: bool
     keep_netem: bool
     drop_caches: bool
     settle: bool
@@ -80,6 +89,11 @@ class BenchmarkConfig:
     @property
     def rtt_ms(self) -> float:
         return 2 * self.delay_ms
+
+    @property
+    def networked(self) -> bool:
+        """Whether the backend is reached over a (shaped) loopback port."""
+        return self.backend != "local"
 
 
 def resolve_selected_tools(tool: str | None, backend: str) -> tuple[str, ...]:
@@ -112,6 +126,7 @@ def build_config(
     delay_ms: float | None = None,
     rate: str | None = None,
     s3_bucket: str = DEFAULT_BUCKET,
+    rest_stash_existing: bool = False,
     keep_netem: bool = False,
     drop_caches: bool = True,
     settle: bool = True,
@@ -126,11 +141,13 @@ def build_config(
     except ValueError as exc:
         raise ConfigError(str(exc)) from None
     if delay_ms is None:
-        delay_ms = DEFAULT_S3_DELAY_MS if backend == "s3" else 0.0
+        delay_ms = DEFAULT_NET_DELAY_MS if backend != "local" else 0.0
     if delay_ms < 0:
         raise ConfigError("--delay-ms must be >= 0")
     if backend == "local" and (delay_ms or rate):
-        raise ConfigError("--delay-ms/--rate shape the S3 endpoint; the local backend has no network")
+        raise ConfigError("--delay-ms/--rate shape the backend endpoint; the local backend has no network")
+    if rest_stash_existing and backend != "rest":
+        raise ConfigError("--rest-stash-existing only applies to --backend rest")
 
     try:
         name, spec = store.load_spec(corpus)
@@ -152,14 +169,15 @@ def build_config(
     return BenchmarkConfig(
         runs=runs, corpus=corpus, selected_tools=selected_tools, selected_tool_arg=tool,
         backend=backend, workloads=workloads, delay_ms=delay_ms, rate=rate, s3_bucket=s3_bucket,
-        keep_netem=keep_netem, drop_caches=drop_caches, settle=settle, run_id=run_id, out_root=out_root,
+        rest_stash_existing=rest_stash_existing, keep_netem=keep_netem, drop_caches=drop_caches, settle=settle, run_id=run_id, out_root=out_root,
         work_root=work_root, defaults=defaults,
     )
 
 
 def make_backend(config: BenchmarkConfig) -> bk.Backend:
     return bk.make_backend(config.backend, defaults=config.defaults, run_id=config.run_id, namespace=NAMESPACE,
-                           local_root=str(config.work_root / "repos"), s3_bucket=config.s3_bucket)
+                           local_root=str(config.work_root / "repos"), s3_bucket=config.s3_bucket,
+                           rest_stash_existing=config.rest_stash_existing)
 
 
 def make_subjects(config: BenchmarkConfig) -> list[sw.Subject]:
@@ -168,9 +186,10 @@ def make_subjects(config: BenchmarkConfig) -> list[sw.Subject]:
 
 def socket_buffer_problem(config: BenchmarkConfig, limits: dict[str, int | None] | None = None) -> str:
     """The hard-error message when latency is on and socket buffers would cap throughput."""
-    if config.backend != "s3" or config.delay_ms <= 0:
+    if not config.networked or config.delay_ms <= 0:
         return ""
-    return host.socket_buffer_error(limits if limits is not None else host.socket_buffer_limits(), config.rtt_ms)
+    return host.socket_buffer_error(limits if limits is not None else host.socket_buffer_limits(), config.rtt_ms,
+                                    restart_hint=RESTART_HINTS[config.backend])
 
 
 def _write_commands(config: BenchmarkConfig, meta: dict) -> None:
@@ -198,7 +217,7 @@ def _write_readme(config: BenchmarkConfig, meta: dict) -> None:
         f"Benchmark run: {config.out_root.name} (run id {config.run_id})",
         f"Corpus: {meta['corpus']['name']} ({meta['corpus']['path']}), gen-0 {meta['dataset_files']} files / "
         f"{meta['dataset_bytes'] / 2**30:.2f} GiB",
-        f"Backend: {config.backend}" + (f", {config.rtt_ms:g} ms RTT" if config.backend == "s3" else "")
+        f"Backend: {config.backend}" + (f", {config.rtt_ms:g} ms RTT" if config.networked else "")
         + (f", rate {config.rate}" if config.rate else ""),
         f"Rounds: {config.runs}; tools: {', '.join(config.selected_tools)}",
         f"Workloads: {', '.join(w.name for w in config.workloads)}",
@@ -222,11 +241,14 @@ def run_benchmarks(config: BenchmarkConfig) -> int:
     backend = make_backend(config)
     endpoint = backend.endpoint()
     if endpoint is not None and not host.is_ipv4_loopback(endpoint[0]):
-        print(f"error: S3 endpoint {endpoint[0]} is not an IPv4 loopback address; only lo is shaped", file=sys.stderr)
+        print(f"error: {config.backend} endpoint {endpoint[0]} is not an IPv4 loopback address; only lo is shaped", file=sys.stderr)
         return 2
     settle = None
     if config.settle:
-        mounts, devices = host.storage_settle_targets([str(config.defaults.repo_root), str(config.out_root)])
+        paths = [str(config.defaults.repo_root), str(config.out_root)]
+        if config.backend == "rest" and config.defaults.rest_data_dir:
+            paths.append(config.defaults.rest_data_dir)  # the server writes the repository there
+        mounts, devices = host.storage_settle_targets(paths)
 
         def settle_storage(log_path: str) -> None:
             host.storage_settle(log_path, mounts, devices)
@@ -242,8 +264,8 @@ def run_benchmarks(config: BenchmarkConfig) -> int:
             dataset = Dataset.of_corpus(corpus)
             gen0 = corpus.stats(0)
             meta = {"kind": "benchmark", "run_id": config.run_id, "dataset_bytes": gen0["bytes"],
-                    "dataset_files": gen0["files"], "delay_ms": config.delay_ms if config.backend == "s3" else None,
-                    "rtt_ms": config.rtt_ms if config.backend == "s3" else None, "rate": config.rate,
+                    "dataset_files": gen0["files"], "delay_ms": config.delay_ms if config.networked else None,
+                    "rtt_ms": config.rtt_ms if config.networked else None, "rate": config.rate,
                     "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
             runs_dir = config.out_root / "runs"
             runs_dir.mkdir(parents=True, exist_ok=True)
@@ -253,7 +275,7 @@ def run_benchmarks(config: BenchmarkConfig) -> int:
                   f"workloads={','.join(w.name for w in config.workloads)}")
             backend.preflight(str(config.out_root))
             stack.callback(backend.finish)
-            if config.backend == "s3":
+            if config.networked:
                 stack.enter_context(host.shaped(host.Shaping((endpoint[1],), config.delay_ms, config.rate),
                                                 keep=config.keep_netem))
             state_root = config.work_root / "state"
@@ -265,8 +287,8 @@ def run_benchmarks(config: BenchmarkConfig) -> int:
                 state_root=str(state_root), passphrase=config.defaults.passphrase,
                 restore_dest=str(config.restore_dest), meta=meta, cold_restore=True, collect_stats=True,
                 drop_caches=config.drop_caches, settle=settle,
-                wire_counter=host.leaf_bytes if config.backend == "s3" else None,
-                poll_interval=0.1 if config.backend == "s3" else host.POLL_INTERVAL_S)
+                wire_counter=host.leaf_bytes if config.networked else None,
+                poll_interval=0.1 if config.networked else host.POLL_INTERVAL_S)
             _write_commands(config, sweep.meta)
             sw.write_results(str(config.out_root), sweep.meta, [])
             sweep.run(on_record=lambda _r: sw.write_results(str(config.out_root), sweep.meta, sweep.records))
@@ -297,7 +319,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="benchmark",
         description="Interleaved benchmark of vykar vs restic vs rustic vs borg vs kopia, on local disk or "
-                    "S3 (MinIO) over a netem-shaped loopback port.",
+                    "S3 (MinIO) or REST (vykar-server, vykar only) over a netem-shaped loopback port.",
     )
     parser.add_argument("--runs", type=int, required=True, help="rounds: timed runs per tool and workload")
     parser.add_argument("--tool", choices=TOOLS, default=None, help="limit to a single tool")
@@ -305,18 +327,22 @@ def build_parser() -> argparse.ArgumentParser:
                         help=f"generated corpus to back up: a spec name in scripts/corpora/ or a spec YAML "
                              f"(default: {store.DEFAULT_CORPUS}; built under $CORPUS_ROOT if missing)")
     parser.add_argument("--backend", choices=BACKENDS, default="local",
-                        help="local repositories under <REPO_ROOT>/bench/<run-id>, or s3 = MinIO (default: local)")
+                        help="local repositories under <REPO_ROOT>/bench/<run-id>, s3 = MinIO, or rest = vykar-server "
+                             "(vykar only; the server must be empty) (default: local)")
     parser.add_argument("--workload", default=None,
                         help="comma-separated, of full, incremental, unchanged, restore "
                              "(default: full,incremental,restore)")
     parser.add_argument("--delay-ms", type=float, default=None,
-                        help="s3: one-way delay on the endpoint port (RTT = 2x; default 20 = 40 ms RTT); "
+                        help="s3/rest: one-way delay on the endpoint port (RTT = 2x; default 20 = 40 ms RTT); "
                              "0 = count-only, no delay")
-    parser.add_argument("--rate", default=None, help="s3: optional netem rate, e.g. 1gbit")
+    parser.add_argument("--rate", default=None, help="s3/rest: optional netem rate, e.g. 1gbit")
     parser.add_argument("--s3-bucket", default=DEFAULT_BUCKET,
                         help=f"s3: bucket (default {DEFAULT_BUCKET}; created if missing, removed at the end if "
                              "created by this run and empty)")
-    parser.add_argument("--keep-netem", action="store_true", help="s3: leave the shaping in place on exit")
+    parser.add_argument("--keep-netem", action="store_true", help="s3/rest: leave the shaping in place on exit")
+    parser.add_argument("--rest-stash-existing", action="store_true",
+                        help="rest: save a small repository already on the server under the out dir, and put it "
+                             "back afterwards")
     parser.add_argument("--no-drop-caches", action="store_true", help="do not drop the page cache before timed steps")
     parser.add_argument("--no-settle", action="store_true",
                         help="skip the storage settle (sync/fstrim/nvme flush + 20 s cooldown) before timed steps")
@@ -330,7 +356,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         config = build_config(runs=args.runs, tool=args.tool, corpus=args.corpus, backend=args.backend,
                               workload=args.workload, delay_ms=args.delay_ms, rate=args.rate,
-                              s3_bucket=args.s3_bucket, keep_netem=args.keep_netem,
+                              s3_bucket=args.s3_bucket, rest_stash_existing=args.rest_stash_existing,
+                              keep_netem=args.keep_netem,
                               drop_caches=not args.no_drop_caches, settle=not args.no_settle, out=args.out)
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)

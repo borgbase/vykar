@@ -808,7 +808,9 @@ def sysctl_fix_command(values: dict[str, int | None], threshold: int = SOCKET_BU
     return "sudo sysctl -w " + " ".join(args) if args else ""
 
 
-def socket_buffer_error(values: dict[str, int | None], rtt_ms: float, threshold: int = SOCKET_BUFFER_MIN) -> str:
+def socket_buffer_error(values: dict[str, int | None], rtt_ms: float, threshold: int = SOCKET_BUFFER_MIN,
+                        restart_hint: str = "restart MinIO (it sizes its sockets at startup): "
+                                            "systemctl --user restart minio.service") -> str:
     """"" when the limits are fine for `rtt_ms`, else the hard-error message (benchmark)."""
     problems = window_warnings(values, rtt_ms, threshold)
     if not problems:
@@ -816,7 +818,7 @@ def socket_buffer_error(values: dict[str, int | None], rtt_ms: float, threshold:
     return ("socket buffer limits would cap throughput at this RTT, so the comparison would measure the "
             "kernel limit rather than the tools:\n  " + "\n  ".join(problems)
             + f"\nraise them with:\n  {sysctl_fix_command(values, threshold)}"
-            + "\nthen restart MinIO (it sizes its sockets at startup): systemctl --user restart minio.service")
+            + f"\nthen {restart_hint}")
 
 
 # ---------------------------------------------------------------------------

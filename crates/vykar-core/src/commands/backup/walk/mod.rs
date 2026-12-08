@@ -356,15 +356,24 @@ pub(super) fn into_lossy_string(path: PathBuf) -> String {
         .unwrap_or_else(|os| os.to_string_lossy().into_owned())
 }
 
+/// Files larger than this are streamed to the consumer chunk by chunk, like
+/// segments, and charged to the budget by their worker as they are read;
+/// smaller ones are read whole and charged by the walk before the read.
+/// Two maximal chunks (8 MiB each by default): above that a whole-file
+/// charge would hold several chunks the consumer could already take.
+pub(crate) const STREAM_MIN_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
 /// Acquire budget for a walk entry before dispatching to a worker.
 ///
 /// Called by the dedicated walk thread to reserve memory in walk order.
+/// Streamed reads (segments, files above [`STREAM_MIN_FILE_BYTES`]) are
+/// charged by their worker instead.
 pub(super) fn reserve_budget(entry: &WalkEntry, budget: &MemoryBudget) -> Result<usize> {
     match entry {
-        WalkEntry::File { file_size, .. } => {
+        WalkEntry::File { file_size, .. } if *file_size <= STREAM_MIN_FILE_BYTES => {
             budget.acquire_pipeline(usize::try_from(*file_size).unwrap_or(usize::MAX))
         }
-        WalkEntry::FileSegment { len, .. } => budget.acquire_pipeline(*len as usize),
+        WalkEntry::File { .. } | WalkEntry::FileSegment { .. } => Ok(0),
         WalkEntry::Skipped { .. }
         | WalkEntry::SkippedDataless { .. }
         | WalkEntry::SkippedUnsupported { .. } => Ok(0),

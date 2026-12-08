@@ -27,8 +27,42 @@ use crate::repo::memory_budget::{MemoryBudget, PipelineGuard};
 use super::super::chunk_process::{WorkerChunk, classify_chunk};
 use super::super::drift::{ReadPlan, open_checked, read_range_drift_checked};
 use super::super::instrument::StageClock;
-use super::super::walk::{WalkEntry, into_lossy_string};
+use super::super::walk::{STREAM_MIN_FILE_BYTES, WalkEntry, into_lossy_string};
 use super::ProcessedEntry;
+
+/// Hands one part of a streamed read to the consumer; Err once the
+/// consumer is gone.
+pub(super) type PartSink<'a> = &'a mut dyn FnMut(ProcessedEntry) -> Result<()>;
+
+/// Least pipeline charge of one streamed part: roughly what a buffered part
+/// costs besides a packed buffer (a `ProcessedEntry` of 456 bytes and its
+/// one-element chunk Vec of 64, by `size_of` on x86_64: about 0.5 KiB with
+/// allocator overhead, rounded up). A chunk already stored keeps nothing
+/// else resident, but its part still waits in the consumer's reorder buffer,
+/// so read-ahead through a deduplicated large file stays bounded by the
+/// budget too. Never above the largest packed chunk (the smallest allowed
+/// `max_size` is 1024), so the head rules of
+/// `MemoryBudget::acquire_stream` are unchanged.
+pub(super) const STREAM_PART_MIN_CHARGE: usize = 1024;
+
+/// Bytes a classified chunk keeps resident until the consumer commits it:
+/// the packed buffer of a new chunk; nothing beyond its part for a hit.
+fn resident_bytes(chunk: &WorkerChunk) -> usize {
+    match chunk {
+        WorkerChunk::Prepared(prepared) => prepared.packed.capacity(),
+        WorkerChunk::Existing(_) => 0,
+    }
+}
+
+/// Where a streamed read sits in its file: one segment of a segmented file,
+/// or a whole file streamed as its only segment.
+struct StreamPos {
+    /// Present for segment 0 only; travels with the read's first message.
+    item: Option<crate::snapshot::item::Item>,
+    abs_path: Arc<str>,
+    segment_index: usize,
+    num_segments: usize,
+}
 
 /// Estimate the number of chunks a file will produce, for pre-sizing Vecs.
 fn estimate_chunk_count(data_len: u64, avg_chunk_size: u32) -> usize {
@@ -49,6 +83,7 @@ struct ChunkJob<'a> {
     budget: &'a MemoryBudget,
     prefilter: Option<&'a DedupPrefilter>,
     transform_clock: &'a StageClock,
+    stream_wait_clock: &'a StageClock,
 }
 
 /// The metadata at open, the classified chunks, and the pipeline bytes the
@@ -97,26 +132,108 @@ impl ChunkJob<'_> {
         let acquired_bytes = guard.defuse();
         Ok((pre_meta, worker_chunks, acquired_bytes))
     }
+
+    /// Streamed read of entry `seq`: open `abs_path` (drift-checked
+    /// against the walk's `metadata`), read `plan`, and hand every chunk to
+    /// `send_part` as soon as it is classified, charged to the budget by
+    /// what it keeps resident, at least [`STREAM_PART_MIN_CHARGE`]
+    /// ([`MemoryBudget::acquire_stream`], which may wait; the wait and the
+    /// send are added to `stream_wait_clock`). The first part carries the
+    /// item and, for segment 0, the pre-read metadata. Returns the closing
+    /// message (no chunks), built only once the post-read drift check
+    /// passed.
+    ///
+    /// A drift found after parts were sent leaves those chunks committed;
+    /// the consumer then drops the file like a segmented file whose later
+    /// segment drifted (`segmentation::skip_large_file`): its staged reuse
+    /// and stats are taken back and the stored chunks stay unreferenced
+    /// until a compact sweeps them.
+    fn read_streamed(
+        &self,
+        seq: usize,
+        abs_path: &Path,
+        metadata: &fs::MetadataSummary,
+        plan: ReadPlan,
+        pos: StreamPos,
+        send_part: PartSink<'_>,
+    ) -> Result<ProcessedEntry> {
+        let StreamPos {
+            item,
+            abs_path: path_str,
+            segment_index,
+            num_segments,
+        } = pos;
+        let (mut source, pre_meta) = open_checked(abs_path, metadata)?;
+        // Taken by the first message, whichever it is.
+        let mut head = Some((item, (segment_index == 0).then_some(pre_meta)));
+        let message = |head: &mut Option<_>, chunks, acquired_bytes, last_part| {
+            let first_part = head.is_some();
+            let (item, pre_meta) = head.take().unwrap_or((None, None));
+            ProcessedEntry::FileSegment {
+                item,
+                abs_path: Arc::clone(&path_str),
+                pre_meta,
+                chunks,
+                acquired_bytes,
+                segment_index,
+                num_segments,
+                first_part,
+                last_part,
+            }
+        };
+        read_range_drift_checked(
+            &mut source,
+            &path_str,
+            &pre_meta,
+            plan,
+            self.chunker_config,
+            |data| {
+                let start = Instant::now();
+                let chunk_id = ChunkId::compute(self.chunk_hasher, &data);
+                let classified = classify_chunk(
+                    chunk_id,
+                    data,
+                    self.prefilter,
+                    self.compression,
+                    self.crypto,
+                )?;
+                self.transform_clock.add(start.elapsed());
+                let charge = resident_bytes(&classified).max(STREAM_PART_MIN_CHARGE);
+                let wait = Instant::now();
+                self.budget.acquire_stream(seq, charge)?;
+                let sent = send_part(message(&mut head, vec![classified], charge, false));
+                self.stream_wait_clock.add(wait.elapsed());
+                sent
+            },
+        )?;
+        Ok(message(&mut head, Vec::new(), 0, true))
+    }
 }
 
-/// Process a single walk entry in a parallel worker thread.
+/// Process a single walk entry (sequence index `seq`) in a parallel worker
+/// thread.
 ///
 /// Soft I/O / drift errors are converted into `Skipped` / `SegmentSkipped`
 /// variants in-line. Each `WalkEntry` arm destructures `abs_path` once,
-/// runs the read through `ChunkJob::read_file`, which borrows it, and then
-/// either constructs the success variant or the skip variant — eliminating
-/// the upfront clone the previous wrapper needed.
+/// runs the read through `ChunkJob`, which borrows it, and then either
+/// constructs the success variant or the skip variant.
 ///
-/// For segment N>0 the orchestrator drops the file (its staged reuse and stats)
-/// before draining the rest, so soft errors are converted at any segment
-/// index.
+/// A file of up to [`STREAM_MIN_FILE_BYTES`] is read whole into one
+/// `ProcessedFile`; its budget bytes were pre-acquired by the walk thread
+/// (`pre_acquired_bytes`, wrapped in a [`PipelineGuard`] for error safety).
+/// A segment, or a larger file, is streamed: its chunks go to `send_part`
+/// as they are produced, each charged to the budget here, and the returned
+/// `FileSegment` only closes the read (a larger file travels as segment 0
+/// of 1). A soft error in a streamed read becomes `SegmentSkipped` at any
+/// segment index; the orchestrator drops the file if parts of it were
+/// already committed, then drains the rest.
 ///
-/// Budget bytes are pre-acquired by the walk thread; `pre_acquired_bytes`
-/// is wrapped in a [`PipelineGuard`] for error safety (auto-release on `?` bail).
 /// Time spent hashing, compressing and encrypting chunks is added to
-/// `transform_clock`.
+/// `transform_clock`; time a streamed read waits for budget or sends parts,
+/// to `stream_wait_clock`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn process_file_worker(
+    seq: usize,
     entry: WalkEntry,
     chunk_hasher: &ChunkHasher,
     crypto: &dyn CryptoEngine,
@@ -126,6 +243,8 @@ pub(super) fn process_file_worker(
     pre_acquired_bytes: usize,
     prefilter: Option<&DedupPrefilter>,
     transform_clock: &StageClock,
+    stream_wait_clock: &StageClock,
+    send_part: PartSink<'_>,
 ) -> Result<ProcessedEntry> {
     let job = ChunkJob {
         chunk_hasher,
@@ -135,8 +254,29 @@ pub(super) fn process_file_worker(
         budget,
         prefilter,
         transform_clock,
+        stream_wait_clock,
     };
     match entry {
+        WalkEntry::File {
+            item,
+            abs_path,
+            metadata,
+            file_size,
+        } if file_size > STREAM_MIN_FILE_BYTES => {
+            // Nothing was pre-acquired for a streamed file.
+            drop(PipelineGuard::from_pre_acquired(budget, pre_acquired_bytes));
+            let path: Arc<str> = Arc::from(abs_path.to_string_lossy());
+            let pos = StreamPos {
+                item: Some(item),
+                abs_path: Arc::clone(&path),
+                segment_index: 0,
+                num_segments: 1,
+            };
+            let work =
+                job.read_streamed(seq, &abs_path, &metadata, ReadPlan::Chunked, pos, send_part);
+            streamed_outcome(work, path, 0, 1)
+        }
+
         WalkEntry::File {
             item,
             abs_path,
@@ -190,43 +330,25 @@ pub(super) fn process_file_worker(
             // Segmented reads are a plan driven by walk-time size
             // (`num_segments`/`offset`/`len`). Any drift — before or
             // during the read — invalidates the plan, so the segment is
-            // skipped and the consumer rolls back its siblings.
-            let work = job.read_file(&abs_path, &metadata, pre_acquired_bytes, |_| {
-                (
-                    ReadPlan::Segment { offset, len },
-                    estimate_chunk_count(len, chunker_config.avg_size),
-                )
-            });
-            let abs_path: Arc<str> = Arc::from(abs_path.to_string_lossy());
-
-            match work {
-                Ok((pre_meta, chunks, acquired_bytes)) => Ok(ProcessedEntry::FileSegment {
-                    item,
-                    abs_path,
-                    // Only segment 0's pre_meta is consumed downstream.
-                    pre_meta: (segment_index == 0).then_some(pre_meta),
-                    chunks,
-                    acquired_bytes,
-                    segment_index,
-                    num_segments,
-                }),
-                Err(e) if e.is_soft_file_error() => {
-                    let reason = super::super::skip_reason(&e);
-                    warn!(
-                        path = %abs_path,
-                        segment_index,
-                        error = %e,
-                        "skipping segmented file in pipeline (soft error)"
-                    );
-                    Ok(ProcessedEntry::SegmentSkipped {
-                        segment_index,
-                        num_segments,
-                        path: abs_path,
-                        reason,
-                    })
-                }
-                Err(e) => Err(e),
-            }
+            // skipped and the consumer drops the file (its committed chunks
+            // stay unreferenced).
+            drop(PipelineGuard::from_pre_acquired(budget, pre_acquired_bytes));
+            let path: Arc<str> = Arc::from(abs_path.to_string_lossy());
+            let pos = StreamPos {
+                item,
+                abs_path: Arc::clone(&path),
+                segment_index,
+                num_segments,
+            };
+            let work = job.read_streamed(
+                seq,
+                &abs_path,
+                &metadata,
+                ReadPlan::Segment { offset, len },
+                pos,
+                send_part,
+            );
+            streamed_outcome(work, path, segment_index, num_segments)
         }
 
         // The walk thread converts these itself; kept for completeness.
@@ -236,6 +358,34 @@ pub(super) fn process_file_worker(
                 "internal: file entry not handled by worker".into(),
             )),
         },
+    }
+}
+
+/// The closing message of a streamed read, or its soft error as
+/// `SegmentSkipped`.
+fn streamed_outcome(
+    work: Result<ProcessedEntry>,
+    path: Arc<str>,
+    segment_index: usize,
+    num_segments: usize,
+) -> Result<ProcessedEntry> {
+    match work {
+        Err(e) if e.is_soft_file_error() => {
+            let reason = super::super::skip_reason(&e);
+            warn!(
+                path = %path,
+                segment_index,
+                error = %e,
+                "skipping streamed file in pipeline (soft error)"
+            );
+            Ok(ProcessedEntry::SegmentSkipped {
+                segment_index,
+                num_segments,
+                path,
+                reason,
+            })
+        }
+        other => other,
     }
 }
 

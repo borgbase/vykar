@@ -574,15 +574,17 @@ begin_write_session(&WriteSessionOptions { session_id, upload limits }) → a Wr
       → pipeline (N = effective worker threads, N ≥ 1):
         → walk emits regular files and segmented large files
           (segmentation applies when file_size > 64 MiB;
-           segment size is min(64 MiB, pipeline_buffer_bytes))
+           segment size is 64 MiB)
         → worker threads read/chunk/hash and classify each chunk:
           - xor filter hit confirmed in the table → data-less hit (table position)
           - filter miss or false positive (or no filter) → compress + encrypt prepacked chunk
+        → segments and files > 16 MiB are streamed: each chunk goes to the
+          consumer as soon as it is classified
         → sequential consumer validates segment order, performs dedup checks
           (session-new chunks, recovered chunks, pending pack writers) and
           commits new chunks
         → the session's MemoryBudget caps the pipeline at pipeline_buffer_bytes
-          (64 MiB × effective threads, clamped to 64 MiB..1 GiB)
+          (24 MiB × effective threads, clamped to 48 MiB..1 GiB)
   → serialize items incrementally into item-stream chunks (tree packs)
   → throughout: packs are closed when a writer reaches its target size,
     10,000 blobs, or 300s age, and handed to a fixed pool of transfer_width + 2
@@ -1063,13 +1065,13 @@ flowchart LR
 
 1. Sequential walk stage emits file work
 2. N workers (N = effective threads, at least 1) in a crossbeam-channel pipeline read/chunk/hash files and classify chunks (hash-only vs prepacked)
-3. The write session's `MemoryBudget` keeps three accounts: the pipeline (raw bytes read ahead of the consumer), the open packs and the sealed packs waiting for upload. The walk may hold up to the pipeline capacity (derived from `limits.threads`) minus what is lent; an entry is always admitted when the pipeline is empty. On a remote repository sealed packs beyond `transfer_width` data-pack targets lend half their bytes out of the pipeline capacity. On a local repository nothing is lent, and a pack closes only while the sealed packs plus it fit one data-pack target (or nothing is queued). On both, at most `transfer_width + 2` uploads are queued. The debug summary (`vykar::stats`) reports the peaks of each account and the ceiling these rules imply.
+3. The write session's `MemoryBudget` keeps three accounts: the pipeline (bytes read ahead of the consumer), the open packs and the sealed packs waiting for upload. A file of up to 16 MiB is charged its raw size by the walk before it is read. A larger file, and every segment of a segmented one, is streamed: its worker hands each chunk to the consumer as soon as it is classified and charges what the chunk keeps resident (its packed bytes; a small fixed amount for a chunk already stored), and the consumer releases it once committed. The consumer takes a streamed entry's chunks while it is the next entry in walk order (the head), so the pipeline only has to hold the read-ahead of the workers behind it, not a whole segment per worker. Read-ahead may fill the pipeline capacity (derived from `limits.threads`) minus what is lent and minus a head reserve of two packed chunks; the head is always admitted while it holds nothing, and up to the reserve or the capacity otherwise, so the consumer never waits on the budget; an entry is always admitted when the pipeline is empty. On a remote repository sealed packs beyond `transfer_width` data-pack targets lend half their bytes out of the pipeline capacity, and while every upload slot holds a sealed pack a further quarter of the capacity is lent. On a local repository nothing is lent, and a pack closes only while the sealed packs plus it fit one data-pack target (or nothing is queued). On both, at most `transfer_width + 2` uploads are queued. The debug summary (`vykar::stats`) reports the peaks of each account and the ceiling these rules imply.
 4. Consumer stage commits chunks and updates dedup/index state sequentially (including segment-order validation for large files)
 5. Pack uploads run on a fixed pool of `transfer_width + 2` threads; the consumer closes a pack, and its upload thread builds the trailer, hashes the pack and uploads it (a pack staged in a local repository is hashed as it is written, so only the trailer and the final hash step run there). The pack's index entries are recorded once its upload is confirmed.
 
 With one thread the walk, the worker and the consumer still run on separate OS threads, but most of the CPU time is spent in the single worker. To lower the CPU impact of a backup, use `limits.nice`.
 
-Large files are split into fixed 64 MiB segments and processed through the same worker pool. Segmentation applies when `file_size > 64 MiB`; segment *i* covers `[i × 64 MiB, min((i+1) × 64 MiB, file_size))`. The pipeline byte budget is never below 64 MiB, so the segment size is always 64 MiB. Each segment is chunked on its own, which makes every multiple of 64 MiB a forced chunk boundary.
+Large files are split into fixed 64 MiB segments and processed through the same worker pool. Segmentation applies when `file_size > 64 MiB`; segment *i* covers `[i × 64 MiB, min((i+1) × 64 MiB, file_size))`. The segment size does not depend on the pipeline byte budget. Each segment is chunked on its own, which makes every multiple of 64 MiB a forced chunk boundary.
 
 What this means for deduplication:
 
@@ -1092,7 +1094,7 @@ limits:
 Internal backup pipeline knobs are derived automatically:
 - `threads_effective = threads == 0 ? (local ? (cores == 1 ? 1 : ceil(cores/2)∈[2,4]) : min(cores, 4)) : threads`
 - `pipeline_depth = max(connections, 2)`
-- `pipeline_buffer_bytes = clamp(threads_effective * 64 MiB, 64 MiB..1 GiB)`
+- `pipeline_buffer_bytes = clamp(threads_effective * 24 MiB, 48 MiB..1 GiB)`
 - `segment_size = 64 MiB`
 
 ### Allocator tuning

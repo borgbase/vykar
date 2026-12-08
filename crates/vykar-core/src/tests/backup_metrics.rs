@@ -96,6 +96,56 @@ fn pack_counters_match_storage() {
     }
 }
 
+/// A streamed file (above `STREAM_MIN_FILE_BYTES`, 16 MiB): new, its
+/// workers' budget waits and part sends show in the stats; the same content
+/// again under another path (no file-cache hit, every chunk already stored)
+/// is still charged per part, so the pipeline peaks above 0, and every
+/// part's charge is returned.
+#[test]
+fn streamed_parts_are_timed_and_charged() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = make_test_config(&dir.path().join("repo"));
+    config.limits.threads = 2;
+    config.chunker.min_size = 64 * 1024;
+    config.chunker.avg_size = 256 * 1024;
+    config.chunker.max_size = 1024 * 1024;
+    config.xattrs.enabled = false;
+    crate::commands::init::run(&config, pass(&config)).unwrap();
+    let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+    let data: Vec<u8> = (0..17 * 1024 * 1024 / 8)
+        .flat_map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x.to_le_bytes()
+        })
+        .collect();
+
+    let mut outcomes = Vec::new();
+    for name in ["new", "stored"] {
+        let src = dir.path().join(name);
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("big.bin"), &data).unwrap();
+        outcomes.push(try_backup_single_source(&config, &src, name, name).unwrap());
+    }
+
+    let new = &outcomes[0].instrumentation;
+    let p = new.pipeline.unwrap();
+    assert!(p.worker_stream_wait > Duration::ZERO, "{p:?}");
+    assert!(p.worker_stream_wait <= p.worker_busy, "{p:?}");
+    assert_settled(&new.memory, "new");
+
+    let stored = &outcomes[1].instrumentation;
+    assert_eq!(stored.write.data_packs, 0, "every chunk already stored");
+    // Also asserts a pipeline peak above 0: the parts' minimum charge.
+    assert_settled(&stored.memory, "stored");
+    // Only minimum-charged parts (1 KiB each, at most one per min-size
+    // chunk) give a peak this small and this round.
+    let peak = stored.memory.peak_pipeline;
+    assert_eq!(peak % 1024, 0, "{peak}");
+    assert!(peak <= (data.len() / (64 * 1024) + 1) * 1024, "{peak}");
+}
+
 /// At threads = 1 the old sequential path force-sealed a pack per new file
 /// above `min_size`. The pipeline seals the same packs at every thread
 /// count.

@@ -267,10 +267,9 @@ pub(super) fn phase1_upload(
         // written over; a failed backup never saves the file cache.
         let file_cache_snapshot = std::sync::RwLock::new(repo.take_file_cache());
         let crypto = std::sync::Arc::clone(repo.crypto());
-        let segment_size = config
-            .limits
-            .segment_size_bytes()
-            .min(pipeline_buffer_bytes) as u64;
+        // Fixed whatever the pipeline budget: segment seams are chunk
+        // boundaries, and streamed reads need no segment to fit the budget.
+        let segment_size = config.limits.segment_size_bytes() as u64;
 
         let pipeline_ctx = pipeline::PipelineCtx {
             sources: resolved_sources,

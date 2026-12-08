@@ -26,11 +26,13 @@ use super::super::commit::{
 };
 use super::super::{BackupProgressEvent, ListingWriter, emit_progress, emit_stats_progress};
 use super::ProcessedEntry;
-use super::segmentation::{LargeFileAccum, validate_segment_accum};
+use super::segmentation::{LargeFileAccum, validate_segment_accum, validate_segment_part};
 
-/// Consume a single processed entry: dedup check, pack commit, listing, file cache.
+/// Consume a single processed entry (sequence index `seq`): dedup check,
+/// pack commit, listing, file cache.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn consume_processed_entry(
+    seq: usize,
     entry: ProcessedEntry,
     repo: &Repo,
     ws: &mut WriteSession,
@@ -89,32 +91,41 @@ pub(super) fn consume_processed_entry(
             acquired_bytes,
             segment_index,
             num_segments,
+            first_part,
+            last_part,
         } => {
-            // Segment 0 announces the file before validation consumes `item`.
-            let dedup_before = match (segment_index, item.as_ref()) {
-                (0, Some(it)) => start_file(progress, stats, &it.path, false),
-                _ => 0,
-            };
+            if first_part {
+                // Segment 0 announces the file before validation consumes `item`.
+                let dedup_before = match (segment_index, item.as_ref()) {
+                    (0, Some(it)) => start_file(progress, stats, &it.path, false),
+                    _ => 0,
+                };
 
-            validate_segment_accum(
-                large_file_accum,
-                item,
-                abs_path,
-                pre_meta,
-                segment_index,
-                num_segments,
-                dedup_before,
-                ws,
-                stats,
-            )?;
+                validate_segment_accum(
+                    large_file_accum,
+                    item,
+                    abs_path,
+                    pre_meta,
+                    segment_index,
+                    num_segments,
+                    dedup_before,
+                    ws,
+                    stats,
+                )?;
+            } else {
+                validate_segment_part(large_file_accum, &abs_path, segment_index)?;
+            }
 
             // Process chunks via shared helper.
             let accum = large_file_accum.as_mut().ok_or_else(|| {
                 VykarError::Other("BUG: large_file_accum missing after segment validation".into())
             })?;
             process_worker_chunks(repo, ws, &mut accum.item, chunks, stats, prefilter)?;
-            memory.release_pipeline(acquired_bytes);
+            memory.release_stream(seq, acquired_bytes);
 
+            if !last_part {
+                return Ok(());
+            }
             if segment_index < num_segments - 1 {
                 emit_stats_progress(progress, stats, None);
             }

@@ -30,6 +30,10 @@ pub(super) struct PipelineClocks {
     /// Part of `worker_busy` spent hashing, compressing and encrypting chunks;
     /// the rest is read and cut.
     pub(super) worker_transform: StageClock,
+    /// Part of `worker_busy` spent in streamed reads waiting for pipeline
+    /// budget (`MemoryBudget::acquire_stream`) and sending parts to the
+    /// consumer.
+    pub(super) worker_stream_wait: StageClock,
     pub(super) worker_recv_wait: StageClock,
     pub(super) worker_send_wait: StageClock,
     pub(super) walk_budget_wait: StageClock,
@@ -50,6 +54,10 @@ pub(crate) struct PipelineTimings {
     /// Sums over all workers.
     pub(crate) worker_busy: Duration,
     pub(crate) worker_transform: Duration,
+    /// Part of `worker_busy` spent in streamed reads waiting for pipeline
+    /// budget (`MemoryBudget::acquire_stream`) and sending parts to the
+    /// consumer.
+    pub(crate) worker_stream_wait: Duration,
     pub(crate) worker_recv_wait: Duration,
     pub(crate) worker_send_wait: Duration,
     pub(crate) walk_budget_wait: Duration,
@@ -85,6 +93,7 @@ impl PipelineTimings {
             consumer_cap_wait_ms = ms(self.consumer_cap_wait),
             worker_busy_ms = ms(self.worker_busy),
             worker_transform_ms = ms(self.worker_transform),
+            worker_stream_wait_ms = ms(self.worker_stream_wait),
             worker_recv_wait_ms = ms(self.worker_recv_wait),
             worker_send_wait_ms = ms(self.worker_send_wait),
             walk_budget_wait_ms = ms(self.walk_budget_wait),

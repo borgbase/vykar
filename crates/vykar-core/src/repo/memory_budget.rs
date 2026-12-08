@@ -5,9 +5,12 @@
 //! Three accounts with their own rules, one object, one ceiling and one
 //! figure (the [`MemorySnapshot`]):
 //!
-//! - **pipeline**: raw bytes of files and segments read ahead of the
-//!   consumer, acquired by the walk before the read and released by the
-//!   consumer once their chunks are committed. Capped at `P`.
+//! - **pipeline**: bytes read ahead of the consumer and released by the
+//!   consumer once their chunks are committed. Capped at `P`. A small file
+//!   is charged its raw size by the walk before the read; a streamed read
+//!   (a segment, or a larger file) is charged per chunk by its worker, by
+//!   the bytes the chunk keeps resident with a small floor per chunk
+//!   ([`MemoryBudget::acquire_stream`]).
 //! - **open packs**: heap bytes of the data and tree packs being filled.
 //! - **sealed packs**: closed heap packs not yet uploaded, charged at
 //!   submit by their final length and released when the upload frees the
@@ -15,6 +18,7 @@
 //!
 //! How sealed packs and the pipeline interact is the [`PackPolicy`].
 
+use std::collections::BTreeMap;
 use std::mem;
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -66,9 +70,10 @@ pub(crate) struct MemorySnapshot {
 /// locked, no I/O, channel operation or callback runs while it is held.
 pub(crate) struct MemoryBudget {
     state: Mutex<State>,
-    /// Waited on only by [`Self::acquire_pipeline`]; notified by every
-    /// decrease of `pipeline` or `sealed`, every change of the pack target,
-    /// slot count or policy, and by poison.
+    /// Waited on by [`Self::acquire_pipeline`] and [`Self::acquire_stream`];
+    /// notified by every decrease of `pipeline` or `sealed`, every change of
+    /// the pack target, slot count, policy, busy lend or pipeline head, and
+    /// by poison.
     changed: Condvar,
 }
 
@@ -100,6 +105,14 @@ struct State {
     /// Set when every upload slot holds a sealed pack, cleared when no
     /// sealed pack is left (the uploads ran dry).
     upload_bound: bool,
+    /// Sequence index of the entry the consumer waits for; see
+    /// [`MemoryBudget::set_pipeline_head`].
+    head_seq: usize,
+    /// Pipeline capacity only the head may use; see
+    /// [`MemoryBudget::acquire_stream`].
+    head_reserve: usize,
+    /// Bytes held per streamed entry (sequence index), for the head rule.
+    stream_held: BTreeMap<usize, usize>,
     poisoned: bool,
     peak_pipeline: usize,
     peak_open: usize,
@@ -123,6 +136,32 @@ impl State {
                 }
             }
             PackPolicy::CapAtTarget => 0,
+        }
+    }
+
+    /// Whether the walk may hold `n` more bytes now (see
+    /// [`MemoryBudget::acquire_pipeline`]).
+    fn pipeline_grant(&self, n: usize) -> bool {
+        let room = self
+            .pipeline_cap
+            .saturating_sub(self.lent())
+            .saturating_sub(self.head_reserve);
+        self.pipeline == 0 || self.pipeline.saturating_add(n) <= room
+    }
+
+    /// Whether streamed entry `seq` may hold `n` more bytes now (see
+    /// [`MemoryBudget::acquire_stream`]).
+    fn stream_grant(&self, seq: usize, n: usize) -> bool {
+        let room = self.pipeline_cap.saturating_sub(self.lent());
+        let after = self.pipeline.saturating_add(n);
+        if self.pipeline == 0 {
+            return true;
+        }
+        if seq == self.head_seq {
+            let held = self.stream_held.get(&seq).copied().unwrap_or(0);
+            held == 0 || held.saturating_add(n) <= self.head_reserve || after <= room
+        } else {
+            after <= room.saturating_sub(self.head_reserve)
         }
     }
 
@@ -160,7 +199,9 @@ impl State {
     ///
     /// `open_data` is a data pack being filled on the heap (0 when data
     /// packs are staged). The floor of the pipeline admits one entry of up
-    /// to `P` whatever is lent, so the pipeline term is `P` either way.
+    /// to `P` whatever is lent, and the head of a streamed read is admitted
+    /// only within `P` (see `stream_grant`), so the pipeline term is `P`
+    /// either way.
     fn ceiling(&self) -> usize {
         let data_pack = self.pack_bound(self.pack_target);
         let tree_pack = self.pack_bound(self.tree_target);
@@ -207,6 +248,9 @@ impl MemoryBudget {
                 sealed_count: 0,
                 busy_lend: 0,
                 upload_bound: false,
+                head_seq: 0,
+                head_reserve: 0,
+                stream_held: BTreeMap::new(),
                 poisoned: false,
                 peak_pipeline: 0,
                 peak_open: 0,
@@ -245,8 +289,12 @@ impl MemoryBudget {
         }
     }
 
-    /// Set `P` and `B` for one pipeline run; clears the poison and the
-    /// busy lend of an earlier run.
+    /// Set `P` and `B` for one pipeline run; clears the poison, the busy
+    /// lend and the streamed-entry state of an earlier run. The head
+    /// reserve is two packed chunks (`2 × B`), at most half of `P`. The
+    /// pipeline floor (`limits.rs` `PIPELINE_BYTES_MIN`) keeps `B ≤ P/2`,
+    /// so the reserve is at least `B` and a head admitted while holding
+    /// nothing never takes the pipeline past `P`.
     pub(crate) fn begin_pipeline(&self, pipeline_cap: usize, max_blob: usize) {
         let mut st = self.lock();
         debug_assert_eq!(st.pipeline, 0, "pipeline bytes held at pipeline start");
@@ -254,6 +302,9 @@ impl MemoryBudget {
         st.max_blob = max_blob;
         st.busy_lend = 0;
         st.poisoned = false;
+        st.head_seq = 0;
+        st.head_reserve = max_blob.saturating_mul(2).min(pipeline_cap / 2);
+        st.stream_held.clear();
     }
 
     /// LendHalf: pipeline capacity lent, on top of the half of the sealed
@@ -278,8 +329,8 @@ impl MemoryBudget {
     /// them. Returns the granted bytes: `n` clamped to `P`, so an entry
     /// larger than the pipeline still proceeds (it holds all of it and runs
     /// alone). Granted iff nothing is held (the floor: lending throttles the
-    /// walk, never stalls it) or `pipeline + n <= P - lent`. Err once
-    /// poisoned.
+    /// walk, never stalls it) or `pipeline + n <= P - lent - head reserve`.
+    /// Err once poisoned.
     pub(crate) fn acquire_pipeline(&self, n: usize) -> Result<usize> {
         let mut st = self.lock();
         let n = n.min(st.pipeline_cap);
@@ -287,8 +338,7 @@ impl MemoryBudget {
             if st.poisoned {
                 return Err(VykarError::Other("pipeline budget poisoned".into()));
             }
-            let room = st.pipeline_cap.saturating_sub(st.lent());
-            if st.pipeline == 0 || st.pipeline.saturating_add(n) <= room {
+            if st.pipeline_grant(n) {
                 st.pipeline += n;
                 st.update_peaks();
                 return Ok(n);
@@ -300,6 +350,64 @@ impl MemoryBudget {
         }
     }
 
+    /// Worker of a streamed read (entry `seq`): block until `n` more bytes
+    /// may be held for it, then hold them. A streamed entry is charged
+    /// chunk by chunk and released part by part as the consumer commits, so
+    /// the consumer can only ever be waiting for its head entry, never for
+    /// budget: the head (`seq` = [`Self::set_pipeline_head`]) is granted
+    /// whenever it holds nothing, or fits the head reserve, or fits
+    /// `P - lent`; any other entry only when `pipeline + n <= P - lent -
+    /// head reserve` (or nothing is held). So a worker ahead of the
+    /// consumer waits once the others' read-ahead fills the pipeline, while
+    /// the head always moves. Err once poisoned.
+    pub(crate) fn acquire_stream(&self, seq: usize, n: usize) -> Result<()> {
+        let mut st = self.lock();
+        loop {
+            if st.poisoned {
+                return Err(VykarError::Other("pipeline budget poisoned".into()));
+            }
+            if st.stream_grant(seq, n) {
+                st.pipeline = st.pipeline.saturating_add(n);
+                *st.stream_held.entry(seq).or_insert(0) += n;
+                st.update_peaks();
+                return Ok(());
+            }
+            st = self
+                .changed
+                .wait(st)
+                .expect("MemoryBudget condvar wait not poisoned");
+        }
+    }
+
+    /// Consumer: return `n` bytes of streamed entry `seq`.
+    pub(crate) fn release_stream(&self, seq: usize, n: usize) {
+        if n == 0 {
+            return;
+        }
+        let mut st = self.lock();
+        debug_assert!(n <= st.pipeline, "released {n} > held {}", st.pipeline);
+        st.pipeline = st.pipeline.saturating_sub(n);
+        if let Some(held) = st.stream_held.get_mut(&seq) {
+            debug_assert!(n <= *held, "released {n} > held {held} by entry {seq}");
+            *held = held.saturating_sub(n);
+            if *held == 0 {
+                st.stream_held.remove(&seq);
+            }
+        }
+        self.changed.notify_all();
+    }
+
+    /// Consumer: the sequence index it waits for next. Set before every
+    /// wait for a result, so the worker of that entry is never held back by
+    /// read-ahead of entries behind it.
+    pub(crate) fn set_pipeline_head(&self, seq: usize) {
+        let mut st = self.lock();
+        if st.head_seq != seq {
+            st.head_seq = seq;
+            self.changed.notify_all();
+        }
+    }
+
     /// Return `n` pipeline bytes and wake the walk.
     pub(crate) fn release_pipeline(&self, n: usize) {
         let mut st = self.lock();
@@ -308,7 +416,8 @@ impl MemoryBudget {
         self.changed.notify_all();
     }
 
-    /// Fail every current and future `acquire_pipeline`. The pack side
+    /// Fail every current and future `acquire_pipeline` and
+    /// `acquire_stream`. The pack side
     /// never fails: an aborted backup still closes and uploads its packs.
     pub(crate) fn poison(&self) {
         let mut st = self.lock();
@@ -405,6 +514,18 @@ impl MemoryBudget {
     #[cfg(test)]
     pub(crate) fn is_poisoned(&self) -> bool {
         self.lock().poisoned
+    }
+
+    /// Whether [`Self::acquire_stream`] would grant now, without waiting.
+    #[cfg(test)]
+    pub(crate) fn stream_would_grant(&self, seq: usize, n: usize) -> bool {
+        self.lock().stream_grant(seq, n)
+    }
+
+    /// Whether [`Self::acquire_pipeline`] would grant now, without waiting.
+    #[cfg(test)]
+    pub(crate) fn pipeline_would_grant(&self, n: usize) -> bool {
+        self.lock().pipeline_grant(n)
     }
 
     /// Pipeline capacity currently lent to sealed packs.
@@ -504,6 +625,128 @@ mod tests {
         let h = std::thread::spawn(move || b2.acquire_pipeline(n).unwrap());
         std::thread::sleep(Duration::from_millis(50));
         h
+    }
+
+    /// A budget with `P` = 100 and `B` = 10: head reserve 20.
+    fn stream_budget() -> Arc<MemoryBudget> {
+        let budget = MemoryBudget::new(1, 0, 0);
+        budget.configure(PackPolicy::CapAtTarget, true);
+        budget.begin_pipeline(100, 10);
+        budget
+    }
+
+    /// Read-ahead behind the head fills `P` minus the head reserve and then
+    /// waits; the head still gets its reserve, and beyond it whatever fits
+    /// `P`; the walk leaves the reserve too.
+    #[test]
+    fn stream_read_ahead_leaves_the_head_reserve() {
+        let b = stream_budget();
+        b.set_pipeline_head(0);
+        // Entry 1 (behind the head) reads ahead up to P - reserve = 80.
+        b.acquire_stream(1, 80).unwrap();
+        assert!(
+            !b.stream_would_grant(1, 1),
+            "read-ahead stops at P - reserve"
+        );
+        assert!(!b.stream_would_grant(2, 1));
+        assert!(
+            !b.pipeline_would_grant(1),
+            "the walk leaves the reserve too"
+        );
+        // The head fills the reserve, then waits for its own parts.
+        assert!(b.stream_would_grant(0, 10));
+        b.acquire_stream(0, 10).unwrap();
+        b.acquire_stream(0, 10).unwrap();
+        assert_eq!(b.snapshot().pipeline, 100);
+        assert!(!b.stream_would_grant(0, 1), "head beyond its reserve and P");
+        // The consumer commits the head's first part.
+        b.release_stream(0, 10);
+        assert!(b.stream_would_grant(0, 10));
+        assert!(!b.stream_would_grant(1, 1));
+        b.release_stream(0, 10);
+        // Entry 1 becomes the head: it holds 80 > reserve, but fits P.
+        b.set_pipeline_head(1);
+        assert!(b.stream_would_grant(1, 20));
+        assert!(!b.stream_would_grant(1, 21));
+        b.release_stream(1, 80);
+        assert_eq!(b.snapshot().pipeline, 0);
+        assert!(b.lock().stream_held.is_empty());
+    }
+
+    /// The head holding nothing is admitted whatever the read-ahead holds,
+    /// so the consumer never waits on budget; an empty pipeline admits
+    /// anyone (the floor).
+    #[test]
+    fn stream_head_holding_nothing_is_always_admitted() {
+        let b = stream_budget();
+        b.set_pipeline_head(0);
+        b.acquire_stream(3, 80).unwrap();
+        b.acquire_stream(0, 10).unwrap();
+        b.acquire_stream(0, 10).unwrap();
+        // Entry 2 is next after the head; it holds nothing yet.
+        assert!(!b.stream_would_grant(2, 10));
+        b.set_pipeline_head(2);
+        assert!(b.stream_would_grant(2, 10), "the head holding nothing");
+        let empty = stream_budget();
+        empty.set_pipeline_head(7);
+        assert!(empty.stream_would_grant(1, 100), "the floor");
+    }
+
+    /// Lending shrinks the read-ahead's room, never the head's floor.
+    #[test]
+    fn stream_lending_throttles_read_ahead_only() {
+        let b = MemoryBudget::new(1, 0, 0);
+        b.begin_pipeline(100, 10); // LendHalf
+        b.set_busy_lend(30);
+        let _sealed = b.hold_sealed(1); // one slot holds a pack: upload-bound
+        assert_eq!(b.lent(), 30);
+        b.set_pipeline_head(0);
+        b.acquire_stream(1, 50).unwrap();
+        assert!(!b.stream_would_grant(1, 1), "P - lent - reserve = 50");
+        assert!(b.stream_would_grant(0, 20), "the head's reserve");
+    }
+
+    /// A worker behind the head that waits for budget is woken when the
+    /// consumer makes its entry the head, and is then admitted by the head
+    /// rule alone (it holds nothing) while read-ahead of a later entry still
+    /// fills the room. The waiter reports through a channel; the 10 s bound
+    /// only catches a hang, and the 50 ms sleep (as in [`blocked`]) only lets
+    /// it reach the wait, so that a missing wake-up hangs.
+    #[test]
+    fn stream_waiter_wakes_when_it_becomes_the_head() {
+        // P = 100, B = 10, reserve 20; upload-bound with 30 lent, so read-ahead
+        // gets P - lent - reserve = 50 and the head up to P - lent = 70.
+        let b = MemoryBudget::new(1, 0, 0);
+        b.begin_pipeline(100, 10); // LendHalf
+        b.set_busy_lend(30);
+        let _sealed = b.hold_sealed(1);
+        assert_eq!(b.lent(), 30);
+        b.set_pipeline_head(0);
+        b.acquire_stream(1, 50).unwrap();
+        b.acquire_stream(0, 20).unwrap();
+        // The consumer finishes entry 0; entry 1's read-ahead is still held.
+        b.release_stream(0, 20);
+        // Entry 2 asks for more than the reserve (25), so neither the reserve
+        // nor P - lent admits it: only "the head holding nothing" does.
+        assert!(!b.stream_would_grant(2, 25), "not yet the head");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let b2 = Arc::clone(&b);
+        let h = std::thread::spawn(move || {
+            b2.acquire_stream(2, 25).unwrap();
+            tx.send(()).unwrap();
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(rx.try_recv().is_err(), "read-ahead room is full");
+        // The consumer now waits for entry 2: only this change wakes it.
+        b.set_pipeline_head(2);
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("the head's worker must be admitted");
+        h.join().unwrap();
+        assert_eq!(b.snapshot().peak_pipeline, 75);
+        b.release_stream(1, 50);
+        b.release_stream(2, 25);
+        assert_eq!(b.snapshot().pipeline, 0);
+        assert!(b.lock().stream_held.is_empty());
     }
 
     #[test]

@@ -5,7 +5,9 @@
 //! cancel stops a running command dump.
 //!
 //! A file is segmented only above the 64 MiB segment size, so these tests
-//! back up one of 64 MiB + 64 KiB (two segments).
+//! back up one of 64 MiB + 64 KiB (two segments). A file above
+//! `STREAM_MIN_FILE_BYTES` (16 MiB) is streamed like a segment and committed
+//! in pieces the same way, as segment 0 of 1.
 
 use std::fs;
 use std::path::Path;
@@ -238,6 +240,120 @@ fn drift_in_a_later_segment_skips_the_file_and_keeps_its_chunks() {
     restore(&config, "s1", &dest);
     assert_eq!(restored(&dest, "a.txt"), b"a small file");
     assert_eq!(restored(&dest, "zz.bin"), &z_data[..1024 * 1024]);
+}
+
+/// Above `STREAM_MIN_FILE_BYTES`: streamed to the consumer chunk by chunk.
+const STREAMED: usize = 17 * 1024 * 1024;
+
+/// Like [`config_in`] with `threads` workers and a chunker of 64 KiB /
+/// 256 KiB / 1 MiB, so a streamed file is a few dozen parts.
+fn streaming_config_in(dir: &Path, threads: usize) -> VykarConfig {
+    let mut config = make_test_config(&dir.join("repo"));
+    config.limits.threads = threads;
+    config.chunker.min_size = 64 * 1024;
+    config.chunker.avg_size = 256 * 1024;
+    config.chunker.max_size = 1024 * 1024;
+    config.xattrs.enabled = false;
+    commands::init::run(&config, pass(&config)).unwrap();
+    config
+}
+
+/// Streamed files (several at once, at four workers) and small files
+/// between them back up, check and restore intact.
+#[test]
+fn streamed_files_round_trip_at_four_workers() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    fs::create_dir_all(&src).unwrap();
+    let config = streaming_config_in(dir.path(), 4);
+    let files: Vec<(String, Vec<u8>)> = (0..4u64)
+        .flat_map(|i| {
+            [
+                (
+                    format!("s{i}.bin"),
+                    pseudo_random(STREAMED + i as usize * 4096, 10 + i),
+                ),
+                (format!("t{i}.txt"), pseudo_random(3000, 20 + i)),
+            ]
+        })
+        .collect();
+    for (name, data) in &files {
+        fs::write(src.join(name), data).unwrap();
+    }
+
+    let outcome = try_backup_single_source(&config, &src, "src", "s1").unwrap();
+    assert!(!outcome.is_partial);
+    assert_eq!(outcome.stats.nfiles, files.len() as u64);
+    check_clean(&config);
+    let dest = dir.path().join("restore");
+    restore(&config, "s1", &dest);
+    for (name, data) in &files {
+        assert!(restored(&dest, name) == *data, "{name} restored intact");
+    }
+}
+
+/// Drift while a streamed file is read skips it after some of its parts
+/// were committed: the file is absent and its share of the stats is gone,
+/// its committed chunks stay unreferenced (as for a later segment's drift),
+/// and the files around it are intact.
+#[cfg(unix)]
+#[test]
+fn drift_in_a_streamed_file_skips_it_and_keeps_its_chunks() {
+    use std::io::Write;
+
+    crate::testutil::init_test_environment();
+    let _guard = crate::testutil::CWD_LOCK.lock().unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    fs::create_dir_all(&src).unwrap();
+    let config = streaming_config_in(dir.path(), 1);
+    let m_data = pseudo_random(STREAMED, 4);
+    fs::write(src.join("a.txt"), b"a small file").unwrap();
+    fs::write(src.join("m.bin"), &m_data).unwrap();
+    fs::write(src.join("z.txt"), b"another small file").unwrap();
+
+    // Fires half way through: the parts read before it were sent.
+    let m = src.join("m.bin");
+    let append_to = m.clone();
+    backup::read_source::test_hooks::install_hook(m, 8 * 1024 * 1024, move || {
+        let mut f = fs::OpenOptions::new()
+            .append(true)
+            .open(&append_to)
+            .unwrap();
+        f.write_all(&[0xaa; 4096]).unwrap();
+        f.sync_all().unwrap();
+    });
+    let outcome = try_backup_single_source(&config, &src, "src", "s1");
+    backup::read_source::test_hooks::clear_hook();
+    let outcome = outcome.unwrap();
+
+    assert!(outcome.is_partial);
+    assert_eq!(outcome.stats.errors, 1);
+    assert_eq!(outcome.stats.nfiles, 2);
+    let items = items_of(&config, "s1");
+    assert!(
+        item(&items, "m.bin").is_none(),
+        "the skipped file is absent"
+    );
+    let kept: u64 = ["a.txt", "z.txt"]
+        .iter()
+        .flat_map(|n| item(&items, n).unwrap().chunks.iter())
+        .map(|c| u64::from(c.csize))
+        .sum();
+    assert_eq!(
+        outcome.stats.deduplicated_size, kept,
+        "the skipped file's bytes are taken back out of the stats"
+    );
+    assert!(
+        !unreferenced(&config).unreferenced.is_empty(),
+        "the committed parts' chunks are indexed, unreferenced"
+    );
+    check_clean(&config);
+    let dest = dir.path().join("restore");
+    restore(&config, "s1", &dest);
+    assert_eq!(restored(&dest, "a.txt"), b"a small file");
+    assert_eq!(restored(&dest, "z.txt"), b"another small file");
 }
 
 fn backup_with_dump(

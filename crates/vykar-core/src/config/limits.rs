@@ -5,10 +5,29 @@ use vykar_types::error::{Result, VykarError};
 /// Default number of parallel backend connections.
 const DEFAULT_CONNECTIONS: usize = 2;
 /// Auto mode cap for backup worker threads with a remote repository
-/// (`threads: 0`). Each worker adds 64 MiB to the pipeline buffer; four
+/// (`threads: 0`). Each worker adds to the pipeline buffer; four
 /// already produce well above what a remote upload sustains, so more only
 /// queue data in memory while the uploads catch up.
 const AUTO_THREADS_MAX_REMOTE: usize = 4;
+
+/// Pipeline buffer per backup worker thread. The buffer only covers the
+/// read-ahead of the workers behind the entry the consumer waits for
+/// (streamed reads hand their chunks over as they are classified), so this
+/// is roughly each such worker's read-ahead: with `W` workers they share
+/// `W × 24 MiB − head reserve` (about 16 MiB at the default chunker).
+/// Measured at 4 workers (96 MiB): local full backup −144 MiB peak RSS
+/// against 64 MiB per worker unstreamed, +4.4 % wall; 64 MiB total cost
+/// +12 % wall, 128 MiB saved 36 MiB less.
+const PIPELINE_BYTES_PER_WORKER: usize = 24 * 1024 * 1024;
+/// Pipeline buffer floor (one worker; two reach it on their own). It must
+/// hold two of the largest packed chunks (at the 16 MiB chunk hard cap), so
+/// the head reserve `min(2 × B, P/2)` is at least one packed chunk and the
+/// pipeline never exceeds its cap (see `MemoryBudget::begin_pipeline`),
+/// with room beside the reserve for a whole-read file of
+/// `STREAM_MIN_FILE_BYTES`.
+const PIPELINE_BYTES_MIN: usize = 48 * 1024 * 1024;
+/// Pipeline buffer cap (reached at 43 workers).
+const PIPELINE_BYTES_MAX: usize = 1024 * 1024 * 1024;
 
 /// Minimum value for `limits.threads` (0 = auto).
 pub const THREADS_MIN: usize = 0;
@@ -103,10 +122,15 @@ impl ResourceLimitsConfig {
     }
 
     /// Pipeline buffer size in bytes, derived from worker count.
+    ///
+    /// Workers stream large files and segments to the consumer chunk by
+    /// chunk, so the buffer only has to cover the read-ahead of the workers
+    /// behind the one the consumer waits for, not a whole 64 MiB segment
+    /// per worker.
     pub fn pipeline_buffer_for_workers(&self, workers: usize) -> usize {
         workers
-            .saturating_mul(64 * 1024 * 1024)
-            .clamp(64 * 1024 * 1024, 1024 * 1024 * 1024)
+            .saturating_mul(PIPELINE_BYTES_PER_WORKER)
+            .clamp(PIPELINE_BYTES_MIN, PIPELINE_BYTES_MAX)
     }
 
     /// Segment size in bytes for large-file pipeline splitting (fixed 64 MiB).
@@ -196,9 +220,14 @@ mod tests {
     #[test]
     fn pipeline_buffer_sizing() {
         let cfg = ResourceLimitsConfig::default();
-        assert_eq!(cfg.pipeline_buffer_for_workers(4), 256 * 1024 * 1024);
-        assert_eq!(cfg.pipeline_buffer_for_workers(8), 512 * 1024 * 1024);
-        assert_eq!(cfg.pipeline_buffer_for_workers(1), 64 * 1024 * 1024);
-        assert_eq!(cfg.pipeline_buffer_for_workers(20), 1024 * 1024 * 1024);
+        const MIB: usize = 1024 * 1024;
+        assert_eq!(cfg.pipeline_buffer_for_workers(1), 48 * MIB);
+        assert_eq!(cfg.pipeline_buffer_for_workers(2), 48 * MIB);
+        assert_eq!(cfg.pipeline_buffer_for_workers(3), 72 * MIB);
+        assert_eq!(cfg.pipeline_buffer_for_workers(4), 96 * MIB);
+        assert_eq!(cfg.pipeline_buffer_for_workers(8), 192 * MIB);
+        assert_eq!(cfg.pipeline_buffer_for_workers(42), 1008 * MIB);
+        assert_eq!(cfg.pipeline_buffer_for_workers(43), 1024 * MIB);
+        assert_eq!(cfg.pipeline_buffer_for_workers(THREADS_MAX), 1024 * MIB);
     }
 }

@@ -76,10 +76,12 @@ pub(super) fn open_checked(
 /// is dropped before returning, so workers do not retain it while queueing
 /// results or processing cache hits. Whole-file plans transfer ownership.
 ///
-/// Streaming plans call `on_chunk` as chunks are produced. The pipeline
-/// worker only collects them and hands them to the consumer after this
-/// returns `Ok`, so a drift leaves nothing committed for a whole-file read.
-/// For a segment, the consumer rolls back the file's earlier segments (see
+/// Streaming plans call `on_chunk` as chunks are produced. For a file of
+/// up to `STREAM_MIN_FILE_BYTES` the pipeline worker only collects them and
+/// hands them to the consumer after this returns `Ok`, so a drift leaves
+/// nothing committed. A segment or a larger file is streamed: its chunks
+/// reach the consumer during the read, and on a drift the consumer drops
+/// the file (its committed chunks stay unreferenced; see
 /// `pipeline::segmentation`).
 /// [`ReadPlan::Whole`] instead buffers and only hands the data over *after*
 /// the post-read check passes, so a drift leaves the caller untouched.

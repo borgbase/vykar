@@ -1,7 +1,9 @@
 //! Large-file segmentation state machine.
 //!
 //! A file larger than `segment_size` is split by the walker into
-//! `FileSegment` work entries that travel the pipeline as ordered messages.
+//! `FileSegment` work entries that travel the pipeline as ordered messages;
+//! each segment, and each file above `STREAM_MIN_FILE_BYTES` (as segment 0
+//! of 1), arrives as a run of parts.
 //! This module tracks the in-flight accumulator across segments, validates
 //! ordering / file-identity / segment-count invariants, and on a skip drops
 //! the file's staged reuse and stats (its chunks stay, unreferenced).
@@ -41,8 +43,9 @@ pub(super) struct LargeFileAccum {
 /// Nothing is removed from the index delta: the chunks earlier segments
 /// stored stay as entries no snapshot references, which a compact sweeps.
 ///
-/// Called by the main loop when the worker reports `SegmentSkipped` at
-/// `segment_index > 0` with an active accumulator.
+/// Called by the main loop when a streamed read of the file whose
+/// accumulator is open reports `SegmentSkipped` (at any segment index:
+/// parts of the file are committed).
 ///
 /// The file's transaction is open for the entire lifetime of the
 /// accumulator, so aborting it here is unconditional.
@@ -64,6 +67,28 @@ pub(super) fn skip_large_file(
         format!("skipping file '{}': {reason}", accum.abs_path),
     );
     accum.num_segments.saturating_sub(current_segment_index + 1)
+}
+
+/// Validate a part that continues the segment the accumulator last opened
+/// (any part after a segment's first): same file, same segment.
+pub(super) fn validate_segment_part(
+    large_file_accum: &Option<LargeFileAccum>,
+    abs_path: &str,
+    segment_index: usize,
+) -> Result<()> {
+    let accum = large_file_accum
+        .as_ref()
+        .ok_or_else(|| VykarError::Other("segment part without an open segment".into()))?;
+    if &*accum.abs_path != abs_path {
+        return Err(VykarError::Other("segment file identity mismatch".into()));
+    }
+    if accum.next_expected_index != segment_index + 1 {
+        return Err(VykarError::Other(format!(
+            "segment part mismatch: open segment {}, got {segment_index}",
+            accum.next_expected_index.saturating_sub(1)
+        )));
+    }
+    Ok(())
 }
 
 /// Validate and update the segment accumulator state machine.

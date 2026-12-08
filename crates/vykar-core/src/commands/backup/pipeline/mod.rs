@@ -14,7 +14,7 @@
 //!
 //! Each stage's busy and blocked time is summed into `PipelineTimings`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -59,20 +59,30 @@ pub(super) enum ProcessedEntry {
         /// Pipeline bytes acquired from the MemoryBudget; consumer must release after committing.
         acquired_bytes: usize,
     },
-    /// Segment of a large file: worker processed one fixed-size slice.
+    /// A part of a streamed read: one segment of a large file, or a whole
+    /// file above `STREAM_MIN_FILE_BYTES` (as segment 0 of 1). The worker
+    /// sends each chunk as a part (`PipelineResult::Part`) as soon as it is
+    /// classified, then a closing part without chunks (`last_part`) once
+    /// the read passed its drift check.
     FileSegment {
-        /// Only present for segment 0; `None` for continuations.
+        /// Only present on the first part of segment 0.
         item: Option<crate::snapshot::item::Item>,
         abs_path: Arc<str>,
         /// Pre-read fstat from segment 0's worker — the canonical meta that
-        /// populates the final item fields. `None` on continuations (each
+        /// populates the final item fields. Only on the first part of
+        /// segment 0; `None` on continuations (each
         /// segment's worker already verified its own `pre_meta` against the
         /// walker's metadata, so by transitivity every segment agrees).
         pre_meta: Option<fs::MetadataSummary>,
         chunks: Vec<super::WorkerChunk>,
+        /// Streamed bytes this part holds (`MemoryBudget::acquire_stream`).
         acquired_bytes: usize,
         segment_index: usize,
         num_segments: usize,
+        /// The segment's first message: opens the segment.
+        first_part: bool,
+        /// The segment's closing message: its read passed the drift check.
+        last_part: bool,
     },
     /// File cache hit — consumer just records the reuse.
     CacheHit {
@@ -124,11 +134,11 @@ pub(super) enum ProcessedEntry {
         path: String,
         reason: String,
     },
-    /// A segment of a large file was skipped.
+    /// A streamed read (a segment, or a streamed whole file) was skipped.
     ///
-    /// If `segment_index == 0` nothing was committed. If `segment_index > 0`,
-    /// earlier segments may already be committed — the orchestrator drops
-    /// the partly committed file (`segmentation::skip_large_file`).
+    /// Parts of this segment or earlier segments may already be committed —
+    /// the orchestrator then drops the partly committed file
+    /// (`segmentation::skip_large_file`).
     /// `segment_index` + `num_segments` together
     /// drive the drain count for the skipped remainder.
     SegmentSkipped {
@@ -155,6 +165,10 @@ pub(super) enum ProcessedEntry {
 enum PipelineResult {
     /// Successful processing — `(seq_idx, entry)`.
     Ok(usize, Box<ProcessedEntry>),
+    /// A part of a streamed read that does not close it — `(seq_idx,
+    /// part)`. The consumer takes it as soon as `seq_idx` is the next
+    /// entry, before the entry's closing `Ok`/`WorkerErr`.
+    Part(usize, Box<ProcessedEntry>),
     /// Worker error — `(seq_idx, error)`. Delivered in order via the
     /// reorder buffer so earlier successes are committed first.
     WorkerErr(usize, VykarError),
@@ -187,6 +201,10 @@ enum PendingSlot {
 struct ReorderBuffer {
     next_expected: usize,
     pending: BTreeMap<usize, PendingSlot>,
+    /// Parts of streamed reads, per sequence index, in arrival order (one
+    /// worker sends them in read order on one channel). They come out
+    /// before the closing slot of their index.
+    parts: BTreeMap<usize, VecDeque<ProcessedEntry>>,
     /// Remaining entries of the batch being drained; the next one has
     /// sequence index `next_expected`.
     current: std::vec::IntoIter<ProcessedEntry>,
@@ -197,6 +215,7 @@ impl ReorderBuffer {
         Self {
             next_expected: 0,
             pending: BTreeMap::new(),
+            parts: BTreeMap::new(),
             current: Vec::new().into_iter(),
         }
     }
@@ -215,17 +234,31 @@ impl ReorderBuffer {
         }
     }
 
-    /// Next result in sequence order, or `None` if it has not arrived yet.
-    fn pop_ready(&mut self) -> Option<std::result::Result<ProcessedEntry, VykarError>> {
+    fn insert_part(&mut self, idx: usize, part: ProcessedEntry) {
+        self.parts.entry(idx).or_default().push_back(part);
+    }
+
+    /// Next result in sequence order with its sequence index, or `None` if
+    /// it has not arrived yet. A part does not advance the sequence.
+    fn pop_ready(&mut self) -> Option<(usize, std::result::Result<ProcessedEntry, VykarError>)> {
         loop {
+            let idx = self.next_expected;
             if let Some(entry) = self.current.next() {
                 self.next_expected += 1;
-                return Some(Ok(entry));
+                return Some((idx, Ok(entry)));
             }
-            match self.pending.remove(&self.next_expected)? {
+            if let Some(queue) = self.parts.get_mut(&idx)
+                && let Some(part) = queue.pop_front()
+            {
+                if queue.is_empty() {
+                    self.parts.remove(&idx);
+                }
+                return Some((idx, Ok(part)));
+            }
+            match self.pending.remove(&idx)? {
                 PendingSlot::One(result) => {
                     self.next_expected += 1;
-                    return Some(result.map(|entry| *entry));
+                    return Some((idx, result.map(|entry| *entry)));
                 }
                 PendingSlot::Batch(entries) => self.current = entries.into_iter(),
             }
@@ -320,24 +353,14 @@ pub(crate) fn run_parallel_pipeline(
     let chunk_hasher = crypto.chunk_hasher();
     let chunker_config = repo.config().chunker_params.clone();
     let memory = Arc::clone(&ws.memory);
-    // The largest packed chunk: the compression bound of a maximal chunk
-    // plus the envelope (tag, nonce, AEAD tag).
-    let max_blob =
-        crate::compress::compressed_size_bound(compression, chunker_config.max_size as usize)
-            .saturating_add(1 + 12 + 16);
+    let max_blob = max_packed_chunk(compression, chunker_config.max_size);
     memory.begin_pipeline(pipeline_buffer_bytes, max_blob);
-    // Upload-bound backups (LendHalf, i.e. remote): hold one segment of the
-    // pipeline back, only when at least two segments remain for the workers
-    // (P >= 3 segments; the default threads 4 gives P = 4 segments). See
-    // `MemoryBudget::set_busy_lend`.
-    let segment_bytes = usize::try_from(segment_size).unwrap_or(usize::MAX);
-    memory.set_busy_lend(
-        if pipeline_buffer_bytes >= segment_bytes.saturating_mul(3) {
-            segment_bytes
-        } else {
-            0
-        },
-    );
+    // Upload-bound backups (LendHalf, i.e. remote): hold a quarter of the
+    // pipeline back (24 MiB at 4 workers, the value measured on REST/S3 at
+    // 40 ms RTT). The head entry always moves (see
+    // `MemoryBudget::acquire_stream`), so this throttles read-ahead only.
+    // See `MemoryBudget::set_busy_lend`.
+    memory.set_busy_lend(pipeline_buffer_bytes / 4);
 
     // Channel capacities.
     // work_cap: scheduling slack between walk and workers.
@@ -473,7 +496,12 @@ pub(crate) fn run_parallel_pipeline(
                         return;
                     };
                     let busy = Instant::now();
+                    let mut send_part = |part: ProcessedEntry| {
+                        tx.send(PipelineResult::Part(idx, Box::new(part)))
+                            .map_err(|_| VykarError::Other("backup consumer stopped".into()))
+                    };
                     let result = worker::process_file_worker(
+                        idx,
                         entry,
                         chunk_hasher,
                         &**crypto,
@@ -483,6 +511,8 @@ pub(crate) fn run_parallel_pipeline(
                         pre_acquired,
                         prefilter,
                         &clocks_ref.worker_transform,
+                        &clocks_ref.worker_stream_wait,
+                        &mut send_part,
                     );
                     clocks_ref.worker_busy.add(busy.elapsed());
                     let msg = match result {
@@ -506,7 +536,7 @@ pub(crate) fn run_parallel_pipeline(
         let mut reorder = ReorderBuffer::new();
         let mut consume_err: Option<VykarError> = None;
         let mut large_file_accum: Option<LargeFileAccum> = None;
-        // When segment 0 is skipped, we drain remaining segments silently.
+        // After a streamed file is skipped, its remaining segments are drained silently.
         let mut segments_to_skip: usize = 0;
         // Per-source running totals of unreachable cloud-only content: files
         // with no parent-reuse hit, and directories that could not be listed.
@@ -518,6 +548,9 @@ pub(crate) fn run_parallel_pipeline(
         let cap_wait_start = session_cap_wait(ws);
         let loop_start = Instant::now();
         loop {
+            // The worker of the entry we wait for may need budget that
+            // read-ahead behind it holds; mark it as the head first.
+            memory.set_pipeline_head(reorder.next_expected);
             let wait = Instant::now();
             let Ok(msg) = result_rx.recv() else { break };
             consumer_recv_wait += wait.elapsed();
@@ -528,6 +561,7 @@ pub(crate) fn run_parallel_pipeline(
             }
             match msg {
                 PipelineResult::Ok(idx, entry) => reorder.insert_one(idx, Ok(entry)),
+                PipelineResult::Part(idx, part) => reorder.insert_part(idx, *part),
                 PipelineResult::WorkerErr(idx, e) => reorder.insert_one(idx, Err(e)),
                 PipelineResult::Batch(first_idx, entries) => {
                     reorder.insert_batch(first_idx, entries);
@@ -553,13 +587,22 @@ pub(crate) fn run_parallel_pipeline(
             }
 
             // Drain consecutive entries in sequence order.
-            while let Some(result) = reorder.pop_ready() {
-                // Draining remaining segments of a skipped file.
+            while let Some((seq, result)) = reorder.pop_ready() {
+                // Draining remaining segments of a skipped file: release
+                // their parts, count their closing messages.
                 if segments_to_skip > 0 {
-                    if let Ok(ProcessedEntry::FileSegment { acquired_bytes, .. }) = &result {
-                        memory.release_pipeline(*acquired_bytes);
+                    if let Ok(ProcessedEntry::FileSegment {
+                        acquired_bytes,
+                        last_part,
+                        ..
+                    }) = &result
+                    {
+                        memory.release_stream(seq, *acquired_bytes);
+                        if !*last_part {
+                            continue;
+                        }
                     }
-                    // SegmentSkipped / errors: budget already released by guard.
+                    // SegmentSkipped / errors hold nothing.
                     segments_to_skip -= 1;
                     continue;
                 }
@@ -609,7 +652,10 @@ pub(crate) fn run_parallel_pipeline(
                         path,
                         reason,
                     }) => {
-                        if segment_index == 0 || large_file_accum.is_none() {
+                        let committed = large_file_accum
+                            .as_ref()
+                            .is_some_and(|accum| accum.abs_path == path);
+                        if !committed {
                             // Nothing committed yet — simple count + drain.
                             stats.errors += 1;
                             super::emit_warning(
@@ -618,7 +664,7 @@ pub(crate) fn run_parallel_pipeline(
                             );
                             segments_to_skip = num_segments.saturating_sub(segment_index + 1);
                         } else {
-                            // Mid-accumulation skip: drop the file.
+                            // Parts of the file are committed: drop the file.
                             segments_to_skip = skip_large_file(
                                 ws,
                                 stats,
@@ -651,6 +697,7 @@ pub(crate) fn run_parallel_pipeline(
                             _ => {}
                         }
                         if let Err(e) = consumer::consume_processed_entry(
+                            seq,
                             entry,
                             repo,
                             ws,
@@ -732,6 +779,7 @@ pub(crate) fn run_parallel_pipeline(
         consumer_cap_wait,
         worker_busy: clocks.worker_busy.total(),
         worker_transform: clocks.worker_transform.total(),
+        worker_stream_wait: clocks.worker_stream_wait.total(),
         worker_recv_wait: clocks.worker_recv_wait.total(),
         worker_send_wait: clocks.worker_send_wait.total(),
         walk_budget_wait: clocks.walk_budget_wait.total(),
@@ -739,6 +787,13 @@ pub(crate) fn run_parallel_pipeline(
     };
     timings.emit();
     result.map(|()| timings)
+}
+
+/// The largest packed chunk: the compression bound of a maximal chunk plus
+/// the envelope (tag, nonce, AEAD tag). `B` of the pipeline budget.
+fn max_packed_chunk(compression: Compression, chunk_max_size: u32) -> usize {
+    crate::compress::compressed_size_bound(compression, chunk_max_size as usize)
+        .saturating_add(1 + 12 + 16)
 }
 
 /// The write session's `upload_cap_wait` so far.
@@ -1063,7 +1118,9 @@ mod tests {
                     PipelineResult::Ok(idx, entry) => {
                         pending.insert(idx, *entry);
                     }
-                    PipelineResult::WorkerErr(_, _) | PipelineResult::Batch(..) => {
+                    PipelineResult::WorkerErr(_, _)
+                    | PipelineResult::Batch(..)
+                    | PipelineResult::Part(..) => {
                         panic!("not produced in this test")
                     }
                     PipelineResult::WalkErr(e) => {
@@ -1227,20 +1284,54 @@ mod tests {
         assert!(r.pop_ready().is_none());
         r.insert_batch(0, (0..3).map(source_marker).collect());
         let got: Vec<String> = std::iter::from_fn(|| r.pop_ready())
-            .map(marker_index)
+            .map(|(_, r)| marker_index(r))
             .collect();
         assert_eq!(got, ["e0", "e1", "e2", "e3"]);
         r.insert_one(4, Err(VykarError::Other("boom".into())));
         let got: Vec<String> = std::iter::from_fn(|| r.pop_ready())
-            .map(marker_index)
+            .map(|(_, r)| marker_index(r))
             .collect();
         assert_eq!(got, ["err:boom", "e5", "e6", "e7"]);
         assert_eq!(r.next_expected, 8);
         // An empty batch covers no index and must not stall the buffer.
         r.insert_batch(8, Vec::new());
         r.insert_one(8, Ok(Box::new(source_marker(8))));
-        assert_eq!(r.pop_ready().map(marker_index).as_deref(), Some("e8"));
+        assert_eq!(
+            r.pop_ready().map(|(_, r)| marker_index(r)).as_deref(),
+            Some("e8")
+        );
         assert!(r.pop_ready().is_none());
+    }
+
+    /// Parts of a streamed read come out as soon as their entry is next,
+    /// without advancing past it; the entry's closing slot comes after its
+    /// parts, and a later entry's parts wait for their turn.
+    #[test]
+    fn reorder_buffer_delivers_parts_before_their_entry_closes() {
+        let drain = |r: &mut ReorderBuffer| -> Vec<(usize, String)> {
+            std::iter::from_fn(|| r.pop_ready())
+                .map(|(i, e)| (i, marker_index(e)))
+                .collect()
+        };
+        let mut r = ReorderBuffer::new();
+        r.insert_part(1, source_marker(10));
+        r.insert_one(0, Ok(Box::new(source_marker(0))));
+        r.insert_part(1, source_marker(11));
+        assert_eq!(
+            drain(&mut r),
+            [(0, "e0".into()), (1, "e10".into()), (1, "e11".into())]
+        );
+        assert_eq!(r.next_expected, 1);
+        r.insert_part(2, source_marker(20));
+        assert!(r.pop_ready().is_none(), "entry 2's part waits for entry 1");
+        r.insert_part(1, source_marker(12));
+        r.insert_one(1, Ok(Box::new(source_marker(1))));
+        assert_eq!(
+            drain(&mut r),
+            [(1, "e12".into()), (1, "e1".into()), (2, "e20".into())]
+        );
+        assert_eq!(r.next_expected, 2);
+        assert!(r.parts.is_empty());
     }
 
     /// The walk thread converts every non-read entry itself; File and
@@ -1286,5 +1377,66 @@ mod tests {
             worker::into_processed_without_read(skipped),
             Ok(ProcessedEntry::WalkSkip { .. })
         ));
+    }
+
+    /// The pipeline floor keeps the streamed worst case within `P` for
+    /// every codec at the chunk hard cap: the head reserve `min(2B, P/2)`
+    /// is at least `B`, and room for a whole-read file of up to
+    /// `STREAM_MIN_FILE_BYTES` is left beside it. Then the walk's floor
+    /// grant, read-ahead up to `P - reserve` and a head admitted while
+    /// holding nothing stay within `P` (the debug assert after the
+    /// pipeline and `backup_metrics::assert_settled` rely on it). If this
+    /// fails, raise the floor (`limits.rs` `PIPELINE_BYTES_MIN`).
+    #[test]
+    fn pipeline_floor_keeps_streamed_peak_within_cap() {
+        use super::super::walk::STREAM_MIN_FILE_BYTES;
+        use crate::config::ResourceLimitsConfig;
+        use crate::repo::memory_budget::PackPolicy;
+
+        const STEP: usize = 64 * 1024;
+        let p = ResourceLimitsConfig::default().pipeline_buffer_for_workers(1);
+        let walk_floor = STREAM_MIN_FILE_BYTES as usize;
+        for c in [
+            Compression::None,
+            Compression::Lz4,
+            Compression::Zstd { level: 3 },
+            Compression::Auto { level: 3 },
+        ] {
+            // The per-part minimum charge never exceeds a packed chunk,
+            // even at the smallest max_size a repository may store.
+            assert!(
+                max_packed_chunk(c, fastcdc::v2020::MAXIMUM_MIN as u32)
+                    >= worker::STREAM_PART_MIN_CHARGE
+            );
+            let b = max_packed_chunk(c, crate::chunker::CHUNK_MAX_SIZE_HARD_CAP);
+            let reserve = (2 * b).min(p / 2);
+            assert!(2 * b <= p, "{c:?}: reserve below one packed chunk");
+            assert!(
+                p - reserve >= walk_floor,
+                "{c:?}: no room for a whole-read file beside the reserve"
+            );
+
+            let budget = MemoryBudget::new(1, 0, 0);
+            budget.configure(PackPolicy::CapAtTarget, true);
+            budget.begin_pipeline(p, b);
+            budget.set_pipeline_head(0);
+            // The walk's floor grant: a whole-read file into an empty pipeline.
+            assert_eq!(budget.acquire_pipeline(walk_floor).unwrap(), walk_floor);
+            // Read-ahead behind the head fills its room in small steps.
+            while budget.stream_would_grant(1, STEP) {
+                budget.acquire_stream(1, STEP).unwrap();
+            }
+            // The head, holding nothing, is admitted with a maximal chunk.
+            budget.acquire_stream(0, b).unwrap();
+            while budget.stream_would_grant(0, b) {
+                budget.acquire_stream(0, b).unwrap();
+            }
+            let peak = budget.snapshot().peak_pipeline;
+            assert!(peak <= p, "{c:?}: peak {peak} > cap {p}");
+            assert!(
+                peak >= p - reserve,
+                "{c:?}: peak {peak} never reached P - reserve"
+            );
+        }
     }
 }

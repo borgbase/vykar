@@ -116,6 +116,10 @@ where
     pack_object_streaming_inner(tag, &aad, estimated_plaintext_size, crypto, write_plaintext)
 }
 
+/// Bytes a packed object adds around its plaintext: the type tag, the
+/// 12-byte nonce and the 16-byte AEAD tag.
+pub(crate) const OBJECT_ENVELOPE_BYTES: usize = 1 + 12 + 16;
+
 fn pack_object_streaming_inner<F>(
     tag: u8,
     aad: &[u8],
@@ -127,7 +131,7 @@ where
     F: FnOnce(&mut Vec<u8>) -> Result<()>,
 {
     // Layout: [tag][nonce 12][plaintext → ciphertext][tag 16]
-    let mut buf = Vec::with_capacity(1 + 12 + estimated_plaintext_size + 16);
+    let mut buf = Vec::with_capacity(OBJECT_ENVELOPE_BYTES + estimated_plaintext_size);
     buf.push(tag);
     // Reserve 12 bytes for the nonce (filled after encryption)
     buf.extend_from_slice(&[0u8; 12]);

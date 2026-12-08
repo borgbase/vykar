@@ -363,6 +363,13 @@ pub(super) fn into_lossy_string(path: PathBuf) -> String {
 /// charge would hold several chunks the consumer could already take.
 pub(crate) const STREAM_MIN_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
+/// Whether a whole file of `file_size` bytes is streamed (charged by its
+/// worker chunk by chunk) rather than read whole (charged by the walk).
+/// `reserve_budget` and the worker route by this one predicate.
+pub(crate) fn streams_whole_file(file_size: u64) -> bool {
+    file_size > STREAM_MIN_FILE_BYTES
+}
+
 /// Acquire budget for a walk entry before dispatching to a worker.
 ///
 /// Called by the dedicated walk thread to reserve memory in walk order.
@@ -370,7 +377,7 @@ pub(crate) const STREAM_MIN_FILE_BYTES: u64 = 16 * 1024 * 1024;
 /// charged by their worker instead.
 pub(super) fn reserve_budget(entry: &WalkEntry, budget: &MemoryBudget) -> Result<usize> {
     match entry {
-        WalkEntry::File { file_size, .. } if *file_size <= STREAM_MIN_FILE_BYTES => {
+        WalkEntry::File { file_size, .. } if !streams_whole_file(*file_size) => {
             budget.acquire_pipeline(usize::try_from(*file_size).unwrap_or(usize::MAX))
         }
         WalkEntry::File { .. } | WalkEntry::FileSegment { .. } => Ok(0),

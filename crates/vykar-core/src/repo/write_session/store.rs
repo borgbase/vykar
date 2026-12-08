@@ -6,7 +6,7 @@ use super::{WriteSession, duration_nanos};
 use crate::compress;
 use crate::index::table::DedupPrefilter;
 use crate::repo::Repo;
-use crate::repo::format::{ObjectType, pack_object_streaming_with_context};
+use crate::repo::format::{OBJECT_ENVELOPE_BYTES, ObjectType, pack_object_streaming_with_context};
 use crate::repo::pack::{ClosedPack, PackType, compute_data_pack_target};
 use crate::snapshot::item::ChunkRef;
 use vykar_crypto::CryptoEngine;
@@ -84,7 +84,8 @@ pub(crate) struct StoredChunk {
 /// directly into the output buffer and then encrypted in-place, avoiding the
 /// intermediate Vec allocations of the separate compress → `pack_object_with_context` chain.
 /// A chunk whose codec output is not smaller than the chunk is stored raw
-/// (tag none, see [`compress::compress_chunk_append`]).
+/// (tag none, see [`compress::compress_chunk_append`]). Its buffer is
+/// allocated at [`packed_chunk_bound`].
 pub(crate) fn pack_chunk_data(
     chunk_id: &ChunkId,
     data: &[u8],
@@ -99,6 +100,13 @@ pub(crate) fn pack_chunk_data(
         crypto,
         |buf| compress::compress_chunk_append(compression, data, buf),
     )
+}
+
+/// The capacity `pack_chunk_data` allocates for a chunk of `len` bytes,
+/// and so the most a packed chunk holds: the codec's worst case plus the
+/// object envelope.
+pub(crate) fn packed_chunk_bound(compression: compress::Compression, len: usize) -> usize {
+    compress::compressed_size_bound(compression, len).saturating_add(OBJECT_ENVELOPE_BYTES)
 }
 
 impl WriteSession {

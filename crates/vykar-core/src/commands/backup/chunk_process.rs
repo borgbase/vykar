@@ -66,7 +66,7 @@ pub(super) fn classify_chunk(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compress::{compressed_size_bound, decompress};
+    use crate::compress::decompress;
     use crate::repo::format::ObjectType;
     use crate::repo::format::unpack_object_expect_with_context;
     use vykar_crypto::testing::DeterministicEngine;
@@ -341,11 +341,8 @@ mod tests {
             Compression::Zstd { level: 3 },
             Compression::Auto { level: 3 },
         ] {
-            // AEAD layout: [tag 1][nonce 12][ciphertext][gcm tag 16]
-            // The streaming function allocates Vec::with_capacity(1 + 12 + estimate + 16).
             // Allocators may round up, so probe for the actual initial capacity.
-            let estimate = compressed_size_bound(codec, payload.len());
-            let requested = 1 + 12 + estimate + 16;
+            let requested = crate::repo::packed_chunk_bound(codec, payload.len());
             let initial_capacity = Vec::<u8>::with_capacity(requested).capacity();
 
             let packed = pack_chunk_data(&chunk_id, payload, codec, engine).unwrap();

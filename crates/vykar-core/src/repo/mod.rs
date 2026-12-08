@@ -75,7 +75,8 @@ mod writer;
 pub(crate) mod writer_mode;
 pub use write_session::WriteSession;
 pub(crate) use write_session::{
-    ChunkInput, ExistingAt, ExistingChunk, PreparedChunk, StoredChunk, WorkerChunk, pack_chunk_data,
+    ChunkInput, ExistingAt, ExistingChunk, PreparedChunk, StoredChunk, WorkerChunk,
+    pack_chunk_data, packed_chunk_bound,
 };
 pub use writer::RepoWriter;
 pub(crate) use writer::{Fence, FenceFn};

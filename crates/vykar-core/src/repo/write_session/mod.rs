@@ -30,7 +30,8 @@ mod uploads;
 
 pub use begin::WriteSessionOptions;
 pub(crate) use store::{
-    ChunkInput, ExistingAt, ExistingChunk, PreparedChunk, StoredChunk, WorkerChunk, pack_chunk_data,
+    ChunkInput, ExistingAt, ExistingChunk, PreparedChunk, StoredChunk, WorkerChunk,
+    pack_chunk_data, packed_chunk_bound,
 };
 
 pub(super) const DEFAULT_SESSION_ID: &str = "default";

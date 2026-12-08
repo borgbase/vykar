@@ -21,7 +21,8 @@ const AUTO_THREADS_MAX_REMOTE: usize = 4;
 const PIPELINE_BYTES_PER_WORKER: usize = 24 * 1024 * 1024;
 /// Pipeline buffer floor (one worker; two reach it on their own). It must
 /// hold two of the largest packed chunks (at the 16 MiB chunk hard cap), so
-/// the head reserve `min(2 × B, P/2)` is at least one packed chunk and the
+/// the head reserve `min(2 × B, P/2)` (`memory_budget::head_reserve`) is
+/// at least one packed chunk and the
 /// pipeline never exceeds its cap (see `MemoryBudget::begin_pipeline`),
 /// with room beside the reserve for a whole-read file of
 /// `STREAM_MIN_FILE_BYTES`.

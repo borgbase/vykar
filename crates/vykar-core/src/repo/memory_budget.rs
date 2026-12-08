@@ -20,7 +20,7 @@
 
 use std::collections::BTreeMap;
 use std::mem;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use vykar_protocol::PACK_HEADER_SIZE;
 use vykar_types::error::{Result, VykarError};
@@ -118,6 +118,10 @@ struct State {
     peak_open: usize,
     peak_sealed: usize,
     peak_total: usize,
+    /// Threads inside `MemoryBudget::wait`; tests use it instead of
+    /// sleeping until a waiter blocks.
+    #[cfg(test)]
+    waiters: usize,
 }
 
 impl State {
@@ -139,9 +143,10 @@ impl State {
         }
     }
 
-    /// Whether the walk may hold `n` more bytes now (see
-    /// [`MemoryBudget::acquire_pipeline`]).
-    fn pipeline_grant(&self, n: usize) -> bool {
+    /// Whether read-ahead — the walk, or a streamed entry that is not the
+    /// head — may hold `n` more bytes now: nothing is held, or
+    /// `pipeline + n <= P - lent - head reserve`.
+    fn read_ahead_grant(&self, n: usize) -> bool {
         let room = self
             .pipeline_cap
             .saturating_sub(self.lent())
@@ -152,17 +157,14 @@ impl State {
     /// Whether streamed entry `seq` may hold `n` more bytes now (see
     /// [`MemoryBudget::acquire_stream`]).
     fn stream_grant(&self, seq: usize, n: usize) -> bool {
-        let room = self.pipeline_cap.saturating_sub(self.lent());
-        let after = self.pipeline.saturating_add(n);
-        if self.pipeline == 0 {
-            return true;
+        if seq != self.head_seq {
+            return self.read_ahead_grant(n);
         }
-        if seq == self.head_seq {
-            let held = self.stream_held.get(&seq).copied().unwrap_or(0);
-            held == 0 || held.saturating_add(n) <= self.head_reserve || after <= room
-        } else {
-            after <= room.saturating_sub(self.head_reserve)
-        }
+        let held = self.stream_held.get(&seq).copied().unwrap_or(0);
+        self.pipeline == 0
+            || held == 0
+            || held.saturating_add(n) <= self.head_reserve
+            || self.pipeline.saturating_add(n) <= self.pipeline_cap.saturating_sub(self.lent())
     }
 
     fn update_peaks(&mut self) {
@@ -256,13 +258,45 @@ impl MemoryBudget {
                 peak_open: 0,
                 peak_sealed: 0,
                 peak_total: 0,
+                #[cfg(test)]
+                waiters: 0,
             }),
             changed: Condvar::new(),
         })
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state.lock().expect("MemoryBudget mutex not poisoned")
+    /// The state, also after a thread panicked while holding the lock
+    /// (unwinding builds only; release builds abort on panic). The run is
+    /// failing then, and only `poisoned` is acted on. A worker panic is
+    /// caught and becomes that entry's error (`run_worker`), also one under
+    /// this lock (a `PipelineGuard` released while unwinding): with an
+    /// `expect` here the consumer's next `set_pipeline_head` or `release_*`
+    /// would panic and the run would end in a panic instead of that error,
+    /// and cleanup that runs while unwinding (`PoisonOnUnwind`, `HeldBytes`)
+    /// would panic a second time, which aborts.
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Wait for a change of the state; poisoning as in [`Self::lock`].
+    #[cfg(not(test))]
+    fn wait<'a>(&self, st: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
+        self.changed
+            .wait(st)
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Wait for a change of the state; poisoning as in [`Self::lock`].
+    /// Counts the waiter for tests.
+    #[cfg(test)]
+    fn wait<'a>(&self, mut st: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
+        st.waiters += 1;
+        let mut st = self
+            .changed
+            .wait(st)
+            .unwrap_or_else(PoisonError::into_inner);
+        st.waiters -= 1;
+        st
     }
 
     /// Set the session's policy, and whether its data packs are filled on
@@ -291,10 +325,10 @@ impl MemoryBudget {
 
     /// Set `P` and `B` for one pipeline run; clears the poison, the busy
     /// lend and the streamed-entry state of an earlier run. The head
-    /// reserve is two packed chunks (`2 × B`), at most half of `P`. The
-    /// pipeline floor (`limits.rs` `PIPELINE_BYTES_MIN`) keeps `B ≤ P/2`,
-    /// so the reserve is at least `B` and a head admitted while holding
-    /// nothing never takes the pipeline past `P`.
+    /// reserve is [`head_reserve`]. The pipeline floor (`limits.rs`
+    /// `PIPELINE_BYTES_MIN`) keeps `B ≤ P/2`, so the reserve is at least
+    /// `B` and a head admitted while holding nothing never takes the
+    /// pipeline past `P`.
     pub(crate) fn begin_pipeline(&self, pipeline_cap: usize, max_blob: usize) {
         let mut st = self.lock();
         debug_assert_eq!(st.pipeline, 0, "pipeline bytes held at pipeline start");
@@ -303,8 +337,32 @@ impl MemoryBudget {
         st.busy_lend = 0;
         st.poisoned = false;
         st.head_seq = 0;
-        st.head_reserve = max_blob.saturating_mul(2).min(pipeline_cap / 2);
+        st.head_reserve = head_reserve(pipeline_cap, max_blob);
         st.stream_held.clear();
+    }
+
+    /// End of one pipeline run, after every pipeline thread has ended.
+    /// The peak stayed within `P`; after a run that completed, every
+    /// charge came back: nothing held, no streamed entry left. Clears the
+    /// streamed-entry state and the head either way.
+    pub(crate) fn end_pipeline(&self, completed: bool) {
+        let mut st = self.lock();
+        debug_assert!(
+            st.peak_pipeline <= st.pipeline_cap,
+            "pipeline exceeded memory budget: peak {} > cap {}",
+            st.peak_pipeline,
+            st.pipeline_cap,
+        );
+        if completed {
+            debug_assert_eq!(st.pipeline, 0, "pipeline bytes held after the run");
+            debug_assert!(
+                st.stream_held.is_empty(),
+                "streamed entries still held: {:?}",
+                st.stream_held
+            );
+        }
+        st.stream_held.clear();
+        st.head_seq = 0;
     }
 
     /// LendHalf: pipeline capacity lent, on top of the half of the sealed
@@ -338,15 +396,12 @@ impl MemoryBudget {
             if st.poisoned {
                 return Err(VykarError::Other("pipeline budget poisoned".into()));
             }
-            if st.pipeline_grant(n) {
+            if st.read_ahead_grant(n) {
                 st.pipeline += n;
                 st.update_peaks();
                 return Ok(n);
             }
-            st = self
-                .changed
-                .wait(st)
-                .expect("MemoryBudget condvar wait not poisoned");
+            st = self.wait(st);
         }
     }
 
@@ -372,10 +427,7 @@ impl MemoryBudget {
                 st.update_peaks();
                 return Ok(());
             }
-            st = self
-                .changed
-                .wait(st)
-                .expect("MemoryBudget condvar wait not poisoned");
+            st = self.wait(st);
         }
     }
 
@@ -525,7 +577,13 @@ impl MemoryBudget {
     /// Whether [`Self::acquire_pipeline`] would grant now, without waiting.
     #[cfg(test)]
     pub(crate) fn pipeline_would_grant(&self, n: usize) -> bool {
-        self.lock().pipeline_grant(n)
+        self.lock().read_ahead_grant(n)
+    }
+
+    /// Threads waiting in `acquire_pipeline` / `acquire_stream`.
+    #[cfg(test)]
+    pub(crate) fn waiters(&self) -> usize {
+        self.lock().waiters
     }
 
     /// Pipeline capacity currently lent to sealed packs.
@@ -541,6 +599,12 @@ impl MemoryBudget {
         budget.begin_pipeline(cap, 0);
         budget
     }
+}
+
+/// The pipeline capacity only the head may use: two packed chunks
+/// (`2 × B`), at most half of `P` (see [`MemoryBudget::acquire_stream`]).
+pub(crate) fn head_reserve(pipeline_cap: usize, max_blob: usize) -> usize {
+    max_blob.saturating_mul(2).min(pipeline_cap / 2)
 }
 
 /// Heap bytes of one closed pack, released into the budget when dropped,
@@ -627,6 +691,18 @@ mod tests {
         h
     }
 
+    /// Spin until `n` threads wait in the budget (10 s bound).
+    fn wait_for_waiters(b: &MemoryBudget, n: usize) {
+        let start = std::time::Instant::now();
+        while b.waiters() != n {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "waiter never blocked"
+            );
+            std::thread::yield_now();
+        }
+    }
+
     /// A budget with `P` = 100 and `B` = 10: head reserve 20.
     fn stream_budget() -> Arc<MemoryBudget> {
         let budget = MemoryBudget::new(1, 0, 0);
@@ -709,9 +785,9 @@ mod tests {
     /// A worker behind the head that waits for budget is woken when the
     /// consumer makes its entry the head, and is then admitted by the head
     /// rule alone (it holds nothing) while read-ahead of a later entry still
-    /// fills the room. The waiter reports through a channel; the 10 s bound
-    /// only catches a hang, and the 50 ms sleep (as in [`blocked`]) only lets
-    /// it reach the wait, so that a missing wake-up hangs.
+    /// fills the room. The waiter reports through a channel; the 10 s bounds
+    /// only catch a hang. The test waits until the worker is blocked in the
+    /// budget, so a missing wake-up hangs.
     #[test]
     fn stream_waiter_wakes_when_it_becomes_the_head() {
         // P = 100, B = 10, reserve 20; upload-bound with 30 lent, so read-ahead
@@ -735,7 +811,7 @@ mod tests {
             b2.acquire_stream(2, 25).unwrap();
             tx.send(()).unwrap();
         });
-        std::thread::sleep(Duration::from_millis(50));
+        wait_for_waiters(&b, 1);
         assert!(rx.try_recv().is_err(), "read-ahead room is full");
         // The consumer now waits for entry 2: only this change wakes it.
         b.set_pipeline_head(2);
@@ -807,6 +883,60 @@ mod tests {
 
         let err = budget.acquire_pipeline(1).unwrap_err();
         assert_eq!(err.to_string(), "pipeline budget poisoned");
+    }
+
+    /// A panic under the lock (a release debug check) poisons the std
+    /// mutex; the budget still works: `poison` wakes the waiter, which
+    /// reads the budget's own flag, and later calls do not panic.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn poison_after_a_panic_under_the_lock_wakes_waiters() {
+        let b = MemoryBudget::for_pipeline(100);
+        b.acquire_pipeline(100).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let b2 = Arc::clone(&b);
+        let h = std::thread::spawn(move || {
+            tx.send(b2.acquire_pipeline(50).is_err()).unwrap();
+        });
+        wait_for_waiters(&b, 1);
+        let released =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| b.release_pipeline(1000)));
+        assert!(released.is_err(), "the release check fires under the lock");
+        assert!(b.state.is_poisoned());
+        b.poison();
+        assert!(
+            rx.recv_timeout(Duration::from_secs(10))
+                .expect("the waiter must wake"),
+            "the waiter fails on the budget's poison"
+        );
+        h.join().unwrap();
+        let _ = b.snapshot();
+        b.release_pipeline(100);
+    }
+
+    /// A completed run that leaves a part charged fails the end check.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "pipeline bytes held after the run")]
+    fn end_pipeline_flags_a_leaked_part() {
+        let b = stream_budget();
+        b.acquire_stream(1, 10).unwrap();
+        b.end_pipeline(true);
+    }
+
+    /// After a failed run the end check asserts nothing; it clears the
+    /// streamed-entry state and the head, and leaves the charge.
+    #[test]
+    fn end_pipeline_after_a_failed_run_clears_stream_state() {
+        let b = stream_budget();
+        b.set_pipeline_head(3);
+        b.acquire_stream(1, 10).unwrap();
+        b.end_pipeline(false);
+        let st = b.lock();
+        assert!(st.stream_held.is_empty());
+        assert_eq!(st.head_seq, 0);
+        drop(st);
+        assert_eq!(b.snapshot().pipeline, 10);
     }
 
     #[test]

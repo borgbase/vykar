@@ -27,7 +27,7 @@ use crate::repo::memory_budget::{MemoryBudget, PipelineGuard};
 use super::super::chunk_process::{WorkerChunk, classify_chunk};
 use super::super::drift::{ReadPlan, open_checked, read_range_drift_checked};
 use super::super::instrument::StageClock;
-use super::super::walk::{STREAM_MIN_FILE_BYTES, WalkEntry, into_lossy_string};
+use super::super::walk::{WalkEntry, into_lossy_string, streams_whole_file};
 use super::ProcessedEntry;
 
 /// Hands one part of a streamed read to the consumer; Err once the
@@ -35,14 +35,13 @@ use super::ProcessedEntry;
 pub(super) type PartSink<'a> = &'a mut dyn FnMut(ProcessedEntry) -> Result<()>;
 
 /// Least pipeline charge of one streamed part: roughly what a buffered part
-/// costs besides a packed buffer (a `ProcessedEntry` of 456 bytes and its
-/// one-element chunk Vec of 64, by `size_of` on x86_64: about 0.5 KiB with
-/// allocator overhead, rounded up). A chunk already stored keeps nothing
-/// else resident, but its part still waits in the consumer's reorder buffer,
-/// so read-ahead through a deduplicated large file stays bounded by the
-/// budget too. Never above the largest packed chunk (the smallest allowed
-/// `max_size` is 1024), so the head rules of
-/// `MemoryBudget::acquire_stream` are unchanged.
+/// costs besides a packed buffer (the part's `ProcessedEntry` and its
+/// one-element chunk Vec with allocator overhead; pinned by a test). A
+/// chunk already stored keeps nothing else resident, but its part still
+/// waits in the consumer's reorder buffer, so read-ahead through a
+/// deduplicated large file stays bounded by the budget too. Never above
+/// the largest packed chunk (the smallest allowed `max_size` is 1024), so
+/// the head rules of `MemoryBudget::acquire_stream` are unchanged.
 pub(super) const STREAM_PART_MIN_CHARGE: usize = 1024;
 
 /// Bytes a classified chunk keeps resident until the consumer commits it:
@@ -199,6 +198,11 @@ impl ChunkJob<'_> {
                 )?;
                 self.transform_clock.add(start.elapsed());
                 let charge = resident_bytes(&classified).max(STREAM_PART_MIN_CHARGE);
+                debug_assert!(
+                    charge
+                        <= super::max_packed_chunk(self.compression, self.chunker_config.max_size),
+                    "part charge {charge} above the largest packed chunk",
+                );
                 let wait = Instant::now();
                 self.budget.acquire_stream(seq, charge)?;
                 let sent = send_part(message(&mut head, vec![classified], charge, false));
@@ -218,9 +222,11 @@ impl ChunkJob<'_> {
 /// runs the read through `ChunkJob`, which borrows it, and then either
 /// constructs the success variant or the skip variant.
 ///
-/// A file of up to [`STREAM_MIN_FILE_BYTES`] is read whole into one
-/// `ProcessedFile`; its budget bytes were pre-acquired by the walk thread
-/// (`pre_acquired_bytes`, wrapped in a [`PipelineGuard`] for error safety).
+/// A file of up to
+/// [`STREAM_MIN_FILE_BYTES`](super::super::walk::STREAM_MIN_FILE_BYTES) is
+/// read whole into one `ProcessedFile`; its budget bytes were pre-acquired
+/// by the walk thread (`pre_acquired_bytes`, wrapped in a [`PipelineGuard`]
+/// for error safety).
 /// A segment, or a larger file, is streamed: its chunks go to `send_part`
 /// as they are produced, each charged to the budget here, and the returned
 /// `FileSegment` only closes the read (a larger file travels as segment 0
@@ -262,8 +268,9 @@ pub(super) fn process_file_worker(
             abs_path,
             metadata,
             file_size,
-        } if file_size > STREAM_MIN_FILE_BYTES => {
+        } if streams_whole_file(file_size) => {
             // Nothing was pre-acquired for a streamed file.
+            debug_assert_eq!(pre_acquired_bytes, 0, "the walk charged a streamed read");
             drop(PipelineGuard::from_pre_acquired(budget, pre_acquired_bytes));
             let path: Arc<str> = Arc::from(abs_path.to_string_lossy());
             let pos = StreamPos {
@@ -332,6 +339,7 @@ pub(super) fn process_file_worker(
             // during the read — invalidates the plan, so the segment is
             // skipped and the consumer drops the file (its committed chunks
             // stay unreferenced).
+            debug_assert_eq!(pre_acquired_bytes, 0, "the walk charged a streamed read");
             drop(PipelineGuard::from_pre_acquired(budget, pre_acquired_bytes));
             let path: Arc<str> = Arc::from(abs_path.to_string_lossy());
             let pos = StreamPos {
@@ -456,5 +464,13 @@ mod tests {
     fn estimate_chunk_count_clamps_large() {
         // u64::MAX should clamp to 4096
         assert_eq!(estimate_chunk_count(u64::MAX, 1), 4096);
+    }
+
+    #[test]
+    fn min_part_charge_covers_a_part() {
+        assert!(
+            std::mem::size_of::<ProcessedEntry>() + std::mem::size_of::<WorkerChunk>()
+                <= STREAM_PART_MIN_CHARGE
+        );
     }
 }

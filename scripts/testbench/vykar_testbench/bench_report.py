@@ -234,6 +234,29 @@ def _chart_values(records: List[dict], metric: str, tools: List[str] | None = No
     return {"backup": backup, "restore": restore}
 
 
+BROKEN_AXIS_RATIO = 3.0
+
+
+def broken_axis_split(values: List[float], ratio: float = BROKEN_AXIS_RATIO) -> tuple[float, float, float] | None:
+    """Axis ranges (lower_cap, upper_min, upper_max) for a broken bar panel, or None for a plain one.
+
+    Sorted descending, the largest step down between neighbouring values separates outliers
+    from the rest; the axis breaks when that step is at least `ratio` and the outliers are
+    fewer than the values below them. The lower axis ends just above the largest inlier and
+    the upper one spans the outliers.
+    """
+    finite = sorted((v for v in values if v is not None and math.isfinite(v) and v > 0), reverse=True)
+    if len(finite) < 3:
+        return None
+    step, cut = max((finite[i] / finite[i + 1], i) for i in range(len(finite) - 1))
+    if step < ratio or 2 * (cut + 1) >= len(finite):
+        return None
+    lower_cap = finite[cut + 1] * 1.18
+    upper_min = max(lower_cap * 1.2, finite[cut] * 0.9)
+    upper_max = max(upper_min * 1.1, finite[0] * 1.06)
+    return lower_cap, upper_min, upper_max
+
+
 def generate_chart_with_deps(
     root: pathlib.Path,
     out_file: pathlib.Path,
@@ -418,7 +441,7 @@ def generate_chart_with_deps(
         )
         style_axis(ax, "CPU Seconds (s)", False)
 
-    def draw_memory_broken_panel(ax_top, ax_bot, vals: dict) -> None:
+    def draw_broken_panel(ax_top, ax_bot, title: str, vals: dict, split: tuple[float, float, float]) -> None:
         backup_vals = np.array(vals["backup"], dtype=float)
         restore_vals = np.array(vals["restore"], dtype=float)
 
@@ -426,11 +449,7 @@ def generate_chart_with_deps(
             ax.bar(x - w / 2, backup_vals, w, color=backup_colors, zorder=3)
             ax.bar(x + w / 2, restore_vals, w, color=restore_colors, zorder=3)
 
-        finite = np.concatenate([backup_vals[np.isfinite(backup_vals)], restore_vals[np.isfinite(restore_vals)]])
-        max_val = float(finite.max()) if finite.size else 1.0
-        lower_cap = 1100.0
-        upper_min = max(lower_cap * 1.2, max_val * 0.9)
-        upper_max = max(upper_min + 200.0, max_val * 1.06)
+        lower_cap, upper_min, upper_max = split
 
         ax_bot.set_ylim(0, lower_cap)
         ax_top.set_ylim(upper_min, upper_max)
@@ -471,7 +490,7 @@ def generate_chart_with_deps(
                     ax_bot.text(
                         x[i] + x_off,
                         v + lower_cap * 0.012,
-                        f"{v:.0f}",
+                        f"{v:.0f}" if v >= 10 else f"{v:.1f}",
                         ha="center",
                         va="bottom",
                         fontsize=7.5,
@@ -486,7 +505,7 @@ def generate_chart_with_deps(
                 label.set_color(VYKAR)
                 label.set_fontweight("bold")
         ax_top.set_xticks([])
-        ax_top.set_title("Peak Memory (MiB)  (↓ lower is better)", fontsize=10, color="#cfd8dc", pad=10)
+        ax_top.set_title(f"{title}  (↓ lower is better)", fontsize=10, color="#cfd8dc", pad=10)
 
         for ax in (ax_top, ax_bot):
             ax.set_axisbelow(True)
@@ -497,6 +516,15 @@ def generate_chart_with_deps(
             ax.spines["bottom"].set_color("#2a2a40")
         ax_top.spines["bottom"].set_visible(False)
         ax_bot.spines["top"].set_visible(False)
+
+    def draw_panel(spec, title: str, vals: dict) -> None:
+        """A lower-is-better panel; split into a broken axis when one value dwarfs the rest."""
+        split = broken_axis_split(vals["backup"] + vals["restore"])
+        if split is None:
+            draw_standard_panel(fig.add_subplot(spec), title, vals, False)
+            return
+        inner = gridspec.GridSpecFromSubplotSpec(2, 1, subplot_spec=spec, height_ratios=[1, 3], hspace=0.08)
+        draw_broken_panel(fig.add_subplot(inner[0]), fig.add_subplot(inner[1]), title, vals, split)
 
     dataset_bytes = meta.get("dataset_bytes")
     dataset_files = meta.get("dataset_files")
@@ -528,9 +556,8 @@ def generate_chart_with_deps(
     outer = gridspec.GridSpec(
         2, 2, figure=fig, hspace=0.38, wspace=0.28, left=0.06, right=0.97, top=0.90, bottom=0.09
     )
-    draw_standard_panel(fig.add_subplot(outer[0, 0]), "Duration (s)", duration, False)
-    inner = gridspec.GridSpecFromSubplotSpec(2, 1, subplot_spec=outer[0, 1], height_ratios=[1, 3], hspace=0.08)
-    draw_memory_broken_panel(fig.add_subplot(inner[0]), fig.add_subplot(inner[1]), memory)
+    draw_panel(outer[0, 0], "Duration (s)", duration)
+    draw_panel(outer[0, 1], "Peak Memory (MiB)", memory)
     draw_cpu_seconds_stacked_panel(fig.add_subplot(outer[1, 0]))
     draw_standard_panel(
         fig.add_subplot(outer[1, 1]),

@@ -1,4 +1,5 @@
 import json
+import math
 import tempfile
 import unittest
 from pathlib import Path
@@ -63,6 +64,17 @@ class RecordsTests(unittest.TestCase):
         self.assertTrue(all(len(line.split("\t")) == len(header) for line in tsv))
         md = report.records_markdown(records).splitlines()
         self.assertEqual(md[1].count("|"), len(header) + 1)
+
+    def test_broken_axis_split_only_for_outliers(self) -> None:
+        # S3 run 20261207T132430Z: kopia restore 722 s against everything else under 80 s.
+        lower_cap, upper_min, upper_max = report.broken_axis_split([27, 50, 75, 49, 24, 33, 17, 722])
+        self.assertGreater(lower_cap, 75)
+        self.assertLess(upper_min, 722)
+        self.assertGreater(upper_max, 722)
+        self.assertGreater(upper_min, lower_cap)
+        self.assertIsNone(report.broken_axis_split([27, 50, 75, 49, 24, 33, 17, 120]))
+        self.assertIsNone(report.broken_axis_split([1, 1, 100, 100]))  # half the bars are not outliers
+        self.assertIsNone(report.broken_axis_split([10, math.nan, 500]))
 
     def test_chart_only_shows_tools_with_data(self) -> None:
         records = report.records_from_results(META, RUNS)

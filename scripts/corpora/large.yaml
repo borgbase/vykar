@@ -1,0 +1,35 @@
+# A large corpus (--corpus large): same shape as the default one at 4x the
+# size, for runs where the default corpus fits in the page cache or the index
+# and file counts must be larger.
+description: "~40 GiB gen-0, ~400k files, 3 churn generations"
+seed: 1
+generations: 3
+size: 40gb
+files:
+  median: 3kb
+  sigma: 2.0
+  max: 64mb
+large:
+  count: 12
+  min: 512mb
+  max: 2gb
+  kinds: [binary, mixed, sparse]
+tree:
+  files_per_dir: 20
+  max_depth: 10
+duplicates:
+  copies: 0.02
+  shared: 0.5
+churn:
+  add: 0.02
+  delete: 0.01
+  append: 0.01
+  insert: 0.005
+  overwrite: 0.005
+  truncate: 0.002
+  touch: 0.005
+  rename: 0.005
+  new_dirs: 80
+  rename_dirs: 6
+  delete_dirs: 4
+  large_modify: 2

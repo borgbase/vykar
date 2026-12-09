@@ -473,9 +473,10 @@ fn a_marker_reaped_by_age_beside_its_refresh_refuses_the_snapshot() {
     let c_reap = sim.gate(GateRule::new(c, OpMatch::AnyDelete, KeyMatch::SessionKey));
     let rc = sim.spawn(c, Call::Compact);
     sim.expect_paused(c_reap, "c's reap of f's stale marker");
-    // The refresh writes n + 1 and finds the listed keys present.
+    // The refresh writes n + 1 and finds the listed keys present. Two
+    // heartbeats then sleep: f's, and the one of c's maintenance session.
     sim.resume(g_put);
-    assert!(sim.time().wait_for_waiters(1, WAIT), "the refresh ended");
+    assert!(sim.time().wait_for_waiters(2, WAIT), "the refresh ended");
     sim.resume(c_reap);
     let rc = sim.join(rc);
     rc.expect_ok();

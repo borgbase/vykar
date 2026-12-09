@@ -15,7 +15,8 @@
 //! - [`consumer`] — per-entry handling: skips and the skip-drain, pack write, item stream, file cache, stats.
 //! - [`segmentation`] — large-file segmentation state machine (accumulator + skip of a partly committed file) used by the consumer.
 //!
-//! Each stage's busy and blocked time is summed into `PipelineTimings`.
+//! Each stage's busy and blocked time is summed into `PipelineTimings`,
+//! which also reports them as shares of the run (`PipelineUtilization`).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::ControlFlow;

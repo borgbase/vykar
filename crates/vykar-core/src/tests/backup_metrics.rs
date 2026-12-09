@@ -93,6 +93,12 @@ fn pack_counters_match_storage() {
         assert!(p.consumer_cap_wait <= w.upload_cap_wait);
         assert!(p.worker_busy > Duration::ZERO);
         assert!(p.worker_transform <= p.worker_busy);
+
+        // The consumer's three shares partition its loop's wall time
+        // (each rounded to 0.1).
+        let u = p.utilization();
+        let consumer = u.consumer_working + u.consumer_cap_wait + u.consumer_input_wait;
+        assert!((consumer - 100.0).abs() <= 0.2, "{u:?} {p:?}");
     }
 }
 

@@ -1635,6 +1635,24 @@ mod tests {
         DropInbox,
         /// Item 0's worker panics once its gate opens, while the walk is held.
         WorkerPanic,
+        /// Streamed parts are charged to a budget with a head reserve
+        /// ([`STREAMED_CAP`]): item 1's read-ahead blocks in
+        /// `acquire_stream` at the hold, and only then item 0 streams as the
+        /// head. The run completes.
+        ReadAheadBlocked,
+    }
+
+    /// `P` of the [`HeldWalkCase::ReadAheadBlocked`] budget.
+    const STREAMED_CAP: usize = 100;
+    /// `B` of that budget: head reserve 20.
+    const STREAMED_MAX_BLOB: usize = 10;
+    /// What each streamed part is charged in that case.
+    const PART_CHARGE: usize = 10;
+    /// Parts of item 1 granted as read-ahead (`P - head reserve`) before
+    /// its next `acquire_stream` blocks.
+    fn read_ahead_parts() -> usize {
+        let reserve = crate::repo::memory_budget::head_reserve(STREAMED_CAP, STREAMED_MAX_BLOB);
+        (STREAMED_CAP - reserve) / PART_CHARGE
     }
 
     /// What [`run_held_walk`] saw.
@@ -1661,8 +1679,9 @@ mod tests {
     /// then `HELD_WALK_BATCHES` full
     /// batches, one ungated work item and two more batches. At the hold the
     /// consumer opens item 1's gate, which streams 64 parts against a result
-    /// channel of 2, and only once item 1 has closed, item 0's gate. Runs
-    /// under a 30 s hang guard.
+    /// channel of 2, and only once item 1 has closed, item 0's gate
+    /// (`ReadAheadBlocked`: once item 1 waits for budget). Runs under a
+    /// 30 s hang guard.
     fn run_held_walk(case: HeldWalkCase) -> HeldWalkRun {
         let (done_tx, done_rx) = crossbeam_channel::bounded::<()>(1);
         let handle = std::thread::spawn(move || {
@@ -1694,10 +1713,19 @@ mod tests {
             true
         }
 
-        let budget = MemoryBudget::for_pipeline(1000);
+        let streamed = case == HeldWalkCase::ReadAheadBlocked;
+        let budget = if streamed {
+            let b = MemoryBudget::new(1, 0, 0);
+            b.configure(crate::repo::memory_budget::PackPolicy::CapAtTarget, true);
+            b.begin_pipeline(STREAMED_CAP, STREAMED_MAX_BLOB);
+            b
+        } else {
+            MemoryBudget::for_pipeline(1000)
+        };
+        let budget_ref: &MemoryBudget = &budget;
         let clocks = PipelineClocks::default();
         let clocks = &clocks;
-        std::thread::scope(|s| {
+        let run = std::thread::scope(|s| {
             let (work_tx, work_rx) = bounded::<WorkItem>(4);
             let (result_tx, result_rx) = bounded::<PipelineResult>(2);
             let (walk_tx, walk_rx) = bounded::<WalkResult>(WALK_BATCH_CHANNEL_CAP);
@@ -1735,6 +1763,10 @@ mod tests {
                         let panics = case == HeldWalkCase::WorkerPanic && idx == 0;
                         assert!(!panics, "simulated worker panic");
                         for p in 0..parts {
+                            // As `read_streamed`: charge the part, then send it.
+                            if streamed {
+                                budget_ref.acquire_stream(idx, PART_CHARGE)?;
+                            }
                             send_part(labelled(format!("p{idx}.{p}")))?;
                         }
                         Ok(labelled(format!("w{idx}")))
@@ -1766,7 +1798,29 @@ mod tests {
                     }
                     gate.send(()).unwrap();
                 }
-                if gate1.is_none()
+                if streamed
+                    && gate1.is_none()
+                    && reorder.parts.get(&1).map(VecDeque::len) == Some(read_ahead_parts())
+                    && let Some(gate) = gate0.take()
+                {
+                    // Item 1 filled the read-ahead room and its next part
+                    // must wait for budget. Nothing more comes on the inbox
+                    // until item 0 moves, so wait for that here (bounded).
+                    let start = Instant::now();
+                    while budget_ref.waiters() == 0 {
+                        assert!(
+                            start.elapsed() < Duration::from_secs(10),
+                            "item 1 never waited for budget"
+                        );
+                        std::thread::yield_now();
+                    }
+                    assert_eq!(budget_ref.waiters(), 1);
+                    assert!(!reorder.takes_walk_batches(), "batches held");
+                    assert!(!reorder.pending.contains_key(&1), "item 1 not closed");
+                    gate.send(()).unwrap();
+                }
+                if !streamed
+                    && gate1.is_none()
                     && reorder.pending.contains_key(&1)
                     && let Some(gate) = gate0.take()
                 {
@@ -1780,7 +1834,12 @@ mod tests {
             // An entry's error ends the run, as in production.
             let handle = |seq: usize, entry: std::result::Result<ProcessedEntry, VykarError>| {
                 entry_failed = entry.is_err();
-                drained.push((seq, marker_index(entry)));
+                let label = marker_index(entry);
+                // As the consumer: return a streamed part's charge once handled.
+                if streamed && label.starts_with('p') {
+                    budget_ref.release_stream(seq, PART_CHARGE);
+                }
+                drained.push((seq, label));
                 if entry_failed {
                     return Err(VykarError::Other("entry failed".into()));
                 }
@@ -1799,7 +1858,10 @@ mod tests {
             // As in production, the caller drops the inbox.
             drop(inbox);
             let walk_err = result.is_err() && !entry_failed;
-            if case == HeldWalkCase::Complete {
+            if matches!(
+                case,
+                HeldWalkCase::Complete | HeldWalkCase::ReadAheadBlocked
+            ) {
                 assert!(reorder.ensure_drained().is_ok());
             }
             HeldWalkRun {
@@ -1807,7 +1869,17 @@ mod tests {
                 walk_err,
                 walk_sent_all: walk.join().unwrap(),
             }
-        })
+        });
+        if streamed {
+            // Every pipeline thread has ended: every charge came back.
+            let snap = budget.snapshot();
+            assert_eq!(snap.pipeline, 0, "streamed charges still held");
+            assert!(snap.peak_pipeline <= STREAMED_CAP);
+            assert!(!budget.is_poisoned());
+            // Also checks that no streamed entry is left (debug builds).
+            budget.end_pipeline(true);
+        }
+        run
     }
 
     /// Everything `run_held_walk` sends, in sequence order.
@@ -1849,6 +1921,23 @@ mod tests {
         let run = run_held_walk(HeldWalkCase::DropInbox);
         assert!(!run.walk_sent_all, "the walk's batch send failed");
         assert!(run.drained.is_empty() && !run.walk_err);
+    }
+
+    /// Read-ahead blocked on budget behind a held head does not stall the
+    /// hold: item 1 streams into the read-ahead room (`P - head reserve`)
+    /// and waits in `acquire_stream` while the consumer holds walk batches
+    /// (the walk fills its channel and waits to send); item 0, the head, is
+    /// then admitted, closes, and the run drains in walk order with every
+    /// charge returned. The consumer would wait in `Inbox::recv` with no
+    /// message coming once item 1 blocks, so `before_recv` opens item 0's gate as
+    /// soon as item 1's `read_ahead_parts()` parts are in: item 1's next
+    /// acquire must then block, and the hook waits (bounded) for the
+    /// budget's waiter before it asserts the state and opens the gate.
+    #[test]
+    fn head_streams_past_read_ahead_blocked_on_budget_at_the_hold() {
+        let run = run_held_walk(HeldWalkCase::ReadAheadBlocked);
+        assert!(run.walk_sent_all && !run.walk_err);
+        assert!(run.drained == held_walk_expected(), "drained out of order");
     }
 
     /// A worker panic at the hold reaches the consumer as that entry's

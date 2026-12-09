@@ -9,8 +9,8 @@
 //!
 //! This file is the orchestrator: it owns the `thread::scope`, the channels,
 //! the write session's `MemoryBudget` for this run, and the consumer's
-//! receive loop with its reorder buffer, which hands each entry in walk order
-//! to the consumer. The three stage-specific submodules are:
+//! receive loop (`drive`) with its reorder buffer, which hands each entry in
+//! walk order to the consumer. The three stage-specific submodules are:
 //! - [`worker`] — chunking / hashing / encryption per file or segment.
 //! - [`consumer`] — per-entry handling: skips and the skip-drain, pack write, item stream, file cache, stats.
 //! - [`segmentation`] — large-file segmentation state machine (accumulator + skip of a partly committed file) used by the consumer.
@@ -18,6 +18,7 @@
 //! Each stage's busy and blocked time is summed into `PipelineTimings`.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::ops::ControlFlow;
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -722,48 +723,20 @@ pub(crate) fn run_parallel_pipeline(
 
         // --- Stage C: Consumer with reorder buffer ---
         let mut reorder = ReorderBuffer::new();
-        let mut consume_err: Option<VykarError> = None;
         let consumer_span = tracing::debug_span!("backup_consumer").entered();
         let cap_wait_start = session_cap_wait(ws);
         let mut drain = consumer::EntryDrain::new(repo, ws, ctx, bufs, progress, budget_ref);
         let loop_start = Instant::now();
-        loop {
-            // `Inbox::recv` marks the head and holds walk batches back; it
-            // documents why neither can stall the run.
-            let wait = Instant::now();
-            let Some(msg) = inbox.recv(&reorder) else {
-                break;
-            };
-            consumer_recv_wait += wait.elapsed();
-            if cancel.is_cancelled() {
-                memory.poison();
-                consume_err = Some(VykarError::Interrupted);
-                break;
-            }
-            if let Err(e) = reorder.accept(msg) {
-                // Walk errors bypass the reorder buffer — some earlier
-                // entries already dispatched to workers may not be
-                // consumed. This is fine: the backup will fail, no
-                // snapshot is saved, and in-memory pack buffers are
-                // dropped on return.
-                memory.poison();
-                consume_err = Some(e);
-                break;
-            }
-
-            // Drain consecutive entries in sequence order.
-            while let Some((seq, result)) = reorder.pop_ready() {
-                if let Err(e) = drain.handle(seq, result) {
-                    memory.poison();
-                    consume_err = Some(e);
-                    break;
-                }
-            }
-
-            if consume_err.is_some() {
-                break;
-            }
-        }
+        let mut consume_err = drive(
+            &mut inbox,
+            &mut reorder,
+            cancel,
+            budget_ref,
+            &mut consumer_recv_wait,
+            |_| ControlFlow::Continue(()),
+            |seq, result| drain.handle(seq, result),
+        )
+        .err();
         consumer_wall = loop_start.elapsed();
         consumer_cap_wait = session_cap_wait(drain.session()).saturating_sub(cap_wait_start);
         drop(consumer_span);
@@ -822,6 +795,68 @@ pub(crate) fn run_parallel_pipeline(
     };
     timings.emit();
     result.map(|()| timings)
+}
+
+/// The consumer's loop: receive, put in walk order, and hand each entry
+/// to `handle` in walk order, until both channels are closed and empty
+/// or something fails. Adds the time spent in `Inbox::recv` to
+/// `recv_wait`.
+///
+/// Every `Err` it returns has poisoned `memory` first, in one place
+/// below: the walk can wait in `reserve_budget` and a worker in
+/// `acquire_stream`, and only poison wakes them; without it
+/// `thread::scope` would never return. A cancellation is seen after a message arrives
+/// and returns `Interrupted`; a walk error or an out-of-order walk batch
+/// (`ReorderBuffer::accept`) and an error from `handle` end the loop at
+/// once. It neither drops `inbox` nor checks that `reorder` was drained:
+/// the caller tears down.
+///
+/// `before_recv` is a test seam: it runs before each receive, when
+/// nothing is being handed out, so a test can act at the hold and stop
+/// there (`Break` returns `Ok` without poisoning). The pipeline passes
+/// one that always continues.
+fn drive(
+    inbox: &mut Inbox<'_>,
+    reorder: &mut ReorderBuffer,
+    cancel: &CancelToken,
+    memory: &MemoryBudget,
+    recv_wait: &mut Duration,
+    mut before_recv: impl FnMut(&ReorderBuffer) -> ControlFlow<()>,
+    mut handle: impl FnMut(usize, Result<ProcessedEntry>) -> Result<()>,
+) -> Result<()> {
+    let mut run = || -> Result<()> {
+        loop {
+            if before_recv(reorder).is_break() {
+                return Ok(());
+            }
+            // `Inbox::recv` marks the head and holds walk batches back; it
+            // documents why neither can stall the run.
+            let wait = Instant::now();
+            let Some(msg) = inbox.recv(reorder) else {
+                return Ok(());
+            };
+            *recv_wait += wait.elapsed();
+            if cancel.is_cancelled() {
+                return Err(VykarError::Interrupted);
+            }
+            // Walk errors bypass the reorder buffer — some earlier
+            // entries already dispatched to workers may not be
+            // consumed. This is fine: the backup will fail, no
+            // snapshot is saved, and in-memory pack buffers are
+            // dropped on return.
+            reorder.accept(msg)?;
+
+            // Drain consecutive entries in sequence order.
+            while let Some((seq, result)) = reorder.pop_ready() {
+                handle(seq, result)?;
+            }
+        }
+    };
+    let result = run();
+    if result.is_err() {
+        memory.poison();
+    }
+    result
 }
 
 /// One worker thread: process work items until the work channel closes
@@ -1618,10 +1653,12 @@ mod tests {
         MAX_BUFFERED_WALK_ENTRIES / WALK_BATCH_CAP + WALK_BATCH_CHANNEL_CAP + 8;
 
     /// Walk, two workers and a consumer shaped like `run_parallel_pipeline`'s
-    /// (same `Inbox`, `ReorderBuffer` and walk channel capacity; the
-    /// workers are the production `run_worker`, only the walk and the work
-    /// are fake). Items 0
-    /// and 1 are work items held at a gate, then `HELD_WALK_BATCHES` full
+    /// (same walk channel capacity; the consumer is the production `drive`
+    /// with its `Inbox` and `ReorderBuffer`, the workers the production
+    /// `run_worker`; only the walk, the work and the per-entry handling are
+    /// fake, and the consumer's gate opening runs in `drive`'s
+    /// `before_recv` seam). Items 0 and 1 are work items held at a gate,
+    /// then `HELD_WALK_BATCHES` full
     /// batches, one ungated work item and two more batches. At the hold the
     /// consumer opens item 1's gate, which streams 64 parts against a result
     /// channel of 2, and only once item 1 has closed, item 0's gate. Runs
@@ -1712,8 +1749,8 @@ mod tests {
             let mut gate0 = Some(gate0_tx);
             let mut gate1 = Some(gate1_tx);
             let mut drained = Vec::new();
-            let mut walk_err = false;
-            loop {
+            let mut entry_failed = false;
+            let at_hold = |reorder: &ReorderBuffer| {
                 assert!(
                     reorder.walk_entries < MAX_BUFFERED_WALK_ENTRIES + WALK_BATCH_CAP,
                     "{} walk entries buffered",
@@ -1724,9 +1761,8 @@ mod tests {
                 {
                     assert_eq!(reorder.next_expected, 0, "held behind item 0");
                     if case == HeldWalkCase::DropInbox {
-                        drop(inbox);
                         drop((gate, gate0.take()));
-                        break;
+                        return ControlFlow::Break(());
                     }
                     gate.send(()).unwrap();
                 }
@@ -1739,28 +1775,30 @@ mod tests {
                     assert_eq!(reorder.parts.get(&1).map(VecDeque::len), Some(64));
                     gate.send(()).unwrap();
                 }
-                let Some(msg) = inbox.recv(&reorder) else {
-                    break;
-                };
-                if reorder.accept(msg).is_err() {
-                    walk_err = true;
-                    drop(inbox);
-                    break;
+                ControlFlow::Continue(())
+            };
+            // An entry's error ends the run, as in production.
+            let handle = |seq: usize, entry: std::result::Result<ProcessedEntry, VykarError>| {
+                entry_failed = entry.is_err();
+                drained.push((seq, marker_index(entry)));
+                if entry_failed {
+                    return Err(VykarError::Other("entry failed".into()));
                 }
-                // An entry's error ends the run, as in production.
-                let mut failed = false;
-                while let Some((seq, entry)) = reorder.pop_ready() {
-                    failed = entry.is_err();
-                    drained.push((seq, marker_index(entry)));
-                    if failed {
-                        break;
-                    }
-                }
-                if failed {
-                    drop(inbox);
-                    break;
-                }
-            }
+                Ok(())
+            };
+            let mut recv_wait = Duration::ZERO;
+            let result = drive(
+                &mut inbox,
+                &mut reorder,
+                &CancelToken::new(),
+                &budget,
+                &mut recv_wait,
+                at_hold,
+                handle,
+            );
+            // As in production, the caller drops the inbox.
+            drop(inbox);
+            let walk_err = result.is_err() && !entry_failed;
             if case == HeldWalkCase::Complete {
                 assert!(reorder.ensure_drained().is_ok());
             }
@@ -1821,6 +1859,35 @@ mod tests {
         let run = run_held_walk(HeldWalkCase::WorkerPanic);
         assert_eq!(run.drained, [(0, "err:backup worker panicked".to_string())]);
         assert!(!run.walk_sent_all && !run.walk_err);
+    }
+
+    /// A cancellation seen after a message arrives ends `drive` with
+    /// `Interrupted` before the message is handed out, and poisons the
+    /// budget.
+    #[test]
+    fn drive_stops_on_cancel_and_poisons_the_budget() {
+        let budget = MemoryBudget::for_pipeline(1000);
+        let (result_tx, result_rx) = crossbeam_channel::bounded::<PipelineResult>(1);
+        let (_walk_tx, walk_rx) = crossbeam_channel::bounded::<WalkResult>(1);
+        result_tx
+            .send(PipelineResult::Ok(0, Box::new(source_marker(0))))
+            .unwrap();
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let mut inbox = Inbox::new(result_rx, walk_rx, &budget);
+        let mut reorder = ReorderBuffer::new();
+        let mut recv_wait = Duration::ZERO;
+        let result = drive(
+            &mut inbox,
+            &mut reorder,
+            &cancel,
+            &budget,
+            &mut recv_wait,
+            |_| ControlFlow::Continue(()),
+            |_, _| panic!("handed out after cancel"),
+        );
+        assert!(matches!(result, Err(VykarError::Interrupted)));
+        assert!(budget.is_poisoned());
     }
 
     /// A consumer panic poisons the budget (so the walk and the workers

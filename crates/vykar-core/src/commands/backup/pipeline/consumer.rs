@@ -1,6 +1,6 @@
 //! Per-entry handling of the consumer stage.
 //!
-//! The orchestrator's receive loop ([`super`]) hands each `ProcessedEntry`
+//! The orchestrator's receive loop ([`super::drive`]) hands each `ProcessedEntry`
 //! to [`EntryDrain::handle`] once the reorder buffer has restored it to walk
 //! order. `EntryDrain` owns everything that happens per entry: skip
 //! warnings and error counts, the drain of a skipped streamed file's

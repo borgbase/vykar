@@ -410,12 +410,14 @@ enum ChunkFault {
 }
 
 /// Present in the index, pack present, and readable (`read_chunk`
-/// authenticates the blob).
+/// authenticates the blob). `tree`: `id` is an item-stream chunk, read
+/// with the tree-chunk size limit.
 fn chunk_fault(
     repo: &mut Repo,
     store: &SimStore,
     memo: &mut HashMap<ChunkId, Option<ChunkFault>>,
     id: &ChunkId,
+    tree: bool,
 ) -> Option<ChunkFault> {
     if let Some(known) = memo.get(id) {
         return known.clone();
@@ -425,10 +427,13 @@ fn chunk_fault(
         Some(pack) if store.object(&pack.storage_key()).is_none() => {
             Some(ChunkFault::PackAbsent(pack.storage_key()))
         }
-        Some(_) => repo
-            .read_chunk(id)
-            .err()
-            .map(|e| ChunkFault::Unreadable(e.to_string())),
+        Some(_) => if tree {
+            repo.read_tree_chunk(id)
+        } else {
+            repo.read_chunk(id)
+        }
+        .err()
+        .map(|e| ChunkFault::Unreadable(e.to_string())),
     };
     memo.insert(*id, fault.clone());
     fault
@@ -660,7 +665,7 @@ fn check_snapshots(
             }
         };
         for id in &meta.item_ptrs {
-            if let Some(f) = chunk_fault(repo, store, &mut memo, id) {
+            if let Some(f) = chunk_fault(repo, store, &mut memo, id, true) {
                 report_chunk(report, name, id, f, true, "");
             }
         }
@@ -693,7 +698,7 @@ fn check_snapshots(
             continue;
         }
         for (path, id) in &file_chunks {
-            if let Some(f) = chunk_fault(repo, store, &mut memo, id) {
+            if let Some(f) = chunk_fault(repo, store, &mut memo, id, false) {
                 report_chunk(report, name, id, f, false, path);
             }
         }

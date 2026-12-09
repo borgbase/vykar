@@ -1,4 +1,4 @@
-use crate::compress::{self, Compression};
+use crate::compress::{self, ChunkKind, Compression};
 use crate::repo::format::{
     BlobLocation, ChunkDecodeError, ChunkDecodeStage, ObjectType, decode_chunk_into,
     pack_object_streaming_with_context, pack_object_with_context,
@@ -212,8 +212,42 @@ fn decode(
     hint: Option<usize>,
     verify: bool,
 ) -> Result<Vec<u8>, ChunkDecodeError> {
+    decode_kind(raw, at, engine, hint, ChunkKind::Data, verify)
+}
+
+fn decode_kind(
+    raw: &[u8],
+    at: BlobLocation,
+    engine: &dyn CryptoEngine,
+    hint: Option<usize>,
+    kind: ChunkKind,
+    verify: bool,
+) -> Result<Vec<u8>, ChunkDecodeError> {
     let mut out = vec![0xEE; 3];
-    decode_chunk_into(&mut raw.to_vec(), at, engine, hint, verify, &mut out).map(|()| out)
+    decode_chunk_into(&mut raw.to_vec(), at, engine, hint, kind, verify, &mut out).map(|()| out)
+}
+
+/// A tree chunk over the 32 MiB data limit decodes with `ChunkKind::Tree`;
+/// as `Data` it fails at the decompress stage.
+#[test]
+fn decode_chunk_tree_kind_accepts_chunk_above_data_limit() {
+    let engine = deterministic_engine();
+    let data: Vec<u8> = (0..40usize << 20).map(|i| (i % 251) as u8).collect();
+    let id = ChunkId::compute(engine.chunk_hasher(), &data);
+    let raw = chunk_blob(
+        &id,
+        &compress::compress(Compression::Zstd { level: 1 }, &data).unwrap(),
+        &engine,
+    );
+    let at = location(id, &raw);
+    let out = decode_kind(&raw, at, &engine, None, ChunkKind::Tree, true).unwrap();
+    assert!(out == data);
+    let e = decode_kind(&raw, at, &engine, None, ChunkKind::Data, false).unwrap_err();
+    assert!(
+        matches!(&e.stage, ChunkDecodeStage::Decompress(inner)
+            if matches!(**inner, VykarError::Decompression(_))),
+        "{e:?}"
+    );
 }
 
 #[test]

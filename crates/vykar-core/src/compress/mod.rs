@@ -21,9 +21,40 @@ const TAG_NONE: u8 = 0x00;
 const TAG_LZ4: u8 = 0x01;
 pub(crate) const TAG_ZSTD: u8 = 0x02;
 
-/// Maximum decompressed output size (32 MiB = 4× max chunk size).
-/// Prevents decompression bombs from consuming unbounded memory.
+/// Maximum decompressed output size of a file-data chunk (32 MiB = 2× the
+/// chunker's hard cap). Prevents decompression bombs from consuming
+/// unbounded memory.
 const MAX_DECOMPRESS_SIZE: u64 = 32 * 1024 * 1024;
+
+/// Maximum decompressed size of a tree (item-stream) chunk: 1 GiB. One
+/// file's chunk-reference list is one listing entry and is never split, so
+/// a tree chunk grows with the largest file (about 45 bytes per chunk
+/// reference: about 23.8M references, a file of about 46 TiB at the default
+/// chunker). `ListingWriter` refuses to store a larger tree chunk. Stays
+/// below the pack format's u32 blob length.
+pub(crate) const MAX_TREE_DECOMPRESS_SIZE: u64 = 1024 * 1024 * 1024;
+const _: () = assert!(MAX_TREE_DECOMPRESS_SIZE < (1u64 << 32));
+const _: () = assert!(MAX_TREE_DECOMPRESS_SIZE >= MAX_DECOMPRESS_SIZE);
+
+/// What a stored chunk holds, which decides its decompressed size limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChunkKind {
+    /// File data: at most `CHUNK_MAX_SIZE_HARD_CAP` (16 MiB) from the
+    /// chunker; decoded with the 32 MiB limit.
+    Data,
+    /// An item-stream chunk; decoded with `MAX_TREE_DECOMPRESS_SIZE`.
+    Tree,
+}
+
+impl ChunkKind {
+    /// Largest decompressed output a chunk of this kind may have.
+    pub const fn max_decompressed_size(self) -> u64 {
+        match self {
+            ChunkKind::Data => MAX_DECOMPRESS_SIZE,
+            ChunkKind::Tree => MAX_TREE_DECOMPRESS_SIZE,
+        }
+    }
+}
 
 /// Maximum decompressed output size for metadata objects (4 GiB).
 /// The chunk index scales ~80 bytes/chunk, so 10M chunks ≈ 800 MB.
@@ -311,7 +342,10 @@ pub fn decompress(data: &[u8]) -> Result<Vec<u8>> {
 /// libzstd's streaming and one-shot decoders do not reject the same frames
 /// (1.5.7's streaming decoder accepts a compressed block of declared size 0
 /// that the one-shot decoder calls corrupt). Chunk data always goes through
-/// `Bulk`, so `check` rejects exactly what restore rejects.
+/// `Bulk`, so `check` and restore use the same decoder. Their size limits
+/// differ: `check --verify-data` cannot tell tree chunks from file data and
+/// applies the tree limit to every chunk, so it accepts a data frame of
+/// 32 MiB-1 GiB that restore refuses.
 #[derive(Clone, Copy)]
 enum ZstdDecode {
     /// One-shot decode via the thread-local decompressor. `hint` is the
@@ -425,22 +459,11 @@ fn decompress_zstd_bulk(
         return Err(VykarError::Decompression("zstd: empty frame".into()));
     }
     let limit = usize::try_from(max_size).unwrap_or(usize::MAX);
-    let (cap, sized) = match hint {
-        // A zero hint means "unknown": clamp to 1 so the decompressor gets a
-        // minimal buffer rather than an empty one for a non-empty frame.
-        Some(n) => (n.max(1).min(limit), true),
-        None => match zstd::bulk::Decompressor::upper_bound(payload) {
-            Some(n) if n > limit => {
-                return Err(VykarError::Decompression(format!(
-                    "zstd: decompressed size ({n}) exceeds limit of {max_size} bytes",
-                )));
-            }
-            Some(n) => (n.max(1), true),
-            // No recorded content size: decode into the full limit rather
-            // than reject a frame restore would accept.
-            None => (limit, false),
-        },
+    let upper_bound = match hint {
+        Some(_) => None,
+        None => zstd::bulk::Decompressor::upper_bound(payload),
     };
+    let (cap, sized) = zstd_bulk_capacity(hint, upper_bound, limit)?;
     ZSTD_DX.with(|cell| {
         let mut slot = cell.borrow_mut();
         if slot.is_none() {
@@ -453,8 +476,17 @@ fn decompress_zstd_bulk(
         // The decompressor writes into capacity and sets the length itself.
         output.clear();
         output.reserve(cap);
-        dx.decompress_to_buffer(payload, output)
-            .map_err(|e| VykarError::Decompression(format!("zstd: {e}")))?;
+        let mut decoded = dx.decompress_to_buffer(payload, output);
+        if decoded.is_err() && !sized && cap < limit {
+            // Fallible: this is the one reservation of the full tree limit
+            // for a size the frame does not vouch for.
+            output.clear();
+            output.try_reserve(limit).map_err(|e| {
+                VykarError::Decompression(format!("zstd: cannot reserve {limit} bytes: {e}"))
+            })?;
+            decoded = dx.decompress_to_buffer(payload, output);
+        }
+        decoded.map_err(|e| VykarError::Decompression(format!("zstd: {e}")))?;
         if output.len() as u64 > max_size {
             return Err(VykarError::Decompression(format!(
                 "zstd: decompressed size exceeds limit of {max_size} bytes",
@@ -467,6 +499,34 @@ fn decompress_zstd_bulk(
     })
 }
 
+/// Output capacity of the first one-shot zstd decode attempt, and whether it
+/// is the frame's size (`sized`) rather than a guess.
+///
+/// - `hint`: the caller's expected plaintext size, see
+///   [`decompress_with_hint`].
+/// - `upper_bound`: the content size the frame records, if any (only
+///   consulted without a hint).
+/// - `limit`: the output limit; a recorded size above it is refused.
+fn zstd_bulk_capacity(
+    hint: Option<usize>,
+    upper_bound: Option<usize>,
+    limit: usize,
+) -> Result<(usize, bool)> {
+    match (hint, upper_bound) {
+        // A zero hint means "unknown": clamp to 1 so the decompressor gets a
+        // minimal buffer rather than an empty one for a non-empty frame.
+        (Some(n), _) => Ok((n.max(1).min(limit), true)),
+        (None, Some(n)) if n > limit => Err(VykarError::Decompression(format!(
+            "zstd: decompressed size ({n}) exceeds limit of {limit} bytes",
+        ))),
+        (None, Some(n)) => Ok((n.max(1), true)),
+        // No recorded content size: decode into the data-chunk limit first
+        // and into the full limit only if that fails, so a frame that
+        // decodes today never reserves more than it does today.
+        (None, None) => Ok((limit.min(MAX_DECOMPRESS_SIZE as usize), false)),
+    }
+}
+
 /// Allocating wrapper over [`decompress_into_impl`].
 fn decompress_impl(data: &[u8], zstd_decode: ZstdDecode, max_size: u64) -> Result<Vec<u8>> {
     let mut output = Vec::new();
@@ -475,6 +535,9 @@ fn decompress_impl(data: &[u8], zstd_decode: ZstdDecode, max_size: u64) -> Resul
 }
 
 /// Decompress data by reading the 1-byte tag prefix and dispatching.
+///
+/// Caps the output at the file-data chunk limit (32 MiB); see
+/// [`decompress_chunk_into`] for tree chunks.
 ///
 /// ZSTD always uses the one-shot decoder. `expected_size` sizes its output
 /// buffer (capped by `MAX_DECOMPRESS_SIZE`):
@@ -715,12 +778,23 @@ where
 
 /// Decompress data into a caller-provided buffer, reusing its allocation.
 ///
-/// `expected_size` sizes the ZSTD output buffer as in
-/// [`decompress_with_hint`]. All three codec paths reuse the existing
-/// allocation in `output` from prior calls.
+/// Caps the output at the file-data chunk limit (32 MiB), as
+/// [`decompress_chunk_into`] with [`ChunkKind::Data`]. `expected_size`
+/// sizes the ZSTD output buffer as in [`decompress_with_hint`]. All three
+/// codec paths reuse the existing allocation in `output` from prior calls.
 pub fn decompress_into_with_hint(
     data: &[u8],
     expected_size: Option<usize>,
+    output: &mut Vec<u8>,
+) -> Result<()> {
+    decompress_chunk_into(data, expected_size, ChunkKind::Data, output)
+}
+
+/// [`decompress_into_with_hint`] with the output limit of `kind`.
+pub fn decompress_chunk_into(
+    data: &[u8],
+    expected_size: Option<usize>,
+    kind: ChunkKind,
     output: &mut Vec<u8>,
 ) -> Result<()> {
     decompress_into_impl(
@@ -728,7 +802,7 @@ pub fn decompress_into_with_hint(
         ZstdDecode::Bulk {
             hint: expected_size,
         },
-        MAX_DECOMPRESS_SIZE,
+        kind.max_decompressed_size(),
         output,
     )
 }

@@ -4,8 +4,9 @@
 //! per-blob visitor. Which thread reads which group, and what happens to the
 //! plaintext, belong to the caller.
 //!
-//! Users: restore's file-data reads and
-//! `Repo::read_chunks_coalesced_into` (whole item-stream loads).
+//! Users: restore's file-data reads (`ChunkKind::Data`) and
+//! `Repo::read_tree_chunks_split`, the item-stream reader, which reads as
+//! `ChunkKind::Tree`.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,6 +15,7 @@ use super::bounded::try_for_each_bounded;
 use super::coalesce::coalesce_pack_reads;
 use super::control::CancelToken;
 use super::format::{BlobLocation, ChunkDecodeError, decode_chunk_into};
+use crate::compress::ChunkKind;
 use vykar_crypto::CryptoEngine;
 use vykar_storage::StorageBackend;
 use vykar_types::chunk_id::ChunkId;
@@ -132,19 +134,22 @@ pub(crate) type Decoded<'p> = std::result::Result<&'p mut Vec<u8>, ChunkDecodeEr
 /// the visitor sees its plaintext. Called on the reading thread.
 pub(crate) type RawSink<'a> = &'a (dyn Fn(&ChunkId, &[u8]) + Sync);
 
-/// Storage, crypto and the verify flag a read decodes with, and an optional
-/// sink for the stored bytes of what it decoded.
+/// Storage, crypto, the verify flag and the chunk kind (size limit) a read
+/// decodes with, and an optional sink for the stored bytes of what it
+/// decoded.
 #[derive(Clone, Copy)]
 pub(crate) struct BlobReader<'a> {
     storage: &'a dyn StorageBackend,
     crypto: &'a dyn CryptoEngine,
     verify: bool,
+    kind: ChunkKind,
     raw_sink: Option<RawSink<'a>>,
 }
 
 impl<'a> BlobReader<'a> {
     /// `verify` checks every chunk ID; without it the AEAD alone
-    /// authenticates each blob (see [`decode_chunk_into`]).
+    /// authenticates each blob (see [`decode_chunk_into`]). Decodes as
+    /// [`ChunkKind::Data`]; see [`Self::with_kind`].
     pub(crate) fn new(
         storage: &'a dyn StorageBackend,
         crypto: &'a dyn CryptoEngine,
@@ -154,8 +159,14 @@ impl<'a> BlobReader<'a> {
             storage,
             crypto,
             verify,
+            kind: ChunkKind::Data,
             raw_sink: None,
         }
+    }
+
+    /// The same reader, decoding with the size limit of `kind`.
+    pub(crate) fn with_kind(self, kind: ChunkKind) -> Self {
+        Self { kind, ..self }
     }
 
     /// The same reader, handing each decoded blob's stored bytes to `sink`
@@ -171,7 +182,7 @@ impl<'a> BlobReader<'a> {
     /// `open_range` request into the raw buffer of `bufs`, then for each blob
     /// in order: poll `stopping`, read the blob's stored bytes, decode them in
     /// place into the plaintext buffer (size hint `blob.size_hint()`, this
-    /// reader's verify flag), and call `visit` with the plaintext or the
+    /// reader's kind and verify flag), and call `visit` with the plaintext or the
     /// decode error.
     ///
     /// A decode error does not end the group. A visitor error ends it at once
@@ -219,9 +230,16 @@ impl<'a> BlobReader<'a> {
             };
             // The decode below destroys the stored bytes; the sink gets a copy.
             let kept = self.raw_sink.map(|_| raw.to_vec());
-            let decoded =
-                decode_chunk_into(raw, at, self.crypto, blob.size_hint(), self.verify, plain)
-                    .map(|()| &mut *plain);
+            let decoded = decode_chunk_into(
+                raw,
+                at,
+                self.crypto,
+                blob.size_hint(),
+                self.kind,
+                self.verify,
+                plain,
+            )
+            .map(|()| &mut *plain);
             if let (Some(sink), Some(kept), Ok(_)) = (self.raw_sink, &kept, &decoded) {
                 sink(&blob.chunk_id(), kept);
             }

@@ -1,4 +1,4 @@
-use crate::compress;
+use crate::compress::{self, ChunkKind};
 use vykar_crypto::CryptoEngine;
 use vykar_types::chunk_id::ChunkId;
 use vykar_types::error::{Result, VykarError};
@@ -241,12 +241,14 @@ pub use vykar_types::chunk_decode::{BlobLocation, ChunkDecodeError, ChunkDecodeS
 /// readers in `repo::blob_read` read each blob once and decode it in place.
 /// `out` is cleared and filled; on error its contents are unspecified.
 /// `hint` is also the ZSTD output size, see
-/// [`compress::decompress_into_with_hint`].
+/// [`compress::decompress_into_with_hint`]. `kind` picks the decompressed
+/// size limit; a None-tagged chunk is not size-checked.
 pub fn decode_chunk_into(
     raw: &mut [u8],
     at: BlobLocation,
     crypto: &dyn CryptoEngine,
     hint: Option<usize>,
+    kind: ChunkKind,
     verify: bool,
     out: &mut Vec<u8>,
 ) -> std::result::Result<(), ChunkDecodeError> {
@@ -258,7 +260,7 @@ pub fn decode_chunk_into(
         crypto,
     )
     .map_err(|e| fail(ChunkDecodeStage::Decrypt(Box::new(e))))?;
-    compress::decompress_into_with_hint(compressed, hint, out)
+    compress::decompress_chunk_into(compressed, hint, kind, out)
         .map_err(|e| fail(ChunkDecodeStage::Decompress(Box::new(e))))?;
     if let Some(expected) = hint
         && out.len() != expected

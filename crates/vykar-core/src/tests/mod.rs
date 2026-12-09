@@ -63,6 +63,7 @@ mod sim_explore;
 mod sim_regressions;
 mod single_writer;
 pub(crate) mod tree_cache;
+mod tree_chunk_limit;
 pub(crate) mod tree_cut;
 mod two_openers;
 mod upgrade;

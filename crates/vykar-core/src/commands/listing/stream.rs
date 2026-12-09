@@ -7,6 +7,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 use tracing::info;
 
+use crate::compress::ChunkKind;
 use crate::repo::Repo;
 use crate::repo::control::CancelToken;
 use crate::repo::format::{BlobLocation, decode_chunk_into};
@@ -343,6 +344,7 @@ impl<'a> LazyItemStream<'a> {
             },
             self.crypto.as_ref(),
             None,
+            ChunkKind::Tree,
             false,
             &mut plaintext,
         )?;
@@ -410,6 +412,7 @@ impl<'a> LazyItemStream<'a> {
             at,
             self.crypto.as_ref(),
             None,
+            ChunkKind::Tree,
             false,
             &mut plaintext,
         ) {

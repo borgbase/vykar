@@ -13,6 +13,7 @@ use super::format::{BlobLocation, decode_chunk_into};
 use super::pack::try_read_blob_from_pack;
 use super::relocate::{Located, MAX_RELOCATE_ROUNDS, Relocator, pack_not_found};
 use super::tree_cache::TreeChunkCache;
+use crate::compress::ChunkKind;
 use vykar_crypto::CryptoEngine;
 use vykar_types::chunk_id::ChunkId;
 use vykar_types::error::{Result, VykarError};
@@ -63,7 +64,15 @@ fn probe_cache(
             pack_offset,
             stored_size,
         };
-        match decode_chunk_into(&mut bytes, at, crypto, None, false, &mut plain) {
+        match decode_chunk_into(
+            &mut bytes,
+            at,
+            crypto,
+            None,
+            ChunkKind::Tree,
+            false,
+            &mut plain,
+        ) {
             Ok(()) => decoded.push(DecodedBlob {
                 result_idxs: smallvec::smallvec![i],
                 plaintext: plain,
@@ -278,19 +287,38 @@ impl Repo {
             entry.pack_id,
             entry.pack_offset,
             entry.stored_size,
+            ChunkKind::Data,
+        )
+    }
+
+    /// [`Self::read_chunk`] for a tree chunk (tree-chunk size limit).
+    #[cfg(test)]
+    pub(crate) fn read_tree_chunk(&self, chunk_id: &ChunkId) -> Result<Vec<u8>> {
+        let entry = self
+            .chunk_index
+            .get(chunk_id)
+            .ok_or(VykarError::ChunkNotInIndex(*chunk_id))?;
+        self.read_chunk_located(
+            chunk_id,
+            entry.pack_id,
+            entry.pack_offset,
+            entry.stored_size,
+            ChunkKind::Tree,
         )
     }
 
     /// Read and decrypt a chunk at explicit coordinates, with relocation: a
     /// 404 reads the chunk where the latest head stores it, at most
     /// [`MAX_RELOCATE_ROUNDS`] times; a chunk the latest head no longer has
-    /// is [`VykarError::ChunkRemovedDuringRead`].
+    /// is [`VykarError::ChunkRemovedDuringRead`]. `kind` picks the
+    /// decompressed size limit.
     fn read_chunk_located(
         &self,
         chunk_id: &ChunkId,
         mut pack_id: PackId,
         mut pack_offset: u64,
         mut stored_size: u32,
+        kind: ChunkKind,
     ) -> Result<Vec<u8>> {
         let mut rounds = 0;
         let mut blob_data = loop {
@@ -327,6 +355,7 @@ impl Repo {
             },
             self.crypto.as_ref(),
             None,
+            kind,
             false,
             &mut plaintext,
         )?;
@@ -361,6 +390,7 @@ impl Repo {
             },
             self.crypto.as_ref(),
             None,
+            ChunkKind::Data,
             false,
             &mut plaintext,
         )?;
@@ -402,7 +432,7 @@ impl Repo {
         }
         let mut asm = Assembler::new(chunks.len(), out, None);
         let all: Vec<usize> = (0..chunks.len()).collect();
-        self.read_coalesced_slots(chunks, &all, &mut asm, None, cancel)?;
+        self.read_coalesced_slots(chunks, &all, &mut asm, None, ChunkKind::Data, cancel)?;
         asm.finish();
         Ok(())
     }
@@ -412,14 +442,15 @@ impl Repo {
     /// after the call, chunk `i` is `out[start_i..ends[i]]` with
     /// `start_0 = out.len()` on entry and `start_i = ends[i-1]`. `ends` is
     /// cleared first. Same output, ordering, cancellation and error
-    /// contract; on error `out` and `ends` are unspecified.
+    /// contract; on error `out` and `ends` are unspecified. Chunks decode
+    /// with the tree-chunk size limit ([`ChunkKind::Tree`]).
     ///
     /// With [`TreeChunkSource::CacheFirst`] every chunk is first looked up in
     /// the cache (on up to `min(available_parallelism, 8)` threads, in
     /// batches of [`CACHE_BATCH`]) and decoded like a pack read; an entry
     /// that does not decode is deleted and counts as a miss. Misses are then
-    /// read from storage exactly as `read_chunks_coalesced_into` reads them,
-    /// and what was downloaded is written to the cache. With
+    /// read from storage as `read_chunks_coalesced_into` reads them (but
+    /// with the tree-chunk limit), and what was downloaded is written to the cache. With
     /// [`TreeChunkSource::Storage`] the cache is neither read nor written.
     /// A cache failure is never an error.
     pub(crate) fn read_tree_chunks_split(
@@ -441,7 +472,7 @@ impl Repo {
             _ => {
                 let mut asm = Assembler::new(chunks.len(), out, ends);
                 let all: Vec<usize> = (0..chunks.len()).collect();
-                self.read_coalesced_slots(chunks, &all, &mut asm, None, cancel)?;
+                self.read_coalesced_slots(chunks, &all, &mut asm, None, ChunkKind::Tree, cancel)?;
                 asm.finish();
                 return Ok(());
             }
@@ -476,7 +507,14 @@ impl Repo {
             (0, 0)
         } else {
             let sink: RawSink<'_> = &|id: &ChunkId, raw: &[u8]| cache.insert(id, raw);
-            self.read_coalesced_slots(chunks, &misses, &mut asm, Some(sink), cancel)?
+            self.read_coalesced_slots(
+                chunks,
+                &misses,
+                &mut asm,
+                Some(sink),
+                ChunkKind::Tree,
+                cancel,
+            )?
         };
         asm.finish();
         tracing::debug!(
@@ -493,13 +531,15 @@ impl Repo {
 
     /// Phases 1-3 of a coalesced read over the slots in `todo` (ascending
     /// indices into `chunks`), accepted into `asm`; `sink` receives the
-    /// stored bytes of every blob that decoded. Returns (range reads, bytes).
+    /// stored bytes of every blob that decoded; `kind` picks the
+    /// decompressed size limit. Returns (range reads, bytes).
     fn read_coalesced_slots(
         &self,
         chunks: &[(ChunkId, PackId, u64, u32)],
         todo: &[usize],
         asm: &mut Assembler<'_>,
         sink: Option<RawSink<'_>>,
+        kind: ChunkKind,
         cancel: &CancelToken,
     ) -> Result<(usize, u64)> {
         // --- Phase 1: group by pack, one blob per distinct location ---
@@ -559,7 +599,8 @@ impl Repo {
         let started = Instant::now();
         let width = self.request_width();
         let threads = width.min(groups.len());
-        let mut reader = BlobReader::new(self.storage.as_ref(), self.crypto.as_ref(), false);
+        let mut reader =
+            BlobReader::new(self.storage.as_ref(), self.crypto.as_ref(), false).with_kind(kind);
         if let Some(sink) = sink {
             reader = reader.with_raw_sink(sink);
         }

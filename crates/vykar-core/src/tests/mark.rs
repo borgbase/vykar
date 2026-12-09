@@ -187,7 +187,7 @@ impl Fx {
         load_snapshot_meta(&self.open(), name).unwrap().item_ptrs
     }
 
-    fn report(&self) -> Result<UnreferencedReport> {
+    pub(super) fn report(&self) -> Result<UnreferencedReport> {
         commands::compact::report_unreferenced(&self.config, self.pass, &CancelToken::new())
     }
 
@@ -1005,12 +1005,23 @@ pub(super) fn replace_tree_chunk(
     k: usize,
     edit: impl FnOnce(Vec<u8>) -> Vec<u8>,
 ) -> ChunkId {
+    replace_tree_chunk_with(fx, name, k, Compression::None, edit)
+}
+
+/// [`replace_tree_chunk`], storing the new tree chunk with `compression`.
+pub(super) fn replace_tree_chunk_with(
+    fx: &Fx,
+    name: &str,
+    k: usize,
+    compression: Compression,
+    edit: impl FnOnce(Vec<u8>) -> Vec<u8>,
+) -> ChunkId {
     let mut repo = fx.open();
     let old = load_snapshot_meta(&repo, name).unwrap().item_ptrs[k];
-    let chunk = edit(repo.read_chunk(&old).unwrap());
+    let chunk = edit(repo.read_tree_chunk(&old).unwrap());
     let mut ws = repo.begin_write_session(&WriteSessionOptions::default());
     let (id, _, _) = ws
-        .store_chunk(&repo, &chunk, Compression::None, PackType::Tree)
+        .store_chunk(&repo, &chunk, compression, PackType::Tree)
         .unwrap();
     repo.unchecked_writer().save_session(ws).unwrap();
     edit_item_ptrs(&repo, name, |ptrs| ptrs[k] = id);

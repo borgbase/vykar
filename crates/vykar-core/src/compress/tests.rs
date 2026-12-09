@@ -911,3 +911,125 @@ fn limited_read_fails_once_past_its_limit() {
     .unwrap_err();
     assert!(err.to_string().contains("exceeds limit"), "got {err}");
 }
+
+/// Patterned plaintext of `len` bytes that zstd and lz4 compress well.
+fn patterned(len: usize) -> Vec<u8> {
+    (0..len).map(|i| (i % 251) as u8).collect()
+}
+
+const ABOVE_DATA_LIMIT: usize = 40 << 20;
+
+#[test]
+fn tree_kind_decodes_zstd_and_lz4_above_data_limit() {
+    let payload = patterned(ABOVE_DATA_LIMIT);
+    for codec in [Compression::Zstd { level: 1 }, Compression::Lz4] {
+        let compressed = compress(codec, &payload).unwrap();
+        let mut out = Vec::new();
+        decompress_chunk_into(&compressed, None, ChunkKind::Tree, &mut out).unwrap();
+        assert!(out == payload, "{codec:?}");
+        decompress_chunk_into(&compressed, Some(payload.len()), ChunkKind::Tree, &mut out).unwrap();
+        assert!(out == payload, "{codec:?} with hint");
+        assert!(
+            decompress_chunk_into(&compressed, None, ChunkKind::Data, &mut out).is_err(),
+            "{codec:?}"
+        );
+        assert!(
+            decompress_into_with_hint(&compressed, None, &mut out).is_err(),
+            "{codec:?}"
+        );
+    }
+}
+
+#[test]
+fn none_tag_is_not_size_checked_for_either_kind() {
+    let payload = patterned(ABOVE_DATA_LIMIT);
+    let stored = compress(Compression::None, &payload).unwrap();
+    for kind in [ChunkKind::Data, ChunkKind::Tree] {
+        let mut out = Vec::new();
+        decompress_chunk_into(&stored, None, kind, &mut out).unwrap();
+        assert!(out == payload, "{kind:?}");
+    }
+}
+
+#[test]
+fn tree_kind_decodes_unsized_zstd_frame_above_data_limit() {
+    let payload = patterned(ABOVE_DATA_LIMIT);
+    let mut compressed = Vec::new();
+    compress_stream_zstd(&mut compressed, 1, |w| {
+        std::io::Write::write_all(w, &payload)?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(zstd::bulk::Decompressor::upper_bound(&compressed[1..]).is_none());
+    let mut out = Vec::new();
+    decompress_chunk_into(&compressed, None, ChunkKind::Tree, &mut out).unwrap();
+    assert!(out == payload);
+    assert!(decompress_chunk_into(&compressed, None, ChunkKind::Data, &mut out).is_err());
+}
+
+#[test]
+fn tree_kind_unsized_zstd_frame_does_not_keep_limit_capacity() {
+    let payload = vec![0x42; 4096];
+    let mut compressed = Vec::new();
+    compress_stream_zstd(&mut compressed, 1, |w| {
+        std::io::Write::write_all(w, &payload)?;
+        Ok(())
+    })
+    .unwrap();
+    let mut out = Vec::new();
+    decompress_chunk_into(&compressed, None, ChunkKind::Tree, &mut out).unwrap();
+    assert_eq!(out, payload);
+    assert!(out.capacity() < 1 << 20);
+}
+
+/// The first one-shot attempt for an unsized frame reserves at most the
+/// data-chunk limit, whatever the kind; every other case is unchanged.
+#[test]
+fn zstd_bulk_capacity_first_attempt() {
+    let data = MAX_DECOMPRESS_SIZE as usize;
+    let tree = MAX_TREE_DECOMPRESS_SIZE as usize;
+    // Unsized frame: the data limit first, for both kinds.
+    assert_eq!(zstd_bulk_capacity(None, None, tree).unwrap(), (data, false));
+    assert_eq!(zstd_bulk_capacity(None, None, data).unwrap(), (data, false));
+    // Data results as before the tree kind existed.
+    assert_eq!(zstd_bulk_capacity(Some(0), None, data).unwrap(), (1, true));
+    assert_eq!(
+        zstd_bulk_capacity(Some(100), None, data).unwrap(),
+        (100, true)
+    );
+    assert_eq!(
+        zstd_bulk_capacity(Some(data + 1), None, data).unwrap(),
+        (data, true)
+    );
+    assert_eq!(zstd_bulk_capacity(None, Some(0), data).unwrap(), (1, true));
+    assert_eq!(
+        zstd_bulk_capacity(None, Some(data), data).unwrap(),
+        (data, true)
+    );
+    assert!(zstd_bulk_capacity(None, Some(data + 1), data).is_err());
+    // A recorded size between the two limits is accepted only as a tree chunk.
+    assert_eq!(
+        zstd_bulk_capacity(None, Some(data + 1), tree).unwrap(),
+        (data + 1, true)
+    );
+    assert!(zstd_bulk_capacity(None, Some(tree + 1), tree).is_err());
+}
+
+#[test]
+fn tree_kind_rejects_corrupt_zstd_frames() {
+    let mut out = Vec::new();
+    assert!(decompress_chunk_into(&[TAG_ZSTD], None, ChunkKind::Tree, &mut out).is_err());
+    assert!(
+        decompress_chunk_into(ZSTD_EMPTY_COMPRESSED_BLOCK, None, ChunkKind::Tree, &mut out)
+            .is_err()
+    );
+    assert!(
+        decompress_chunk_into(
+            ZSTD_EMPTY_COMPRESSED_BLOCK,
+            Some(6),
+            ChunkKind::Tree,
+            &mut out
+        )
+        .is_err()
+    );
+}

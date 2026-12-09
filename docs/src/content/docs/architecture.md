@@ -107,7 +107,7 @@ Rationale:
 - No repository-wide format version lock-in for compression choice
 - When the codec output is not smaller than the chunk, the chunk is stored with the None tag instead. A repository written with LZ4, ZSTD or `auto` can therefore hold None-tagged chunks; every reader already decodes every tag, so this is no format change
 - ZSTD compression reuses a thread-local compressor context per level, reducing allocation churn in parallel backup paths
-- Decompression enforces a hard output cap (32 MiB) to bound memory usage and mitigate decompression-bomb inputs
+- Decompression enforces a hard output cap to bound memory usage and mitigate decompression-bomb inputs. File-data chunks are capped at 32 MiB (the chunker already caps them at 16 MiB). Tree (item-stream) chunks are capped at 1 GiB: one file's chunk-reference list is one listing entry and is never split, so a tree chunk grows with the largest file's reference list (about 45 bytes per reference). 1 GiB is the readers' limit; backup and `check --repair` refuse to write a tree chunk that comes within 64 KiB of it, failing with an error that names the file, so no unreadable tree chunk is stored. It is not a size every backend stores: vykar-server refuses an object over 512 MiB at pack upload. None-tagged chunks have no cap
 
 ### Deduplication
 
@@ -401,7 +401,7 @@ Each `SnapshotEntry` contains: `name`, `id` (32-byte random), `time`, `source_la
 | size | u32 | Uncompressed (original) size |
 | csize | u32 | Stored size (compressed + encrypted) |
 
-The uncompressed `size` is stored per-reference so the restore path can size its output buffers up front, pass it as a size hint to the ZSTD one-shot decompressor, and then validate the decoded length against it. The chunk index holds only the stored size; readers without this field (e.g. `check --verify-data`) use the same decompressor and take the size from the ZSTD frame header instead, so both paths accept and reject the same frames. Every chunk read (restore, `read_chunk`, coalesced reads, the item stream and `check --verify-data`) decodes through `repo::format::decode_chunk_into`, which takes the size hint as an optional argument.
+The uncompressed `size` is stored per-reference so the restore path can size its output buffers up front, pass it as a size hint to the ZSTD one-shot decompressor, and then validate the decoded length against it. The chunk index holds only the stored size; readers without this field (e.g. `check --verify-data`) use the same decompressor and take the size from the ZSTD frame header instead, so both paths accept and reject the same frames. Every chunk read (restore, `read_chunk`, coalesced reads, the item stream and `check --verify-data`) decodes through `repo::format::decode_chunk_into`, which takes the size hint as an optional argument and the chunk kind (`ChunkKind::Data` or `Tree`), which picks the decompression cap. `check --verify-data` cannot tell the kinds apart (neither the pack nor the index entry records it) and uses the tree cap for every chunk, so it accepts a data chunk between 32 MiB and 1 GiB that restore refuses; vykar never writes one.
 
 ### Segmented Index (v6)
 

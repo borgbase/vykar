@@ -10,6 +10,7 @@ use crate::commands::list::{
 use crate::commands::mark::{
     ChunkOutcome, OnChunkError, TreeChunkSet, default_decode_threads, walk_tree_chunks,
 };
+use crate::compress::ChunkKind;
 use crate::config::VykarConfig;
 use crate::index::{ChunkIndexEntry, LiveIndex};
 use crate::repo::control::{CancelToken, EventSink};
@@ -1543,6 +1544,11 @@ fn drop_trailer_issues_covered_by_maps(
 
 /// Decrypt, decompress, and recompute ChunkId for one blob, decoding in place
 /// in `raw`. Returns 1 on success, 0 on error.
+///
+/// Neither the pack nor the index entry says whether a chunk holds file data
+/// or an item stream, so every chunk decodes with the tree-chunk size limit
+/// ([`ChunkKind::Tree`]): a data chunk between that and the data limit
+/// passes here but is refused by restore. vykar never writes one.
 fn verify_single_chunk(
     crypto: &dyn CryptoEngine,
     at: BlobLocation,
@@ -1552,7 +1558,7 @@ fn verify_single_chunk(
     // A fresh buffer per chunk: a reused one changes how much a frame
     // without a recorded size may decode to before it is rejected.
     let mut out = Vec::new();
-    let Err(e) = decode_chunk_into(raw, at, crypto, None, true, &mut out) else {
+    let Err(e) = decode_chunk_into(raw, at, crypto, None, ChunkKind::Tree, true, &mut out) else {
         return 1;
     };
     let detail = match e.stage {

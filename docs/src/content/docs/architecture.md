@@ -598,6 +598,8 @@ begin_write_session(&WriteSessionOptions { session_id, upload limits }) → a Wr
   → pack SnapshotMeta in memory (do not write snapshots/<id> yet)
 ```
 
+The threads, channels and memory accounts of the pipeline step are charted in [Parallel Pipeline](#parallel-pipeline).
+
 #### Phase 2: Commit
 
 The commit mode is recorded per repository in `config` (`multi_writer`, written by init and `vykar upgrade` when the storage passes the init-time put-if-absent check, the one index heads are created with, see [Commit modes](#commit-modes)): **multi-writer**, where commits run side by side and a client whose storage does not pass this handle's check refuses (`MultiWriterUnsupported`) instead of falling back, and **single-writer**, which commits one writer at a time: the single-writer check (see [Commit modes](#commit-modes)) and heads written with EXISTS, a plain PUT and a read-back. A backup decides it right after open, before the upload (`Repo::commit_mode`). An undecided check (no write permission, a transport failure) fails the backup. Index heads follow the repository's mode: put-if-absent on a multi-writer repository from every handle, EXISTS, a plain PUT and a read-back on a single-writer one; a create the storage refuses after the check passed fails the commit. A backup whose session marker record is not continuous at its commit mark (a machine suspended for over 30 minutes, marker writes failing that long, a slow marker write, a marker found missing) applies the suspend rule there, in both modes: another client may have taken its session for ended, so it reads `config` again and takes the mode it names (restarting its protection once if the mode changed), refuses (`StaleChunksDuringCommit`) when its packs may be past the commit rule's age limit, restarts its marker record, and re-checks its reused chunks on every attempt.
@@ -1054,15 +1056,22 @@ vykar compact --report-unreferenced
 Backup uses a bounded pipeline:
 
 ```mermaid
-flowchart LR
-    walk["Walk<br/>(sequential)"] --> workers["Workers ×N<br/>read / chunk / hash"]
-    walk -- entries needing no read, in batches --> consumer
-    workers --> consumer["Consumer<br/>(sequential)<br/>dedup + commit"]
-    consumer --> uploads["Uploads<br/>bounded concurrency"]
-    budget["MemoryBudget"] -. caps in-flight bytes .-> workers
-    budget -. caps in-flight bytes .-> consumer
-    budget -. bounds sealed packs .-> uploads
+flowchart TB
+    stat["readdir / stat thread<br/>(up to 1024 events ahead)"] --> walk["Walk thread<br/>file-cache lookup, segment plan,<br/>sequence numbers"]
+    walk -- "files to read<br/>work channel (2N)" --> workers["Workers ×N<br/>chunk → hash → filter + table<br/>new chunk: compress + encrypt"]
+    walk -- "entries needing no read<br/>walk channel (16 batches of ≤128)" --> reorder
+    workers -- "result channel (N + pipeline_depth)<br/>≤16 MiB file: one message<br/>larger file / segment: one per chunk" --> reorder["Reorder buffer<br/>(walk order)"]
+    reorder --> consumer["Consumer (sequential)<br/>session dedup, pack writers,<br/>listing, file cache"]
+    consumer -- "data packs" --> uploads["Upload pool<br/>transfer_width + 2 threads<br/>trailer, pack ID, PUT"]
+    consumer -- "tree packs (item stream)" --> uploads
+    uploads --> journal["Confirmed packs:<br/>index entries + session journal"]
+    budget["MemoryBudget"] -. "charges files ≤16 MiB before the read" .-> walk
+    budget -. "charges each streamed chunk" .-> workers
+    budget -. "released on commit;<br/>open-pack account" .-> consumer
+    budget -. "sealed-pack account" .-> uploads
 ```
+
+In the terms of the literature this is an ordered task farm inside a bounded pipeline (serial in order → parallel → serial in order): the reorder buffer makes the snapshot depend on walk order, not on thread scheduling. The `MemoryBudget` is credit-based flow control weighted by bytes, and its head rule (item 3) is what keeps the bounded buffers from deadlocking: the entry the consumer waits for is never held back by read-ahead behind it.
 
 1. Sequential walk stage emits file work. Entries that need no read (cache hits, directories and other non-file items, walk-time skips) bypass the workers: the walk sends them to the consumer in batches of up to 128, on a channel of 16 batches. While 8192 such entries wait in the consumer's reorder buffer behind an earlier file, the consumer takes no more batches (it keeps taking worker results). So the walk converts at most about 10,500 of them ahead of a slow file, whatever the size of the tree (its stat thread looks up to 1024 entries further ahead).
 2. N workers (N = effective threads, at least 1) in a crossbeam-channel pipeline read/chunk/hash files and classify chunks (hash-only vs prepacked)

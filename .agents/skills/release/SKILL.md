@@ -21,7 +21,10 @@ two places to update:
 - `Cargo.toml` — the `version` field under `[workspace.package]`
 - `crates/vykar-gui/macos/Info.plist` (update both `CFBundleVersion` and `CFBundleShortVersionString`)
 
-Run `cargo check` to regenerate `Cargo.lock` with the new versions.
+Run `cargo check` to regenerate `Cargo.lock` with the new versions, then
+`(cd fuzz && cargo check --bins)` to regenerate `fuzz/Cargo.lock`: `fuzz/` is
+excluded from the workspace and has its own lockfile, which also records the
+vykar crate versions. Commit both lockfiles with the bump.
 
 ### 3. Commit, tag, and push
 

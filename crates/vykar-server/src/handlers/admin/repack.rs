@@ -44,11 +44,24 @@ pub(super) async fn repack(
 
     let state_clone = state.clone();
 
-    let results =
-        tokio::task::spawn_blocking(move || execute_repack(&state_clone, &plan, &mut reservation))
-            .await
-            .map_err(|e| ServerError::Internal(e.to_string()))?
-            .map_err(ServerError::Internal)?;
+    // One plan at a time per data directory: `execute_repack`'s rollback
+    // unlinks the packs its plan renamed into place, which is safe only if no
+    // other plan can find such a pack in the meantime and return it to its
+    // client (byte-identical ops name the same content-addressed pack). The
+    // cost is that a second repack waits for the first. That is bounded by
+    // the client's repack response timeout (60 min,
+    // `HTTP_REPACK_RECV_RESPONSE_TIMEOUT`); a repack that times out while
+    // queued still runs here later and, since current clients delete sources
+    // themselves, leaves only orphan new packs, as any timed-out repack does.
+    // A queued repack also holds one of the admin router's two concurrency
+    // slots while it waits.
+    let results = tokio::task::spawn_blocking(move || {
+        let _repack_guard = state_clone.lock_repack();
+        execute_repack(&state_clone, &plan, &mut reservation)
+    })
+    .await
+    .map_err(|e| ServerError::Internal(e.to_string()))?
+    .map_err(ServerError::Internal)?;
 
     Ok(axum::Json(results).into_response())
 }
@@ -317,6 +330,19 @@ fn execute_repack(
             renamed.push((new_pack_path.clone(), pack_offset));
             result_packs.insert(new_pack_path.clone());
 
+            #[cfg(test)]
+            {
+                let hook = state
+                    .inner
+                    .repack_after_rename
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take();
+                if let Some(hook) = hook {
+                    hook();
+                }
+            }
+
             // Fsync the parent so the rename survives power loss before we ack.
             if let Some(parent) = new_pack_path.parent() {
                 vykar_common::fs::fsync_dir(parent)
@@ -340,9 +366,12 @@ fn execute_repack(
     if let Err(e) = phase_a {
         // Roll back: a failed plan must destroy nothing. Every renamed path
         // was freshly created by this plan (existing targets take the
-        // already-present branch above and are never renamed over), so
-        // removing them cannot destroy referenced data. Quota is subtracted
-        // only for packs actually removed.
+        // already-present branch above and are never renamed over), and no
+        // other repack can have observed it since: the caller holds
+        // `lock_repack` for the whole plan, so no concurrent plan can take
+        // the already-present branch for it and return it to its client.
+        // Removing them therefore cannot destroy referenced data. Quota is
+        // subtracted only for packs actually removed.
         for (path, bytes) in &renamed {
             if std::fs::remove_file(path).is_ok() {
                 state.sub_quota_usage(*bytes);
@@ -1150,5 +1179,55 @@ mod tests {
         .await;
         let data = std::fs::read(tmp.path().join(&key)).unwrap();
         assert_eq!(data, build_pack(&[b"alpha"]).0);
+    }
+    /// Two byte-identical ops race for one content-addressed pack X: plan A
+    /// renames X into place and then fails (its second source is missing), so
+    /// its rollback unlinks X. Plan B, started while A is paused after its
+    /// rename, must not return X while A can still unlink it: the repack lock
+    /// makes B wait for A and create X itself.
+    #[tokio::test]
+    async fn concurrent_identical_repack_survives_rollback() {
+        let (router, state, tmp) = setup_app(0);
+        let (pack_bytes, refs) = build_pack(&[b"alpha", b"beta", b"gamma"]);
+        let source_key = write_pack(tmp.path(), &pack_bytes);
+        let missing_key = format!("packs/ab/{}", "ab".repeat(32));
+        let op = repack_op(&source_key, &refs[..2], false);
+
+        let (paused_tx, paused_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        *state.inner.repack_after_rename.lock().unwrap() = Some(Box::new(move || {
+            let _ = paused_tx.send(());
+            // Bounded, so a broken test cannot hang the suite.
+            let _ = release_rx.recv_timeout(std::time::Duration::from_secs(30));
+        }));
+
+        let body_a = repack_body(&[op.clone(), repack_op(&missing_key, &refs[..1], false)]);
+        let plan_a = tokio::spawn(authed_post(router.clone(), "/?repack", body_a));
+        tokio::time::timeout(std::time::Duration::from_secs(30), paused_rx)
+            .await
+            .expect("plan A reaches its rename")
+            .unwrap();
+
+        let mut plan_b = tokio::spawn(authed_post(router, "/?repack", repack_body(&[op])));
+        // Without the lock B finishes here; with it B waits for A. Either
+        // way, release A after a bounded wait rather than waiting for B.
+        let early_b =
+            tokio::time::timeout(std::time::Duration::from_millis(500), &mut plan_b).await;
+        release_tx.send(()).unwrap();
+
+        let resp_a = plan_a.await.unwrap();
+        assert_status(&resp_a, StatusCode::INTERNAL_SERVER_ERROR);
+        let resp_b = match early_b {
+            Ok(resp) => resp.unwrap(),
+            Err(_) => plan_b.await.unwrap(),
+        };
+        assert_status(&resp_b, StatusCode::OK);
+        let result: serde_json::Value = serde_json::from_slice(&body_bytes(resp_b).await).unwrap();
+        let new_pack = result["completed"][0]["new_pack"].as_str().unwrap();
+        assert!(
+            tmp.path().join(new_pack).exists(),
+            "the pack plan B returned was deleted by plan A's rollback"
+        );
+        assert_eq!(state.quota_reserved(), 0);
     }
 }

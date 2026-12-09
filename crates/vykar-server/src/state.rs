@@ -38,6 +38,14 @@ pub(crate) struct AppStateInner {
 
     /// Conditional-GET record for `index` (see `crate::index_etag`).
     pub(crate) index_validator: Mutex<Option<IndexValidator>>,
+
+    /// Serializes server-side repack plans (see `lock_repack`).
+    pub(crate) repack_lock: Mutex<()>,
+
+    /// Test hook run once, right after a repack op renames its new pack into
+    /// place: lets a test pause a plan between its rename and its rollback.
+    #[cfg(test)]
+    pub(crate) repack_after_rename: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 pub(crate) fn read_unpoisoned<'a, T>(
@@ -158,6 +166,9 @@ impl AppState {
                 last_backup_at: RwLock::new(None),
                 part_uploads: PartUploads::default(),
                 index_validator: Mutex::new(None),
+                repack_lock: Mutex::new(()),
+                #[cfg(test)]
+                repack_after_rename: Mutex::new(None),
             }),
         })
     }
@@ -169,6 +180,17 @@ impl AppState {
     pub(crate) fn lock_index_validator(&self) -> MutexGuard<'_, Option<IndexValidator>> {
         self.inner
             .index_validator
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Held for the whole of one repack plan, so no repack observes another
+    /// plan's new pack between its rename and that plan's end (when a failed
+    /// plan's rollback may unlink it). Taken on a blocking thread; the guard
+    /// is `!Send`: never hold it across an `.await`.
+    pub(crate) fn lock_repack(&self) -> MutexGuard<'_, ()> {
+        self.inner
+            .repack_lock
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }

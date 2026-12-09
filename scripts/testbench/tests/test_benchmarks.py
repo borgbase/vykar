@@ -126,6 +126,36 @@ class SocketBufferGateTests(unittest.TestCase):
         self.assertFalse(cfg.out_root.exists())
 
 
+class BackfillConfigTests(unittest.TestCase):
+    def build(self, tmp: str, **kw) -> benchmarks.BenchmarkConfig:
+        env = {"RUNTIME_ROOT": os.path.join(tmp, "runtime"), "REPO_ROOT": "/mnt/repos/custom-root"}
+        with mock.patch.dict("os.environ", env), \
+                mock.patch("vykar_testbench.benchmarks.ensure_required_commands"), \
+                redirect_stderr(io.StringIO()):
+            return benchmarks.build_config(runs=1, **{"tool": None, **kw})
+
+    def test_tool_run_backfills_from_the_benchmarks_dir_by_default(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self.build(tmp, tool="vykar")
+            argv = benchmarks.report_argv(cfg)
+            self.assertEqual(argv[argv.index("--backfill-root") + 1],
+                             str(Path(tmp, "runtime", "benchmarks").resolve()))
+            self.assertEqual(argv[argv.index("--selected-tool") + 1], "vykar")
+            self.assertNotIn("--backfill-root", benchmarks.report_argv(self.build(tmp)))
+            self.assertNotIn("--backfill-root", benchmarks.report_argv(self.build(tmp, tool="vykar", backfill=False)))
+
+    def test_backfill_from_pins_the_sources(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp, "overnight")
+            src.mkdir()
+            argv = benchmarks.report_argv(self.build(tmp, tool="vykar", backfill_from=[str(src)]))
+            self.assertEqual([argv[i + 1] for i, a in enumerate(argv) if a == "--backfill-root"], [str(src.resolve())])
+            with self.assertRaises(benchmarks.ConfigError):
+                self.build(tmp, backfill_from=[str(src)])  # needs --tool
+            with self.assertRaises(benchmarks.ConfigError):
+                self.build(tmp, tool="vykar", backfill_from=[str(Path(tmp, "nope"))])
+
+
 class ParserTests(unittest.TestCase):
     def test_new_flags(self) -> None:
         args = benchmarks.build_parser().parse_args(

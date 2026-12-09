@@ -6,6 +6,11 @@ wall time, throughput (dataset size / wall), CPU, peak RSS (maxrss_kb),
 context switches, block I/O, repository size and, for shaped S3 runs, the
 bytes on the wire. Ops are named `<tool>_<phase>`: `backup` (the `full`
 workload), `incremental`, `unchanged` and `restore`.
+
+`--backfill-root DIR` fills tools this run has no data for (by default every
+tool but the one it measured) from the newest earlier results.json at or
+below DIR that ran under the same conditions (`run_conditions`); backfilled
+tools get a `*` on the chart and a note naming their source run.
 """
 
 from __future__ import annotations
@@ -14,6 +19,7 @@ import argparse
 import datetime
 import json
 import math
+import os
 import pathlib
 import re
 import statistics
@@ -141,6 +147,139 @@ def _record_has_data(record: dict | None) -> bool:
     return int(record.get("run_count", 0) or 0) - int(record.get("failed_runs", 0) or 0) > 0
 
 
+# ---------------------------------------------------------------------------
+# Backfill: tools missing from this run, taken from earlier runs under the same conditions
+# ---------------------------------------------------------------------------
+
+BACKFILL_MODES = ("nonselected", "missing")
+_SKIP_DIRS = {"runs", "reports", "restore", "logs"}
+
+
+def run_conditions(meta: dict) -> dict:
+    """What has to match before results from two runs can sit side by side."""
+    corpus = meta.get("corpus") or {}
+    return {
+        "kind": meta.get("kind"),
+        "backend": meta.get("backend"),
+        "corpus": corpus.get("spec_hash"),
+        "generator_version": corpus.get("generator_version"),
+        "rtt_ms": meta.get("rtt_ms"),
+        "rate": meta.get("rate"),
+        "cold_restore": meta.get("cold_restore"),
+        "drop_caches": meta.get("drop_caches"),
+        "storage_settle": meta.get("storage_settle"),
+    }
+
+
+def condition_mismatches(current: dict, other: dict) -> list[str]:
+    """Conditions that differ between two runs' meta ("key other != current"); empty when they match."""
+    a, b = run_conditions(current), run_conditions(other)
+    if a["corpus"] is None:
+        return ["current run has no corpus spec hash"]
+    return [f"{k} {b[k]!r} != {a[k]!r}" for k in a if a[k] != b[k]]
+
+
+def _run_started(root: pathlib.Path, meta: dict) -> str:
+    return meta.get("started_utc") or infer_run_timestamp_utc(root) or ""
+
+
+def find_result_roots(paths: list[str], exclude: pathlib.Path | None = None) -> list[tuple[pathlib.Path, dict, list]]:
+    """Every readable results.json at or below `paths`, as (root, meta, runs), newest run first."""
+    found: dict = {}
+    skip = exclude.resolve() if exclude is not None else None
+    for p in paths:
+        base = pathlib.Path(p).expanduser()
+        if not base.is_dir():
+            raise ValueError(f"backfill root dir not found: {base}")
+        for dirpath, dirnames, filenames in os.walk(base):
+            dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS)
+            if "results.json" not in filenames:
+                continue
+            root = pathlib.Path(dirpath).resolve()
+            if root == skip or root in found:
+                continue
+            try:
+                meta, runs = sw.load_results(str(root / "results.json"))
+            except (OSError, ValueError):
+                continue
+            found[root] = (root, meta, runs)
+    return sorted(found.values(), key=lambda t: _run_started(t[0], t[1]), reverse=True)
+
+
+def _sort_records(records: list[dict]) -> list[dict]:
+    def key(r: dict) -> tuple:
+        tool = r.get("tool", "")
+        phase = r.get("phase", "")
+        return (TOOLS.index(tool) if tool in TOOLS else len(TOOLS), tool,
+                PHASE_ORDER.index(phase) if phase in PHASE_ORDER else len(PHASE_ORDER))
+    return sorted(records, key=key)
+
+
+def apply_backfill(
+    records: list[dict],
+    meta: dict,
+    root: pathlib.Path,
+    backfill_roots: list[str],
+    mode: str = "nonselected",
+    selected_tool: str | None = None,
+) -> tuple[list[dict], list[dict], list[str]]:
+    """Fill (tool, workload) records without data from the newest earlier run under the same conditions.
+
+    `nonselected` fills every tool but `selected_tool` (the one this run measured); `missing` fills
+    any tool. Only the workloads this run selected are filled, and only from runs that started before
+    it. Returns (records, sources used as {root, started_utc, ops}, skipped runs with the reason).
+    """
+    if mode not in BACKFILL_MODES:
+        raise ValueError(f"unsupported backfill mode: {mode}")
+    if not backfill_roots:
+        return records, [], []
+    if mode == "nonselected" and not selected_tool:
+        raise ValueError("--selected-tool is required for the nonselected backfill mode")
+    started = _run_started(root, meta)
+    workloads = {w["name"] for w in meta.get("workloads", [])} or {r["workload"] for r in records}
+    by_op = {r["op"]: r for r in records}
+    used: list[dict] = []
+    skipped: list[str] = []
+    for other_root, other_meta, other_runs in find_result_roots(backfill_roots, exclude=root):
+        other_started = _run_started(other_root, other_meta)
+        if started and other_started >= started:
+            continue
+        mismatches = condition_mismatches(meta, other_meta)
+        if mismatches:
+            skipped.append(f"{other_root}: {', '.join(mismatches)}")
+            continue
+        taken: list[str] = []
+        for rec in records_from_results(other_meta, other_runs):
+            if not _record_has_data(rec) or rec["workload"] not in workloads:
+                continue
+            if mode == "nonselected" and rec["tool"] == selected_tool:
+                continue
+            if _record_has_data(by_op.get(rec["op"])):
+                continue
+            by_op[rec["op"]] = {**rec, "backfill": {"root": str(other_root), "started_utc": other_started}}
+            taken.append(rec["op"])
+        if taken:
+            used.append({"root": str(other_root), "started_utc": other_started, "ops": taken})
+    return _sort_records(list(by_op.values())), used, skipped
+
+
+def backfilled_tools(records: list[dict]) -> set:
+    return {r["tool"] for r in records if r.get("backfill")}
+
+
+def backfill_note(records: list[dict]) -> str:
+    """One line naming the source of every backfilled tool ('' when none is), for the chart and summaries."""
+    sources: dict = {}
+    for r in records:
+        src = r.get("backfill")
+        if src:
+            tools = sources.setdefault((src["root"], src["started_utc"]), [])
+            if r["tool"] not in tools:
+                tools.append(r["tool"])
+    parts = [f"{', '.join(tools)} from {root} ({started})" for (root, started), tools in sources.items()]
+    return "* earlier run, same conditions: " + "; ".join(parts) if parts else ""
+
+
 def backend_label(meta: dict) -> str:
     if meta.get("backend") != "s3":
         return ""
@@ -197,7 +336,8 @@ def write_summary_outputs(
 ) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "summary.tsv").write_text(records_tsv(records))
-    (out_dir / "summary.md").write_text(records_markdown(records))
+    note = backfill_note(records)
+    (out_dir / "summary.md").write_text(records_markdown(records) + (f"\n{note}\n" if note else ""))
     payload = {"dataset_bytes": dataset_bytes, "dataset_files": dataset_files, "records": records}
     if summary_meta:
         payload.update(summary_meta)
@@ -211,6 +351,9 @@ def print_summary(root: pathlib.Path, records: List[dict], dataset_bytes: int | 
     if dataset_files is not None:
         print(f"dataset_files: {dataset_files}")
     print(records_tsv(records), end="")
+    note = backfill_note(records)
+    if note:
+        print(note)
 
 
 def chart_tools(records: List[dict]) -> List[str]:
@@ -276,6 +419,8 @@ def generate_chart_with_deps(
     meta = meta if meta is not None else load_meta(root)
     tools = chart_tools(records)
     tools_display = [t.capitalize() for t in tools]
+    marked = backfilled_tools(records)
+    tick_labels = [f"{t.capitalize()}*" if t in marked else t.capitalize() for t in tools]
     duration = _chart_values(records, "duration_s", tools)
     cpu_seconds = _chart_values(records, "cpu_s", tools)
     user_seconds = _chart_values(records, "user_s", tools)
@@ -322,7 +467,7 @@ def generate_chart_with_deps(
         show_arrow: bool = True,
     ) -> None:
         ax.set_xticks(x)
-        ax.set_xticklabels(tools_display, fontsize=10)
+        ax.set_xticklabels(tick_labels, fontsize=10)
         for label in ax.get_xticklabels():
             if "Vykar" in label.get_text():
                 label.set_color(VYKAR)
@@ -499,7 +644,7 @@ def generate_chart_with_deps(
                     )
 
         ax_bot.set_xticks(x)
-        ax_bot.set_xticklabels(tools_display, fontsize=10)
+        ax_bot.set_xticklabels(tick_labels, fontsize=10)
         for label in ax_bot.get_xticklabels():
             if "Vykar" in label.get_text():
                 label.set_color(VYKAR)
@@ -600,6 +745,10 @@ def generate_chart_with_deps(
             color="#78909c",
         )
 
+    note = backfill_note(records)
+    if note:
+        fig.text(0.5, -0.005, note, ha="center", va="top", fontsize=6.5, color="#78909c", wrap=True)
+
     out_file.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_file, dpi=200, bbox_inches="tight")
     plt.close(fig)
@@ -613,10 +762,29 @@ def _load(args: argparse.Namespace) -> tuple[pathlib.Path, tuple] | int:
         print(f"root dir not found: {root}", file=sys.stderr)
         return 2
     try:
-        return root, build_records(root)
+        records, dataset_bytes, dataset_files = build_records(root)
     except (OSError, ValueError) as exc:
         print(f"cannot read {root / 'results.json'}: {exc}", file=sys.stderr)
         return 2
+    args.backfill_used, args.backfill_skipped = [], []
+    if getattr(args, "backfill_root", None):
+        meta = load_meta(root)
+        selected = args.selected_tool
+        if not selected and args.backfill_mode == "nonselected":
+            subjects = [s["name"] for s in meta.get("subjects", [])]
+            selected = subjects[0] if len(subjects) == 1 else ""
+        try:
+            records, args.backfill_used, args.backfill_skipped = apply_backfill(
+                records, meta, root, args.backfill_root, args.backfill_mode, selected or None)
+        except ValueError as exc:
+            print(f"backfill: {exc}", file=sys.stderr)
+            return 2
+        for src in args.backfill_used:
+            print(f"backfill: {', '.join(src['ops'])} from {src['root']} ({src['started_utc']})")
+        if args.backfill_skipped:
+            print(f"backfill: skipped {len(args.backfill_skipped)} earlier run(s) under other conditions "
+                  f"(see summary.json)")
+    return root, (records, dataset_bytes, dataset_files)
 
 
 def cmd_summary(args: argparse.Namespace) -> int:
@@ -627,7 +795,9 @@ def cmd_summary(args: argparse.Namespace) -> int:
     print_summary(root, records, dataset_bytes, dataset_files)
     if args.write_files:
         out_dir = pathlib.Path(args.out_dir).expanduser()
-        write_summary_outputs(out_dir, records, dataset_bytes, dataset_files)
+        write_summary_outputs(out_dir, records, dataset_bytes, dataset_files,
+                              summary_meta={"backfill": args.backfill_used,
+                                            "backfill_skipped": args.backfill_skipped})
         print(f"summary files: {out_dir}")
     return 0
 
@@ -651,13 +821,26 @@ def cmd_all(args: argparse.Namespace) -> int:
     print_summary(root, records, dataset_bytes, dataset_files)
     write_summary_outputs(out_dir, records, dataset_bytes, dataset_files,
                           summary_meta={"backend": meta.get("backend"), "rtt_ms": meta.get("rtt_ms"),
-                                        "rate": meta.get("rate"), "rounds": meta.get("rounds")})
+                                        "rate": meta.get("rate"), "rounds": meta.get("rounds"),
+                                        "backfill": args.backfill_used,
+                                        "backfill_skipped": args.backfill_skipped})
     print(f"summary files: {out_dir}")
     rc = generate_chart_with_deps(root, pathlib.Path(args.chart_file).expanduser(), records, meta)
     if rc != 0:
         (out_dir / "chart_error.txt").write_text("failed to generate chart\n")
         return rc
     return 0
+
+
+def add_backfill_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--backfill-root", action="append", default=[],
+                   help="directory searched (recursively) for earlier results.json to fill tools this run lacks; "
+                        "only runs that started earlier under the same conditions (backend, corpus spec, RTT, "
+                        "rate, cache/settle settings) are used, newest first (repeatable)")
+    p.add_argument("--backfill-mode", default="nonselected", choices=BACKFILL_MODES,
+                   help="nonselected: fill every tool but --selected-tool; missing: fill any tool without data")
+    p.add_argument("--selected-tool", default="",
+                   help="the tool this run measured (default: the run's only tool, if it has one)")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -668,17 +851,20 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument("root", help="benchmark root directory")
     ps.add_argument("--out-dir", default="", help="output dir for summary files")
     ps.add_argument("--write-files", action="store_true", help="write summary.{md,tsv,json}")
+    add_backfill_args(ps)
     ps.set_defaults(func=cmd_summary)
 
     pc = sub.add_parser("chart", help="generate chart PNG")
     pc.add_argument("root", help="benchmark root directory")
     pc.add_argument("--chart-file", default="", help="output chart path (default: <root>/reports/benchmark.summary.png)")
+    add_backfill_args(pc)
     pc.set_defaults(func=cmd_chart)
 
     pa = sub.add_parser("all", help="summary + chart")
     pa.add_argument("root", help="benchmark root directory")
     pa.add_argument("--out-dir", default="", help="output dir for report files")
     pa.add_argument("--chart-file", default="", help="output chart path (default: <out-dir>/benchmark.summary.png)")
+    add_backfill_args(pa)
     pa.set_defaults(func=cmd_all)
 
     return p

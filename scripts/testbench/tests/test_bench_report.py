@@ -84,6 +84,88 @@ class RecordsTests(unittest.TestCase):
         self.assertEqual(report.backend_label({"backend": "local"}), "")
 
 
+COND = {"kind": "benchmark", "backend": "s3", "rtt_ms": 40.0, "rate": None, "cold_restore": True,
+        "drop_caches": True, "storage_settle": True, "corpus": {"spec_hash": "abc", "generator_version": 1}}
+
+
+def write_run(base: Path, name: str, started: str, subjects: list, runs: list, **over) -> Path:
+    root = base / name
+    root.mkdir(parents=True)
+    meta = {**META, **COND, "started_utc": started, "subjects": [{"name": s} for s in subjects], **over}
+    sw.write_results(str(root), meta, runs)
+    return root
+
+
+class BackfillTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        self.current = write_run(self.base, "20260105T000000Z", "2026-01-05T00:00:00Z", ["vykar"],
+                                 [run("vykar", "full", 1, 10.0), run("vykar", "restore", 1, 5.0)])
+        self.meta, _ = sw.load_results(str(self.current / "results.json"))
+        self.records = report.records_from_results(self.meta, sw.load_results(str(self.current / "results.json"))[1])
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def fill(self, mode: str = "nonselected", selected: str | None = "vykar"):
+        return report.apply_backfill(self.records, self.meta, self.current, [str(self.base)], mode, selected)
+
+    def test_fills_other_tools_from_newest_matching_earlier_run_only(self) -> None:
+        nested = self.base / "overnight"
+        write_run(nested, "s3", "2026-01-03T00:00:00Z", ["vykar", "restic"],
+                  [run("vykar", "full", 1, 99.0), run("restic", "full", 1, 20.0), run("restic", "restore", 1, 7.0)])
+        write_run(self.base, "20260101T000000Z", "2026-01-01T00:00:00Z", ["restic", "kopia"],
+                  [run("restic", "full", 1, 50.0), run("kopia", "full", 1, 30.0)])
+        write_run(self.base, "20260104T000000Z", "2026-01-04T00:00:00Z", ["restic"],
+                  [run("restic", "full", 1, 1.0)], backend="local", rtt_ms=None)  # other conditions
+        write_run(self.base, "20260106T000000Z", "2026-01-06T00:00:00Z", ["restic"],
+                  [run("restic", "full", 1, 2.0)])  # started after the current run
+        records, used, skipped = self.fill()
+        by_op = {r["op"]: r for r in records}
+        self.assertAlmostEqual(by_op["vykar_backup"]["duration_s"], 10.0)  # the selected tool is never filled
+        self.assertAlmostEqual(by_op["restic_backup"]["duration_s"], 20.0)  # newest matching run wins
+        self.assertEqual(by_op["restic_backup"]["backfill"]["root"], str((nested / "s3").resolve()))
+        self.assertAlmostEqual(by_op["kopia_backup"]["duration_s"], 30.0)  # an older run fills what is left
+        self.assertNotIn("restic_incremental", by_op)  # only this run's workloads
+        self.assertEqual([r["tool"] for r in records], ["vykar"] * 3 + ["restic"] * 2 + ["kopia"])
+        self.assertEqual([u["ops"] for u in used], [["restic_backup", "restic_restore"], ["kopia_backup"]])
+        self.assertEqual(len(skipped), 1)
+        self.assertIn("backend 'local' != 's3'", skipped[0])
+        self.assertEqual(report.backfilled_tools(records), {"restic", "kopia"})
+        note = report.backfill_note(records)
+        self.assertTrue(note.startswith("* earlier run, same conditions: restic from "))
+        self.assertIn("kopia from", note)
+
+    def test_condition_mismatches(self) -> None:
+        self.assertEqual(report.condition_mismatches(self.meta, self.meta), [])
+        other = {**self.meta, "corpus": {"spec_hash": "zzz", "generator_version": 1}, "rtt_ms": 0.0}
+        self.assertEqual(len(report.condition_mismatches(self.meta, other)), 2)
+
+    def test_missing_mode_fills_the_selected_tool_too(self) -> None:
+        write_run(self.base, "20260101T000000Z", "2026-01-01T00:00:00Z", ["vykar"],
+                  [run("vykar", "full", 1, 99.0), run("vykar", "incremental", 1, 3.0)])
+        by_op = {r["op"]: r for r in self.fill()[0]}
+        self.assertNotIn("backfill", by_op["vykar_incremental"])
+        by_op = {r["op"]: r for r in self.fill("missing", None)[0]}
+        self.assertAlmostEqual(by_op["vykar_incremental"]["duration_s"], 3.0)
+        self.assertAlmostEqual(by_op["vykar_backup"]["duration_s"], 10.0)  # data of this run is kept
+
+    def test_nonselected_needs_a_tool(self) -> None:
+        with self.assertRaises(ValueError):
+            self.fill(selected=None)
+
+    def test_cli_infers_the_selected_tool_and_writes_sources(self) -> None:
+        write_run(self.base, "20260101T000000Z", "2026-01-01T00:00:00Z", ["restic"], [run("restic", "full", 1, 20.0)])
+        with mock.patch("vykar_testbench.bench_report.generate_chart_with_deps", return_value=0), \
+                mock.patch("sys.stdout"):
+            rc = report.main(["all", str(self.current), "--backfill-root", str(self.base)])
+        self.assertEqual(rc, 0)
+        payload = json.loads((self.current / "reports" / "summary.json").read_text())
+        self.assertEqual([u["ops"] for u in payload["backfill"]], [["restic_backup"]])
+        self.assertIn("restic from", (self.current / "reports" / "summary.md").read_text())
+
+
 class CliTests(unittest.TestCase):
     def test_main_defaults_chart_path_under_reports(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

@@ -61,4 +61,4 @@ Categorize the changes into sections (e.g. Features, Performance, Bug Fixes, Inf
 gh release edit v<version> --notes "<release notes>"
 ```
 
-Include an "Updating" section showing the install command (```curl -fsSL https://vykar.borgbase.com/install.sh | sh```) with a link to the [quickstart guide](https://vykar.borgbase.com/quickstart#install) for other install options, followed by a downloads table listing each platform artifact.
+Include an "Updating" section showing the install command (```curl -fsSL https://vykar.borgbase.com/install.sh | sh```) with a link to the [quickstart guide](https://vykar.borgbase.com/quickstart#install) for other install options. Do not add a downloads table: GitHub already lists the assets with their SHA256 digests on the release page.

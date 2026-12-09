@@ -64,13 +64,21 @@ timeout 180 rclone delete <sftp_remote:path> --rmdirs
    ```bash
    timeout 300 vykar --config <config> check -R sftp
    ```
-8. Delete the tested snapshot:
+8. Take a second backup to keep as the anchor snapshot (compact refuses when no snapshot is listed while the index holds chunks):
+   ```bash
+   timeout 3600 vykar --config <config> backup -R sftp -l remote-corpus ~/corpus-remote
+   ```
+9. Delete the tested snapshot (the first one, not the anchor):
    ```bash
    timeout 300 vykar --config <config> snapshot delete -R sftp <snapshot_id>
    ```
-9. Compact repository packs:
+10. Compact repository packs:
    ```bash
    timeout 300 vykar --config <config> compact -R sftp
+   ```
+11. Confirm only the anchor snapshot remains:
+   ```bash
+   timeout 120 vykar --config <config> list -R sftp
    ```
 
 ## Validation
@@ -78,9 +86,11 @@ timeout 180 rclone delete <sftp_remote:path> --rmdirs
 1. Snapshot exists for label `remote-corpus`
 2. Restore exits 0 (not timeout 124)
 3. `diff -qr --no-dereference ~/corpus-remote <restore_dir>` reports no differences
-4. `vykar snapshot ... delete <snapshot_id>` exits 0 (not timeout 124)
-5. `vykar compact` exits 0 (not timeout 124)
-6. Optional: SHA256 manifest comparison
+4. The anchor backup exits 0 (not timeout 124)
+5. `vykar snapshot ... delete <snapshot_id>` exits 0 (not timeout 124)
+6. `vykar compact` exits 0 (not timeout 124)
+7. `vykar list` shows only the anchor snapshot for label `remote-corpus`
+8. Optional: SHA256 manifest comparison
 
 ## Failure Cases to Record
 

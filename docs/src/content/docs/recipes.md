@@ -239,14 +239,20 @@ sources:
     path: /var/lib/libvirt/images
     hooks:
       before: >
-        echo '{"execute":"guest-fsfreeze-freeze"}' |
-        socat - unix-connect:/tmp/qga.sock
+        (echo '{"execute":"guest-fsfreeze-freeze"}'; sleep 3) |
+        socat -t 20 - unix-connect:/tmp/qga.sock |
+        grep -q '"return"'
       finally: >
-        echo '{"execute":"guest-fsfreeze-thaw"}' |
-        socat - unix-connect:/tmp/qga.sock
+        (echo '{"execute":"guest-fsfreeze-thaw"}'; sleep 3) |
+        socat -t 20 - unix-connect:/tmp/qga.sock |
+        grep -q '"return"'
 ```
 
-The freeze ensures the filesystem is in a clean state while Vykar reads the image. For incremental backups (every run after the first), only changed chunks are processed, so the freeze window is short.
+QEMU drops the agent connection as soon as socat's input ends, so a plain `echo ... | socat` exits before the reply arrives and succeeds whether or not the guest froze. Holding the input open with `sleep` and checking for `"return"` in the reply makes a failed freeze fail the `before` hook: the backup does not run, and the `finally` hook still runs (see [Hooks](/configuration#hooks)).
+
+For libvirt-managed domains, use `virsh domfsfreeze <domain>` and `virsh domfsthaw <domain>` as the hooks instead: libvirt normally owns the guest agent channel, so the socket path above only applies to a QEMU started by hand.
+
+The freeze ensures the filesystem is in a clean state while Vykar reads the image. A changed image is read and chunked in full on every run (only chunks not already in the repository are uploaded), so the guest stays frozen for the whole read. For guests that cannot tolerate that, see the external-snapshot tip below.
 
 ### Tips
 

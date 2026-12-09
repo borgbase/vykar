@@ -52,13 +52,21 @@ Validate vykar filesystem backup and restore correctness on the local backend us
    ```bash
    vykar --config <config> check -R local
    ```
-9. Delete the tested snapshot:
+9. Take a second backup to keep as the anchor snapshot (compact refuses when no snapshot is listed while the index holds chunks):
+   ```bash
+   vykar --config <config> backup -R local -l local-corpus ~/corpus-local
+   ```
+10. Delete the tested snapshot (the first one, not the anchor):
    ```bash
    vykar --config <config> snapshot delete -R local <snapshot_id>
    ```
-10. Compact repository packs:
+11. Compact repository packs:
    ```bash
    vykar --config <config> compact -R local
+   ```
+12. Confirm only the anchor snapshot remains:
+   ```bash
+   vykar --config <config> list -R local
    ```
 
 ## Validation
@@ -66,9 +74,11 @@ Validate vykar filesystem backup and restore correctness on the local backend us
 1. Snapshot exists for label `local-corpus`
 2. Restore command exits 0
 3. `diff -qr --no-dereference ~/corpus-local <restore_dir>` produces no differences
-4. `vykar snapshot ... delete <snapshot_id>` exits 0
-5. `vykar compact` exits 0
-6. Optional: compare sorted SHA256 manifests from both trees
+4. The anchor backup exits 0
+5. `vykar snapshot ... delete <snapshot_id>` exits 0
+6. `vykar compact` exits 0
+7. `vykar list` shows only the anchor snapshot for label `local-corpus`
+8. Optional: compare sorted SHA256 manifests from both trees
 
 ## Failure Cases to Record
 

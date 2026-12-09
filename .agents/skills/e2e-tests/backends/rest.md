@@ -65,13 +65,21 @@ rm -rf /mnt/repos/bench-vykar/vykar-server-data/*
    ```bash
    vykar --config <config> check -R rest
    ```
-8. Delete the tested snapshot:
+8. Take a second backup to keep as the anchor snapshot (compact refuses when no snapshot is listed while the index holds chunks):
+   ```bash
+   vykar --config <config> backup -R rest -l rest-corpus ~/corpus-remote
+   ```
+9. Delete the tested snapshot (the first one, not the anchor):
    ```bash
    vykar --config <config> snapshot delete -R rest <snapshot_id>
    ```
-9. Compact repository packs:
+10. Compact repository packs:
    ```bash
    vykar --config <config> compact -R rest
+   ```
+11. Confirm only the anchor snapshot remains:
+   ```bash
+   vykar --config <config> list -R rest
    ```
 
 ## Repository format v3 (BLAKE3)
@@ -108,9 +116,11 @@ tests (`init_refuses_a_v3_repository_against_a_pre_blake3_server` and the
 1. Snapshot exists for label `rest-corpus`
 2. Restore completes successfully
 3. `diff -qr --no-dereference ~/corpus-remote <restore_dir>` reports no differences
-4. `vykar snapshot ... delete <snapshot_id>` exits 0
-5. `vykar compact` exits 0
-6. Optional: SHA256 manifest comparison
+4. The anchor backup exits 0
+5. `vykar snapshot ... delete <snapshot_id>` exits 0
+6. `vykar compact` exits 0
+7. `vykar list` shows only the anchor snapshot for label `rest-corpus`
+8. Optional: SHA256 manifest comparison
 
 ## Failure Cases to Record
 

@@ -64,11 +64,13 @@ sources:
     label: vm-images
     hooks:
       before: >
-        echo '{"execute":"guest-fsfreeze-freeze"}' |
-        socat - unix-connect:/tmp/qga.sock
+        (echo '{"execute":"guest-fsfreeze-freeze"}'; sleep 3) |
+        socat -t 20 - unix-connect:/tmp/qga.sock |
+        grep -q '"return"'
       finally: >
-        echo '{"execute":"guest-fsfreeze-thaw"}' |
-        socat - unix-connect:/tmp/qga.sock
+        (echo '{"execute":"guest-fsfreeze-thaw"}'; sleep 3) |
+        socat -t 20 - unix-connect:/tmp/qga.sock |
+        grep -q '"return"'
 ```
 
 For this vm-image scenario (`~/runtime/vm-image/src`), use the same hook pattern on that source label/path.

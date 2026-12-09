@@ -8,11 +8,12 @@
 //! batched entries wait in its reorder buffer.
 //!
 //! This file is the orchestrator: it owns the `thread::scope`, the channels,
-//! the write session's `MemoryBudget` for this run, and the reorder buffer / skip-drain state machine that
-//! wraps the consumer call. The three stage-specific submodules are:
+//! the write session's `MemoryBudget` for this run, and the consumer's
+//! receive loop with its reorder buffer, which hands each entry in walk order
+//! to the consumer. The three stage-specific submodules are:
 //! - [`worker`] — chunking / hashing / encryption per file or segment.
-//! - [`consumer`] — per-entry commit: pack write, item stream, file cache, stats.
-//! - [`segmentation`] — large-file segmentation state machine (accumulator + skip of a partly committed file) used by both the consumer and the orchestrator's skip-drain handling.
+//! - [`consumer`] — per-entry handling: skips and the skip-drain, pack write, item stream, file cache, stats.
+//! - [`segmentation`] — large-file segmentation state machine (accumulator + skip of a partly committed file) used by the consumer.
 //!
 //! Each stage's busy and blocked time is summed into `PipelineTimings`.
 
@@ -42,8 +43,6 @@ mod segmentation;
 #[cfg(test)]
 mod test_support;
 mod worker;
-
-use segmentation::{LargeFileAccum, skip_large_file};
 
 // ---------------------------------------------------------------------------
 // Channel message types
@@ -140,7 +139,7 @@ pub(super) enum ProcessedEntry {
     /// A streamed read (a segment, or a streamed whole file) was skipped.
     ///
     /// Parts of this segment or earlier segments may already be committed —
-    /// the orchestrator then drops the partly committed file
+    /// the consumer then drops the partly committed file
     /// (`segmentation::skip_large_file`).
     /// `segment_index` + `num_segments` together
     /// drive the drain count for the skipped remainder.
@@ -533,15 +532,9 @@ pub(crate) fn run_parallel_pipeline(
         pipeline_buffer_bytes,
         prefilter,
         cancel,
-        verbose,
+        verbose: _,
         parent_reuse_index,
     } = *ctx;
-    let PipelineBuffers {
-        listing,
-        stats,
-        new_file_cache,
-        dataless,
-    } = bufs;
     debug_assert!(segment_size > 0, "segment_size must be non-zero");
     debug_assert!(num_workers > 0, "num_workers must be non-zero");
     let chunk_hasher = crypto.chunk_hasher();
@@ -730,17 +723,9 @@ pub(crate) fn run_parallel_pipeline(
         // --- Stage C: Consumer with reorder buffer ---
         let mut reorder = ReorderBuffer::new();
         let mut consume_err: Option<VykarError> = None;
-        let mut large_file_accum: Option<LargeFileAccum> = None;
-        // After a streamed file is skipped, its remaining segments are drained silently.
-        let mut segments_to_skip: usize = 0;
-        // Per-source running totals of unreachable cloud-only content: files
-        // with no parent-reuse hit, and directories that could not be listed.
-        // Reset on SourceStarted; flushed as summary warnings on SourceFinished.
-        let mut dataless_files: u64 = 0;
-        let mut dataless_dirs: u64 = 0;
-
         let consumer_span = tracing::debug_span!("backup_consumer").entered();
         let cap_wait_start = session_cap_wait(ws);
+        let mut drain = consumer::EntryDrain::new(repo, ws, ctx, bufs, progress, budget_ref);
         let loop_start = Instant::now();
         loop {
             // `Inbox::recv` marks the head and holds walk batches back; it
@@ -768,146 +753,10 @@ pub(crate) fn run_parallel_pipeline(
 
             // Drain consecutive entries in sequence order.
             while let Some((seq, result)) = reorder.pop_ready() {
-                // Draining remaining segments of a skipped file: release
-                // their parts, count their closing messages.
-                if segments_to_skip > 0 {
-                    if let Ok(ProcessedEntry::FileSegment {
-                        acquired_bytes,
-                        last_part,
-                        ..
-                    }) = &result
-                    {
-                        memory.release_stream(seq, *acquired_bytes);
-                        if !*last_part {
-                            continue;
-                        }
-                    }
-                    // SegmentSkipped / errors hold nothing.
-                    segments_to_skip -= 1;
-                    continue;
-                }
-
-                match result {
-                    Ok(ProcessedEntry::Skipped { path, reason }) => {
-                        stats.errors += 1;
-                        super::emit_warning(progress, format!("skipping file '{path}': {reason}"));
-                    }
-                    Ok(ProcessedEntry::WalkSkip { path, reason }) => {
-                        stats.errors += 1;
-                        super::emit_warning(progress, format!("skipping entry '{path}': {reason}"));
-                    }
-                    Ok(ProcessedEntry::DatalessSkipped { kind }) => {
-                        // Walker already emitted a tracing::debug! with the
-                        // path; the consumer just bumps the per-source count
-                        // so the SourceFinished arm can flush the summary, plus
-                        // the run-level tally for the final report.
-                        match kind {
-                            DatalessKind::File => {
-                                dataless_files += 1;
-                                dataless.files += 1;
-                            }
-                            DatalessKind::Directory => {
-                                dataless_dirs += 1;
-                                dataless.dirs += 1;
-                            }
-                        }
-                    }
-                    Ok(ProcessedEntry::UnsupportedSkipped { path, file_type }) => {
-                        // Warn-only: name the path + type so the omission is
-                        // visible, but do NOT touch stats.errors / is_partial.
-                        // These entries carry no recoverable data in vykar's
-                        // model (no ItemType for them), so an omission is a
-                        // warning, not a failure (cf. tar's "socket ignored",
-                        // rsync's "skipping non-regular file"). Note: borg and
-                        // restic DO model device nodes/FIFOs natively — vykar
-                        // does not, so this is the narrower skip precedent.
-                        super::emit_warning(
-                            progress,
-                            format!("skipping unsupported {file_type}: '{path}'"),
-                        );
-                    }
-                    Ok(ProcessedEntry::SegmentSkipped {
-                        segment_index,
-                        num_segments,
-                        path,
-                        reason,
-                    }) => {
-                        let committed = large_file_accum
-                            .as_ref()
-                            .is_some_and(|accum| accum.abs_path == path);
-                        if !committed {
-                            // Nothing committed yet — simple count + drain.
-                            stats.errors += 1;
-                            super::emit_warning(
-                                progress,
-                                format!("skipping file '{path}': {reason}"),
-                            );
-                            segments_to_skip = num_segments.saturating_sub(segment_index + 1);
-                        } else {
-                            // Parts of the file are committed: drop the file.
-                            segments_to_skip = skip_large_file(
-                                ws,
-                                stats,
-                                &mut large_file_accum,
-                                progress,
-                                segment_index,
-                                &reason,
-                            );
-                        }
-                    }
-                    Ok(entry) => {
-                        // Reset/flush per-source dataless counter around
-                        // source boundaries before delegating to the consumer.
-                        match &entry {
-                            ProcessedEntry::SourceStarted { .. } => {
-                                dataless_files = 0;
-                                dataless_dirs = 0;
-                            }
-                            ProcessedEntry::SourceFinished { .. }
-                                if dataless_files > 0 || dataless_dirs > 0 =>
-                            {
-                                super::emit_dataless_summary(
-                                    progress,
-                                    dataless_files,
-                                    dataless_dirs,
-                                );
-                                dataless_files = 0;
-                                dataless_dirs = 0;
-                            }
-                            _ => {}
-                        }
-                        if let Err(e) = consumer::consume_processed_entry(
-                            seq,
-                            entry,
-                            repo,
-                            ws,
-                            stats,
-                            new_file_cache,
-                            listing,
-                            progress,
-                            &memory,
-                            prefilter,
-                            &mut large_file_accum,
-                            file_cache,
-                            verbose,
-                        ) {
-                            memory.poison();
-                            consume_err = Some(e);
-                            break;
-                        }
-                    }
-                    Err(e) => {
-                        // Workers turn soft read errors into `Skipped` /
-                        // `SegmentSkipped`, so every error that reaches this
-                        // arm is fatal.
-                        debug_assert!(
-                            !e.is_soft_file_error(),
-                            "soft worker error sent as WorkerErr: {e}"
-                        );
-                        memory.poison();
-                        consume_err = Some(e);
-                        break;
-                    }
+                if let Err(e) = drain.handle(seq, result) {
+                    memory.poison();
+                    consume_err = Some(e);
+                    break;
                 }
             }
 
@@ -916,7 +765,7 @@ pub(crate) fn run_parallel_pipeline(
             }
         }
         consumer_wall = loop_start.elapsed();
-        consumer_cap_wait = session_cap_wait(ws).saturating_sub(cap_wait_start);
+        consumer_cap_wait = session_cap_wait(drain.session()).saturating_sub(cap_wait_start);
         drop(consumer_span);
 
         // Drop the receivers: unblocks workers in a result send and the walk
@@ -935,12 +784,9 @@ pub(crate) fn run_parallel_pipeline(
 
         // Verify no in-progress segmented file was left incomplete.
         if consume_err.is_none()
-            && let Some(accum) = &large_file_accum
+            && let Err(e) = drain.finish()
         {
-            consume_err = Some(VykarError::Other(format!(
-                "incomplete segmented file '{}': received {}/{} segments",
-                accum.abs_path, accum.next_expected_index, accum.num_segments,
-            )));
+            consume_err = Some(e);
         }
 
         if let Some(e) = consume_err {

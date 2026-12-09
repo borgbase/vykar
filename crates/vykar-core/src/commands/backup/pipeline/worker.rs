@@ -231,7 +231,7 @@ impl ChunkJob<'_> {
 /// as they are produced, each charged to the budget here, and the returned
 /// `FileSegment` only closes the read (a larger file travels as segment 0
 /// of 1). A soft error in a streamed read becomes `SegmentSkipped` at any
-/// segment index; the orchestrator drops the file if parts of it were
+/// segment index; the consumer drops the file if parts of it were
 /// already committed, then drains the rest.
 ///
 /// Time spent hashing, compressing and encrypting chunks is added to

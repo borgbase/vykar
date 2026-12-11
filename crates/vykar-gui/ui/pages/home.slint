@@ -1,0 +1,224 @@
+import { VerticalBox, HorizontalBox, Button, ScrollView, Palette } from "std-widgets.slint";
+import { RepoInfo, SourceInfo } from "../components/types.slint";
+import { AddSourceBlocked } from "../components/sources_step.slint";
+
+// A clickable list row with hover and pressed feedback.
+component ClickRow inherits Rectangle {
+    callback clicked();
+
+    min-height: 40px;
+    border-radius: 4px;
+
+    states [
+        pressed when touch.pressed: {
+            state.opacity: 0.30;
+        }
+        hover when touch.has-hover: {
+            state.opacity: 0.12;
+        }
+    ]
+
+    state := Rectangle {
+        opacity: 0;
+        background: Palette.foreground;
+        border-radius: 4px;
+        animate opacity { duration: 120ms; }
+    }
+
+    @children
+
+    touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component SectionHeader inherits HorizontalLayout {
+    in property <string> title;
+    spacing: 8px;
+    Text {
+        text: root.title;
+        font-weight: 700;
+        font-size: 16px;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+    }
+    @children
+}
+
+// The top-level Overview: every repository and source at a glance.
+export component HomePage inherits Rectangle {
+    in property <[RepoInfo]> repo_model;
+    in property <bool> repo_loading;
+    in property <[SourceInfo]> source_model;
+    in property <[string]> sources_pending;
+    in property <string> config_path;
+    in property <bool> can_add_source;
+    in property <string> add_source_blocked;
+    callback open_repo(int);
+    callback open_sources();
+    callback add_repository();
+    callback add_source();
+    callback open_advanced();
+
+    VerticalBox {
+        padding: 12px;
+
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                spacing: 16px;
+
+                // Repositories
+                VerticalLayout {
+                    spacing: 6px;
+                    SectionHeader {
+                        title: "Repositories";
+                        Button {
+                            text: "Add repository";
+                            clicked => { root.add_repository(); }
+                        }
+                    }
+                    if root.repo_loading: Text {
+                        text: "Loading...";
+                        color: #888888;
+                    }
+                    if !root.repo_loading && root.repo_model.length == 0: VerticalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: "No repositories yet";
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: "Vykar backs up your files to one or more repositories.";
+                            color: #888888;
+                            wrap: word-wrap;
+                        }
+                        if root.config_path != "": Text {
+                            text: "Configuration file:\n" + root.config_path;
+                            font-size: 12px;
+                            color: #888888;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            Button {
+                                text: "Edit configuration";
+                                clicked => { root.open_advanced(); }
+                            }
+                        }
+                    }
+                    for repo[idx] in root.repo_model: ClickRow {
+                        clicked => { root.open_repo(idx); }
+                        HorizontalLayout {
+                            padding: 8px;
+                            spacing: 12px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                Text {
+                                    text: repo.has_error ? "⚠  " + repo.name : repo.name;
+                                    font-weight: 700;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: repo.url;
+                                    color: #888888;
+                                    font-size: 11px;
+                                    overflow: elide;
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 0;
+                                min-width: 160px;
+                                max-width: 260px;
+                                if repo.has_error: Text {
+                                    text: repo.error;
+                                    color: #cc0000;
+                                    font-size: 11px;
+                                    overflow: elide;
+                                }
+                                if !repo.has_error: Text {
+                                    text: repo.snapshots + " snapshots";
+                                    overflow: elide;
+                                }
+                                if !repo.has_error: Text {
+                                    text: "Last: " + repo.last_snapshot;
+                                    color: #888888;
+                                    font-size: 11px;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Sources
+                VerticalLayout {
+                    spacing: 6px;
+                    SectionHeader {
+                        title: "Sources";
+                        Button {
+                            text: "Add source";
+                            enabled: root.can_add_source;
+                            clicked => { root.add_source(); }
+                        }
+                    }
+                    if root.add_source_blocked != "": AddSourceBlocked {
+                        text: root.add_source_blocked;
+                        open_advanced => { root.open_advanced(); }
+                    }
+                    for source in root.source_model: ClickRow {
+                        clicked => { root.open_sources(); }
+                        VerticalLayout {
+                            padding: 8px;
+                            Text {
+                                text: source.label;
+                                font-weight: 700;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: source.paths;
+                                color: #888888;
+                                font-size: 11px;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: "Repos: " + source.target_repos;
+                                color: #888888;
+                                font-size: 11px;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                    if root.source_model.length == 0 && root.sources_pending.length == 0 && !root.repo_loading: VerticalLayout {
+                        spacing: 4px;
+                        Text {
+                            text: "No sources yet";
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: "Add the folders you want to back up.";
+                            color: #888888;
+                        }
+                    }
+                    if root.source_model.length == 0 && root.sources_pending.length > 0: VerticalLayout {
+                        spacing: 4px;
+                        Text {
+                            text: "Sources take effect once a repository is added:";
+                            color: #888888;
+                            wrap: word-wrap;
+                        }
+                        for line in root.sources_pending: Text {
+                            text: line;
+                            font-size: 11px;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

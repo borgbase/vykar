@@ -1,6 +1,7 @@
 use crossbeam_channel::Sender;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
+use crate::add_sources;
 use crate::cancel::CancelSlot;
 use crate::config_forms;
 use crate::controllers;
@@ -9,7 +10,7 @@ use crate::repo_helpers::send_log;
 use crate::repo_settings;
 use crate::ui_state::{self, SourceModelScope};
 use crate::view_models::to_find_groups_model;
-use crate::{FormState, MainWindow, TreeRowData};
+use crate::{FormState, MainWindow, Page, TreeRowData};
 use vykar_core::config::edit::ConfigEdit;
 
 fn wire_recovery_button(
@@ -55,6 +56,7 @@ pub(crate) fn wire_callbacks(
     wire_config_editor(ui, &app_tx);
     wire_config_forms(ui, &app_tx);
     wire_repo_settings(ui, &app_tx);
+    wire_add_sources(ui, &app_tx);
     wire_backup_actions(ui, &app_tx);
     wire_navigation(ui, &app_tx);
     wire_snapshots(ui, &app_tx, &ui_tx);
@@ -257,6 +259,80 @@ fn wire_repo_settings(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
     });
 }
 
+/// Add source: open and cancel the setup shell, pick and remove folders, save.
+fn wire_add_sources(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
+    let ui_weak = ui.as_weak();
+    ui.on_add_source_clicked(move || {
+        let Some(ui) = ui_weak.upgrade() else { return };
+        if !ui.get_setup_active() {
+            add_sources::open(&ui);
+        }
+    });
+
+    let ui_weak = ui.as_weak();
+    ui.on_setup_cancel(move || {
+        let Some(ui) = ui_weak.upgrade() else { return };
+        if !ui.global::<FormState>().get_src_saving() {
+            add_sources::close(&ui);
+        }
+    });
+
+    let ui_weak = ui.as_weak();
+    ui.global::<FormState>().on_src_add_folder(move || {
+        let Some(ui) = ui_weak.upgrade() else { return };
+        let g = ui.global::<FormState>();
+        if g.get_src_picking() {
+            return;
+        }
+        g.set_src_picking(true);
+        let weak = ui.as_weak();
+        // The dialog blocks; keep it off the UI thread (as restore does).
+        std::thread::spawn(move || {
+            let start = vykar_common::paths::home_dir()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            let picked = tinyfiledialogs::select_folder_dialog("Add folder to back up", &start);
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = weak.upgrade() else { return };
+                ui.global::<FormState>().set_src_picking(false);
+                if let Some(path) = picked
+                    && ui.get_setup_active()
+                {
+                    add_sources::add_folder(&ui, path);
+                }
+            });
+        });
+    });
+
+    let ui_weak = ui.as_weak();
+    ui.global::<FormState>().on_src_remove_folder(move |index| {
+        if let Some(ui) = ui_weak.upgrade() {
+            add_sources::remove_folder(&ui, index);
+        }
+    });
+
+    let tx = app_tx.clone();
+    let ui_weak = ui.as_weak();
+    ui.global::<FormState>().on_save_sources(move || {
+        let Some(ui) = ui_weak.upgrade() else { return };
+        let g = ui.global::<FormState>();
+        if !may_save_form(&ui, &g, |g, msg| g.set_src_error(msg)) {
+            return;
+        }
+        let paths = ui_state::with_new_sources(|v| v.clone());
+        if paths.is_empty() {
+            return g.set_src_error("Choose at least one folder.".into());
+        }
+        g.set_src_error(SharedString::default());
+        g.set_src_saving(true);
+        let _ = tx.send(AppCommand::EditConfig {
+            edit: ConfigEdit::AddSources(paths),
+            form: FormId::Sources,
+            revision: ui_state::config_forms_revision(),
+        });
+    });
+}
+
 /// The selected repository's name, when the Settings page was seeded for it
 /// at the current forms revision. Otherwise re-seeds and says so.
 fn selection_unchanged(ui: &MainWindow, g: &FormState<'_>) -> Option<String> {
@@ -345,6 +421,14 @@ fn wire_navigation(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
     ui.on_select_page(move |page| {
         if let Some(ui) = ui_weak.upgrade() {
             ui.set_current_page(page);
+        }
+    });
+
+    // Part 5 replaces this with the add-repository flow.
+    let ui_weak = ui.as_weak();
+    ui.on_add_repository_clicked(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            ui.set_current_page(Page::Advanced);
         }
     });
 

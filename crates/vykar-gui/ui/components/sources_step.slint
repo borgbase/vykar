@@ -1,0 +1,85 @@
+import { Button, ScrollView } from "std-widgets.slint";
+import { FormState } from "config_forms.slint";
+
+// Why sources cannot be added now, with a link to Advanced.
+export component AddSourceBlocked inherits HorizontalLayout {
+    in property <string> text;
+    callback open_advanced();
+    spacing: 6px;
+    Text {
+        text: root.text;
+        color: #888888;
+        wrap: word-wrap;
+        horizontal-stretch: 1;
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.open_advanced(); }
+        Text { text: "Open Advanced"; color: #4a90d9; }
+    }
+}
+
+// The sources step of the setup shell: folders to add as plain sources.
+export component SourcesStep inherits VerticalLayout {
+    in property <string> blocked;       // why adding is not possible now ("" = ok)
+    callback open_advanced();
+    spacing: 8px;
+
+    Text {
+        text: "Choose folders to back up. Each folder is added to the configuration file as a source path.";
+        color: #888888;
+        wrap: word-wrap;
+    }
+
+    if root.blocked != "": AddSourceBlocked {
+        text: root.blocked;
+        open_advanced => { root.open_advanced(); }
+    }
+
+    ScrollView {
+        vertical-stretch: 1;
+        VerticalLayout {
+            alignment: start;
+            spacing: 4px;
+            for path[i] in FormState.src_new: HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: path;
+                    overflow: elide;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Button {
+                    text: "Remove";
+                    enabled: !FormState.src_saving;
+                    clicked => { FormState.src_remove_folder(i); }
+                }
+            }
+            if FormState.src_new.length == 0: Text {
+                text: "No folders chosen yet.";
+                color: #888888;
+            }
+        }
+    }
+
+    HorizontalLayout {
+        alignment: start;
+        Button {
+            text: "Add folder...";
+            enabled: !FormState.src_picking && !FormState.src_saving && root.blocked == "";
+            clicked => { FormState.src_add_folder(); }
+        }
+    }
+
+    if FormState.src_note != "": Text {
+        text: FormState.src_note;
+        color: FormState.src_note_warning ? #f9a825 : #888888;
+        wrap: word-wrap;
+    }
+
+    if FormState.src_error != "": Text {
+        text: FormState.src_error;
+        color: #cc0000;
+        wrap: word-wrap;
+    }
+}

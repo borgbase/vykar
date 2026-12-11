@@ -1,6 +1,8 @@
 //! Form pages (Retention, Schedule): conversion between the config edit
 //! layer's view and the Slint form state, and seeding from ConfigForms. The
-//! repository Settings page is in `repo_settings`.
+//! repository Settings page is in `repo_settings`; the Add source step's
+//! state (sources_readonly, sources_pending, the label note) is seeded
+//! through `add_sources`.
 
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use vykar_core::config::edit::{
@@ -325,6 +327,7 @@ pub(crate) fn apply_forms(ui: &MainWindow, data: FormsData) {
     g.set_retention_error(SharedString::default());
     g.set_schedule_error(SharedString::default());
     g.set_repo_settings_error(SharedString::default());
+    g.set_src_error(SharedString::default());
     match &data.config {
         Err(msg) => g.set_unavailable(msg.as_str().into()),
         Ok(cfg) => {
@@ -356,8 +359,10 @@ pub(crate) fn apply_forms(ui: &MainWindow, data: FormsData) {
             g.set_schedule_overrides(overrides_model(schedule_overrides(cfg)));
         }
     }
+    crate::add_sources::seed_forms(&g, &data.config);
     ui_state::set_config_forms(data);
     crate::repo_settings::seed(ui, true);
+    crate::add_sources::refresh_note(ui);
 }
 
 /// Clear *_saving of `form` and set its error line (or clear it).
@@ -384,6 +389,14 @@ pub(crate) fn apply_edit_result(ui: &MainWindow, form: FormId, error: Option<Str
             g.set_repo_settings_error(error);
             if succeeded {
                 crate::repo_settings::after_removal(ui, removed.as_deref());
+            }
+        }
+        FormId::Sources => {
+            g.set_src_saving(false);
+            let succeeded = error.is_empty();
+            g.set_src_error(error);
+            if succeeded {
+                crate::add_sources::close(ui);
             }
         }
     }

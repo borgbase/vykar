@@ -51,18 +51,20 @@ pub(super) enum ApplyScope {
     /// Repositories may have changed: drop cached card data and closed
     /// upgrade offers, and re-probe every repository.
     Full,
-    /// Only top-level retention or schedule changed: keep card data, no re-probe.
+    /// Only top-level retention, schedule or new plain sources changed: keep
+    /// card data, no re-probe.
     SettingsOnly,
 }
 
 impl ApplyScope {
     pub(super) fn of_edit(edit: &ConfigEdit) -> Self {
         match edit {
-            ConfigEdit::SetRetention(_) | ConfigEdit::SetSchedule(_) => Self::SettingsOnly,
+            ConfigEdit::SetRetention(_)
+            | ConfigEdit::SetSchedule(_)
+            | ConfigEdit::AddSources(_) => Self::SettingsOnly,
             ConfigEdit::UpdateRepository { .. }
             | ConfigEdit::AddRepository(_)
             | ConfigEdit::RemoveRepository { .. }
-            | ConfigEdit::AddSources(_)
             | ConfigEdit::RemoveSource { .. } => Self::Full,
         }
     }
@@ -138,6 +140,11 @@ fn edit_config(
         .map_err(|e| format!("Could not read the config file: {e}"))?;
     if ctx.config_text_sent.as_deref() != Some(on_disk.as_str()) {
         return Err(CHANGED_ON_DISK.into());
+    }
+    if let ConfigEdit::AddSources(paths) = edit {
+        // A parse failure skips the raw part; apply then refuses with Parse.
+        let view = EditableConfig::parse(&on_disk).ok();
+        crate::add_sources::check_new_sources(view.as_ref(), &ctx.runtime.repos, paths)?;
     }
     let text = config_edit::apply(&on_disk, edit).map_err(|e| e.to_string())?;
     save_text_and_apply(ctx, &text, ApplyScope::of_edit(edit))
@@ -333,7 +340,7 @@ mod tests {
     use vykar_core::config::CompressionAlgorithm;
     use vykar_core::config::edit::{
         CompressionForm, EditError, EncryptionEdit, FieldEdit, NewRepository, PassphraseSource,
-        ReadOnlyReason, RepositoryForm, RetentionForm, ScheduleForm,
+        ReadOnlyReason, RepositoryForm, RetentionForm, ScheduleForm, SourceView,
     };
 
     use super::super::repo_setup::needs_upgrade_card;
@@ -972,6 +979,164 @@ mod tests {
         }
     }
 
+    fn source_labels(events: &[UiEvent]) -> Vec<Vec<String>> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                UiEvent::SourceModelData { labels, .. } => {
+                    Some(labels.iter().map(|l| l.to_string()).collect())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn tmp_path(h: &Harness, name: &str) -> String {
+        h.tmp.path().join(name).display().to_string()
+    }
+
+    #[test]
+    fn add_sources_on_starter_template() {
+        let mut h = custom_harness(vykar_core::config::minimal_config_template());
+        let original = read(&h);
+        let rev = h.ctx.config_revision;
+        let path = tmp_path(&h, "a");
+        handle_edit_config(
+            &mut h.ctx,
+            ConfigEdit::AddSources(vec![path.clone()]),
+            FormId::Sources,
+            rev,
+        );
+        let events = events(&h);
+        assert_eq!(edit_result(&events), (FormId::Sources, None));
+        let new = read(&h);
+        assert!(new.starts_with(&original), "{new}");
+        let view = EditableConfig::parse(&new).unwrap();
+        let items: Vec<Option<&str>> = view
+            .sources
+            .items
+            .iter()
+            .map(|i| match &i.source {
+                SourceView::Plain { path } => Some(path.text()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(items, [Some(path.as_str())]);
+        assert_eq!(forms_revisions(&events), [rev + 1]);
+        let forms = events
+            .iter()
+            .find_map(|e| match e {
+                UiEvent::ConfigForms(data) => Some(data),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            crate::add_sources::plain_paths(forms.config.as_ref().unwrap()),
+            [path]
+        );
+        // No repository resolves the source yet.
+        assert_eq!(source_labels(&events), [Vec::<String>::new()]);
+        assert!(!fetch_queued(&h));
+        assert!(no_tmp_file(&h));
+    }
+
+    const ONE_PLAIN: &str = "# top\nrepositories:\n  - url: '{repo}'\n    label: nas   # repo\n\
+                             encryption:\n  mode: aes256gcm\n  passphrase: gui-test\n\
+                             sources:\n  # mine\n  - '{tmp}/a'   # first\n\
+                             # trailing comment\n";
+
+    #[test]
+    fn add_sources_to_commented_config_changes_only_sources() {
+        let mut h = custom_harness(ONE_PLAIN);
+        let original = read(&h);
+        let rev = h.ctx.config_revision;
+        let path = tmp_path(&h, "b");
+        handle_edit_config(
+            &mut h.ctx,
+            ConfigEdit::AddSources(vec![path.clone()]),
+            FormId::Sources,
+            rev,
+        );
+        let events = events(&h);
+        assert_eq!(edit_result(&events), (FormId::Sources, None));
+        let new = read(&h);
+        let original_lines: Vec<&str> = original.lines().collect();
+        let added: Vec<&str> = new
+            .lines()
+            .filter(|l| !original_lines.contains(l))
+            .collect();
+        assert_eq!(added.len(), 1, "{new}");
+        let inserted = added.first().unwrap();
+        assert!(inserted.contains(path.as_str()), "{inserted}");
+        assert_eq!(new.replacen(&format!("{inserted}\n"), "", 1), original);
+        assert_eq!(
+            source_labels(&events).last().unwrap(),
+            &vec!["default".to_string()]
+        );
+    }
+
+    #[test]
+    fn duplicate_folder_is_refused() {
+        let mut h = custom_harness(ONE_PLAIN);
+        let rev = h.ctx.config_revision;
+        let dup = format!("{}/a/", h.tmp.path().display());
+        let error = refused(
+            &mut h,
+            ConfigEdit::AddSources(vec![dup.clone()]),
+            FormId::Sources,
+            rev,
+        );
+        assert_eq!(error, format!("{dup} is already a source."));
+    }
+
+    #[test]
+    fn label_collision_is_refused_by_validation() {
+        let mut h = custom_harness(
+            "repositories:\n  - url: '{repo}'\n    label: nas\n\
+             encryption:\n  mode: aes256gcm\n  passphrase: gui-test\n\
+             sources:\n  - path: '{tmp}/r'\n    label: default\n  - '{tmp}/a'\n",
+        );
+        let rev = h.ctx.config_revision;
+        let path = tmp_path(&h, "b");
+        let error = refused(
+            &mut h,
+            ConfigEdit::AddSources(vec![path]),
+            FormId::Sources,
+            rev,
+        );
+        assert!(
+            error.contains("duplicate source label: 'default'"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn add_sources_keeps_card_data() {
+        let mut h = base_harness();
+        h.ctx
+            .repo_info
+            .insert("dummy".into(), needs_upgrade_card("nas", "dummy", 1));
+        h.ctx.upgrade_offer_closed.insert("dummy".into(), 1);
+        let rev = h.ctx.config_revision;
+        let path = tmp_path(&h, "other");
+        handle_edit_config(
+            &mut h.ctx,
+            ConfigEdit::AddSources(vec![path.clone()]),
+            FormId::Sources,
+            rev,
+        );
+        assert_eq!(edit_result(&events(&h)), (FormId::Sources, None));
+        assert!(h.ctx.repo_info.contains_key("dummy"));
+        assert!(h.ctx.upgrade_offer_closed.contains_key("dummy"));
+        assert!(!fetch_queued(&h));
+        let repo = h.ctx.runtime.repos.first().unwrap();
+        assert!(
+            repo.sources.iter().any(|s| s.paths.contains(&path)),
+            "{:?}",
+            repo.sources
+        );
+    }
+
     #[test]
     fn apply_scope_of_edit() {
         let cases = [
@@ -989,7 +1154,7 @@ mod tests {
                 ApplyScope::Full,
             ),
             (ConfigEdit::RemoveRepository { index: 0 }, ApplyScope::Full),
-            (ConfigEdit::AddSources(Vec::new()), ApplyScope::Full),
+            (ConfigEdit::AddSources(Vec::new()), ApplyScope::SettingsOnly),
             (ConfigEdit::RemoveSource { index: 0 }, ApplyScope::Full),
         ];
         for (edit, scope) in cases {

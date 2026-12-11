@@ -1,7 +1,10 @@
 import { VerticalBox, HorizontalBox, Button, ScrollView, Palette, StandardButton } from "std-widgets.slint";
-import { RepoInfo, SourceInfo, Page, FindSnapshotGroup, ConfigOverride } from "components/types.slint";
+import { RepoInfo, SourceInfo, Page, SetupStep, FindSnapshotGroup, ConfigOverride } from "components/types.slint";
 import { SideBarSection, SideBarItem, SideBarSubItem, SideBarActionRow } from "components/side_bar.slint";
-import { OverviewPage } from "pages/overview.slint";
+import { SummaryPage } from "pages/summary.slint";
+import { HomePage } from "pages/home.slint";
+import { SetupShell } from "components/setup_shell.slint";
+import { SourcesStep } from "components/sources_step.slint";
 import { SnapshotsPage } from "pages/snapshots.slint";
 import { FindPage } from "pages/find.slint";
 import { SourcesPage } from "pages/sources.slint";
@@ -12,10 +15,9 @@ import { RepoSettingsPage } from "pages/repo_settings.slint";
 import { FormState } from "components/config_forms.slint";
 import { LogPage } from "pages/log.slint";
 import { SettingsPage } from "pages/settings.slint";
-import { WelcomePage } from "pages/welcome.slint";
 import { PasswordPrompt } from "password-prompt.slint";
 
-export { RepoInfo, SourceInfo, Page, FindSnapshotGroup, ConfigOverride }
+export { RepoInfo, SourceInfo, Page, SetupStep, FindSnapshotGroup, ConfigOverride }
 
 export component MainWindow inherits Window {
     in-out property <string> config_path;
@@ -42,14 +44,14 @@ export component MainWindow inherits Window {
 
     // Source model
     in-out property <[SourceInfo]> source_model: [];
-    // Per-repo filtered source model for the Overview page
+    // Per-repo filtered source model for the Summary page
     in-out property <[SourceInfo]> repo_source_model: [];
 
     // Snapshot table
     in-out property <[[StandardListViewItem]]> snapshot_rows: [];
     // Number of rows currently selected in the Snapshots table (drives bulk button labels).
     in-out property <int> snapshot_selected_count: 0;
-    // Latest 3 snapshots (4 cols: ID / Time / Files / Size) for the Overview page
+    // Latest 3 snapshots (4 cols: ID / Time / Files / Size) for the Summary page
     in-out property <[[StandardListViewItem]]> recent_snapshot_rows: [];
 
     // Find state (embedded page)
@@ -66,15 +68,30 @@ export component MainWindow inherits Window {
     in-out property <string> editor_font_family: "";
 
     // Navigation state — see `components/types.slint::Page` for the enum.
-    in-out property <Page> current_page: Page.overview;
+    in-out property <Page> current_page: Page.home;
     in-out property <int> current_repo_index: 0;
 
     // Pages scoped to a repository (sidebar sub-items appear only for these).
     property <bool> repo_scoped_page:
-        root.current_page == Page.overview
+        root.current_page == Page.summary
         || root.current_page == Page.snapshots
         || root.current_page == Page.find
         || root.current_page == Page.repo_settings;
+
+    // Setup shell (not persisted): takes over the page area; sidebar inert.
+    in-out property <bool> setup_active: false;
+    in-out property <SetupStep> setup_step: SetupStep.sources;
+    // The top-level Overview is shown: selected, or a repo page restored with no repos.
+    property <bool> home_shown: root.current_page == Page.home
+        || (root.no_repos && root.repo_scoped_page);
+    property <string> add_source_blocked:
+        !FormState.loaded ? ""
+        : FormState.unavailable != "" ? "The configuration file cannot be read."
+        : FormState.sources_readonly != "" ? FormState.sources_readonly
+        : root.editor_dirty ? "The YAML editor has unsaved changes. Save or discard them in Advanced first."
+        : "";
+    property <bool> can_add_source: FormState.loaded && root.add_source_blocked == ""
+        && !FormState.any_saving;
 
     // Mount state (WebDAV server)
     in-out property <bool> is_mount_active: false;
@@ -130,6 +147,9 @@ export component MainWindow inherits Window {
     callback snapshot_sort_descending(/* column */ int);
     callback find_search_clicked();
     callback select_page(Page);
+    callback add_source_clicked();
+    callback add_repository_clicked();
+    callback setup_cancel();
     callback select_repo_and_page(/* repo_index */ int, Page);
     callback cancel_operation_clicked();
     callback close_window();
@@ -147,7 +167,9 @@ export component MainWindow inherits Window {
         root.active_repo.name != "" ? " - " + root.active_repo.name : "";
 
     property <string> window_title:
-        root.current_page == Page.overview ? "Overview" + root.active_repo_title_suffix + " - Vykar Backup"
+        root.setup_active ? "Add Source - Vykar Backup"
+        : root.home_shown ? "Overview - Vykar Backup"
+        : root.current_page == Page.summary ? "Summary" + root.active_repo_title_suffix + " - Vykar Backup"
         : root.current_page == Page.snapshots ? "Snapshots" + root.active_repo_title_suffix + " - Vykar Backup"
         : root.current_page == Page.find ? "Find Files" + root.active_repo_title_suffix + " - Vykar Backup"
         : root.current_page == Page.sources ? "Sources - Vykar Backup"
@@ -201,6 +223,7 @@ export component MainWindow inherits Window {
             Rectangle {
                 width: 220px;
                 background: Palette.background.darker(0.04);
+                opacity: root.setup_active ? 0.5 : 1;
 
                 VerticalLayout {
                     padding: 10px;
@@ -211,6 +234,12 @@ export component MainWindow inherits Window {
                         VerticalLayout {
                             spacing: 10px;
                             alignment: start;
+
+                            SideBarItem {
+                                text: "Overview";
+                                selected: root.home_shown;
+                                clicked => { root.select_page(Page.home); }
+                            }
 
                             // REPOSITORIES
                             SideBarSection {
@@ -235,17 +264,17 @@ export component MainWindow inherits Window {
                                         tooltip_text: repo.has_error ? repo.error : repo.url;
                                         clicked => {
                                             root.select_repo_and_page(idx,
-                                                root.repo_scoped_page ? root.current_page : Page.overview);
+                                                root.repo_scoped_page ? root.current_page : Page.summary);
                                         }
                                     }
                                     // Nested sub-items only under the selected repo, on a repo-scoped page
                                     if root.current_repo_index == idx && root.repo_scoped_page: VerticalLayout {
                                         spacing: 0px;
                                         SideBarSubItem {
-                                            text: "Overview";
+                                            text: "Summary";
                                             glyph: ">";
-                                            selected: root.current_page == Page.overview;
-                                            clicked => { root.select_repo_and_page(idx, Page.overview); }
+                                            selected: root.current_page == Page.summary;
+                                            clicked => { root.select_repo_and_page(idx, Page.summary); }
                                         }
                                         SideBarSubItem {
                                             text: "Snapshots";
@@ -312,6 +341,12 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
+
+                // The shell is open: the sidebar swallows clicks and hover.
+                if root.setup_active: TouchArea {
+                    width: 100%;
+                    height: 100%;
+                }
             }
 
             Rectangle { width: 1px; background: #d5d5d5; }
@@ -320,13 +355,24 @@ export component MainWindow inherits Window {
             Rectangle {
                 horizontal-stretch: 1;
 
-                // First-run / empty state replaces the repo-scoped pages.
-                if root.no_repos && root.repo_scoped_page: WelcomePage {
+                // Top-level Overview; also replaces the repo-scoped pages when
+                // there are no repositories.
+                if !root.setup_active && root.home_shown: HomePage {
+                    repo_model: root.repo_model;
+                    repo_loading: root.repo_loading;
+                    source_model: root.source_model;
+                    sources_pending: FormState.sources_pending;
                     config_path: root.config_path;
-                    edit_config_clicked => { root.select_page(Page.advanced); }
+                    can_add_source: root.can_add_source;
+                    add_source_blocked: root.add_source_blocked;
+                    open_repo(i) => { root.select_repo_and_page(i, Page.summary); }
+                    open_sources => { root.select_page(Page.sources); }
+                    add_repository => { root.add_repository_clicked(); }
+                    add_source => { root.add_source_clicked(); }
+                    open_advanced => { root.select_page(Page.advanced); }
                 }
 
-                if !root.no_repos && root.current_page == Page.overview: OverviewPage {
+                if !root.setup_active && !root.no_repos && root.current_page == Page.summary: SummaryPage {
                     repo: root.active_repo;
                     schedule_brief: root.schedule_brief;
                     source_model: root.repo_source_model;
@@ -343,7 +389,7 @@ export component MainWindow inherits Window {
                     backup_source(i) => { root.backup_repo_source_clicked(i); }
                 }
 
-                if !root.no_repos && root.current_page == Page.snapshots: SnapshotsPage {
+                if !root.setup_active && !root.no_repos && root.current_page == Page.snapshots: SnapshotsPage {
                     repo_name: root.active_repo.name;
                     snapshot_rows: root.snapshot_rows;
                     selected_count: root.snapshot_selected_count;
@@ -360,7 +406,7 @@ export component MainWindow inherits Window {
                     sort_descending(c) => { root.snapshot_sort_descending(c); }
                 }
 
-                if !root.no_repos && root.current_page == Page.find: FindPage {
+                if !root.setup_active && !root.no_repos && root.current_page == Page.find: FindPage {
                     repo_name: root.active_repo.name;
                     operation_busy: root.operation_busy;
                     name_pattern <=> root.find_name_pattern;
@@ -370,15 +416,20 @@ export component MainWindow inherits Window {
                     search_clicked => { root.find_search_clicked(); }
                 }
 
-                if root.current_page == Page.sources: SourcesPage {
+                if !root.setup_active && root.current_page == Page.sources: SourcesPage {
                     source_model: root.source_model;
+                    sources_pending: FormState.sources_pending;
                     operation_busy: root.operation_busy;
+                    can_add_source: root.can_add_source;
+                    add_source_blocked: root.add_source_blocked;
+                    add_source_clicked => { root.add_source_clicked(); }
+                    open_advanced => { root.select_page(Page.advanced); }
                     backup_source(i) => { root.backup_source_clicked(i); }
                     toggle_source_expanded(i) => { root.toggle_source_expanded(i); }
                     edit_config_clicked => { root.select_page(Page.advanced); }
                 }
 
-                if root.current_page == Page.advanced: AdvancedPage {
+                if !root.setup_active && root.current_page == Page.advanced: AdvancedPage {
                     config_path: root.config_path;
                     editor_text <=> root.editor_text;
                     editor_baseline: root.editor_baseline;
@@ -397,7 +448,7 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                if root.current_page == Page.retention: RetentionPage {
+                if !root.setup_active && root.current_page == Page.retention: RetentionPage {
                     editor_dirty: root.editor_dirty;
                     open_advanced => { root.select_page(Page.advanced); }
                     override_clicked(is_source) => {
@@ -405,7 +456,7 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                if root.current_page == Page.schedule: SchedulePage {
+                if !root.setup_active && root.current_page == Page.schedule: SchedulePage {
                     editor_dirty: root.editor_dirty;
                     schedule_brief: root.schedule_brief;
                     scheduler_external: root.scheduler_external;
@@ -417,7 +468,7 @@ export component MainWindow inherits Window {
                     override_clicked(is_source) => { root.select_page(Page.advanced); }
                 }
 
-                if !root.no_repos && root.current_page == Page.repo_settings: RepoSettingsPage {
+                if !root.setup_active && !root.no_repos && root.current_page == Page.repo_settings: RepoSettingsPage {
                     repo: root.active_repo;
                     editor_dirty: root.editor_dirty;
                     operation_busy: root.operation_busy;
@@ -426,16 +477,31 @@ export component MainWindow inherits Window {
                     clear_sessions_clicked => { root.clear_sessions_clicked(); }
                 }
 
-                if root.current_page == Page.log: LogPage {
+                if !root.setup_active && root.current_page == Page.log: LogPage {
                     log_rows: root.log_rows;
                 }
 
-                if root.current_page == Page.settings: SettingsPage {
+                if !root.setup_active && root.current_page == Page.settings: SettingsPage {
                     start_at_login <=> root.start_at_login;
                     start_in_background <=> root.start_in_background;
                     start_in_background_enabled: root.start_in_background_enabled;
                     start_at_login_toggled(c) => { root.start_at_login_toggled(c); }
                     start_in_background_toggled(c) => { root.start_in_background_toggled(c); }
+                }
+
+                if root.setup_active: SetupShell {
+                    title: root.setup_step == SetupStep.sources ? "Add source" : "";
+                    primary_text: "Save";
+                    primary_enabled: FormState.src_new.length > 0 && root.can_add_source;
+                    back_enabled: false;            // first step; part 5 computes this
+                    busy: FormState.src_saving;
+                    cancel => { root.setup_cancel(); }
+                    back => { }
+                    primary => { FormState.save_sources(); }
+                    if root.setup_step == SetupStep.sources: SourcesStep {
+                        blocked: root.add_source_blocked;
+                        open_advanced => { root.setup_cancel(); root.select_page(Page.advanced); }
+                    }
                 }
             }
         }

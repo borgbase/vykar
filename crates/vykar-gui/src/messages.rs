@@ -224,6 +224,8 @@ pub(crate) enum FormId {
     Repository,
     /// "Remove from configuration" on the repository Settings page.
     RepositoryRemoval,
+    /// Add source (setup shell sources step).
+    Sources,
 }
 
 /// The raw view the form pages are seeded from. `revision` is echoed back in

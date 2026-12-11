@@ -194,12 +194,28 @@ export global FormState {
         root.repo_settings_error = "";
     }
 
+    // Sources: editability of the top-level list and the raw entries
+    // (shown on Overview when no repository resolves them).
+    in-out property <string> sources_readonly;   // "" = can add, else the reason sentence
+    in-out property <[string]> sources_pending;
+
+    // Add source step (setup shell). Cleared when the shell closes.
+    in-out property <[string]> src_new;          // folders collected so far
+    in-out property <string> src_note;           // label note, "" for none
+    in-out property <bool> src_note_warning;     // true: existing source gets renamed
+    in-out property <string> src_error;
+    in-out property <bool> src_saving;
+    in-out property <bool> src_picking;          // a folder dialog is open
+
     // One form save at a time: a second one would be refused as stale.
     out property <bool> any_saving: root.retention_saving || root.schedule_saving
-        || root.repo_settings_saving;
+        || root.repo_settings_saving || root.src_saving;
 
     callback save_retention();
     callback save_schedule();
     callback save_repo_settings();
     callback remove_repository();
+    callback src_add_folder();
+    callback src_remove_folder(int);
+    callback save_sources();
 }

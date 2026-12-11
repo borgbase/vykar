@@ -675,7 +675,7 @@ pub(crate) fn seed(ui: &MainWindow, force: bool) {
 }
 
 /// A removal succeeded: drop the removed row, select the first remaining
-/// repository's Overview (or the empty state). The Full apply's queued
+/// repository's Summary (or the empty state). The Full apply's queued
 /// FetchAllRepoInfo then sends the new repository model.
 pub(crate) fn after_removal(ui: &MainWindow, removed: Option<&str>) {
     if let Some(name) = removed {
@@ -683,7 +683,7 @@ pub(crate) fn after_removal(ui: &MainWindow, removed: Option<&str>) {
     }
     ui_state::replace_snapshot_data(ui, Vec::new());
     ui.set_current_repo_index(0);
-    ui.set_current_page(Page::Overview);
+    ui.set_current_page(Page::Summary);
     let current = ui_state::current_repo_name(ui);
     ui_state::refresh_repo_source_model(current.as_deref());
     seed(ui, false);

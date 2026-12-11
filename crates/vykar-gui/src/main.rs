@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use slint::ComponentHandle;
 
+mod add_sources;
 mod autostart;
 mod bootstrap;
 mod cancel;

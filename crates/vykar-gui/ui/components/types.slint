@@ -1,6 +1,6 @@
-// Keep in sync with `state::Page` in Rust.
+// Keep in sync with `state::Page` in Rust. Ordinals are persisted: append only.
 export enum Page {
-    overview,
+    summary,        // per-repository Summary (was "overview"; ordinal 0)
     snapshots,
     find,
     sources,
@@ -10,6 +10,12 @@ export enum Page {
     retention,
     schedule,
     repo_settings,
+    home,           // top-level Overview (ordinal 10)
+}
+
+// Steps of the setup shell; not persisted. Part 5 appends.
+export enum SetupStep {
+    sources,
 }
 
 // An entry with its own retention or schedule (Overridden by).

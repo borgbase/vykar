@@ -25,11 +25,12 @@ pub struct GuiState {
     pub last_repo_name: Option<String>,
 }
 
-/// Convert the persisted ordinal to a `Page`, falling back to `Overview` for
-/// unrecognized values (e.g. state written by a newer version).
+/// Convert the persisted ordinal to a `Page`, falling back to `Home` (the
+/// top-level Overview) for unrecognized values (e.g. state written by a newer
+/// version).
 pub fn page_from_i32(i: i32) -> crate::Page {
     match i {
-        0 => crate::Page::Overview,
+        0 => crate::Page::Summary,
         1 => crate::Page::Snapshots,
         2 => crate::Page::Find,
         3 => crate::Page::Sources,
@@ -39,13 +40,14 @@ pub fn page_from_i32(i: i32) -> crate::Page {
         7 => crate::Page::Retention,
         8 => crate::Page::Schedule,
         9 => crate::Page::RepoSettings,
-        _ => crate::Page::Overview,
+        10 => crate::Page::Home,
+        _ => crate::Page::Home,
     }
 }
 
 pub fn page_to_i32(p: crate::Page) -> i32 {
     match p {
-        crate::Page::Overview => 0,
+        crate::Page::Summary => 0,
         crate::Page::Snapshots => 1,
         crate::Page::Find => 2,
         crate::Page::Sources => 3,
@@ -55,6 +57,7 @@ pub fn page_to_i32(p: crate::Page) -> i32 {
         crate::Page::Retention => 7,
         crate::Page::Schedule => 8,
         crate::Page::RepoSettings => 9,
+        crate::Page::Home => 10,
     }
 }
 
@@ -110,8 +113,8 @@ mod tests {
     /// in `ui/components/types.slint` and with [`page_from_i32`]/[`page_to_i32`].
     /// A missing/extra variant here (or a reordered one in the Slint enum) is
     /// caught by the round-trip below and by the exhaustive `page_to_i32` match.
-    const ALL_PAGES: [crate::Page; 10] = [
-        crate::Page::Overview,
+    const ALL_PAGES: [crate::Page; 11] = [
+        crate::Page::Summary,
         crate::Page::Snapshots,
         crate::Page::Find,
         crate::Page::Sources,
@@ -121,6 +124,7 @@ mod tests {
         crate::Page::Retention,
         crate::Page::Schedule,
         crate::Page::RepoSettings,
+        crate::Page::Home,
     ];
 
     #[test]
@@ -143,9 +147,16 @@ mod tests {
     }
 
     #[test]
-    fn page_from_i32_out_of_range_falls_back_to_overview() {
-        assert_eq!(page_from_i32(-1), crate::Page::Overview);
-        assert_eq!(page_from_i32(999), crate::Page::Overview);
+    fn page_from_i32_out_of_range_falls_back_to_home() {
+        assert_eq!(page_from_i32(-1), crate::Page::Home);
+        assert_eq!(page_from_i32(999), crate::Page::Home);
+    }
+
+    /// Old state files with 0 still open the per-repository page.
+    #[test]
+    fn summary_keeps_ordinal_zero() {
+        assert_eq!(page_from_i32(0), crate::Page::Summary);
+        assert_eq!(page_to_i32(crate::Page::Summary), 0);
     }
 
     #[test]
@@ -153,7 +164,8 @@ mod tests {
         assert_eq!(page_from_i32(7), crate::Page::Retention);
         assert_eq!(page_from_i32(8), crate::Page::Schedule);
         assert_eq!(page_from_i32(9), crate::Page::RepoSettings);
-        assert_eq!(page_from_i32(10), crate::Page::Overview);
+        assert_eq!(page_from_i32(10), crate::Page::Home);
+        assert_eq!(page_from_i32(11), crate::Page::Home);
     }
 
     #[test]

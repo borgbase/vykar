@@ -48,6 +48,8 @@ pub(crate) struct UiState {
     repo_form_key: Option<(u64, Option<String>)>,
     /// The repository a pending "Remove from configuration" removes.
     removing_repo: Option<String>,
+    /// The Add source step's folder list.
+    new_sources: Vec<String>,
 }
 
 impl UiState {
@@ -68,6 +70,7 @@ impl UiState {
             forms: None,
             repo_form_key: None,
             removing_repo: None,
+            new_sources: Vec::new(),
         }
     }
 
@@ -154,6 +157,11 @@ pub(crate) fn set_removing_repo(name: Option<String>) {
 
 pub(crate) fn take_removing_repo() -> Option<String> {
     with_state_mut(|state| state.removing_repo.take())
+}
+
+/// Run `f` on the Add source step's folder list.
+pub(crate) fn with_new_sources<R>(f: impl FnOnce(&mut Vec<String>) -> R) -> R {
+    with_state_mut(|state| f(&mut state.new_sources))
 }
 
 /// Drop one repository's row from the sidebar labels and the repo model.

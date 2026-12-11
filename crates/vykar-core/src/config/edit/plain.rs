@@ -655,15 +655,6 @@ pub(super) fn model_apply(old: &PlainNode, edit: &ConfigEdit) -> Result<PlainNod
             vec![new_repository_node(n, mode.as_deref())],
         )?,
         ConfigEdit::RemoveRepository { index } => remove_item(&mut root, "repositories", *index)?,
-        ConfigEdit::AddSources(paths) => {
-            if !paths.is_empty() {
-                append(
-                    &mut root,
-                    "sources",
-                    paths.iter().map(|p| PlainNode::str(p)).collect(),
-                )?;
-            }
-        }
         ConfigEdit::RemoveSource { index } => remove_item(&mut root, "sources", *index)?,
         ConfigEdit::AddSource(n) => append(
             &mut root,

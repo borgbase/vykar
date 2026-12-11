@@ -20,8 +20,6 @@ pub enum ConfigEdit {
     RemoveRepository {
         index: usize,
     },
-    /// Plain paths, written verbatim (quoted as needed).
-    AddSources(Vec<String>),
     /// Append one rich `sources` entry: `label`, then `path` (one folder) or
     /// `paths` (several).
     AddSource(NewSource),

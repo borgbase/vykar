@@ -62,7 +62,6 @@ impl ApplyScope {
         match edit {
             ConfigEdit::SetRetention(_)
             | ConfigEdit::SetSchedule(_)
-            | ConfigEdit::AddSources(_)
             | ConfigEdit::AddSource(_)
             | ConfigEdit::UpdateSource { .. }
             | ConfigEdit::ConvertPlainSources { .. }
@@ -157,10 +156,10 @@ fn edit_config(
     revision: u64,
 ) -> std::result::Result<(), String> {
     let on_disk = read_for_edit(ctx, revision)?;
-    if let ConfigEdit::AddSources(paths) = edit {
+    if let ConfigEdit::AddSource(source) = edit {
         // A parse failure skips the raw part; apply then refuses with Parse.
         let view = EditableConfig::parse(&on_disk).ok();
-        crate::add_sources::check_new_sources(view.as_ref(), &ctx.runtime.repos, paths)?;
+        crate::add_sources::check_add_source(view.as_ref(), &ctx.runtime.repos, source)?;
     }
     let text = config_edit::apply(&on_disk, edit).map_err(|e| e.to_string())?;
     save_text_and_apply(ctx, &text, ApplyScope::of_edit(edit))
@@ -1028,15 +1027,22 @@ mod tests {
         h.tmp.path().join(name).display().to_string()
     }
 
+    fn add_source(label: &str, paths: &[String]) -> ConfigEdit {
+        ConfigEdit::AddSource(NewSource {
+            label: label.into(),
+            paths: paths.to_vec(),
+        })
+    }
+
     #[test]
-    fn add_sources_on_starter_template() {
+    fn add_source_on_starter_template() {
         let mut h = custom_harness(vykar_core::config::minimal_config_template());
         let original = read(&h);
         let rev = h.ctx.config_revision;
         let path = tmp_path(&h, "a");
         handle_edit_config(
             &mut h.ctx,
-            ConfigEdit::AddSources(vec![path.clone()]),
+            add_source("a", std::slice::from_ref(&path)),
             FormId::Sources,
             rev,
         );
@@ -1045,28 +1051,13 @@ mod tests {
         let new = read(&h);
         assert!(new.starts_with(&original), "{new}");
         let view = EditableConfig::parse(&new).unwrap();
-        let items: Vec<Option<&str>> = view
-            .sources
-            .items
-            .iter()
-            .map(|i| match &i.source {
-                SourceView::Plain { path } => Some(path.text()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(items, [Some(path.as_str())]);
+        assert_eq!(view.sources.items.len(), 1, "{new}");
+        let item = view.sources.items.first().unwrap();
+        assert!(matches!(item.source, SourceView::Rich { .. }), "{new}");
+        let values = item.values().unwrap();
+        assert_eq!(values.label.as_deref(), Some("a"));
+        assert_eq!(values.paths, [path]);
         assert_eq!(forms_revisions(&events), [rev + 1]);
-        let forms = events
-            .iter()
-            .find_map(|e| match e {
-                UiEvent::ConfigForms(data) => Some(data),
-                _ => None,
-            })
-            .unwrap();
-        assert_eq!(
-            crate::add_sources::plain_paths(forms.config.as_ref().unwrap()),
-            [path]
-        );
         // No repository resolves the source yet.
         assert_eq!(source_labels(&events), [Vec::<String>::new()]);
         assert!(!fetch_queued(&h));
@@ -1079,14 +1070,14 @@ mod tests {
                              # trailing comment\n";
 
     #[test]
-    fn add_sources_to_commented_config_changes_only_sources() {
+    fn add_source_to_commented_config_changes_only_sources() {
         let mut h = custom_harness(ONE_PLAIN);
         let original = read(&h);
         let rev = h.ctx.config_revision;
         let path = tmp_path(&h, "b");
         handle_edit_config(
             &mut h.ctx,
-            ConfigEdit::AddSources(vec![path.clone()]),
+            add_source("b", std::slice::from_ref(&path)),
             FormId::Sources,
             rev,
         );
@@ -1098,13 +1089,19 @@ mod tests {
             .lines()
             .filter(|l| !original_lines.contains(l))
             .collect();
-        assert_eq!(added.len(), 1, "{new}");
-        let inserted = added.first().unwrap();
-        assert!(inserted.contains(path.as_str()), "{inserted}");
-        assert_eq!(new.replacen(&format!("{inserted}\n"), "", 1), original);
+        assert_eq!(added.len(), 2, "{new}");
+        let (label_line, path_line) = (added.first().unwrap(), added.get(1).unwrap());
+        assert_eq!(*label_line, "  - label: b");
+        assert!(path_line.starts_with("    path:"), "{path_line}");
+        assert!(path_line.contains(path.as_str()), "{path_line}");
+        assert_eq!(
+            new.replacen(&format!("{label_line}\n{path_line}\n"), "", 1),
+            original
+        );
+        // The plain '{tmp}/a' keeps its label: no merge into "default".
         assert_eq!(
             source_labels(&events).last().unwrap(),
-            &vec!["default".to_string()]
+            &vec!["a".to_string(), "b".to_string()]
         );
     }
 
@@ -1115,7 +1112,7 @@ mod tests {
         let dup = format!("{}/a/", h.tmp.path().display());
         let error = refused(
             &mut h,
-            ConfigEdit::AddSources(vec![dup.clone()]),
+            add_source("x", std::slice::from_ref(&dup)),
             FormId::Sources,
             rev,
         );
@@ -1123,24 +1120,42 @@ mod tests {
     }
 
     #[test]
-    fn label_collision_is_refused_by_validation() {
-        let mut h = custom_harness(
-            "repositories:\n  - url: '{repo}'\n    label: nas\n\
-             encryption:\n  mode: aes256gcm\n  passphrase: gui-test\n\
-             sources:\n  - path: '{tmp}/r'\n    label: default\n  - '{tmp}/a'\n",
-        );
+    fn duplicate_folder_of_a_rich_source_is_refused_without_repository() {
+        let mut h = custom_harness(vykar_core::config::minimal_config_template());
+        let path = tmp_path(&h, "x");
         let rev = h.ctx.config_revision;
-        let path = tmp_path(&h, "b");
-        let error = refused(
-            &mut h,
-            ConfigEdit::AddSources(vec![path]),
+        handle_edit_config(
+            &mut h.ctx,
+            add_source("a", std::slice::from_ref(&path)),
             FormId::Sources,
             rev,
         );
-        assert!(
-            error.contains("duplicate source label: 'default'"),
-            "{error}"
+        assert_eq!(edit_result(&events(&h)), (FormId::Sources, None));
+        let rev = h.ctx.config_revision;
+        let error = refused(
+            &mut h,
+            add_source("b", std::slice::from_ref(&path)),
+            FormId::Sources,
+            rev,
         );
+        assert_eq!(error, format!("{path} is already a source."));
+    }
+
+    #[test]
+    fn duplicate_label_is_refused() {
+        for template in [
+            "repositories:\n  - url: '{repo}'\n    label: nas\n\
+             encryption:\n  mode: aes256gcm\n  passphrase: gui-test\n\
+             sources:\n  - path: '{tmp}/r'\n    label: r\n",
+            // Without a repository core does not check source labels.
+            "sources:\n  - path: '{tmp}/r'\n    label: r\n",
+        ] {
+            let mut h = custom_harness(template);
+            let rev = h.ctx.config_revision;
+            let path = tmp_path(&h, "b");
+            let error = refused(&mut h, add_source("r", &[path]), FormId::Sources, rev);
+            assert_eq!(error, "A source named r already exists.", "{template}");
+        }
     }
 
     #[test]
@@ -1154,7 +1169,7 @@ mod tests {
         let path = tmp_path(&h, "other");
         handle_edit_config(
             &mut h.ctx,
-            ConfigEdit::AddSources(vec![path.clone()]),
+            add_source("other", std::slice::from_ref(&path)),
             FormId::Sources,
             rev,
         );
@@ -1164,7 +1179,9 @@ mod tests {
         assert!(!fetch_queued(&h));
         let repo = h.ctx.runtime.repos.first().unwrap();
         assert!(
-            repo.sources.iter().any(|s| s.paths.contains(&path)),
+            repo.sources
+                .iter()
+                .any(|s| s.label == "other" && s.paths.contains(&path)),
             "{:?}",
             repo.sources
         );
@@ -1296,7 +1313,6 @@ mod tests {
                 ApplyScope::Full,
             ),
             (ConfigEdit::RemoveRepository { index: 0 }, ApplyScope::Full),
-            (ConfigEdit::AddSources(Vec::new()), ApplyScope::SettingsOnly),
             (
                 ConfigEdit::AddSource(NewSource::default()),
                 ApplyScope::SettingsOnly,

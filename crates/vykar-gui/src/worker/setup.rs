@@ -6,7 +6,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use vykar_core::commands::{info, init};
-use vykar_core::config::edit::{self as config_edit, ConfigEdit, EditableConfig, NewRepository};
+use vykar_core::config::edit::{
+    self as config_edit, ConfigEdit, EditableConfig, NewRepository, NewSource,
+};
 use vykar_core::config::{self, ResolvedRepo};
 use vykar_core::repo::control::CancelToken;
 use vykar_core::storage;
@@ -67,7 +69,7 @@ fn probe(ctx: &WorkerContext, request: &SetupRequest) -> SetupTarget {
         "Checking repository location...",
     );
     let staged = read_for_edit(ctx, request.revision)
-        .and_then(|on_disk| candidate_text(ctx, &on_disk, &request.repo, &request.sources))
+        .and_then(|on_disk| candidate_text(ctx, &on_disk, &request.repo, request.source.as_ref()))
         .and_then(|text| stage_new(ctx, &text, label));
     match staged {
         Ok((tmp, repo)) => {
@@ -101,7 +103,7 @@ fn commit(
         passphrase: Some(pass.to_string()),
         ..request.repo.clone()
     };
-    let text = candidate_text(ctx, &on_disk, &with_pass, &request.sources)?;
+    let text = candidate_text(ctx, &on_disk, &with_pass, request.source.as_ref())?;
     let (tmp, repo) = stage_new(ctx, &text, label)?;
     if let Err(e) = create_or_verify(ctx, &repo, label, pass, expect_existing) {
         cleanup_tmp(ctx, &tmp);
@@ -113,22 +115,22 @@ fn commit(
     Ok(())
 }
 
-/// The candidate text: AddRepository, then AddSources when `sources` is not
-/// empty. Duplicate folders are refused as the Add source step refuses them.
+/// The candidate text: AddRepository, then AddSource when `source` is Some.
+/// The source is checked as the Add source step's save is (check_add_source).
 fn candidate_text(
     ctx: &WorkerContext,
     on_disk: &str,
     repo: &NewRepository,
-    sources: &[String],
+    source: Option<&NewSource>,
 ) -> Result<String, String> {
     let text = config_edit::apply(on_disk, &ConfigEdit::AddRepository(repo.clone()))
         .map_err(|e| e.to_string())?;
-    if sources.is_empty() {
+    let Some(source) = source else {
         return Ok(text);
-    }
+    };
     let view = EditableConfig::parse(&text).ok();
-    crate::add_sources::check_new_sources(view.as_ref(), &ctx.runtime.repos, sources)?;
-    config_edit::apply(&text, &ConfigEdit::AddSources(sources.to_vec())).map_err(|e| e.to_string())
+    crate::add_sources::check_add_source(view.as_ref(), &ctx.runtime.repos, source)?;
+    config_edit::apply(&text, &ConfigEdit::AddSource(source.clone())).map_err(|e| e.to_string())
 }
 
 /// Stage the candidate and find the new entry by label. Removes the tmp file
@@ -240,16 +242,24 @@ mod tests {
         h.tmp.path().join(name).display().to_string()
     }
 
-    fn request(h: &Harness, label: &str, url: &str, sources: &[String]) -> SetupRequest {
+    fn request(h: &Harness, label: &str, url: &str, source: Option<NewSource>) -> SetupRequest {
         SetupRequest {
             repo: NewRepository {
                 url: url.into(),
                 label: Some(label.into()),
                 ..NewRepository::default()
             },
-            sources: sources.to_vec(),
+            source,
             revision: h.ctx.config_revision,
         }
+    }
+
+    /// A first-run source labelled "docs".
+    fn docs(paths: &[String]) -> Option<NewSource> {
+        Some(NewSource {
+            label: "docs".into(),
+            paths: paths.to_vec(),
+        })
     }
 
     /// Run a probe; exactly one SetupProbeResult is sent.
@@ -339,12 +349,12 @@ mod tests {
         std::fs::create_dir_all(&source).unwrap();
         let sources = vec![source.clone()];
 
-        let target = probe(request(&h, "backup", &repo_url, &sources), &mut h);
+        let target = probe(request(&h, "backup", &repo_url, docs(&sources)), &mut h);
         assert_eq!(target, SetupTarget::New);
         assert!(no_tmp_file(&h));
 
         let error = commit(
-            request(&h, "backup", &repo_url, &sources),
+            request(&h, "backup", &repo_url, docs(&sources)),
             &mut h,
             TEST_PASSPHRASE,
             false,
@@ -356,7 +366,9 @@ mod tests {
         let repo = repos.first().unwrap();
         assert_eq!(repo.label.as_deref(), Some("backup"));
         assert!(
-            repo.sources.iter().any(|s| s.paths.contains(&source)),
+            repo.sources
+                .iter()
+                .any(|s| s.label == "docs" && s.paths == [source.clone()]),
             "{:?}",
             repo.sources
         );
@@ -377,12 +389,27 @@ mod tests {
     }
 
     #[test]
+    fn first_run_source_label_is_checked() {
+        let mut h = setup_harness("sources:\n  - path: '{tmp}/x'\n    label: docs\n");
+        let url = path_in(&h, "repo");
+        let target = probe(
+            request(&h, "backup", &url, docs(&[path_in(&h, "a")])),
+            &mut h,
+        );
+        assert_eq!(
+            target,
+            SetupTarget::Refused("A source named docs already exists.".into())
+        );
+        assert!(no_tmp_file(&h));
+    }
+
+    #[test]
     fn repository_only_keeps_sources_block() {
         let mut h = setup_harness("# c\nsources:\n  - '{tmp}/a'   # keep\n");
         let original = String::from_utf8(read(&h)).unwrap();
         let repo_url = path_in(&h, "repo");
         let error = commit(
-            request(&h, "backup", &repo_url, &[]),
+            request(&h, "backup", &repo_url, None),
             &mut h,
             TEST_PASSPHRASE,
             false,
@@ -406,7 +433,7 @@ mod tests {
         let original = String::from_utf8(read(&h)).unwrap();
         let two = path_in(&h, "two");
         let error = commit(
-            request(&h, "two", &two, &[]),
+            request(&h, "two", &two, None),
             &mut h,
             TEST_PASSPHRASE,
             false,
@@ -439,11 +466,11 @@ mod tests {
         let sources = vec![path_in(&h, "a")];
 
         assert_eq!(
-            probe(request(&h, "backup", &url, &sources), &mut h),
+            probe(request(&h, "backup", &url, docs(&sources)), &mut h),
             SetupTarget::NotEmpty
         );
         let error = refused_commit(
-            request(&h, "backup", &url, &sources),
+            request(&h, "backup", &url, docs(&sources)),
             &mut h,
             TEST_PASSPHRASE,
             false,
@@ -461,7 +488,7 @@ mod tests {
         let mut h = setup_harness(minimal_config_template());
         let url = path_in(&h, "missing/repo");
         assert_eq!(
-            probe(request(&h, "backup", &url, &[]), &mut h),
+            probe(request(&h, "backup", &url, None), &mut h),
             SetupTarget::Unavailable
         );
         assert!(no_tmp_file(&h));
@@ -477,14 +504,19 @@ mod tests {
         let sources = vec![path_in(&h, "a")];
 
         assert_eq!(
-            probe(request(&h, "backup", &url, &sources), &mut h),
+            probe(request(&h, "backup", &url, docs(&sources)), &mut h),
             SetupTarget::Existing
         );
-        let error = refused_commit(request(&h, "backup", &url, &sources), &mut h, "wrong", true);
+        let error = refused_commit(
+            request(&h, "backup", &url, docs(&sources)),
+            &mut h,
+            "wrong",
+            true,
+        );
         assert_eq!(error, WRONG_PASSPHRASE);
 
         let error = commit(
-            request(&h, "backup", &url, &sources),
+            request(&h, "backup", &url, docs(&sources)),
             &mut h,
             TEST_PASSPHRASE,
             true,
@@ -500,7 +532,7 @@ mod tests {
         let mut h = setup_harness(minimal_config_template());
         let url = path_in(&h, "repo");
         let error = refused_commit(
-            request(&h, "backup", &url, &[]),
+            request(&h, "backup", &url, None),
             &mut h,
             TEST_PASSPHRASE,
             true,
@@ -528,10 +560,10 @@ mod tests {
         let url = repo.display().to_string();
 
         assert_eq!(
-            probe(request(&h, "old", &url, &[]), &mut h),
+            probe(request(&h, "old", &url, None), &mut h),
             SetupTarget::Existing
         );
-        let error = refused_commit(request(&h, "old", &url, &[]), &mut h, pass, true);
+        let error = refused_commit(request(&h, "old", &url, None), &mut h, pass, true);
         assert!(
             error.starts_with("This repository uses an older format (v3)"),
             "{error}"
@@ -546,7 +578,7 @@ mod tests {
              encryption:\n  mode: aes256gcm\n  passphrase: gui-test\n\
              sources:\n  - path: '{tmp}'\n",
         );
-        let mut req = request(&h, "nas", "s3+http://127.0.0.1:1/b", &[]);
+        let mut req = request(&h, "nas", "s3+http://127.0.0.1:1/b", None);
         req.repo.access_key_id = Some("id".into());
         req.repo.secret_access_key = Some("secret".into());
         req.repo.allow_insecure_http = true;
@@ -562,7 +594,7 @@ mod tests {
     fn stale_revision_refused() {
         let mut h = setup_harness(minimal_config_template());
         let url = path_in(&h, "repo");
-        let mut req = request(&h, "backup", &url, &[]);
+        let mut req = request(&h, "backup", &url, None);
         req.revision += 1;
         assert_eq!(
             probe(req.clone(), &mut h),
@@ -579,7 +611,7 @@ mod tests {
         std::fs::write(config_path(&h), "# edited elsewhere\n").unwrap();
         let url = path_in(&h, "repo");
         let error = refused_commit(
-            request(&h, "backup", &url, &[]),
+            request(&h, "backup", &url, None),
             &mut h,
             TEST_PASSPHRASE,
             false,
@@ -591,7 +623,7 @@ mod tests {
     fn missing_label_refused() {
         let mut h = setup_harness(minimal_config_template());
         let url = path_in(&h, "repo");
-        let mut req = request(&h, "backup", &url, &[]);
+        let mut req = request(&h, "backup", &url, None);
         req.repo.label = None;
         assert_eq!(
             probe(req.clone(), &mut h),

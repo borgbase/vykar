@@ -10,7 +10,7 @@
 //! `apply` does not validate the configuration as a whole. The caller still
 //! checks, with `load_and_resolve` or its own rules: duplicate labels,
 //! `sources[].repos` references after a removed repository, duplicate source
-//! labels after added sources (`AddSources`, `AddSource`), every/cron exclusivity, the zstd level range,
+//! labels after added sources (`AddSource`), every/cron exclusivity, the zstd level range,
 //! `keep_within` syntax, per-repository schedule rules, a typed passphrase
 //! containing a placeholder (see
 //! [`contains_placeholder`](crate::config::contains_placeholder)), `repos` naming a repository that does
@@ -125,7 +125,6 @@ fn check_target(view: &EditableConfig, edit: &ConfigEdit) -> Result<(), EditErro
             Ok(())
         }
         ConfigEdit::AddRepository(_) => require("repositories", &view.repositories.editability),
-        ConfigEdit::AddSources(_) => require("sources", &view.sources.editability),
         ConfigEdit::RemoveRepository { index } => {
             let entry = item(&view.repositories, "repositories", *index)?;
             require("repositories", &view.repositories.editability)?;
@@ -186,12 +185,6 @@ fn validate(edit: &ConfigEdit) -> Result<(), EditError> {
             field: "url",
             problem: "must not be empty",
         }),
-        ConfigEdit::AddSources(paths) if paths.iter().any(String::is_empty) => {
-            Err(EditError::InvalidValue {
-                field: "sources",
-                problem: "a path must not be empty",
-            })
-        }
         ConfigEdit::AddSource(n) => {
             if n.label.trim().is_empty() {
                 return Err(invalid("label", "must not be empty"));
@@ -652,13 +645,6 @@ fn splice_edit(text: &str, edit: &ConfigEdit, old: &PlainNode) -> Result<String,
             )
         }
         ConfigEdit::RemoveRepository { index } => remove_item(text, ROOT, "repositories", *index),
-        ConfigEdit::AddSources(paths) => {
-            if paths.is_empty() {
-                return Ok(text.to_string());
-            }
-            let items: Vec<Value<'_>> = paths.iter().map(|p| Value::Str(p)).collect();
-            append_items(text, ROOT, "sources", &items)
-        }
         ConfigEdit::RemoveSource { index } => remove_item(text, ROOT, "sources", *index),
         ConfigEdit::AddSource(n) => append_items(
             text,

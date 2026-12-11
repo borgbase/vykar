@@ -559,7 +559,7 @@ export component MainWindow inherits Window {
                         : self.step == SetupStep.repo_finish ? (FormState.ar_target == 2 ? "Add repository" : "Create repository")
                         : "Next";
                     primary_enabled: self.step == SetupStep.sources
-                        ? FormState.src_new.length > 0 && root.can_add_source
+                        ? FormState.src_new.length > 0 && FormState.src_label != "" && root.can_add_source
                             && (!FormState.ar_first_run || root.can_add_repository)
                         : root.can_add_repository;
                     back_enabled: self.step == SetupStep.repo_passphrase || self.step == SetupStep.repo_finish

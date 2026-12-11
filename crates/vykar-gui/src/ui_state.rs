@@ -57,6 +57,8 @@ pub(crate) struct UiState {
     saving_source: Option<String>,
     /// The Add source step's folder list.
     new_sources: Vec<String>,
+    /// The label a pending Add source save adds.
+    adding_source: Option<String>,
     /// The entry the setup flow's location step checked.
     setup_repo: Option<NewRepository>,
     /// True until the first ConfigForms decided whether the wizard opens.
@@ -88,6 +90,7 @@ impl UiState {
             removing_source: None,
             saving_source: None,
             new_sources: Vec::new(),
+            adding_source: None,
             setup_repo: None,
             auto_open_pending: true,
         }
@@ -120,6 +123,18 @@ impl UiState {
             unresolved,
             index,
         )
+    }
+
+    /// Labels a new source must not take (add_sources::existing_labels of
+    /// the last resolved list and the last ConfigForms).
+    fn existing_source_labels(&self) -> Vec<String> {
+        let resolved: Vec<String> = self
+            .source_cache
+            .iter()
+            .map(|d| d.label.to_string())
+            .collect();
+        let raw = self.forms.as_ref().and_then(|f| f.config.as_ref().ok());
+        crate::add_sources::existing_labels(&resolved, raw)
     }
 
     /// Select the sidebar source at `index`; false when out of range.
@@ -257,6 +272,19 @@ pub(crate) fn set_saving_source(label: Option<String>) {
 
 pub(crate) fn take_saving_source() -> Option<String> {
     with_state_mut(|state| state.saving_source.take())
+}
+
+/// Labels a new source must not take.
+pub(crate) fn existing_source_labels() -> Vec<String> {
+    with_state(|state| state.existing_source_labels())
+}
+
+pub(crate) fn set_adding_source(label: Option<String>) {
+    with_state_mut(|state| state.adding_source = label);
+}
+
+pub(crate) fn take_adding_source() -> Option<String> {
+    with_state_mut(|state| state.adding_source.take())
 }
 
 /// Forget the selected source (after it was removed).
@@ -830,5 +858,20 @@ mod tests {
         assert!(!state.select_source_at(2));
         assert!(!state.select_source_at(-1));
         assert_eq!(state.selected_source.as_deref(), Some("r"));
+    }
+
+    #[test]
+    fn existing_source_labels_combine_cache_and_forms() {
+        let mut state = UiState::new(None, None);
+        state.source_cache = vec![source_data("a")];
+        state.forms = Some(FormsData {
+            revision: 1,
+            repo_names: Vec::new(),
+            config: Ok(vykar_core::config::edit::EditableConfig::parse(
+                "sources:\n  - path: /b\n    label: b\n",
+            )
+            .unwrap()),
+        });
+        assert_eq!(state.existing_source_labels(), ["a", "b"]);
     }
 }

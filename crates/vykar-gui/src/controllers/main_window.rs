@@ -323,13 +323,19 @@ fn wire_add_sources(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
             return;
         }
         let paths = ui_state::with_new_sources(|v| v.clone());
-        if paths.is_empty() {
-            return g.set_src_error("Choose at least one folder.".into());
-        }
+        let source = match add_sources::new_source(
+            &g.get_src_label(),
+            paths,
+            &ui_state::existing_source_labels(),
+        ) {
+            Ok(source) => source,
+            Err(msg) => return g.set_src_error(msg.into()),
+        };
         g.set_src_error(SharedString::default());
         g.set_src_saving(true);
+        ui_state::set_adding_source(Some(source.label.clone()));
         let _ = tx.send(AppCommand::EditConfig {
-            edit: ConfigEdit::AddSources(paths),
+            edit: ConfigEdit::AddSource(source),
             form: FormId::Sources,
             revision: ui_state::config_forms_revision(),
         });

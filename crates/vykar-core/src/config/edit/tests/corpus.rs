@@ -92,11 +92,14 @@ fn cases(text: &str, view: &EditableConfig) -> Vec<Case> {
             load_check: true,
         },
         Case {
-            name: "add sources",
-            edit: ConfigEdit::AddSources(vec!["/tmp/x y".into()]),
+            name: "add source with several folders",
+            edit: ConfigEdit::AddSource(NewSource {
+                label: "corpus-new-sources".into(),
+                paths: vec!["/tmp/corpus a".into(), "/tmp/corpus b".into()],
+            }),
             editability: view.sources.editability.clone(),
             target: root_key("sources"),
-            load_check: !text.contains("x y"),
+            load_check: true,
         },
         Case {
             name: "add repository",

@@ -433,8 +433,14 @@ fn empty_documents_are_editable() {
         assert!(v.repositories.items.is_empty());
     }
     assert_eq!(
-        ok("---\n", ConfigEdit::AddSources(vec!["/h".into()])),
-        "---\n\nsources:\n  - /h\n"
+        ok(
+            "---\n",
+            ConfigEdit::AddSource(NewSource {
+                label: "h".into(),
+                paths: vec!["/h".into()],
+            })
+        ),
+        "---\n\nsources:\n  - label: h\n    path: /h\n"
     );
 }
 

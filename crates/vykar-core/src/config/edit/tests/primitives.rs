@@ -61,8 +61,14 @@ fn empty_and_comment_only_files() {
         "# c\n\nretention:\n  keep_daily: 7\n"
     );
     assert_eq!(
-        ok("", ConfigEdit::AddSources(vec!["/home".into()])),
-        "sources:\n  - /home\n"
+        ok(
+            "",
+            ConfigEdit::AddSource(NewSource {
+                label: "home".into(),
+                paths: vec!["/home".into()],
+            })
+        ),
+        "sources:\n  - label: home\n    path: /home\n"
     );
 }
 
@@ -99,10 +105,16 @@ fn emptied_root_reads_as_null() {
 #[test]
 fn crlf_is_preserved() {
     let before = "repositories:\r\n  - url: /a\r\nsources:\r\n  - /home\r\n";
-    let out = ok(before, ConfigEdit::AddSources(vec!["/b".into()]));
+    let out = ok(
+        before,
+        ConfigEdit::AddSource(NewSource {
+            label: "b".into(),
+            paths: vec!["/b".into()],
+        }),
+    );
     assert_eq!(
         out,
-        "repositories:\r\n  - url: /a\r\nsources:\r\n  - /home\r\n  - /b\r\n"
+        "repositories:\r\n  - url: /a\r\nsources:\r\n  - /home\r\n  - label: b\r\n    path: /b\r\n"
     );
     let out = ok(before, ConfigEdit::SetRetention(Some(keep_daily(7))));
     assert_eq!(

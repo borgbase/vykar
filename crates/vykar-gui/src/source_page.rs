@@ -252,7 +252,7 @@ pub(crate) fn raw_source_infos(cfg: &EditableConfig) -> Vec<SourceInfoData> {
 /// "one_file_system, git_ignore, xattrs" style list of the toggles that are
 /// on, as `collect_source_summaries` writes it. Each toggle: own value, else
 /// the top-level one, else the built-in default (xattrs on, the others off).
-/// A value `as_bool` cannot read is shown as "name: <raw text>".
+/// A value `as_bool` cannot read is shown as `name: <raw text>`.
 fn options(
     one_file_system: Option<&RawScalar>,
     git_ignore: Option<&RawScalar>,

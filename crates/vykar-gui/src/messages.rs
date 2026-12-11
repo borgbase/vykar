@@ -1,7 +1,7 @@
 use chrono::Local;
 use slint::SharedString;
 use vykar_core::commands::diff::DiffChangeKind;
-use vykar_core::config::edit::{ConfigEdit, EditableConfig, NewRepository};
+use vykar_core::config::edit::{ConfigEdit, EditableConfig, NewRepository, NewSource};
 use vykar_core::snapshot::item::Item;
 use zeroize::Zeroizing;
 
@@ -136,8 +136,8 @@ pub(crate) enum AppCommand {
 #[derive(Debug, Clone)]
 pub(crate) struct SetupRequest {
     pub repo: NewRepository,
-    /// First-run folders, committed with the repository; empty otherwise.
-    pub sources: Vec<String>,
+    /// The first run's source, committed with the repository; None otherwise.
+    pub source: Option<NewSource>,
     /// FormsData revision the flow was started from.
     pub revision: u64,
 }

@@ -1,15 +1,15 @@
-import { Button, ScrollView } from "std-widgets.slint";
+import { Button, LineEdit, ScrollView } from "std-widgets.slint";
 import { FormState } from "config_forms.slint";
 import { AdvancedNote } from "advanced_note.slint";
 
-// The sources step of the setup shell: folders to add as plain sources.
+// The sources step of the setup shell: the folders and the name of one new source.
 export component SourcesStep inherits VerticalLayout {
     in property <string> blocked;       // why adding is not possible now ("" = ok)
     callback open_advanced();
     spacing: 8px;
 
     Text {
-        text: "Choose folders to back up. Each folder is added to the configuration file as a source path.";
+        text: "Choose the folders to back up. They are added to the configuration file as one source with the name below.";
         color: #888888;
         wrap: word-wrap;
     }
@@ -54,9 +54,22 @@ export component SourcesStep inherits VerticalLayout {
         }
     }
 
-    if FormState.src_note != "": Text {
-        text: FormState.src_note;
-        color: FormState.src_note_warning ? #f9a825 : #888888;
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: "Name";
+            vertical-alignment: center;
+        }
+        LineEdit {
+            text <=> FormState.src_label;
+            enabled: !FormState.src_saving && root.blocked == "";
+            horizontal-stretch: 1;
+        }
+    }
+
+    Text {
+        text: "Snapshots of this source carry this name. It cannot be changed here later.";
+        color: #888888;
         wrap: word-wrap;
     }
 

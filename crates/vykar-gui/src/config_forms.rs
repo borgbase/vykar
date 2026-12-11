@@ -364,7 +364,6 @@ pub(crate) fn apply_forms(ui: &MainWindow, data: FormsData) {
     ui_state::set_config_forms(data);
     ui_state::publish_source_nav(ui);
     crate::repo_settings::seed(ui, true);
-    crate::add_sources::refresh_note(ui);
     crate::add_repository::after_forms(ui);
 }
 
@@ -413,10 +412,16 @@ pub(crate) fn apply_edit_result(ui: &MainWindow, form: FormId, error: Option<Str
         }
         FormId::Sources => {
             g.set_src_saving(false);
+            let added = ui_state::take_adding_source();
             let succeeded = error.is_empty();
             g.set_src_error(error);
             if succeeded {
                 crate::add_sources::close(ui);
+                // SourceModelData and ConfigForms arrive before this result,
+                // so the new source is in the sidebar list.
+                if let Some(label) = added {
+                    ui_state::open_source(ui, &label);
+                }
             }
         }
     }

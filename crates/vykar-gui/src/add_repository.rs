@@ -7,7 +7,7 @@ use std::path::Path;
 
 use crossbeam_channel::Sender;
 use slint::{ComponentHandle, Model, SharedString};
-use vykar_core::config::edit::{Editability, EditableConfig, NewRepository};
+use vykar_core::config::edit::{Editability, EditableConfig, NewRepository, NewSource};
 use vykar_core::config::{contains_placeholder, expand_tilde};
 use vykar_core::storage::{ParsedUrl, compose_repo_url};
 use zeroize::Zeroizing;
@@ -62,7 +62,7 @@ impl fmt::Debug for LocationForm {
     }
 }
 
-fn placeholder_refusal(what: &str) -> String {
+pub(crate) fn placeholder_refusal(what: &str) -> String {
     format!(
         "The {what} contains a ${{...}} placeholder, which Vykar would replace from the \
          environment. Set it in Advanced if that is intended."
@@ -244,11 +244,12 @@ pub(crate) fn should_auto_open(cfg: &EditableConfig) -> bool {
 }
 
 /// The finish step's text.
-pub(crate) fn summary(repo: &NewRepository, sources: &[String], existing: bool) -> String {
+pub(crate) fn summary(repo: &NewRepository, source: Option<&NewSource>, existing: bool) -> String {
     let mut lines = Vec::new();
-    if !sources.is_empty() {
+    if let Some(s) = source {
+        lines.push(format!("Source: {}", s.label));
         lines.push("Folders to back up:".to_string());
-        lines.extend(sources.iter().map(|s| format!("    {s}")));
+        lines.extend(s.paths.iter().map(|p| format!("    {p}")));
         lines.push(String::new());
     }
     lines.push(format!(
@@ -364,13 +365,13 @@ pub(crate) fn close(ui: &MainWindow) {
     crate::add_sources::close(ui);
 }
 
-/// The folders the first run commits with the repository; empty otherwise.
-fn first_run_sources(g: &FormState<'_>) -> Vec<String> {
-    if g.get_ar_first_run() {
-        ui_state::with_new_sources(|v| v.clone())
-    } else {
-        Vec::new()
-    }
+/// The source the first run commits with the repository; None otherwise.
+/// Checked at the sources step's Next; the worker checks it again.
+fn first_run_source(g: &FormState<'_>) -> Option<NewSource> {
+    g.get_ar_first_run().then(|| NewSource {
+        label: g.get_src_label().trim().to_string(),
+        paths: ui_state::with_new_sources(|v| v.clone()),
+    })
 }
 
 /// The checks the disabled Next button already makes: no unsaved editor text
@@ -390,8 +391,12 @@ pub(crate) fn next(ui: &MainWindow, tx: &Sender<AppCommand>) {
     }
     match ui.get_setup_step() {
         SetupStep::Sources => {
-            if ui_state::with_new_sources(|v| v.is_empty()) {
-                g.set_src_error("Choose at least one folder.".into());
+            if let Err(msg) = crate::add_sources::new_source(
+                &g.get_src_label(),
+                ui_state::with_new_sources(|v| v.clone()),
+                &ui_state::existing_source_labels(),
+            ) {
+                g.set_src_error(msg.into());
                 return;
             }
             g.set_src_error(SharedString::default());
@@ -409,7 +414,7 @@ pub(crate) fn next(ui: &MainWindow, tx: &Sender<AppCommand>) {
                     g.set_ar_busy(true);
                     let _ = tx.send(AppCommand::SetupProbe(SetupRequest {
                         repo,
-                        sources: first_run_sources(&g),
+                        source: first_run_source(&g),
                         revision: ui_state::config_forms_revision(),
                     }));
                 }
@@ -427,7 +432,9 @@ pub(crate) fn next(ui: &MainWindow, tx: &Sender<AppCommand>) {
                 return back_to_location(ui);
             };
             g.set_ar_error(SharedString::default());
-            g.set_ar_summary(summary(&repo, &first_run_sources(&g), g.get_ar_target() == 2).into());
+            g.set_ar_summary(
+                summary(&repo, first_run_source(&g).as_ref(), g.get_ar_target() == 2).into(),
+            );
             ui.set_setup_step(SetupStep::RepoFinish);
         }
         SetupStep::RepoFinish => {
@@ -442,7 +449,7 @@ pub(crate) fn next(ui: &MainWindow, tx: &Sender<AppCommand>) {
             let _ = tx.send(AppCommand::SetupCommit {
                 request: SetupRequest {
                     repo,
-                    sources: first_run_sources(&g),
+                    source: first_run_source(&g),
                     revision: ui_state::config_forms_revision(),
                 },
                 passphrase: SetupSecret(Zeroizing::new(g.get_ar_passphrase().to_string())),
@@ -821,7 +828,7 @@ mod tests {
         let command = AppCommand::SetupCommit {
             request: SetupRequest {
                 repo,
-                sources: Vec::new(),
+                source: None,
                 revision: 1,
             },
             passphrase: SetupSecret(Zeroizing::new("typed-passphrase".into())),
@@ -836,11 +843,17 @@ mod tests {
     #[test]
     fn summary_text() {
         let repo = new_repository(&local(&abs_path()), &[]).unwrap();
-        let text = summary(&repo, &strings(&["/a"]), false);
+        let source = NewSource {
+            label: "docs".into(),
+            paths: vec!["/a".into()],
+        };
+        let text = summary(&repo, Some(&source), false);
+        assert!(text.contains("Source: docs"), "{text}");
         assert!(text.contains("/a"), "{text}");
         assert!(text.contains("Name: backup"), "{text}");
         assert!(text.contains("A new repository will be created."), "{text}");
-        let text = summary(&repo, &[], true);
+        let text = summary(&repo, None, true);
+        assert!(!text.contains("Source:"), "{text}");
         assert!(!text.contains("Folders"), "{text}");
         assert!(
             text.contains("The existing repository will be added."),

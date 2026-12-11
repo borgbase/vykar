@@ -7,6 +7,14 @@ export enum Page {
     advanced,
     log,
     settings,
+    retention,
+    schedule,
+}
+
+// An entry with its own retention or schedule (Overridden by).
+export struct ConfigOverride {
+    name: string,
+    is_source: bool,
 }
 
 export struct RepoInfo {

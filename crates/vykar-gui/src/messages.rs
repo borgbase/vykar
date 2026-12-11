@@ -1,6 +1,7 @@
 use chrono::Local;
 use slint::SharedString;
 use vykar_core::commands::diff::DiffChangeKind;
+use vykar_core::config::edit::{ConfigEdit, EditableConfig};
 use vykar_core::snapshot::item::Item;
 
 /// Current local time formatted as the canonical log-row stamp: `(date, time)`
@@ -99,6 +100,13 @@ pub(crate) enum AppCommand {
     SwitchConfig,
     SaveAndApplyConfig {
         yaml_text: String,
+    },
+    /// Apply a typed edit to the config file (form pages). `revision` is the
+    /// FormsData revision the form was seeded from.
+    EditConfig {
+        edit: ConfigEdit,
+        form: FormId,
+        revision: u64,
     },
     ClearRepoSessions {
         repo_name: String,
@@ -207,6 +215,22 @@ pub(crate) struct DiffResultRow {
     pub delta_bytes: i64,
 }
 
+/// Which form an edit came from; routes ConfigEditResult.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FormId {
+    Retention,
+    Schedule,
+}
+
+/// The raw view the form pages are seeded from. `revision` is echoed back in
+/// EditConfig so an edit built from older forms is refused.
+#[derive(Debug, Clone)]
+pub(crate) struct FormsData {
+    pub revision: u64,
+    /// Err: the forms are unavailable; the message says why (no values).
+    pub config: Result<EditableConfig, String>,
+}
+
 // ── Events (worker → UI) ──
 
 /// What the UI does with the snapshot table when a `RepoModelData` arrives.
@@ -282,6 +306,13 @@ pub(crate) enum UiEvent {
     },
     ConfigText(String),
     ConfigSaveError(String),
+    /// Sent right after every ConfigText (and alone when the file cannot be read).
+    ConfigForms(Box<FormsData>),
+    /// Outcome of one EditConfig; `error` is None on success.
+    ConfigEditResult {
+        form: FormId,
+        error: Option<String>,
+    },
     OperationStarted,
     OperationFinished,
     Quit,

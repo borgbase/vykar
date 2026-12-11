@@ -1,0 +1,100 @@
+import { HorizontalBox, Button } from "std-widgets.slint";
+
+// Title row of a config form page: Discard and Save.
+export component FormHeader inherits HorizontalBox {
+    in property <string> title;
+    in property <bool> dirty;
+    in property <bool> can_save;
+    in property <bool> saving;
+    callback save();
+    callback discard();
+    padding: 0px;
+    spacing: 8px;
+    Text {
+        text: root.title;
+        font-weight: 700;
+        font-size: 16px;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+    }
+    if root.saving: Text {
+        text: "Saving...";
+        color: #888888;
+        vertical-alignment: center;
+    }
+    Button {
+        text: "Discard";
+        enabled: root.dirty && !root.saving;
+        clicked => { root.discard(); }
+    }
+    Button {
+        text: "Save";
+        primary: true;
+        enabled: root.can_save;
+        clicked => { root.save(); }
+    }
+}
+
+// Status lines below a form header, shared by the config form pages.
+export component FormStatus inherits VerticalLayout {
+    in property <bool> loaded;
+    in property <string> unavailable;
+    in property <bool> editor_dirty;
+    in property <string> readonly;
+    in property <string> raw;
+    in property <string> error;
+    callback open_advanced();
+    spacing: 4px;
+
+    if !root.loaded: Text {
+        text: "Loading configuration...";
+        color: #888888;
+    }
+    if root.loaded && root.unavailable != "": HorizontalLayout {
+        spacing: 6px;
+        Text {
+            text: "The form cannot read the configuration: " + root.unavailable + ".";
+            color: #cc0000;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.open_advanced(); }
+            Text { text: "Fix the config in Advanced."; color: #4a90d9; }
+        }
+    }
+    if root.loaded && root.unavailable == "" && root.editor_dirty: Text {
+        text: "The YAML editor has unsaved changes. Save or discard them in Advanced first.";
+        color: #888888;
+        wrap: word-wrap;
+    }
+    if root.loaded && root.unavailable == "" && root.readonly != "": VerticalLayout {
+        spacing: 2px;
+        HorizontalLayout {
+            spacing: 6px;
+            Text {
+                text: root.readonly;
+                color: #888888;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.open_advanced(); }
+                Text { text: "Edit it in Advanced."; color: #4a90d9; }
+            }
+        }
+        if root.raw != "": Text {
+            text: root.raw;
+            color: #888888;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+    if root.error != "": Text {
+        text: root.error;
+        color: #cc0000;
+        wrap: word-wrap;
+    }
+}

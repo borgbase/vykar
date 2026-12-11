@@ -1,9 +1,11 @@
-import { MainWindow, RepoInfo, SourceInfo } from "main-window.slint";
+import { MainWindow, RepoInfo, SourceInfo, ConfigOverride } from "main-window.slint";
+import { FormState, RetentionValues, ScheduleValues } from "components/config_forms.slint";
 import { RestoreWindow, TreeRowData } from "restore.slint";
 import { DiffWindow } from "diff.slint";
 import { VykarTray } from "tray.slint";
 
-export { MainWindow, RestoreWindow, DiffWindow, VykarTray, RepoInfo, SourceInfo, TreeRowData }
+export { MainWindow, RestoreWindow, DiffWindow, VykarTray, RepoInfo, SourceInfo, TreeRowData, ConfigOverride }
+export { FormState, RetentionValues, ScheduleValues }
 
 export global AppData {
     // Label caches — written by event consumer, read by MainWindow callbacks.

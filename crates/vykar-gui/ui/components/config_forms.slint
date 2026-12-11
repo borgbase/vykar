@@ -1,0 +1,117 @@
+import { ConfigOverride } from "types.slint";
+
+// Values of the Retention form; the baseline is the last seeded state.
+export struct RetentionValues {
+    last_on: bool, last: int,
+    hourly_on: bool, hourly: int,
+    daily_on: bool, daily: int,
+    weekly_on: bool, weekly: int,
+    monthly_on: bool, monthly: int,
+    yearly_on: bool, yearly: int,
+    keep_within: string,
+}
+
+// Values of the Schedule form.
+export struct ScheduleValues {
+    enabled: bool,
+    mode: int,          // 0 interval, 1 cron (ComboBox index)
+    interval: int,
+    unit: int,          // 0 seconds, 1 minutes, 2 hours, 3 days
+    cron: string,
+    on_startup: bool,
+    jitter: int,
+}
+
+// State of the config form pages. Widgets bind the flat properties with <=>,
+// so a re-seed from Rust is always shown; dirty compares against the baseline.
+export global FormState {
+    in-out property <bool> loaded;          // false until the first ConfigForms
+    in-out property <string> unavailable;   // non-empty: parse/read failure
+
+    in-out property <bool> ret_last_on;
+    in-out property <int> ret_last;
+    in-out property <bool> ret_hourly_on;
+    in-out property <int> ret_hourly;
+    in-out property <bool> ret_daily_on;
+    in-out property <int> ret_daily;
+    in-out property <bool> ret_weekly_on;
+    in-out property <int> ret_weekly;
+    in-out property <bool> ret_monthly_on;
+    in-out property <int> ret_monthly;
+    in-out property <bool> ret_yearly_on;
+    in-out property <int> ret_yearly;
+    in-out property <string> ret_keep_within;
+    in-out property <RetentionValues> retention_baseline;
+    out property <RetentionValues> retention: {
+        last_on: root.ret_last_on, last: root.ret_last,
+        hourly_on: root.ret_hourly_on, hourly: root.ret_hourly,
+        daily_on: root.ret_daily_on, daily: root.ret_daily,
+        weekly_on: root.ret_weekly_on, weekly: root.ret_weekly,
+        monthly_on: root.ret_monthly_on, monthly: root.ret_monthly,
+        yearly_on: root.ret_yearly_on, yearly: root.ret_yearly,
+        keep_within: root.ret_keep_within,
+    };
+    in-out property <string> retention_readonly;   // "" = editable, else the reason sentence
+    in-out property <string> retention_raw;        // raw summary when read-only
+    in-out property <[ConfigOverride]> retention_overrides;
+    in-out property <string> retention_error;
+    in-out property <bool> retention_saving;
+
+    public function discard_retention() {
+        root.ret_last_on = root.retention_baseline.last_on;
+        root.ret_last = root.retention_baseline.last;
+        root.ret_hourly_on = root.retention_baseline.hourly_on;
+        root.ret_hourly = root.retention_baseline.hourly;
+        root.ret_daily_on = root.retention_baseline.daily_on;
+        root.ret_daily = root.retention_baseline.daily;
+        root.ret_weekly_on = root.retention_baseline.weekly_on;
+        root.ret_weekly = root.retention_baseline.weekly;
+        root.ret_monthly_on = root.retention_baseline.monthly_on;
+        root.ret_monthly = root.retention_baseline.monthly;
+        root.ret_yearly_on = root.retention_baseline.yearly_on;
+        root.ret_yearly = root.retention_baseline.yearly;
+        root.ret_keep_within = root.retention_baseline.keep_within;
+        root.retention_error = "";
+    }
+
+    in-out property <bool> sch_enabled;
+    in-out property <int> sch_mode;
+    in-out property <int> sch_interval;
+    in-out property <int> sch_unit;
+    in-out property <string> sch_cron;
+    in-out property <bool> sch_on_startup;
+    in-out property <int> sch_jitter;
+    in-out property <ScheduleValues> schedule_baseline;
+    out property <ScheduleValues> schedule: {
+        enabled: root.sch_enabled,
+        mode: root.sch_mode,
+        interval: root.sch_interval,
+        unit: root.sch_unit,
+        cron: root.sch_cron,
+        on_startup: root.sch_on_startup,
+        jitter: root.sch_jitter,
+    };
+    in-out property <string> schedule_readonly;
+    in-out property <string> schedule_raw;
+    in-out property <bool> schedule_drops_deprecated;
+    in-out property <[ConfigOverride]> schedule_overrides;
+    in-out property <string> schedule_error;
+    in-out property <bool> schedule_saving;
+
+    public function discard_schedule() {
+        root.sch_enabled = root.schedule_baseline.enabled;
+        root.sch_mode = root.schedule_baseline.mode;
+        root.sch_interval = root.schedule_baseline.interval;
+        root.sch_unit = root.schedule_baseline.unit;
+        root.sch_cron = root.schedule_baseline.cron;
+        root.sch_on_startup = root.schedule_baseline.on_startup;
+        root.sch_jitter = root.schedule_baseline.jitter;
+        root.schedule_error = "";
+    }
+
+    // One form save at a time: a second one would be refused as stale.
+    out property <bool> any_saving: root.retention_saving || root.schedule_saving;
+
+    callback save_retention();
+    callback save_schedule();
+}

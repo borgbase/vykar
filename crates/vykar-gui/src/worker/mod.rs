@@ -40,6 +40,11 @@ pub(super) struct WorkerContext {
     /// a config reload re-offers.
     pub(super) upgrade_offer_closed: HashMap<String, u32>,
     pub(super) config_display_path: PathBuf,
+    /// The text last sent as ConfigText; None when the file could not be read.
+    /// A form edit is refused unless the file on disk still equals it.
+    pub(super) config_text_sent: Option<String>,
+    /// Revision of the last ConfigForms sent.
+    pub(super) config_revision: u64,
     pub(super) runtime: app::RuntimeConfig,
 
     pub(super) app_tx: Sender<AppCommand>,
@@ -73,19 +78,15 @@ fn startup(ctx: &mut WorkerContext) {
 
     send_structured_data(&ctx.ui_tx, &ctx.runtime.repos);
 
-    match std::fs::read_to_string(&ctx.config_display_path) {
-        Ok(text) => {
-            let _ = ctx.ui_tx.send(UiEvent::ConfigText(text));
-        }
-        Err(e) => {
-            send_log(
-                &ctx.ui_tx,
-                format!(
-                    "Could not read config file for editor ({}): {e}",
-                    ctx.config_display_path.display()
-                ),
-            );
-        }
+    let path = ctx.config_display_path.clone();
+    if let Err(e) = config_cmds::send_config_text(ctx, &path) {
+        send_log(
+            &ctx.ui_tx,
+            format!(
+                "Could not read config file for editor ({}): {e}",
+                path.display()
+            ),
+        );
     }
 
     // `on_startup` is per repository and lives in the scheduler: the repos
@@ -166,6 +167,8 @@ pub(crate) fn run_worker(
         repo_info: HashMap::new(),
         upgrade_offer_closed: HashMap::new(),
         config_display_path,
+        config_text_sent: None,
+        config_revision: 0,
         runtime,
         app_tx,
         ui_tx,
@@ -234,6 +237,11 @@ pub(crate) fn run_worker(
             AppCommand::SaveAndApplyConfig { yaml_text } => {
                 config_cmds::handle_save_and_apply_config(&mut ctx, yaml_text)
             }
+            AppCommand::EditConfig {
+                edit,
+                form,
+                revision,
+            } => config_cmds::handle_edit_config(&mut ctx, edit, form, revision),
             AppCommand::ClearRepoSessions { repo_name } => {
                 config_cmds::handle_clear_repo_sessions(&mut ctx, repo_name)
             }
@@ -301,7 +309,12 @@ mod tests {
     fn apply_config_does_not_make_the_on_startup_repo_due() {
         let mut h = on_startup_harness();
         let path = h.tmp.path().join("config.yaml");
-        assert!(config_cmds::apply_config(&mut h.ctx, path, false));
+        assert!(config_cmds::apply_config(
+            &mut h.ctx,
+            path,
+            false,
+            config_cmds::ApplyScope::Full
+        ));
 
         let due = h.ctx.scheduler.lock().unwrap().due_names(SystemTime::now());
         assert!(due.is_empty(), "due after apply: {due:?}");

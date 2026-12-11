@@ -1,9 +1,10 @@
 use std::path::{Path, PathBuf};
 
 use crate::config_helpers;
-use crate::messages::{AppCommand, UiEvent};
+use crate::messages::{AppCommand, FormId, FormsData, UiEvent};
 use crate::repo_helpers::send_log;
 use crate::view_models::send_structured_data;
+use vykar_core::config::edit::{self as config_edit, ConfigEdit, EditableConfig};
 use vykar_core::{repo::sessions, storage};
 use vykar_types::error::Result;
 
@@ -30,7 +31,7 @@ pub(super) fn handle_open_config_file(ctx: &WorkerContext) {
 pub(super) fn handle_reload_config(ctx: &mut WorkerContext) {
     let config_path = dunce::canonicalize(ctx.runtime.source.path())
         .unwrap_or_else(|_| ctx.runtime.source.path().to_path_buf());
-    apply_config(ctx, config_path, false);
+    apply_config(ctx, config_path, false, ApplyScope::Full);
 }
 
 pub(super) fn handle_switch_config(ctx: &mut WorkerContext) {
@@ -40,42 +41,133 @@ pub(super) fn handle_switch_config(ctx: &mut WorkerContext) {
         Some((&["*.yaml", "*.yml"], "YAML files")),
     );
     if let Some(path_str) = picked {
-        apply_config(ctx, PathBuf::from(path_str), true);
+        apply_config(ctx, PathBuf::from(path_str), true, ApplyScope::Full);
+    }
+}
+
+/// What a config apply resets. Derived from the kind of change, never from a diff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ApplyScope {
+    /// Repositories may have changed: drop cached card data and closed
+    /// upgrade offers, and re-probe every repository.
+    Full,
+    /// Only top-level retention or schedule changed: keep card data, no re-probe.
+    SettingsOnly,
+}
+
+impl ApplyScope {
+    pub(super) fn of_edit(edit: &ConfigEdit) -> Self {
+        match edit {
+            ConfigEdit::SetRetention(_) | ConfigEdit::SetSchedule(_) => Self::SettingsOnly,
+            ConfigEdit::UpdateRepository { .. }
+            | ConfigEdit::AddRepository(_)
+            | ConfigEdit::RemoveRepository { .. }
+            | ConfigEdit::AddSources(_)
+            | ConfigEdit::RemoveSource { .. } => Self::Full,
+        }
     }
 }
 
 pub(super) fn handle_save_and_apply_config(ctx: &mut WorkerContext, yaml_text: String) {
+    if let Err(msg) = save_text_and_apply(ctx, &yaml_text, ApplyScope::Full) {
+        let _ = ctx.ui_tx.send(UiEvent::ConfigSaveError(msg));
+    }
+}
+
+/// Write `text` to the config file through a 0600 tmp file, validate it,
+/// rename it into place and apply it with `scope`. Logs "Configuration saved
+/// and applied." on success. The error is the message to show; the file is
+/// unchanged unless it is the "saved to disk but failed to apply" error.
+pub(super) fn save_text_and_apply(
+    ctx: &mut WorkerContext,
+    text: &str,
+    scope: ApplyScope,
+) -> std::result::Result<(), String> {
     let config_path = ctx.config_display_path.clone();
     let tmp_path = config_path.with_extension("yaml.tmp");
-    if let Err(e) = config_helpers::write_tmp_secure(&tmp_path, yaml_text.as_bytes()) {
-        let _ = ctx
-            .ui_tx
-            .send(UiEvent::ConfigSaveError(format!("Write failed: {e}")));
-        return;
+    if let Err(e) = config_helpers::write_tmp_secure(&tmp_path, text.as_bytes()) {
+        return Err(format!("Write failed: {e}"));
     }
 
     if let Err(msg) = config_helpers::validate_config(&tmp_path) {
         cleanup_tmp(ctx, &tmp_path);
-        let _ = ctx.ui_tx.send(UiEvent::ConfigSaveError(msg));
-        return;
+        return Err(msg);
     }
 
     if let Err(e) = std::fs::rename(&tmp_path, &config_path) {
         cleanup_tmp(ctx, &tmp_path);
-        let _ = ctx
-            .ui_tx
-            .send(UiEvent::ConfigSaveError(format!("Rename failed: {e}")));
-        return;
+        return Err(format!("Rename failed: {e}"));
     }
 
     // apply_config re-runs validate_config internally, which is
     // redundant but harmless — it keeps the function self-contained.
-    if apply_config(ctx, config_path, false) {
+    if apply_config(ctx, config_path, false, scope) {
         send_log(&ctx.ui_tx, "Configuration saved and applied.");
+        Ok(())
     } else {
-        let _ = ctx.ui_tx.send(UiEvent::ConfigSaveError(
-            "Config saved to disk but failed to apply. Check log for details.".into(),
-        ));
+        Err("Config saved to disk but failed to apply. Check log for details.".into())
+    }
+}
+
+const STALE_FORM: &str = "The configuration was reloaded while this form was open. \
+                          Check the values and save again.";
+const CHANGED_ON_DISK: &str = "The config file changed on disk since it was loaded. \
+                               Reload it (Advanced, Reload) and try again.";
+
+/// Apply a form edit. Sends exactly one ConfigEditResult, whatever happens.
+pub(super) fn handle_edit_config(
+    ctx: &mut WorkerContext,
+    edit: ConfigEdit,
+    form: FormId,
+    revision: u64,
+) {
+    let error = edit_config(ctx, &edit, revision).err();
+    let _ = ctx.ui_tx.send(UiEvent::ConfigEditResult { form, error });
+}
+
+fn edit_config(
+    ctx: &mut WorkerContext,
+    edit: &ConfigEdit,
+    revision: u64,
+) -> std::result::Result<(), String> {
+    if revision != ctx.config_revision {
+        return Err(STALE_FORM.into());
+    }
+    let path = ctx.config_display_path.clone();
+    let on_disk = std::fs::read_to_string(&path)
+        .map_err(|e| format!("Could not read the config file: {e}"))?;
+    if ctx.config_text_sent.as_deref() != Some(on_disk.as_str()) {
+        return Err(CHANGED_ON_DISK.into());
+    }
+    let text = config_edit::apply(&on_disk, edit).map_err(|e| e.to_string())?;
+    save_text_and_apply(ctx, &text, ApplyScope::of_edit(edit))
+}
+
+/// Read the config file and send it as ConfigText plus ConfigForms. Records
+/// the text for EditConfig's on-disk check and bumps the forms revision. On a
+/// read error the forms go out as unavailable, no ConfigText is sent (the
+/// editor keeps its text), and the error is returned for the caller to log.
+pub(super) fn send_config_text(ctx: &mut WorkerContext, path: &Path) -> std::io::Result<()> {
+    ctx.config_revision += 1;
+    match std::fs::read_to_string(path) {
+        Ok(text) => {
+            let config = EditableConfig::parse(&text).map_err(|e| e.to_string());
+            ctx.config_text_sent = Some(text.clone());
+            let _ = ctx.ui_tx.send(UiEvent::ConfigText(text));
+            let _ = ctx.ui_tx.send(UiEvent::ConfigForms(Box::new(FormsData {
+                revision: ctx.config_revision,
+                config,
+            })));
+            Ok(())
+        }
+        Err(e) => {
+            ctx.config_text_sent = None;
+            let _ = ctx.ui_tx.send(UiEvent::ConfigForms(Box::new(FormsData {
+                revision: ctx.config_revision,
+                config: Err("the config file could not be read".into()),
+            })));
+            Err(e)
+        }
     }
 }
 
@@ -168,11 +260,13 @@ fn handle_repo_recovery_action<F>(
 
 /// Apply a (possibly new) config file: load, validate, update runtime state, and notify the UI.
 /// When `update_source` is true the runtime source path is switched to `config_path`.
+/// `scope` decides whether cached card data is dropped and repositories re-probed.
 /// Returns `true` on success, `false` on failure.
 pub(super) fn apply_config(
     ctx: &mut WorkerContext,
     config_path: PathBuf,
     update_source: bool,
+    scope: ApplyScope,
 ) -> bool {
     let repos = match config_helpers::validate_config(&config_path) {
         Ok(v) => v,
@@ -190,8 +284,10 @@ pub(super) fn apply_config(
     }
     ctx.runtime.repos = repos;
     ctx.service.reload(&ctx.runtime.repos);
-    ctx.repo_info.clear();
-    ctx.upgrade_offer_closed.clear();
+    if scope == ApplyScope::Full {
+        ctx.repo_info.clear();
+        ctx.upgrade_offer_closed.clear();
+    }
 
     // A repo-less config (starter template) has no schedule; the scheduler is
     // switched off and the Overview shows "Off".
@@ -205,24 +301,437 @@ pub(super) fn apply_config(
         schedule_brief,
     });
     send_structured_data(&ctx.ui_tx, &ctx.runtime.repos);
-    let _ = ctx
-        .app_tx
-        .send(crate::messages::AppCommand::FetchAllRepoInfo {
+    if scope == ApplyScope::Full {
+        let _ = ctx.app_tx.send(AppCommand::FetchAllRepoInfo {
             after_backup: false,
         });
+    }
     send_log(&ctx.ui_tx, "Configuration reloaded.");
 
-    match std::fs::read_to_string(&canonical) {
-        Ok(text) => {
-            let _ = ctx.ui_tx.send(UiEvent::ConfigText(text));
-        }
-        Err(e) => {
-            send_log(
-                &ctx.ui_tx,
-                format!("Could not read config file for editor: {e}"),
-            );
-        }
+    if let Err(e) = send_config_text(ctx, &canonical) {
+        send_log(
+            &ctx.ui_tx,
+            format!("Could not read config file for editor: {e}"),
+        );
     }
 
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::SystemTime;
+
+    use vykar_core::config::edit::{
+        EditError, NewRepository, ReadOnlyReason, RepositoryForm, RetentionForm, ScheduleForm,
+    };
+
+    use super::super::repo_setup::needs_upgrade_card;
+    use super::super::test_support::{Harness, harness};
+    use super::*;
+
+    const BASE: &str = "# top comment\n\
+                        repositories:\n  - url: '{repo}'\n    label: nas   # repo comment\n\
+                        encryption:\n  mode: aes256gcm\n  passphrase: gui-test\n\
+                        retention:\n  keep_daily: 7   # inside the block\n\
+                        schedule:\n  enabled: true\n  every: 1h\n  on_startup: true\n\
+                        sources:\n  - path: '{tmp}'\n\
+                        # trailing comment\n";
+
+    fn base_harness() -> Harness {
+        custom_harness(BASE)
+    }
+
+    fn custom_harness(template: &'static str) -> Harness {
+        harness(|tmp| {
+            template
+                .replace("{repo}", &tmp.join("repo").display().to_string())
+                .replace("{tmp}", &tmp.display().to_string())
+        })
+    }
+
+    fn config_path(h: &Harness) -> PathBuf {
+        h.tmp.path().join("config.yaml")
+    }
+
+    fn read(h: &Harness) -> String {
+        std::fs::read_to_string(config_path(h)).unwrap()
+    }
+
+    fn no_tmp_file(h: &Harness) -> bool {
+        !h.tmp.path().join("config.yaml.tmp").exists()
+    }
+
+    fn events(h: &Harness) -> Vec<UiEvent> {
+        h.ui_rx.try_iter().collect()
+    }
+
+    /// The single ConfigEditResult among `events`.
+    fn edit_result(events: &[UiEvent]) -> (FormId, Option<String>) {
+        let results: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                UiEvent::ConfigEditResult { form, error } => Some((*form, error.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(results.len(), 1, "results: {results:?}");
+        results.into_iter().next().unwrap()
+    }
+
+    fn forms_revisions(events: &[UiEvent]) -> Vec<u64> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                UiEvent::ConfigForms(data) => Some(data.revision),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn config_texts(events: &[UiEvent]) -> usize {
+        events
+            .iter()
+            .filter(|e| matches!(e, UiEvent::ConfigText(_)))
+            .count()
+    }
+
+    fn fetch_queued(h: &Harness) -> bool {
+        h.app_rx
+            .try_iter()
+            .any(|c| matches!(c, AppCommand::FetchAllRepoInfo { .. }))
+    }
+
+    fn logs(events: &[UiEvent]) -> Vec<String> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                UiEvent::LogEntry { message, .. } => Some(message.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Run an edit that must be refused; the file must stay as it was.
+    fn refused(h: &mut Harness, edit: ConfigEdit, form: FormId, revision: u64) -> String {
+        let before = std::fs::read(config_path(h)).ok();
+        let rev_before = h.ctx.config_revision;
+        handle_edit_config(&mut h.ctx, edit, form, revision);
+        let events = events(h);
+        let (got_form, error) = edit_result(&events);
+        assert_eq!(got_form, form);
+        assert_eq!(std::fs::read(config_path(h)).ok(), before, "file changed");
+        assert!(no_tmp_file(h));
+        assert_eq!(config_texts(&events), 0);
+        assert!(forms_revisions(&events).is_empty());
+        assert_eq!(h.ctx.config_revision, rev_before);
+        error.expect("the edit should be refused")
+    }
+
+    fn retention(daily: u64, weekly: u64) -> RetentionForm {
+        RetentionForm {
+            keep_daily: Some(daily),
+            keep_weekly: Some(weekly),
+            ..RetentionForm::default()
+        }
+    }
+
+    #[test]
+    fn retention_edit_changes_only_the_block() {
+        let mut h = base_harness();
+        let original = read(&h);
+        h.ctx
+            .repo_info
+            .insert("dummy".into(), needs_upgrade_card("nas", "dummy", 1));
+        h.ctx.upgrade_offer_closed.insert("dummy".into(), 1);
+        let rev = h.ctx.config_revision;
+
+        let form = retention(14, 4);
+        handle_edit_config(
+            &mut h.ctx,
+            ConfigEdit::SetRetention(Some(form.clone())),
+            FormId::Retention,
+            rev,
+        );
+
+        let events = events(&h);
+        assert_eq!(edit_result(&events), (FormId::Retention, None));
+        assert_eq!(config_texts(&events), 1);
+        assert_eq!(forms_revisions(&events), [rev + 1]);
+        assert_eq!(h.ctx.config_revision, rev + 1);
+
+        let new = read(&h);
+        let split = |t: &str| {
+            let (head, rest) = t.split_once("retention:").unwrap();
+            let (_, tail) = rest.split_once("schedule:").unwrap();
+            (head.to_string(), tail.to_string())
+        };
+        assert_eq!(split(&new), split(&original));
+        let view = EditableConfig::parse(&new).unwrap();
+        assert_eq!(view.retention.view.form(), Some(form));
+        assert_eq!(h.ctx.config_text_sent.as_deref(), Some(new.as_str()));
+
+        let repo = h.ctx.runtime.repos.first().unwrap();
+        assert_eq!(repo.config.retention.keep_daily, Some(14));
+        assert!(h.ctx.repo_info.contains_key("dummy"));
+        assert!(h.ctx.upgrade_offer_closed.contains_key("dummy"));
+        assert!(!fetch_queued(&h));
+        assert!(no_tmp_file(&h));
+        assert!(
+            logs(&events)
+                .iter()
+                .any(|m| m == "Configuration saved and applied.")
+        );
+    }
+
+    #[test]
+    fn invalid_cron_is_refused_and_file_untouched() {
+        let mut h = base_harness();
+        let cron = |c: &str| {
+            ConfigEdit::SetSchedule(Some(ScheduleForm {
+                enabled: true,
+                cron: Some(c.into()),
+                ..ScheduleForm::default()
+            }))
+        };
+        let rev = h.ctx.config_revision;
+        let error = refused(&mut h, cron("0 0 30 2 *"), FormId::Schedule, rev);
+        assert!(error.contains("Invalid schedule"), "{error}");
+        let error = refused(&mut h, cron("0 0 * * * *"), FormId::Schedule, rev);
+        assert!(error.contains("expected 5 fields"), "{error}");
+    }
+
+    #[test]
+    fn edit_refused_when_file_changed_on_disk() {
+        let mut h = base_harness();
+        let external = read(&h).replace("keep_daily: 7", "keep_daily: 9");
+        std::fs::write(config_path(&h), &external).unwrap();
+        let rev = h.ctx.config_revision;
+        let error = refused(
+            &mut h,
+            ConfigEdit::SetRetention(Some(retention(1, 1))),
+            FormId::Retention,
+            rev,
+        );
+        assert_eq!(error, CHANGED_ON_DISK);
+        assert_eq!(read(&h), external);
+    }
+
+    #[test]
+    fn edit_refused_for_stale_revision() {
+        let mut h = base_harness();
+        let rev = h.ctx.config_revision + 1;
+        let error = refused(
+            &mut h,
+            ConfigEdit::SetRetention(Some(retention(1, 1))),
+            FormId::Retention,
+            rev,
+        );
+        assert_eq!(error, STALE_FORM);
+    }
+
+    /// A form seeded before a reload is refused even though the file on disk
+    /// matches the text the reload sent.
+    #[test]
+    fn edit_refused_after_reload() {
+        let mut h = base_harness();
+        let old = h.ctx.config_revision;
+        handle_reload_config(&mut h.ctx);
+        let events = events(&h);
+        assert_eq!(forms_revisions(&events), [h.ctx.config_revision]);
+        assert_ne!(h.ctx.config_revision, old);
+
+        let error = refused(
+            &mut h,
+            ConfigEdit::SetRetention(Some(retention(1, 1))),
+            FormId::Retention,
+            old,
+        );
+        assert_eq!(error, STALE_FORM);
+    }
+
+    #[test]
+    fn edit_refused_when_file_unreadable() {
+        let mut h = base_harness();
+        std::fs::remove_file(config_path(&h)).unwrap();
+        let rev = h.ctx.config_revision;
+        let error = refused(
+            &mut h,
+            ConfigEdit::SetRetention(Some(retention(1, 1))),
+            FormId::Retention,
+            rev,
+        );
+        assert!(
+            error.starts_with("Could not read the config file"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn unreadable_file_sends_unavailable_forms() {
+        let mut h = base_harness();
+        let path = config_path(&h);
+        send_config_text(&mut h.ctx, &path).unwrap();
+        assert!(h.ctx.config_text_sent.is_some());
+        let _ = events(&h);
+        let rev = h.ctx.config_revision;
+
+        std::fs::remove_file(&path).unwrap();
+        assert!(send_config_text(&mut h.ctx, &path).is_err());
+
+        let events = events(&h);
+        assert_eq!(config_texts(&events), 0);
+        assert_eq!(forms_revisions(&events), [rev + 1]);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            UiEvent::ConfigForms(data) if data.config.is_err()
+        )));
+        assert_eq!(h.ctx.config_revision, rev + 1);
+        assert_eq!(h.ctx.config_text_sent, None);
+    }
+
+    #[test]
+    fn read_only_section_is_refused() {
+        let mut h = custom_harness(
+            "repositories:\n  - url: '{repo}'\n    label: nas\n\
+             encryption:\n  mode: aes256gcm\n  passphrase: gui-test\n\
+             retention: {keep_daily: 7}\n\
+             sources:\n  - path: '{tmp}'\n",
+        );
+        let rev = h.ctx.config_revision;
+        let error = refused(
+            &mut h,
+            ConfigEdit::SetRetention(Some(retention(1, 1))),
+            FormId::Retention,
+            rev,
+        );
+        let expected = EditError::ReadOnly {
+            section: "retention",
+            reason: ReadOnlyReason::FlowStyle,
+        };
+        assert_eq!(error, expected.to_string());
+    }
+
+    #[test]
+    fn schedule_edit_wakes_scheduler_without_on_startup() {
+        let mut h = base_harness();
+        while h.sched_rx.try_recv().is_ok() {}
+        let rev = h.ctx.config_revision;
+        handle_edit_config(
+            &mut h.ctx,
+            ConfigEdit::SetSchedule(Some(ScheduleForm {
+                enabled: true,
+                every: Some("2h".into()),
+                on_startup: true,
+                ..ScheduleForm::default()
+            })),
+            FormId::Schedule,
+            rev,
+        );
+        let events = events(&h);
+        assert_eq!(edit_result(&events), (FormId::Schedule, None));
+        assert!(h.sched_rx.try_recv().is_ok(), "scheduler not woken");
+        let due = h.ctx.scheduler.lock().unwrap().due_names(SystemTime::now());
+        assert!(due.is_empty(), "due: {due:?}");
+        let briefs: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                UiEvent::ConfigInfo { schedule_brief, .. } => Some(schedule_brief.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(briefs, ["2h"]);
+        assert!(!fetch_queued(&h));
+    }
+
+    /// An all-default schedule form removes the block and nothing else.
+    #[test]
+    fn schedule_none_removes_only_the_block() {
+        let mut h = base_harness();
+        let original = read(&h);
+        let rev = h.ctx.config_revision;
+        handle_edit_config(
+            &mut h.ctx,
+            ConfigEdit::SetSchedule(None),
+            FormId::Schedule,
+            rev,
+        );
+        assert_eq!(edit_result(&events(&h)), (FormId::Schedule, None));
+        let expected = original.replace(
+            "schedule:\n  enabled: true\n  every: 1h\n  on_startup: true\n",
+            "",
+        );
+        assert_eq!(read(&h), expected);
+    }
+
+    #[test]
+    fn editor_save_resets_and_reprobes() {
+        let mut h = base_harness();
+        h.ctx
+            .repo_info
+            .insert("dummy".into(), needs_upgrade_card("nas", "dummy", 1));
+        h.ctx.upgrade_offer_closed.insert("dummy".into(), 1);
+        let rev = h.ctx.config_revision;
+        let text = read(&h).replace("keep_daily: 7", "keep_daily: 3");
+
+        handle_save_and_apply_config(&mut h.ctx, text.clone());
+
+        let events = events(&h);
+        assert!(fetch_queued(&h));
+        assert!(h.ctx.repo_info.is_empty());
+        assert!(h.ctx.upgrade_offer_closed.is_empty());
+        assert_eq!(config_texts(&events), 1);
+        assert_eq!(forms_revisions(&events), [rev + 1]);
+        assert!(
+            logs(&events)
+                .iter()
+                .any(|m| m == "Configuration saved and applied.")
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, UiEvent::ConfigSaveError(_)))
+        );
+        assert_eq!(read(&h), text);
+    }
+
+    #[test]
+    fn editor_save_invalid_yaml_keeps_file() {
+        let mut h = base_harness();
+        let original = read(&h);
+        handle_save_and_apply_config(&mut h.ctx, "repositories: [\n".into());
+        let events = events(&h);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, UiEvent::ConfigSaveError(_)))
+        );
+        assert_eq!(read(&h), original);
+        assert!(no_tmp_file(&h));
+    }
+
+    #[test]
+    fn apply_scope_of_edit() {
+        let cases = [
+            (ConfigEdit::SetRetention(None), ApplyScope::SettingsOnly),
+            (ConfigEdit::SetSchedule(None), ApplyScope::SettingsOnly),
+            (
+                ConfigEdit::UpdateRepository {
+                    index: 0,
+                    form: RepositoryForm::default(),
+                },
+                ApplyScope::Full,
+            ),
+            (
+                ConfigEdit::AddRepository(NewRepository::default()),
+                ApplyScope::Full,
+            ),
+            (ConfigEdit::RemoveRepository { index: 0 }, ApplyScope::Full),
+            (ConfigEdit::AddSources(Vec::new()), ApplyScope::Full),
+            (ConfigEdit::RemoveSource { index: 0 }, ApplyScope::Full),
+        ];
+        for (edit, scope) in cases {
+            assert_eq!(ApplyScope::of_edit(&edit), scope, "{edit:?}");
+        }
+    }
 }

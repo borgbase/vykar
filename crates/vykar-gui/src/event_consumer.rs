@@ -428,6 +428,10 @@ pub(crate) fn spawn(
                         ui.set_editor_status(SharedString::default());
                     }
                     UiEvent::ConfigSaveError(message) => ui.set_editor_status(message.into()),
+                    UiEvent::ConfigForms(data) => crate::config_forms::apply_forms(&ui, *data),
+                    UiEvent::ConfigEditResult { form, error } => {
+                        crate::config_forms::apply_edit_result(&ui, form, error)
+                    }
                     UiEvent::OperationStarted => {
                         // Starting a new operation clears the previous error state.
                         ui.set_status_error(false);

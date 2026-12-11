@@ -2,12 +2,14 @@ use crossbeam_channel::Sender;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::cancel::CancelSlot;
+use crate::config_forms;
 use crate::controllers;
-use crate::messages::{AppCommand, UiEvent};
+use crate::messages::{AppCommand, FormId, UiEvent};
 use crate::repo_helpers::send_log;
 use crate::ui_state::{self, SourceModelScope};
 use crate::view_models::to_find_groups_model;
-use crate::{MainWindow, TreeRowData};
+use crate::{FormState, MainWindow, TreeRowData};
+use vykar_core::config::edit::ConfigEdit;
 
 fn wire_recovery_button(
     ui: &MainWindow,
@@ -50,6 +52,7 @@ pub(crate) fn wire_callbacks(
     cancel_requested: CancelSlot,
 ) {
     wire_config_editor(ui, &app_tx);
+    wire_config_forms(ui, &app_tx);
     wire_backup_actions(ui, &app_tx);
     wire_navigation(ui, &app_tx);
     wire_snapshots(ui, &app_tx, &ui_tx);
@@ -127,6 +130,67 @@ fn wire_config_editor(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
         "Clear all session markers for {repo}?\n\nThis can interrupt backups and maintenance running on this or another machine, and also removes lock files left by vykar 0.24. Only continue if you are sure nothing is running.",
         |repo_name| AppCommand::ClearRepoSessions { repo_name },
     );
+}
+
+/// Retention and Schedule pages: build the typed edit and send it to the worker.
+fn wire_config_forms(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
+    let tx = app_tx.clone();
+    let ui_weak = ui.as_weak();
+    ui.global::<FormState>().on_save_retention(move || {
+        let Some(ui) = ui_weak.upgrade() else { return };
+        let g = ui.global::<FormState>();
+        if !may_save_form(&ui, &g, |g, msg| g.set_retention_error(msg)) {
+            return;
+        }
+        match config_forms::retention_form(&g.get_retention()) {
+            Ok(form) => {
+                g.set_retention_error(SharedString::default());
+                g.set_retention_saving(true);
+                let _ = tx.send(AppCommand::EditConfig {
+                    edit: ConfigEdit::SetRetention(Some(form)),
+                    form: FormId::Retention,
+                    revision: ui_state::config_forms_revision(),
+                });
+            }
+            Err(msg) => g.set_retention_error(msg.into()),
+        }
+    });
+
+    let tx = app_tx.clone();
+    let ui_weak = ui.as_weak();
+    ui.global::<FormState>().on_save_schedule(move || {
+        let Some(ui) = ui_weak.upgrade() else { return };
+        let g = ui.global::<FormState>();
+        if !may_save_form(&ui, &g, |g, msg| g.set_schedule_error(msg)) {
+            return;
+        }
+        match config_forms::schedule_form(&g.get_schedule(), ui_state::schedule_every_absent()) {
+            Ok(form) => {
+                g.set_schedule_error(SharedString::default());
+                g.set_schedule_saving(true);
+                let _ = tx.send(AppCommand::EditConfig {
+                    edit: ConfigEdit::SetSchedule(form),
+                    form: FormId::Schedule,
+                    revision: ui_state::config_forms_revision(),
+                });
+            }
+            Err(msg) => g.set_schedule_error(msg.into()),
+        }
+    });
+}
+
+/// The checks the disabled Save button already makes, repeated for the
+/// callback: no unsaved editor text and no other form save in flight.
+fn may_save_form(
+    ui: &MainWindow,
+    g: &FormState<'_>,
+    set_error: impl Fn(&FormState<'_>, SharedString),
+) -> bool {
+    if ui.get_editor_dirty() {
+        set_error(g, "Save or discard the YAML editor changes first.".into());
+        return false;
+    }
+    !(g.get_retention_saving() || g.get_schedule_saving())
 }
 
 /// Backup triggers and source-row expansion (Overview + Sources pages).

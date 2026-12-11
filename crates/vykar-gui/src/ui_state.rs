@@ -3,7 +3,9 @@ use std::rc::Rc;
 
 use slint::{ComponentHandle, Model, ModelRc, SharedString, StandardListViewItem, VecModel};
 
-use crate::messages::{RepoInfoData, SnapshotRowData, SnapshotSelection, SourceInfoData};
+use crate::messages::{
+    FormsData, RepoInfoData, SnapshotRowData, SnapshotSelection, SourceInfoData,
+};
 use crate::state;
 use crate::view_models::build_repo_source_model;
 use crate::{AppData, MainWindow, RepoInfo, SourceInfo};
@@ -40,6 +42,8 @@ pub(crate) struct UiState {
     repo_model: Rc<VecModel<RepoInfo>>,
     source_model: Rc<VecModel<SourceInfo>>,
     repo_source_model: Rc<VecModel<SourceInfo>>,
+    /// The last ConfigForms; the form pages were seeded from it.
+    forms: Option<FormsData>,
 }
 
 impl UiState {
@@ -57,6 +61,7 @@ impl UiState {
             repo_model: Rc::new(VecModel::default()),
             source_model: Rc::new(VecModel::default()),
             repo_source_model: Rc::new(VecModel::default()),
+            forms: None,
         }
     }
 
@@ -117,6 +122,29 @@ pub(crate) fn set_last_gui_state(gui_state: state::GuiState) {
 
 pub(crate) fn last_gui_state() -> Option<state::GuiState> {
     with_state(|state| state.last_gui_state.clone())
+}
+
+pub(crate) fn set_config_forms(data: FormsData) {
+    with_state_mut(|state| state.forms = Some(data));
+}
+
+/// Revision of the last ConfigForms; 0 before the first.
+pub(crate) fn config_forms_revision() -> u64 {
+    with_state(|state| state.forms.as_ref().map_or(0, |f| f.revision))
+}
+
+/// The seeded top-level schedule has neither `every` nor `cron`.
+pub(crate) fn schedule_every_absent() -> bool {
+    with_state(|state| {
+        state
+            .forms
+            .as_ref()
+            .and_then(|f| f.config.as_ref().ok())
+            .is_none_or(|c| {
+                !c.schedule.present
+                    || (c.schedule.view.every.is_none() && c.schedule.view.cron.is_none())
+            })
+    })
 }
 
 pub(crate) fn repo_name_at(index: i32) -> Option<String> {

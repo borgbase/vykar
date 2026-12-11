@@ -1,0 +1,169 @@
+import { VerticalBox, HorizontalBox, CheckBox, SpinBox, LineEdit, ScrollView, Switch, ComboBox } from "std-widgets.slint";
+import { FormState } from "../components/config_forms.slint";
+import { FormHeader, FormStatus } from "../components/form_header.slint";
+
+export component SchedulePage inherits Rectangle {
+    in property <bool> editor_dirty;
+    in property <string> schedule_brief;
+    in property <bool> scheduler_external;
+    in property <bool> start_at_login;
+    callback open_advanced();
+    callback open_settings();
+    callback override_clicked(/* is_source */ bool);
+
+    property <bool> editable: FormState.loaded && FormState.unavailable == ""
+        && FormState.schedule_readonly == "" && !FormState.schedule_saving;
+    property <bool> valid: FormState.sch_mode == 1
+        ? !FormState.sch_cron.is-empty
+        : FormState.sch_interval >= 1;
+
+    VerticalBox {
+        padding: 12px;
+        spacing: 8px;
+
+        FormHeader {
+            title: "Schedule";
+            dirty: FormState.schedule != FormState.schedule_baseline;
+            can_save: self.dirty && root.valid && root.editable && !root.editor_dirty
+                && !FormState.any_saving;
+            saving: FormState.schedule_saving;
+            save => { FormState.save_schedule(); }
+            discard => { FormState.discard_schedule(); }
+        }
+
+        FormStatus {
+            loaded: FormState.loaded;
+            unavailable: FormState.unavailable;
+            editor_dirty: root.editor_dirty;
+            readonly: FormState.schedule_readonly;
+            raw: FormState.schedule_raw;
+            error: FormState.schedule_error;
+            open_advanced => { root.open_advanced(); }
+        }
+
+        if FormState.loaded && FormState.unavailable == "": ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: 10px;
+                alignment: start;
+
+                Switch {
+                    text: "Run backups on a schedule";
+                    checked <=> FormState.sch_enabled;
+                    enabled: root.editable;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Text { text: "Timing"; vertical-alignment: center; }
+                    ComboBox {
+                        model: ["Interval", "Cron"];
+                        current-index <=> FormState.sch_mode;
+                        enabled: root.editable;
+                    }
+                }
+
+                if FormState.sch_mode == 0: HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    SpinBox {
+                        value <=> FormState.sch_interval;
+                        minimum: 1;
+                        maximum: 2147483647;
+                        enabled: root.editable;
+                    }
+                    ComboBox {
+                        model: ["seconds", "minutes", "hours", "days"];
+                        current-index <=> FormState.sch_unit;
+                        enabled: root.editable;
+                    }
+                }
+
+                if FormState.sch_mode == 1: VerticalLayout {
+                    spacing: 4px;
+                    LineEdit {
+                        text <=> FormState.sch_cron;
+                        placeholder-text: "0 3 * * *";
+                        enabled: root.editable;
+                    }
+                    Text {
+                        text: "5 fields: minute, hour, day of month, month, day of week.";
+                        color: #888888;
+                        font-size: 12px;
+                    }
+                }
+
+                CheckBox {
+                    text: "Also run when Vykar starts";
+                    checked <=> FormState.sch_on_startup;
+                    enabled: root.editable;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Text { text: "Random delay up to"; vertical-alignment: center; }
+                    SpinBox {
+                        value <=> FormState.sch_jitter;
+                        minimum: 0;
+                        maximum: 2147483647;
+                        enabled: root.editable;
+                    }
+                    Text { text: "seconds"; vertical-alignment: center; }
+                }
+
+                if FormState.schedule_drops_deprecated: Text {
+                    text: "Saving removes the deprecated passphrase_prompt_timeout_seconds setting, which has no effect.";
+                    color: #888888;
+                    wrap: word-wrap;
+                }
+
+                Text { text: "Current schedule: " + root.schedule_brief; }
+
+                if root.scheduler_external: Text {
+                    text: "Another Vykar scheduler (the daemon or another window) is running, so this window does not run scheduled backups. That is why the schedule shows Off.";
+                    color: #888888;
+                    wrap: word-wrap;
+                }
+
+                if FormState.sch_enabled && !root.start_at_login: HorizontalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: "Scheduled backups only run while Vykar is running.";
+                        color: #888888;
+                        wrap: word-wrap;
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.open_settings(); }
+                        Text { text: "Turn on Start at login in Settings."; color: #4a90d9; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+
+                if FormState.schedule_overrides.length > 0: VerticalLayout {
+                    spacing: 4px;
+                    Text { text: "Overridden by"; font-weight: 700; }
+                    Text {
+                        text: "These repositories use their own schedule instead:";
+                        color: #888888;
+                        wrap: word-wrap;
+                    }
+                    for item in FormState.schedule_overrides: HorizontalLayout {
+                        alignment: start;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.override_clicked(item.is_source); }
+                            Text {
+                                text: item.name + (item.is_source ? " (source)" : " (repository)");
+                                color: #4a90d9;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !FormState.loaded || FormState.unavailable != "": Rectangle { vertical-stretch: 1; }
+    }
+}

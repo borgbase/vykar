@@ -1,0 +1,183 @@
+import { VerticalBox, HorizontalBox, CheckBox, SpinBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { FormState } from "../components/config_forms.slint";
+import { FormHeader, FormStatus } from "../components/form_header.slint";
+
+export component RetentionPage inherits Rectangle {
+    in property <bool> editor_dirty;
+    callback open_advanced();
+    callback override_clicked(/* is_source */ bool);
+
+    property <bool> editable: FormState.loaded && FormState.unavailable == ""
+        && FormState.retention_readonly == "" && !FormState.retention_saving;
+    property <bool> no_rules: !FormState.ret_last_on && !FormState.ret_hourly_on
+        && !FormState.ret_daily_on && !FormState.ret_weekly_on
+        && !FormState.ret_monthly_on && !FormState.ret_yearly_on
+        && FormState.ret_keep_within == "";
+
+    VerticalBox {
+        padding: 12px;
+        spacing: 8px;
+
+        FormHeader {
+            title: "Retention";
+            dirty: FormState.retention != FormState.retention_baseline;
+            can_save: self.dirty && root.editable && !root.editor_dirty && !FormState.any_saving;
+            saving: FormState.retention_saving;
+            save => { FormState.save_retention(); }
+            discard => { FormState.discard_retention(); }
+        }
+
+        FormStatus {
+            loaded: FormState.loaded;
+            unavailable: FormState.unavailable;
+            editor_dirty: root.editor_dirty;
+            readonly: FormState.retention_readonly;
+            raw: FormState.retention_raw;
+            error: FormState.retention_error;
+            open_advanced => { root.open_advanced(); }
+        }
+
+        if FormState.loaded && FormState.unavailable == "": ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: 10px;
+                alignment: start;
+
+                Text {
+                    text: "Retention rules decide which snapshots prune keeps; prune deletes every other snapshot. Prune runs when you click Prune on the Snapshots page and as a step of each full backup cycle (scheduled runs and Back up all in the tray). Backing up a single repository or source does not prune. A rule set to 0 keeps nothing for that period, and prune refuses to run when the rules would delete every snapshot.";
+                    color: #888888;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+
+                if root.no_rules: Text {
+                    text: "No rules are set: prune keeps every snapshot. The Prune button reports that no retention rules are configured, and backup cycles skip the prune step unless a source sets its own rules.";
+                    wrap: word-wrap;
+                }
+
+                GridLayout {
+                    spacing: 8px;
+                    Row {
+                        CheckBox {
+                            text: "Keep last";
+                            checked <=> FormState.ret_last_on;
+                            enabled: root.editable;
+                        }
+                        SpinBox {
+                            value <=> FormState.ret_last;
+                            minimum: 0;
+                            maximum: 2147483647;
+                            enabled: root.editable && FormState.ret_last_on;
+                        }
+                        Text { text: "snapshots"; color: #888888; vertical-alignment: center; }
+                    }
+                    Row {
+                        CheckBox {
+                            text: "Hourly";
+                            checked <=> FormState.ret_hourly_on;
+                            enabled: root.editable;
+                        }
+                        SpinBox {
+                            value <=> FormState.ret_hourly;
+                            minimum: 0;
+                            maximum: 2147483647;
+                            enabled: root.editable && FormState.ret_hourly_on;
+                        }
+                        Text { text: "hours"; color: #888888; vertical-alignment: center; }
+                    }
+                    Row {
+                        CheckBox {
+                            text: "Daily";
+                            checked <=> FormState.ret_daily_on;
+                            enabled: root.editable;
+                        }
+                        SpinBox {
+                            value <=> FormState.ret_daily;
+                            minimum: 0;
+                            maximum: 2147483647;
+                            enabled: root.editable && FormState.ret_daily_on;
+                        }
+                        Text { text: "days"; color: #888888; vertical-alignment: center; }
+                    }
+                    Row {
+                        CheckBox {
+                            text: "Weekly";
+                            checked <=> FormState.ret_weekly_on;
+                            enabled: root.editable;
+                        }
+                        SpinBox {
+                            value <=> FormState.ret_weekly;
+                            minimum: 0;
+                            maximum: 2147483647;
+                            enabled: root.editable && FormState.ret_weekly_on;
+                        }
+                        Text { text: "weeks"; color: #888888; vertical-alignment: center; }
+                    }
+                    Row {
+                        CheckBox {
+                            text: "Monthly";
+                            checked <=> FormState.ret_monthly_on;
+                            enabled: root.editable;
+                        }
+                        SpinBox {
+                            value <=> FormState.ret_monthly;
+                            minimum: 0;
+                            maximum: 2147483647;
+                            enabled: root.editable && FormState.ret_monthly_on;
+                        }
+                        Text { text: "months"; color: #888888; vertical-alignment: center; }
+                    }
+                    Row {
+                        CheckBox {
+                            text: "Yearly";
+                            checked <=> FormState.ret_yearly_on;
+                            enabled: root.editable;
+                        }
+                        SpinBox {
+                            value <=> FormState.ret_yearly;
+                            minimum: 0;
+                            maximum: 2147483647;
+                            enabled: root.editable && FormState.ret_yearly_on;
+                        }
+                        Text { text: "years"; color: #888888; vertical-alignment: center; }
+                    }
+                    Row {
+                        Text { text: "Keep everything within"; vertical-alignment: center; }
+                        LineEdit {
+                            text <=> FormState.ret_keep_within;
+                            placeholder-text: "e.g. 2d, 1w, 6m";
+                            enabled: root.editable;
+                        }
+                        Text {
+                            text: "h, d, w, m (months), y; a plain number means days.";
+                            color: #888888;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                if FormState.retention_overrides.length > 0: VerticalLayout {
+                    spacing: 4px;
+                    Text { text: "Overridden by"; font-weight: 700; }
+                    Text {
+                        text: "These use their own retention rules instead:";
+                        color: #888888;
+                        wrap: word-wrap;
+                    }
+                    for item in FormState.retention_overrides: HorizontalLayout {
+                        alignment: start;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.override_clicked(item.is_source); }
+                            Text {
+                                text: item.name + (item.is_source ? " (source)" : " (repository)");
+                                color: #4a90d9;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !FormState.loaded || FormState.unavailable != "": Rectangle { vertical-stretch: 1; }
+    }
+}

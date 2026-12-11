@@ -1,0 +1,569 @@
+//! Form pages (Retention, Schedule): conversion between the config edit
+//! layer's view and the Slint form state, and seeding from ConfigForms.
+
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use vykar_core::config::edit::{
+    Editability, EditableConfig, RetentionForm, RetentionView, ScheduleForm, ScheduleView, Section,
+    SourceView,
+};
+
+use crate::messages::{FormId, FormsData};
+use crate::ui_state;
+use crate::{ConfigOverride, FormState, MainWindow, RetentionValues, ScheduleValues};
+
+/// (suffix, ComboBox label), index = unit.
+const UNITS: [(char, &str); 4] = [
+    ('s', "seconds"),
+    ('m', "minutes"),
+    ('h', "hours"),
+    ('d', "days"),
+];
+/// Unit index of hours.
+const HOURS: i32 = 2;
+
+/// Split an `every` value into (count, unit index). Accepts ASCII digits with an
+/// optional lowercase s/m/h/d suffix; bare digits are days. Anything else
+/// (uppercase unit, spaces, 0, above i32::MAX, a placeholder) is None.
+pub(crate) fn split_every(raw: &str) -> Option<(i32, i32)> {
+    let last = raw.chars().last()?;
+    let (digits, unit) = if last.is_ascii_digit() {
+        (raw, 3)
+    } else {
+        let unit = UNITS.iter().position(|(s, _)| *s == last)?;
+        (raw.strip_suffix(last)?, unit)
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let count: i32 = digits.parse().ok()?;
+    (count >= 1).then_some((count, i32::try_from(unit).ok()?))
+}
+
+/// Inverse of [`split_every`], for saving: "{count}{suffix}". None for a unit
+/// outside 0..=3 or a count below 1.
+pub(crate) fn join_every(count: i32, unit: i32) -> Option<String> {
+    let (suffix, _) = UNITS.get(usize::try_from(unit).ok()?)?;
+    (count >= 1).then(|| format!("{count}{suffix}"))
+}
+
+fn read_only_sentence(reason: &str) -> String {
+    format!("This section cannot be edited here because {reason}.")
+}
+
+/// The read-only sentence for a section, "" when the form can edit it.
+fn reason_of<T>(section: &Section<T>, converted: &Result<impl Sized, String>) -> String {
+    match (&section.editability, converted) {
+        (Editability::ReadOnly(r), _) => read_only_sentence(&r.to_string()),
+        (Editability::Editable, Err(clause)) => read_only_sentence(clause),
+        (Editability::Editable, Ok(_)) => String::new(),
+    }
+}
+
+fn retention_from_form(f: &RetentionForm) -> Result<RetentionValues, String> {
+    let slot = |name: &str, count: Option<u64>| -> Result<(bool, i32), String> {
+        match count {
+            None => Ok((false, 0)),
+            Some(n) => i32::try_from(n)
+                .map(|v| (true, v))
+                .map_err(|_| format!("{name} is too large for the form")),
+        }
+    };
+    let (last_on, last) = slot("keep_last", f.keep_last)?;
+    let (hourly_on, hourly) = slot("keep_hourly", f.keep_hourly)?;
+    let (daily_on, daily) = slot("keep_daily", f.keep_daily)?;
+    let (weekly_on, weekly) = slot("keep_weekly", f.keep_weekly)?;
+    let (monthly_on, monthly) = slot("keep_monthly", f.keep_monthly)?;
+    let (yearly_on, yearly) = slot("keep_yearly", f.keep_yearly)?;
+    Ok(RetentionValues {
+        last_on,
+        last,
+        hourly_on,
+        hourly,
+        daily_on,
+        daily,
+        weekly_on,
+        weekly,
+        monthly_on,
+        monthly,
+        yearly_on,
+        yearly,
+        keep_within: f.keep_within.clone().unwrap_or_default().into(),
+    })
+}
+
+/// Page values and the read-only sentence ("" when editable).
+pub(crate) fn retention_values(section: &Section<RetentionView>) -> (RetentionValues, String) {
+    let converted = section
+        .view
+        .form()
+        .ok_or_else(|| "it has a value the form cannot show".to_string())
+        .and_then(|f| retention_from_form(&f));
+    let reason = reason_of(section, &converted);
+    (converted.unwrap_or_default(), reason)
+}
+
+fn raw_summary(fields: &[(&str, Option<&vykar_core::config::edit::RawScalar>)]) -> String {
+    fields
+        .iter()
+        .filter_map(|(name, raw)| raw.map(|r| format!("{name}: {}", r.text())))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// "keep_daily: 7, keep_within: <raw text>" from the raw scalars (read-only case).
+fn retention_raw(view: &RetentionView) -> String {
+    raw_summary(&[
+        ("keep_within", view.keep_within.as_ref()),
+        ("keep_last", view.keep_last.as_ref()),
+        ("keep_hourly", view.keep_hourly.as_ref()),
+        ("keep_daily", view.keep_daily.as_ref()),
+        ("keep_weekly", view.keep_weekly.as_ref()),
+        ("keep_monthly", view.keep_monthly.as_ref()),
+        ("keep_yearly", view.keep_yearly.as_ref()),
+    ])
+}
+
+fn schedule_raw(view: &ScheduleView) -> String {
+    raw_summary(&[
+        ("enabled", view.enabled.as_ref()),
+        ("every", view.every.as_ref()),
+        ("cron", view.cron.as_ref()),
+        ("on_startup", view.on_startup.as_ref()),
+        ("jitter_seconds", view.jitter_seconds.as_ref()),
+    ])
+}
+
+fn default_schedule() -> ScheduleValues {
+    ScheduleValues {
+        enabled: false,
+        mode: 0,
+        interval: 24,
+        unit: HOURS,
+        cron: SharedString::default(),
+        on_startup: false,
+        jitter: 0,
+    }
+}
+
+fn schedule_from_form(f: &ScheduleForm) -> Result<ScheduleValues, String> {
+    let mut v = default_schedule();
+    v.enabled = f.enabled;
+    v.on_startup = f.on_startup;
+    v.jitter = i32::try_from(f.jitter_seconds)
+        .map_err(|_| "jitter_seconds is too large for the form".to_string())?;
+    match (&f.every, &f.cron) {
+        (Some(_), Some(_)) => return Err("it sets both every and cron".into()),
+        (Some(every), None) => {
+            let (interval, unit) = split_every(every)
+                .ok_or_else(|| "every has a value the form cannot show".to_string())?;
+            v.interval = interval;
+            v.unit = unit;
+        }
+        (None, Some(cron)) => {
+            v.mode = 1;
+            v.cron = cron.as_str().into();
+        }
+        (None, None) => {}
+    }
+    Ok(v)
+}
+
+/// Page values and the read-only sentence ("" when editable).
+pub(crate) fn schedule_values(section: &Section<ScheduleView>) -> (ScheduleValues, String) {
+    let converted = section
+        .view
+        .form()
+        .ok_or_else(|| "it has a value the form cannot show".to_string())
+        .and_then(|f| schedule_from_form(&f));
+    let reason = reason_of(section, &converted);
+    (converted.unwrap_or_else(|_| default_schedule()), reason)
+}
+
+pub(crate) fn retention_form(v: &RetentionValues) -> Result<RetentionForm, String> {
+    let count = |on: bool, value: i32, label: &str| -> Result<Option<u64>, String> {
+        if !on {
+            return Ok(None);
+        }
+        u64::try_from(value)
+            .map(Some)
+            .map_err(|_| format!("{label} must not be negative."))
+    };
+    let keep_within = v.keep_within.trim();
+    Ok(RetentionForm {
+        keep_within: (!keep_within.is_empty()).then(|| keep_within.to_string()),
+        keep_last: count(v.last_on, v.last, "Keep last")?,
+        keep_hourly: count(v.hourly_on, v.hourly, "Hourly")?,
+        keep_daily: count(v.daily_on, v.daily, "Daily")?,
+        keep_weekly: count(v.weekly_on, v.weekly, "Weekly")?,
+        keep_monthly: count(v.monthly_on, v.monthly, "Monthly")?,
+        keep_yearly: count(v.yearly_on, v.yearly, "Yearly")?,
+    })
+}
+
+/// The schedule edit; `Ok(None)` removes the block (all defaults).
+/// `every_absent`: the seeded section had neither every nor cron.
+pub(crate) fn schedule_form(
+    v: &ScheduleValues,
+    every_absent: bool,
+) -> Result<Option<ScheduleForm>, String> {
+    let (every, cron) = if v.mode == 1 {
+        let cron = v.cron.trim();
+        if cron.is_empty() {
+            return Err("Enter a cron expression.".into());
+        }
+        (None, Some(cron.to_string()))
+    } else {
+        if v.interval < 1 {
+            return Err("The interval must be at least 1.".into());
+        }
+        let every = if every_absent && (v.interval, v.unit) == (24, HOURS) {
+            None
+        } else {
+            Some(join_every(v.interval, v.unit).ok_or("Choose a unit for the interval.")?)
+        };
+        (every, None)
+    };
+    let jitter_seconds = u64::try_from(v.jitter)
+        .map_err(|_| "The random delay must not be negative.".to_string())?;
+    let form = ScheduleForm {
+        enabled: v.enabled,
+        every,
+        cron,
+        on_startup: v.on_startup,
+        jitter_seconds,
+    };
+    Ok((form != ScheduleForm::default()).then_some(form))
+}
+
+fn repository_names(
+    cfg: &EditableConfig,
+    has_override: impl Fn(&vykar_core::config::edit::RepositoryView) -> bool,
+) -> Vec<ConfigOverride> {
+    cfg.repositories
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| has_override(r))
+        .map(|(i, r)| ConfigOverride {
+            name: r
+                .label
+                .as_ref()
+                .and_then(|l| l.as_text())
+                .or_else(|| r.url.as_ref().and_then(|u| u.as_text()))
+                .map_or_else(|| format!("repository {}", i + 1), str::to_string)
+                .into(),
+            is_source: false,
+        })
+        .collect()
+}
+
+/// Repositories and sources with their own retention rules.
+pub(crate) fn retention_overrides(cfg: &EditableConfig) -> Vec<ConfigOverride> {
+    let mut out = repository_names(cfg, |r| r.retention.present);
+    for (i, item) in cfg.sources.items.iter().enumerate() {
+        if let SourceView::Rich {
+            has_retention: true,
+            label,
+            ..
+        } = &item.source
+        {
+            out.push(ConfigOverride {
+                name: label
+                    .as_ref()
+                    .and_then(|l| l.as_text())
+                    .map_or_else(|| format!("source {}", i + 1), str::to_string)
+                    .into(),
+                is_source: true,
+            });
+        }
+    }
+    out
+}
+
+/// Repositories with their own schedule.
+pub(crate) fn schedule_overrides(cfg: &EditableConfig) -> Vec<ConfigOverride> {
+    repository_names(cfg, |r| r.schedule.present)
+}
+
+fn set_retention(g: &FormState<'_>, v: &RetentionValues) {
+    g.set_ret_last_on(v.last_on);
+    g.set_ret_last(v.last);
+    g.set_ret_hourly_on(v.hourly_on);
+    g.set_ret_hourly(v.hourly);
+    g.set_ret_daily_on(v.daily_on);
+    g.set_ret_daily(v.daily);
+    g.set_ret_weekly_on(v.weekly_on);
+    g.set_ret_weekly(v.weekly);
+    g.set_ret_monthly_on(v.monthly_on);
+    g.set_ret_monthly(v.monthly);
+    g.set_ret_yearly_on(v.yearly_on);
+    g.set_ret_yearly(v.yearly);
+    g.set_ret_keep_within(v.keep_within.clone());
+}
+
+fn set_schedule(g: &FormState<'_>, v: &ScheduleValues) {
+    g.set_sch_enabled(v.enabled);
+    g.set_sch_mode(v.mode);
+    g.set_sch_interval(v.interval);
+    g.set_sch_unit(v.unit);
+    g.set_sch_cron(v.cron.clone());
+    g.set_sch_on_startup(v.on_startup);
+    g.set_sch_jitter(v.jitter);
+}
+
+fn overrides_model(items: Vec<ConfigOverride>) -> ModelRc<ConfigOverride> {
+    ModelRc::new(VecModel::from(items))
+}
+
+/// Seed FormState from a ConfigForms event and cache it in ui_state. Always
+/// overwrites values and baselines, sets loaded, clears both error lines; does
+/// not touch *_saving (only ConfigEditResult clears it).
+pub(crate) fn apply_forms(ui: &MainWindow, data: FormsData) {
+    let g = ui.global::<FormState>();
+    g.set_loaded(true);
+    g.set_retention_error(SharedString::default());
+    g.set_schedule_error(SharedString::default());
+    match &data.config {
+        Err(msg) => g.set_unavailable(msg.as_str().into()),
+        Ok(cfg) => {
+            g.set_unavailable(SharedString::default());
+
+            let (values, readonly) = retention_values(&cfg.retention);
+            set_retention(&g, &values);
+            g.set_retention_baseline(values);
+            let raw = if readonly.is_empty() {
+                String::new()
+            } else {
+                retention_raw(&cfg.retention.view)
+            };
+            g.set_retention_readonly(readonly.into());
+            g.set_retention_raw(raw.into());
+            g.set_retention_overrides(overrides_model(retention_overrides(cfg)));
+
+            let (values, readonly) = schedule_values(&cfg.schedule);
+            set_schedule(&g, &values);
+            g.set_schedule_baseline(values);
+            let raw = if readonly.is_empty() {
+                String::new()
+            } else {
+                schedule_raw(&cfg.schedule.view)
+            };
+            g.set_schedule_readonly(readonly.into());
+            g.set_schedule_raw(raw.into());
+            g.set_schedule_drops_deprecated(cfg.schedule.view.has_deprecated_prompt_timeout);
+            g.set_schedule_overrides(overrides_model(schedule_overrides(cfg)));
+        }
+    }
+    ui_state::set_config_forms(data);
+}
+
+/// Clear *_saving of `form` and set its error line (or clear it).
+pub(crate) fn apply_edit_result(ui: &MainWindow, form: FormId, error: Option<String>) {
+    let g = ui.global::<FormState>();
+    let error: SharedString = error.unwrap_or_default().into();
+    match form {
+        FormId::Retention => {
+            g.set_retention_saving(false);
+            g.set_retention_error(error);
+        }
+        FormId::Schedule => {
+            g.set_schedule_saving(false);
+            g.set_schedule_error(error);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(text: &str) -> EditableConfig {
+        EditableConfig::parse(text).unwrap()
+    }
+
+    #[test]
+    fn split_every_accepts_digits_with_lowercase_unit() {
+        assert_eq!(split_every("3"), Some((3, 3)));
+        assert_eq!(split_every("90m"), Some((90, 1)));
+        assert_eq!(split_every("1h"), Some((1, 2)));
+        assert_eq!(split_every("2d"), Some((2, 3)));
+        assert_eq!(split_every("10s"), Some((10, 0)));
+        for raw in [
+            "1H",
+            "1w",
+            "0h",
+            "0",
+            " 1h",
+            "h",
+            "",
+            "${EVERY}",
+            "99999999999d",
+        ] {
+            assert_eq!(split_every(raw), None, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn join_every_inverts_split_every() {
+        for (unit, suffix) in ["s", "m", "h", "d"].iter().enumerate() {
+            let raw = format!("7{suffix}");
+            let (count, u) = split_every(&raw).unwrap();
+            assert_eq!(u, unit as i32);
+            assert_eq!(join_every(count, u).as_deref(), Some(raw.as_str()));
+        }
+        assert_eq!(join_every(0, 2), None);
+        assert_eq!(join_every(1, 4), None);
+        assert_eq!(join_every(1, -1), None);
+    }
+
+    #[test]
+    fn retention_zero_and_unset_round_trip() {
+        let cfg = parse("retention:\n  keep_last: 0\n  keep_within: 2d\n");
+        let (values, readonly) = retention_values(&cfg.retention);
+        assert_eq!(readonly, "");
+        assert!(values.last_on);
+        assert_eq!(values.last, 0);
+        assert!(!values.daily_on);
+        let form = retention_form(&values).unwrap();
+        assert_eq!(form.keep_last, Some(0));
+        assert_eq!(form.keep_daily, None);
+        assert_eq!(form.keep_within.as_deref(), Some("2d"));
+    }
+
+    #[test]
+    fn retention_keep_within_is_trimmed() {
+        let mut values = RetentionValues {
+            keep_within: "  2d ".into(),
+            ..RetentionValues::default()
+        };
+        assert_eq!(
+            retention_form(&values).unwrap().keep_within.as_deref(),
+            Some("2d")
+        );
+        values.keep_within = "  ".into();
+        let form = retention_form(&values).unwrap();
+        assert!(form.is_empty(), "{form:?}");
+    }
+
+    #[test]
+    fn retention_count_above_i32_is_read_only() {
+        let cfg = parse("retention:\n  keep_daily: 3000000000\n");
+        let (values, readonly) = retention_values(&cfg.retention);
+        assert_eq!(
+            readonly,
+            "This section cannot be edited here because keep_daily is too large for the form."
+        );
+        assert!(!values.daily_on);
+        assert_eq!(retention_raw(&cfg.retention.view), "keep_daily: 3000000000");
+    }
+
+    #[test]
+    fn flow_style_retention_is_read_only_with_the_core_reason() {
+        let cfg = parse("retention: {keep_daily: 7}\n");
+        let (_, readonly) = retention_values(&cfg.retention);
+        assert_eq!(
+            readonly,
+            format!(
+                "This section cannot be edited here because {}.",
+                vykar_core::config::edit::ReadOnlyReason::FlowStyle
+            )
+        );
+    }
+
+    #[test]
+    fn schedule_values_from_the_section() {
+        let (values, readonly) = schedule_values(&parse("sources: []\n").schedule);
+        assert_eq!(readonly, "");
+        assert_eq!((values.enabled, values.mode), (false, 0));
+        assert_eq!((values.interval, values.unit), (24, HOURS));
+
+        let cfg = parse("schedule:\n  enabled: true\n  cron: '0 3 * * *'\n  jitter_seconds: 5\n");
+        let (values, readonly) = schedule_values(&cfg.schedule);
+        assert_eq!(readonly, "");
+        assert_eq!(values.mode, 1);
+        assert_eq!(values.cron.as_str(), "0 3 * * *");
+        assert_eq!(values.jitter, 5);
+
+        let cfg = parse("schedule:\n  every: 1H\n");
+        let (_, readonly) = schedule_values(&cfg.schedule);
+        assert_eq!(
+            readonly,
+            "This section cannot be edited here because every has a value the form cannot show."
+        );
+        assert_eq!(schedule_raw(&cfg.schedule.view), "every: 1H");
+    }
+
+    #[test]
+    fn schedule_form_rules() {
+        let base = default_schedule();
+        // Absent every saved as 24 hours stays absent; all defaults remove the block.
+        assert_eq!(schedule_form(&base, true), Ok(None));
+        let enabled = ScheduleValues {
+            enabled: true,
+            ..base.clone()
+        };
+        assert_eq!(schedule_form(&enabled, true).unwrap().unwrap().every, None);
+        assert_eq!(
+            schedule_form(&enabled, false)
+                .unwrap()
+                .unwrap()
+                .every
+                .as_deref(),
+            Some("24h")
+        );
+        let twelve = ScheduleValues {
+            interval: 12,
+            ..enabled.clone()
+        };
+        assert_eq!(
+            schedule_form(&twelve, true)
+                .unwrap()
+                .unwrap()
+                .every
+                .as_deref(),
+            Some("12h")
+        );
+
+        let cron = ScheduleValues {
+            mode: 1,
+            cron: "  ".into(),
+            ..enabled.clone()
+        };
+        assert!(schedule_form(&cron, true).is_err());
+        let cron = ScheduleValues {
+            cron: " 0 3 * * * ".into(),
+            ..cron
+        };
+        let form = schedule_form(&cron, false).unwrap().unwrap();
+        assert_eq!(form.cron.as_deref(), Some("0 3 * * *"));
+        assert_eq!(form.every, None);
+    }
+
+    #[test]
+    fn overrides_list_repositories_and_sources() {
+        let cfg = parse(
+            "repositories:\n\
+             \x20 - url: /a\n    label: nas\n    retention:\n      keep_daily: 1\n\
+             \x20 - url: /b\n    schedule:\n      enabled: true\n\
+             \x20 - url: /c\n\
+             sources:\n\
+             \x20 - path: /x\n    label: docs\n    retention:\n      keep_last: 2\n\
+             \x20 - path: /y\n    retention:\n      keep_last: 2\n\
+             \x20 - /z\n",
+        );
+        let names = |v: Vec<ConfigOverride>| -> Vec<(String, bool)> {
+            v.into_iter()
+                .map(|o| (o.name.to_string(), o.is_source))
+                .collect()
+        };
+        assert_eq!(
+            names(retention_overrides(&cfg)),
+            [
+                ("nas".to_string(), false),
+                ("docs".to_string(), true),
+                ("source 2".to_string(), true),
+            ]
+        );
+        assert_eq!(names(schedule_overrides(&cfg)), [("/b".to_string(), false)]);
+    }
+}

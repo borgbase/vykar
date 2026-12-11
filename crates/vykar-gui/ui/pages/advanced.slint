@@ -9,6 +9,8 @@ export component AdvancedPage inherits Rectangle {
     in property <string> editor_font_family;
     in property <bool> operation_busy;
     in property <string> selected_repo_name;
+    // A Retention or Schedule save is queued: the editor would be overwritten.
+    in property <bool> form_save_pending;
 
     callback open_config_clicked();
     callback switch_config_clicked();
@@ -49,7 +51,7 @@ export component AdvancedPage inherits Rectangle {
             Button {
                 text: "Save and Apply";
                 primary: true;
-                enabled: root.editor_dirty;
+                enabled: root.editor_dirty && !root.form_save_pending;
                 clicked => { root.save_clicked(); }
             }
         }
@@ -81,12 +83,18 @@ export component AdvancedPage inherits Rectangle {
         TextEdit {
             vertical-stretch: 1;
             text <=> root.editor_text;
+            read-only: root.form_save_pending;
             font-size: 13px;
             font-family: root.editor_font_family;
             wrap: no-wrap;
             edited(new_text) => {
                 root.text_edited(new_text);
             }
+        }
+        if root.form_save_pending: Text {
+            text: "A form save is pending; the editor is read-only until it finishes.";
+            color: #888888;
+            wrap: word-wrap;
         }
         if root.editor_status != "": Text {
             text: root.editor_status;

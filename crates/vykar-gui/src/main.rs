@@ -15,6 +15,7 @@ use slint::ComponentHandle;
 mod autostart;
 mod bootstrap;
 mod cancel;
+mod config_forms;
 mod config_helpers;
 mod controllers;
 mod event_consumer;
@@ -140,6 +141,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // ── Fallible UI / tray initialization (before spawning any threads) ──
 
     let ui = bootstrap::init_main_window(&gui_state, initial_config_path)?;
+    ui.set_scheduler_external(!scheduler_lock_held);
     controllers::password_dialog::install(&ui);
     let tray_ready = bootstrap::setup_tray(
         &app_tx,

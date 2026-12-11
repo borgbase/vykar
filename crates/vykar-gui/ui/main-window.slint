@@ -1,17 +1,20 @@
 import { VerticalBox, HorizontalBox, Button, ScrollView, Palette, StandardButton } from "std-widgets.slint";
-import { RepoInfo, SourceInfo, Page, FindSnapshotGroup } from "components/types.slint";
+import { RepoInfo, SourceInfo, Page, FindSnapshotGroup, ConfigOverride } from "components/types.slint";
 import { SideBarSection, SideBarItem, SideBarSubItem, SideBarActionRow } from "components/side_bar.slint";
 import { OverviewPage } from "pages/overview.slint";
 import { SnapshotsPage } from "pages/snapshots.slint";
 import { FindPage } from "pages/find.slint";
 import { SourcesPage } from "pages/sources.slint";
 import { AdvancedPage } from "pages/advanced.slint";
+import { RetentionPage } from "pages/retention.slint";
+import { SchedulePage } from "pages/schedule.slint";
+import { FormState } from "components/config_forms.slint";
 import { LogPage } from "pages/log.slint";
 import { SettingsPage } from "pages/settings.slint";
 import { WelcomePage } from "pages/welcome.slint";
 import { PasswordPrompt } from "password-prompt.slint";
 
-export { RepoInfo, SourceInfo, Page, FindSnapshotGroup }
+export { RepoInfo, SourceInfo, Page, FindSnapshotGroup, ConfigOverride }
 
 export component MainWindow inherits Window {
     in-out property <string> config_path;
@@ -83,6 +86,8 @@ export component MainWindow inherits Window {
     in-out property <bool> start_at_login: false;
     in-out property <bool> start_in_background: false;
     in-out property <bool> start_in_background_enabled: true;
+    // Another process holds the scheduler lock; fixed for the process lifetime.
+    in-out property <bool> scheduler_external: false;
 
     // Passphrase prompt
     in property <string> password_prompt_title;
@@ -146,6 +151,8 @@ export component MainWindow inherits Window {
         : root.current_page == Page.sources ? "Sources - Vykar Backup"
         : root.current_page == Page.advanced ? "Advanced Config - Vykar Backup"
         : root.current_page == Page.log ? "Activity Log - Vykar Backup"
+        : root.current_page == Page.retention ? "Retention - Vykar Backup"
+        : root.current_page == Page.schedule ? "Schedule - Vykar Backup"
         : "Settings - Vykar Backup";
 
     release-focus => { focus-sink.focus(); }
@@ -263,6 +270,16 @@ export component MainWindow inherits Window {
                                     clicked => { root.select_page(Page.sources); }
                                 }
                                 SideBarItem {
+                                    text: "Retention";
+                                    selected: root.current_page == Page.retention;
+                                    clicked => { root.select_page(Page.retention); }
+                                }
+                                SideBarItem {
+                                    text: "Schedule";
+                                    selected: root.current_page == Page.schedule;
+                                    clicked => { root.select_page(Page.schedule); }
+                                }
+                                SideBarItem {
                                     text: "Advanced";
                                     selected: root.current_page == Page.advanced;
                                     clicked => { root.select_page(Page.advanced); }
@@ -312,6 +329,7 @@ export component MainWindow inherits Window {
                         root.select_repo_and_page(root.current_repo_index, Page.snapshots);
                     }
                     view_all_sources_clicked => { root.select_page(Page.sources); }
+                    schedule_clicked => { root.select_page(Page.schedule); }
                     toggle_source_expanded(i) => { root.toggle_repo_source_expanded(i); }
                     backup_source(i) => { root.backup_repo_source_clicked(i); }
                 }
@@ -358,6 +376,7 @@ export component MainWindow inherits Window {
                     editor_status: root.editor_status;
                     editor_dirty <=> root.editor_dirty;
                     editor_font_family: root.editor_font_family;
+                    form_save_pending: FormState.any_saving;
                     operation_busy: root.operation_busy;
                     selected_repo_name: root.active_repo.name;
                     open_config_clicked => { root.open_config_clicked(); }
@@ -370,6 +389,25 @@ export component MainWindow inherits Window {
                         root.editor_dirty = (new_text != root.editor_baseline);
                         root.editor_status = "";
                     }
+                }
+
+                if root.current_page == Page.retention: RetentionPage {
+                    editor_dirty: root.editor_dirty;
+                    open_advanced => { root.select_page(Page.advanced); }
+                    override_clicked(is_source) => {
+                        root.select_page(is_source ? Page.sources : Page.advanced);
+                    }
+                }
+
+                if root.current_page == Page.schedule: SchedulePage {
+                    editor_dirty: root.editor_dirty;
+                    schedule_brief: root.schedule_brief;
+                    scheduler_external: root.scheduler_external;
+                    start_at_login: root.start_at_login;
+                    open_advanced => { root.select_page(Page.advanced); }
+                    open_settings => { root.select_page(Page.settings); }
+                    // Repository overrides open Advanced until repository settings exist.
+                    override_clicked(is_source) => { root.select_page(Page.advanced); }
                 }
 
                 if root.current_page == Page.log: LogPage {

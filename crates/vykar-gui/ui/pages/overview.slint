@@ -5,12 +5,19 @@ import { SourceRow } from "../components/source_row.slint";
 component MetricCard inherits Rectangle {
     in property <string> caption;
     in property <string> value;
+    in property <bool> clickable: false;
+    callback clicked();
 
     border-width: 1px;
     border-color: #cccccc;
     border-radius: 6px;
     min-height: 70px;
     horizontal-stretch: 1;
+
+    if root.clickable: TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
 
     // Hover reveals the full value when the card elides it.
     if root.value != "": Tooltip {
@@ -45,6 +52,7 @@ export component OverviewPage inherits Rectangle {
     callback retry_clicked();
     callback view_all_snapshots_clicked();
     callback view_all_sources_clicked();
+    callback schedule_clicked();
     callback toggle_source_expanded(int);
     callback backup_source(int);
 
@@ -139,7 +147,12 @@ export component OverviewPage inherits Rectangle {
             MetricCard { caption: "Snapshots"; value: root.repo.snapshots; }
             MetricCard { caption: "Size"; value: root.repo.size; }
             MetricCard { caption: "Last"; value: root.repo.last_snapshot; }
-            MetricCard { caption: "Schedule"; value: root.schedule_brief; }
+            MetricCard {
+                caption: "Schedule";
+                value: root.schedule_brief;
+                clickable: true;
+                clicked => { root.schedule_clicked(); }
+            }
         }
 
         // Recent snapshots

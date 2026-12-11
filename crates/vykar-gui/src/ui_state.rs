@@ -44,6 +44,10 @@ pub(crate) struct UiState {
     repo_source_model: Rc<VecModel<SourceInfo>>,
     /// The last ConfigForms; the form pages were seeded from it.
     forms: Option<FormsData>,
+    /// (forms revision, repository name) the Settings page was last seeded for.
+    repo_form_key: Option<(u64, Option<String>)>,
+    /// The repository a pending "Remove from configuration" removes.
+    removing_repo: Option<String>,
 }
 
 impl UiState {
@@ -62,6 +66,8 @@ impl UiState {
             source_model: Rc::new(VecModel::default()),
             repo_source_model: Rc::new(VecModel::default()),
             forms: None,
+            repo_form_key: None,
+            removing_repo: None,
         }
     }
 
@@ -126,6 +132,44 @@ pub(crate) fn last_gui_state() -> Option<state::GuiState> {
 
 pub(crate) fn set_config_forms(data: FormsData) {
     with_state_mut(|state| state.forms = Some(data));
+}
+
+/// Read the last ConfigForms (None before the first). `f` must not call
+/// other ui_state functions that borrow the state mutably.
+pub(crate) fn with_config_forms<R>(f: impl FnOnce(Option<&FormsData>) -> R) -> R {
+    with_state(|state| f(state.forms.as_ref()))
+}
+
+pub(crate) fn repo_form_key() -> Option<(u64, Option<String>)> {
+    with_state(|state| state.repo_form_key.clone())
+}
+
+pub(crate) fn set_repo_form_key(key: Option<(u64, Option<String>)>) {
+    with_state_mut(|state| state.repo_form_key = key);
+}
+
+pub(crate) fn set_removing_repo(name: Option<String>) {
+    with_state_mut(|state| state.removing_repo = name);
+}
+
+pub(crate) fn take_removing_repo() -> Option<String> {
+    with_state_mut(|state| state.removing_repo.take())
+}
+
+/// Drop one repository's row from the sidebar labels and the repo model.
+pub(crate) fn remove_repo(name: &str) {
+    with_state(|state| {
+        if let Some(pos) = state
+            .repo_labels
+            .iter()
+            .position(|label| label.as_str() == name)
+        {
+            state.repo_labels.remove(pos);
+            if pos < state.repo_model.row_count() {
+                state.repo_model.remove(pos);
+            }
+        }
+    });
 }
 
 /// Revision of the last ConfigForms; 0 before the first.

@@ -1,0 +1,301 @@
+import { VerticalBox, HorizontalBox, Button, CheckBox, ComboBox, GroupBox, LineEdit, ScrollView, SpinBox } from "std-widgets.slint";
+import { RepoInfo } from "../components/types.slint";
+import { FormState } from "../components/config_forms.slint";
+import { FormHeader, FormStatus } from "../components/form_header.slint";
+import { RepoErrorBanner } from "../components/repo_banner.slint";
+
+// A grey sentence with an "Open Advanced" link.
+component AdvancedNote inherits HorizontalLayout {
+    in property <string> text;
+    callback open_advanced();
+    spacing: 6px;
+    Text {
+        text: root.text;
+        color: #888888;
+        wrap: word-wrap;
+        horizontal-stretch: 1;
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.open_advanced(); }
+        Text { text: "Open Advanced"; color: #4a90d9; }
+    }
+}
+
+component Note inherits Text {
+    color: #888888;
+    font-size: 12px;
+    wrap: word-wrap;
+}
+
+// Settings of the selected repository's entry in the config file.
+export component RepoSettingsPage inherits Rectangle {
+    in property <RepoInfo> repo;
+    in property <bool> editor_dirty;
+    in property <bool> operation_busy;
+    callback open_advanced();
+    callback retry_clicked();
+    callback clear_sessions_clicked();
+
+    property <bool> forms_ok: FormState.loaded && FormState.unavailable == "" && FormState.rs_present;
+    property <bool> editable: root.forms_ok && FormState.rs_entry_readonly == ""
+        && !FormState.repo_settings_saving;
+    property <bool> connection_editable: root.editable && FormState.rs_connection_readonly == "";
+    property <bool> encryption_editable: root.editable && FormState.rs_encryption_readonly == "";
+    property <bool> compression_editable: root.editable && FormState.rs_compression_readonly == "";
+
+    VerticalBox {
+        padding: 12px;
+        spacing: 8px;
+
+        FormHeader {
+            title: "Settings";
+            dirty: FormState.repo_settings_dirty;
+            can_save: self.dirty && root.editable && !root.editor_dirty && !FormState.any_saving;
+            saving: FormState.repo_settings_saving;
+            save => { FormState.save_repo_settings(); }
+            discard => { FormState.discard_repo_settings(); }
+        }
+
+        if root.repo.has_error: RepoErrorBanner {
+            error: root.repo.error;
+            operation_busy: root.operation_busy;
+            retry_clicked => { root.retry_clicked(); }
+        }
+
+        FormStatus {
+            loaded: FormState.loaded;
+            unavailable: FormState.unavailable;
+            editor_dirty: root.editor_dirty;
+            readonly: FormState.rs_entry_readonly;
+            raw: "";
+            error: FormState.repo_settings_error;
+            open_advanced => { root.open_advanced(); }
+        }
+
+        if FormState.rs_missing != "": Text {
+            text: FormState.rs_missing;
+            color: #888888;
+            wrap: word-wrap;
+        }
+
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                spacing: 10px;
+
+                if root.forms_ok: GroupBox {
+                    title: "Location";
+                    VerticalLayout {
+                        spacing: 6px;
+                        GridLayout {
+                            spacing: 8px;
+                            Row {
+                                Text { text: "Type"; color: #888888; }
+                                Text { text: FormState.rs_backend; }
+                            }
+                            Row {
+                                Text { text: "URL"; color: #888888; }
+                                Text { text: FormState.rs_url; wrap: word-wrap; horizontal-stretch: 1; }
+                            }
+                            Row {
+                                Text { text: "Label"; color: #888888; }
+                                Text {
+                                    text: FormState.rs_label == "" ? "(none: the URL is the name)" : FormState.rs_label;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                        AdvancedNote {
+                            text: "The URL and label are changed in Advanced: a new URL is a different repository, and the label is how sources, the schedule and this window refer to it.";
+                            open_advanced => { root.open_advanced(); }
+                        }
+                    }
+                }
+
+                if root.forms_ok: GroupBox {
+                    title: "Connection";
+                    VerticalLayout {
+                        spacing: 6px;
+                        if FormState.rs_connection == 0: Note {
+                            text: "A local folder needs no connection settings.";
+                        }
+                        if FormState.rs_connection == 1: GridLayout {
+                            spacing: 8px;
+                            Row {
+                                Text { text: "Region"; vertical-alignment: center; }
+                                LineEdit {
+                                    text <=> FormState.rs_region;
+                                    enabled: root.connection_editable;
+                                }
+                            }
+                            Row {
+                                Text { text: "Access key ID"; vertical-alignment: center; }
+                                LineEdit {
+                                    text <=> FormState.rs_access_key_id;
+                                    enabled: root.connection_editable;
+                                }
+                            }
+                            Row {
+                                Text { text: "Secret access key"; vertical-alignment: center; }
+                                LineEdit {
+                                    text <=> FormState.rs_secret_access_key;
+                                    input-type: password;
+                                    enabled: root.connection_editable;
+                                }
+                            }
+                        }
+                        if FormState.rs_connection == 2: HorizontalLayout {
+                            spacing: 8px;
+                            Text { text: "Access token"; vertical-alignment: center; }
+                            LineEdit {
+                                text <=> FormState.rs_access_token;
+                                input-type: password;
+                                enabled: root.connection_editable;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                        if FormState.rs_insecure_scheme: CheckBox {
+                            text: "Allow plain HTTP (unencrypted connection)";
+                            checked <=> FormState.rs_allow_insecure_http;
+                            enabled: root.connection_editable;
+                        }
+                        if FormState.rs_connection_readonly != "": AdvancedNote {
+                            text: FormState.rs_connection_readonly;
+                            open_advanced => { root.open_advanced(); }
+                        }
+                        if FormState.rs_connection == 1 || FormState.rs_connection == 2: Note {
+                            text: "Values written as ${NAME} are read from the environment when the configuration loads.";
+                        }
+                    }
+                }
+
+                if root.forms_ok: GroupBox {
+                    title: "Passphrase";
+                    VerticalLayout {
+                        spacing: 6px;
+                        CheckBox {
+                            text: "Use the global encryption settings";
+                            checked <=> FormState.rs_enc_inherit;
+                            enabled: root.encryption_editable
+                                && (FormState.rs_enc_inheritable || FormState.rs_enc_inherit);
+                        }
+                        if FormState.rs_enc_inherit: Note {
+                            text: "Global: " + FormState.rs_enc_inherited;
+                        }
+                        if !FormState.rs_enc_inherit && !FormState.rs_enc_inheritable: Note {
+                            text: "This repository's encryption block sets its own mode, so it cannot use the global settings.";
+                        }
+                        if !FormState.rs_enc_inherit: HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            Text { text: "Passphrase"; vertical-alignment: center; }
+                            ComboBox {
+                                model: ["Ask when needed", "Stored in config file", "Command"];
+                                current-index <=> FormState.rs_enc_source;
+                                enabled: root.encryption_editable;
+                            }
+                        }
+                        if !FormState.rs_enc_inherit && FormState.rs_enc_source == 1: LineEdit {
+                            text <=> FormState.rs_passphrase;
+                            input-type: password;
+                            enabled: root.encryption_editable;
+                        }
+                        if !FormState.rs_enc_inherit && FormState.rs_enc_source == 2: LineEdit {
+                            text <=> FormState.rs_passcommand;
+                            placeholder-text: "e.g. pass show vykar";
+                            enabled: root.encryption_editable;
+                        }
+                        Text { text: "Encryption mode: " + FormState.rs_mode; }
+                        Note {
+                            text: "This does not change the repository's passphrase, only how Vykar obtains it. A wrong passphrase shows as an error on this page after saving.";
+                        }
+                        if FormState.rs_encryption_readonly != "": AdvancedNote {
+                            text: FormState.rs_encryption_readonly;
+                            open_advanced => { root.open_advanced(); }
+                        }
+                    }
+                }
+
+                if root.forms_ok: GroupBox {
+                    title: "Compression";
+                    VerticalLayout {
+                        spacing: 6px;
+                        CheckBox {
+                            text: "Use the global compression settings";
+                            checked <=> FormState.rs_comp_inherit;
+                            enabled: root.compression_editable;
+                        }
+                        if FormState.rs_comp_inherit: Note {
+                            text: "Global: " + FormState.rs_comp_inherited;
+                        }
+                        if !FormState.rs_comp_inherit: HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            Text { text: "Algorithm"; vertical-alignment: center; }
+                            ComboBox {
+                                model: ["auto", "none", "lz4", "zstd"];
+                                current-index <=> FormState.rs_comp_algorithm;
+                                enabled: root.compression_editable;
+                            }
+                            Text { text: "zstd level"; vertical-alignment: center; }
+                            SpinBox {
+                                value <=> FormState.rs_comp_level;
+                                minimum: FormState.zstd_min;
+                                maximum: FormState.zstd_max;
+                                enabled: root.compression_editable
+                                    && (FormState.rs_comp_algorithm == 0 || FormState.rs_comp_algorithm == 3);
+                            }
+                        }
+                        Note {
+                            text: "Applies to data written from now on; existing data is not recompressed.";
+                        }
+                        if FormState.rs_compression_readonly != "": AdvancedNote {
+                            text: FormState.rs_compression_readonly;
+                            open_advanced => { root.open_advanced(); }
+                        }
+                    }
+                }
+
+                GroupBox {
+                    title: "Maintenance";
+                    VerticalLayout {
+                        spacing: 6px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Button {
+                                text: "Clear Sessions";
+                                enabled: !root.operation_busy && root.repo.name != "";
+                                clicked => { root.clear_sessions_clicked(); }
+                            }
+                            Note {
+                                text: "Removes session markers and leftover lock files after a crash or an interrupted run.";
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Button {
+                                text: "Remove from configuration";
+                                enabled: root.forms_ok && FormState.rs_remove_readonly == ""
+                                    && !root.editor_dirty && !FormState.any_saving;
+                                clicked => { FormState.remove_repository(); }
+                            }
+                            Note {
+                                text: "Removes this entry from the config file. No backup data is deleted.";
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                        if FormState.rs_remove_readonly != "": AdvancedNote {
+                            text: FormState.rs_remove_readonly;
+                            open_advanced => { root.open_advanced(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

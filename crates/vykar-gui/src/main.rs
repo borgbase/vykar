@@ -23,6 +23,7 @@ mod file_tree;
 mod messages;
 mod progress;
 mod repo_helpers;
+mod repo_settings;
 mod scheduler;
 mod state;
 mod tray;

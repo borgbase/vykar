@@ -10,7 +10,7 @@ Vykar includes a desktop GUI for managing repositories, running backups, and bro
 - List snapshots, browse their contents, and restore files
 - Run in the system tray with periodic background backups
 - Uses the same `vykar.yaml` as the CLI and auto-reloads config changes
-- Recovery: **Clear Sessions** (Advanced page) removes leftover vykar 0.24 lock files and every session marker of the selected repository after a confirmation, like `vykar clear-sessions`; use it only when nothing is using the repository
+- Recovery: **Clear Sessions** (the repository's **Settings** page) removes leftover vykar 0.24 lock files and every session marker of that repository after a confirmation, like `vykar clear-sessions`; use it only when nothing is using the repository
 
 Background backups follow the [`schedule`](/configuration#schedule) section of the config. The GUI and `vykar daemon` share one scheduler lock, so only one of them schedules at a time. Each repository's next run is counted from the end of its last cycle, as in the daemon. A manual *Back up all* moves only the slots it overran, like `SIGUSR1`.
 

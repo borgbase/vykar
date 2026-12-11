@@ -6,6 +6,7 @@ use crate::config_forms;
 use crate::controllers;
 use crate::messages::{AppCommand, FormId, UiEvent};
 use crate::repo_helpers::send_log;
+use crate::repo_settings;
 use crate::ui_state::{self, SourceModelScope};
 use crate::view_models::to_find_groups_model;
 use crate::{FormState, MainWindow, TreeRowData};
@@ -53,6 +54,7 @@ pub(crate) fn wire_callbacks(
 ) {
     wire_config_editor(ui, &app_tx);
     wire_config_forms(ui, &app_tx);
+    wire_repo_settings(ui, &app_tx);
     wire_backup_actions(ui, &app_tx);
     wire_navigation(ui, &app_tx);
     wire_snapshots(ui, &app_tx, &ui_tx);
@@ -61,8 +63,7 @@ pub(crate) fn wire_callbacks(
     wire_cancel(ui, &ui_tx, cancel_requested);
 }
 
-/// Advanced (config editor) page: open/switch/save/discard/reload plus the
-/// repository recovery button (clear sessions).
+/// Advanced (config editor) page: open/switch/save/discard/reload.
 fn wire_config_editor(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
     let tx = app_tx.clone();
     ui.on_open_config_clicked(move || {
@@ -121,15 +122,6 @@ fn wire_config_editor(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
         }
         let _ = tx.send(AppCommand::ReloadConfig);
     });
-
-    wire_recovery_button(
-        ui,
-        app_tx,
-        |ui, cb| ui.on_clear_sessions_clicked(cb),
-        "Clear Sessions",
-        "Clear all session markers for {repo}?\n\nThis can interrupt backups and maintenance running on this or another machine, and also removes lock files left by vykar 0.24. Only continue if you are sure nothing is running.",
-        |repo_name| AppCommand::ClearRepoSessions { repo_name },
-    );
 }
 
 /// Retention and Schedule pages: build the typed edit and send it to the worker.
@@ -179,6 +171,110 @@ fn wire_config_forms(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
     });
 }
 
+/// Repository Settings page: Save, Remove from configuration and Clear Sessions.
+fn wire_repo_settings(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
+    wire_recovery_button(
+        ui,
+        app_tx,
+        |ui, cb| ui.on_clear_sessions_clicked(cb),
+        "Clear Sessions",
+        "Clear all session markers for {repo}?\n\nThis can interrupt backups and maintenance running on this or another machine, and also removes lock files left by vykar 0.24. Only continue if you are sure nothing is running.",
+        |repo_name| AppCommand::ClearRepoSessions { repo_name },
+    );
+
+    let tx = app_tx.clone();
+    let ui_weak = ui.as_weak();
+    ui.global::<FormState>().on_save_repo_settings(move || {
+        let Some(ui) = ui_weak.upgrade() else { return };
+        let g = ui.global::<FormState>();
+        let set_error = |g: &FormState<'_>, msg: SharedString| g.set_repo_settings_error(msg);
+        if !may_save_form(&ui, &g, set_error) {
+            return;
+        }
+        let Some(name) = selection_unchanged(&ui, &g) else {
+            return;
+        };
+        let (index, seed) = match repo_settings::current_seed(Some(&name)) {
+            Ok(found) => found,
+            Err(msg) => return g.set_repo_settings_error(msg.into()),
+        };
+        let secrets = repo_settings::RepoSecrets {
+            secret_access_key: g.get_rs_secret_access_key().to_string(),
+            access_token: g.get_rs_access_token().to_string(),
+            passphrase: g.get_rs_passphrase().to_string(),
+            passcommand: g.get_rs_passcommand().to_string(),
+        };
+        match repo_settings::repository_form(&seed, &g.get_repo_settings(), &secrets) {
+            Ok(None) => g.invoke_discard_repo_settings(),
+            Err(msg) => g.set_repo_settings_error(msg.into()),
+            Ok(Some(form)) => {
+                g.set_repo_settings_error(SharedString::default());
+                g.set_repo_settings_saving(true);
+                let _ = tx.send(AppCommand::EditConfig {
+                    edit: ConfigEdit::UpdateRepository { index, form },
+                    form: FormId::Repository,
+                    revision: ui_state::config_forms_revision(),
+                });
+            }
+        }
+    });
+
+    let tx = app_tx.clone();
+    let ui_weak = ui.as_weak();
+    ui.global::<FormState>().on_remove_repository(move || {
+        let Some(ui) = ui_weak.upgrade() else { return };
+        let g = ui.global::<FormState>();
+        let set_error = |g: &FormState<'_>, msg: SharedString| g.set_repo_settings_error(msg);
+        if !may_save_form(&ui, &g, set_error) {
+            return;
+        }
+        let Some(name) = selection_unchanged(&ui, &g) else {
+            return;
+        };
+        let index = match repo_settings::current_seed(Some(&name)) {
+            Ok((index, _)) => index,
+            Err(msg) => return g.set_repo_settings_error(msg.into()),
+        };
+        let confirmed = tinyfiledialogs::message_box_yes_no(
+            "Remove Repository",
+            &format!(
+                "Remove {name} from the configuration?\n\nNo data is deleted: the repository and its snapshots stay where they are, and you can add it again later with the same URL and passphrase."
+            ),
+            tinyfiledialogs::MessageBoxIcon::Question,
+            tinyfiledialogs::YesNo::No,
+        );
+        if confirmed == tinyfiledialogs::YesNo::No {
+            return;
+        }
+        g.set_repo_settings_error(SharedString::default());
+        g.set_repo_settings_saving(true);
+        ui_state::set_removing_repo(Some(name));
+        let _ = tx.send(AppCommand::EditConfig {
+            edit: ConfigEdit::RemoveRepository { index },
+            form: FormId::RepositoryRemoval,
+            revision: ui_state::config_forms_revision(),
+        });
+    });
+}
+
+/// The selected repository's name, when the Settings page was seeded for it
+/// at the current forms revision. Otherwise re-seeds and says so.
+fn selection_unchanged(ui: &MainWindow, g: &FormState<'_>) -> Option<String> {
+    let name = ui_state::current_repo_name(ui);
+    if ui_state::repo_form_key() != Some((ui_state::config_forms_revision(), name.clone())) {
+        repo_settings::seed(ui, true);
+        g.set_repo_settings_error(repo_settings::SELECTION_CHANGED.into());
+        return None;
+    }
+    match name {
+        Some(name) => Some(name),
+        None => {
+            g.set_repo_settings_error(repo_settings::NO_SELECTION.into());
+            None
+        }
+    }
+}
+
 /// The checks the disabled Save button already makes, repeated for the
 /// callback: no unsaved editor text and no other form save in flight.
 fn may_save_form(
@@ -190,7 +286,7 @@ fn may_save_form(
         set_error(g, "Save or discard the YAML editor changes first.".into());
         return false;
     }
-    !(g.get_retention_saving() || g.get_schedule_saving())
+    !g.get_any_saving()
 }
 
 /// Backup triggers and source-row expansion (Overview + Sources pages).
@@ -261,6 +357,7 @@ fn wire_navigation(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
         let prev_repo = ui.get_current_repo_index();
         ui.set_current_repo_index(repo_idx);
         ui.set_current_page(page);
+        repo_settings::seed(&ui, false);
 
         if repo_idx != prev_repo
             && let Some(repo_name) = ui_state::repo_name_at(repo_idx)

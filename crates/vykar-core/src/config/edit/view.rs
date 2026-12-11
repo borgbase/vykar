@@ -7,7 +7,7 @@ use serde_saphyr::granit_parser::ScalarStyle;
 use super::emit;
 use super::error::{EditError, Editability, ReadOnlyReason};
 use super::forms::{CompressionForm, RetentionForm, ScheduleForm};
-use super::plain::{PlainNode, parse_plain};
+use super::plain::{PlainNode, encryption_inherits_cleanly, parse_plain, top_level_mode};
 use super::tree::{Kind, Node, Tree, has_document_end, has_lone_cr, parse_tree};
 use crate::config::{CompressionAlgorithm, contains_placeholder};
 
@@ -385,6 +385,10 @@ pub struct RepositoryView {
     pub editability: Editability,
     /// Whether `RemoveRepository` can remove this entry.
     pub removability: Editability,
+    /// Whether `EncryptionEdit::Inherit` makes the entry use the top-level
+    /// encryption section: it has no block, or its block sets no `mode`
+    /// other than the top-level one (`auto` when unset).
+    pub encryption_inheritable: bool,
 }
 
 #[derive(Clone, Default)]
@@ -581,7 +585,12 @@ fn entry_check(tree: &Tree<'_>, path: &Check, entry: &Node) -> Check {
     Ok(())
 }
 
-fn repository(tree: &Tree<'_>, path: &Check, node: &Node) -> RepositoryView {
+fn repository(
+    tree: &Tree<'_>,
+    path: &Check,
+    node: &Node,
+    encryption_inheritable: bool,
+) -> RepositoryView {
     let map = matches!(node.kind, Kind::Map { .. }).then_some(node);
     let field = |key| map.and_then(|m| raw_field(m, key));
     let (access_token, access_token_key) = match (field("access_token"), field("rest_token")) {
@@ -621,6 +630,7 @@ fn repository(tree: &Tree<'_>, path: &Check, node: &Node) -> RepositoryView {
         schedule: section(tree, map, path, "schedule", ScheduleView::read, None),
         editability: Editability::from_result(entry),
         removability: removability(tree, path, node),
+        encryption_inheritable,
     }
 }
 
@@ -660,7 +670,7 @@ impl EditableConfig {
     /// indentation, syntax errors). Everything else that keeps a section from
     /// being edited is reported per section as `Editability::ReadOnly`.
     pub fn parse(text: &str) -> Result<EditableConfig, EditError> {
-        parse_plain(text)?;
+        let plain = parse_plain(text)?;
         let tree = parse_tree(text)?;
 
         let mut document: Check = Ok(());
@@ -699,6 +709,11 @@ impl EditableConfig {
         let schedule_check = |v: &ScheduleView| v.check().map(|_| ());
         let (repos_path, repos_append, repos) = list(&tree, &document, root, "repositories");
         let (sources_path, sources_append, sources) = list(&tree, &document, root, "sources");
+        let top_mode = top_level_mode(&plain);
+        let plain_repos = match plain.get("repositories") {
+            Some(PlainNode::Seq(items)) => items.as_slice(),
+            _ => &[],
+        };
 
         Ok(EditableConfig {
             retention: section(
@@ -737,7 +752,13 @@ impl EditableConfig {
                 editability: Editability::from_result(repos_append),
                 items: repos
                     .iter()
-                    .map(|node| repository(&tree, &repos_path, node))
+                    .enumerate()
+                    .map(|(i, node)| {
+                        let inheritable = plain_repos
+                            .get(i)
+                            .is_some_and(|e| encryption_inherits_cleanly(e, top_mode.as_deref()));
+                        repository(&tree, &repos_path, node, inheritable)
+                    })
                     .collect(),
             },
             sources: ListSection {

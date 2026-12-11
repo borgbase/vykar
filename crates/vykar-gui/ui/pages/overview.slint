@@ -1,6 +1,7 @@
 import { VerticalBox, HorizontalBox, Button, ScrollView, StandardTableView, ListView, Palette } from "std-widgets.slint";
 import { RepoInfo, SourceInfo } from "../components/types.slint";
 import { SourceRow } from "../components/source_row.slint";
+import { RepoErrorBanner } from "../components/repo_banner.slint";
 
 component MetricCard inherits Rectangle {
     in property <string> caption;
@@ -85,36 +86,11 @@ export component OverviewPage inherits Rectangle {
         }
 
         // Error state: banner + Retry, replacing the metrics/snapshots/sources.
-        if root.repo.has_error: Rectangle {
-            property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+        if root.repo.has_error: RepoErrorBanner {
             vertical-stretch: 1;
-            border-width: 1px;
-            border-color: #d32f2f;
-            border-radius: 6px;
-            background: dark ? #3a1f1f : #fdecea;
-            VerticalLayout {
-                padding: 16px;
-                spacing: 10px;
-                alignment: start;
-                Text {
-                    text: "This repository could not be loaded.";
-                    font-weight: 700;
-                    color: #d32f2f;
-                }
-                Text {
-                    text: root.repo.error;
-                    color: Palette.foreground;
-                    wrap: word-wrap;
-                }
-                HorizontalLayout {
-                    alignment: start;
-                    Button {
-                        text: "Retry";
-                        enabled: !root.operation_busy;
-                        clicked => { root.retry_clicked(); }
-                    }
-                }
-            }
+            error: root.repo.error;
+            operation_busy: root.operation_busy;
+            retry_clicked => { root.retry_clicked(); }
         }
 
         // Warning state: a non-blocking banner above the metrics.

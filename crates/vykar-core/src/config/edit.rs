@@ -39,7 +39,8 @@ pub use view::{
 
 use emit::Value;
 use plain::{
-    EncryptionState, PlainNode, encryption_state, model_apply, parse_plain, top_level_mode,
+    EncryptionState, PlainNode, encryption_inherits_cleanly, encryption_state, model_apply,
+    parse_plain, top_level_mode,
 };
 use splice::{append_items, remove_item, remove_key, rename_key, set_key};
 use tree::Seg;
@@ -342,12 +343,13 @@ fn update_repository(
             )?,
             EncryptionState::HasOther => remove_secrets(out)?,
         },
-        EncryptionEdit::Inherit => match state {
-            EncryptionState::Absent | EncryptionState::OnlySecrets => {
+        EncryptionEdit::Inherit => {
+            if encryption_inherits_cleanly(old_entry, mode.as_deref()) {
                 remove_key(&out, &entry_path, "encryption")?
+            } else {
+                remove_secrets(out)?
             }
-            EncryptionState::HasOther => remove_secrets(out)?,
-        },
+        }
     };
 
     field_edit(out, &entry_path, "compression", &form.compression, |c| {

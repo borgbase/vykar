@@ -119,6 +119,40 @@ fn encryption_inherit() {
 }
 
 #[test]
+fn encryption_inherit_removes_a_block_matching_the_global_mode() {
+    let top = "encryption:\n  mode: aes256gcm\nrepositories:\n  - url: /a\n";
+    let same = format!("{top}    encryption:\n      mode: aes256gcm\n      passphrase: pw\n");
+    assert_eq!(ok(&same, enc(EncryptionEdit::Inherit)), top);
+
+    let auto = "repositories:\n  - url: /a\n    encryption:\n      mode: auto\n    label: a\n";
+    assert_eq!(
+        ok(auto, enc(EncryptionEdit::Inherit)),
+        "repositories:\n  - url: /a\n    label: a\n"
+    );
+
+    let other = format!("{top}    encryption:\n      mode: chacha20poly1305\n");
+    assert_eq!(ok(&other, enc(EncryptionEdit::Inherit)), other);
+}
+
+#[test]
+fn override_then_inherit_round_trips() {
+    let original = "\
+encryption:
+  mode: aes256gcm
+repositories:
+  - url: /a
+    label: a
+  # between
+  - url: /b
+";
+    for edit in [stored("pw"), command("c"), PROMPT] {
+        let overridden = ok(original, enc(edit));
+        assert_ne!(overridden, original);
+        assert_eq!(ok(&overridden, enc(EncryptionEdit::Inherit)), original);
+    }
+}
+
+#[test]
 fn encryption_prompt_writes_a_mode() {
     let absent = "repositories:\n  - url: /a\n";
     assert_eq!(

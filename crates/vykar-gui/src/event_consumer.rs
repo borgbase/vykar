@@ -221,6 +221,7 @@ fn apply_repo_model(
     // resolvable.
     let current_repo = ui_state::current_repo_name(ctx.ui);
     ui_state::refresh_repo_source_model(current_repo.as_deref());
+    crate::repo_settings::seed(ctx.ui, false);
 
     // Reload the resolved repo's snapshot table once, as the model asks:
     // - after startup, a config apply or Retry, unless its card is in an error

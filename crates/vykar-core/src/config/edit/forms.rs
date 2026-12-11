@@ -94,8 +94,11 @@ pub struct RepositoryForm {
 pub enum EncryptionEdit {
     #[default]
     Keep,
-    /// Use the top-level section: remove passphrase/passcommand, and the whole
-    /// encryption key when nothing else is left in it.
+    /// Use the top-level section: remove the whole encryption key when it
+    /// holds nothing but passphrase/passcommand and a `mode` equal to the
+    /// top-level mode (`auto` when the top level sets none). Otherwise remove
+    /// only passphrase/passcommand and keep the block, which still replaces
+    /// the top-level section.
     Inherit,
     /// This entry supplies its own passphrase.
     Override(PassphraseSource),

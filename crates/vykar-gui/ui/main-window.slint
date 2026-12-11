@@ -8,6 +8,7 @@ import { SourcesPage } from "pages/sources.slint";
 import { AdvancedPage } from "pages/advanced.slint";
 import { RetentionPage } from "pages/retention.slint";
 import { SchedulePage } from "pages/schedule.slint";
+import { RepoSettingsPage } from "pages/repo_settings.slint";
 import { FormState } from "components/config_forms.slint";
 import { LogPage } from "pages/log.slint";
 import { SettingsPage } from "pages/settings.slint";
@@ -72,7 +73,8 @@ export component MainWindow inherits Window {
     property <bool> repo_scoped_page:
         root.current_page == Page.overview
         || root.current_page == Page.snapshots
-        || root.current_page == Page.find;
+        || root.current_page == Page.find
+        || root.current_page == Page.repo_settings;
 
     // Mount state (WebDAV server)
     in-out property <bool> is_mount_active: false;
@@ -153,6 +155,7 @@ export component MainWindow inherits Window {
         : root.current_page == Page.log ? "Activity Log - Vykar Backup"
         : root.current_page == Page.retention ? "Retention - Vykar Backup"
         : root.current_page == Page.schedule ? "Schedule - Vykar Backup"
+        : root.current_page == Page.repo_settings ? "Repository Settings" + root.active_repo_title_suffix + " - Vykar Backup"
         : "Settings - Vykar Backup";
 
     release-focus => { focus-sink.focus(); }
@@ -255,6 +258,12 @@ export component MainWindow inherits Window {
                                             glyph: ">";
                                             selected: root.current_page == Page.find;
                                             clicked => { root.select_repo_and_page(idx, Page.find); }
+                                        }
+                                        SideBarSubItem {
+                                            text: "Settings";
+                                            glyph: ">";
+                                            selected: root.current_page == Page.repo_settings;
+                                            clicked => { root.select_repo_and_page(idx, Page.repo_settings); }
                                         }
                                     }
                                 }
@@ -377,14 +386,11 @@ export component MainWindow inherits Window {
                     editor_dirty <=> root.editor_dirty;
                     editor_font_family: root.editor_font_family;
                     form_save_pending: FormState.any_saving;
-                    operation_busy: root.operation_busy;
-                    selected_repo_name: root.active_repo.name;
                     open_config_clicked => { root.open_config_clicked(); }
                     switch_config_clicked => { root.switch_config_clicked(); }
                     reload_config_clicked => { root.reload_config_clicked(); }
                     save_clicked => { root.save_and_apply_clicked(); }
                     discard_clicked => { root.discard_clicked(); }
-                    clear_sessions_clicked => { root.clear_sessions_clicked(); }
                     text_edited(new_text) => {
                         root.editor_dirty = (new_text != root.editor_baseline);
                         root.editor_status = "";
@@ -406,8 +412,18 @@ export component MainWindow inherits Window {
                     start_at_login: root.start_at_login;
                     open_advanced => { root.select_page(Page.advanced); }
                     open_settings => { root.select_page(Page.settings); }
-                    // Repository overrides open Advanced until repository settings exist.
+                    // Repository overrides open Advanced: the repository Settings page
+                    // does not edit per-repository schedules.
                     override_clicked(is_source) => { root.select_page(Page.advanced); }
+                }
+
+                if !root.no_repos && root.current_page == Page.repo_settings: RepoSettingsPage {
+                    repo: root.active_repo;
+                    editor_dirty: root.editor_dirty;
+                    operation_busy: root.operation_busy;
+                    open_advanced => { root.select_page(Page.advanced); }
+                    retry_clicked => { root.retry_repo(root.active_repo.name); }
+                    clear_sessions_clicked => { root.clear_sessions_clicked(); }
                 }
 
                 if root.current_page == Page.log: LogPage {

@@ -1,5 +1,6 @@
 //! Form pages (Retention, Schedule): conversion between the config edit
-//! layer's view and the Slint form state, and seeding from ConfigForms.
+//! layer's view and the Slint form state, and seeding from ConfigForms. The
+//! repository Settings page is in `repo_settings`.
 
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use vykar_core::config::edit::{
@@ -46,7 +47,7 @@ pub(crate) fn join_every(count: i32, unit: i32) -> Option<String> {
     (count >= 1).then(|| format!("{count}{suffix}"))
 }
 
-fn read_only_sentence(reason: &str) -> String {
+pub(crate) fn read_only_sentence(reason: &str) -> String {
     format!("This section cannot be edited here because {reason}.")
 }
 
@@ -110,7 +111,7 @@ fn raw_summary(fields: &[(&str, Option<&vykar_core::config::edit::RawScalar>)]) 
         .join(", ")
 }
 
-/// "keep_daily: 7, keep_within: <raw text>" from the raw scalars (read-only case).
+/// `keep_daily: 7, keep_within: <raw text>` from the raw scalars (read-only case).
 fn retention_raw(view: &RetentionView) -> String {
     raw_summary(&[
         ("keep_within", view.keep_within.as_ref()),
@@ -323,6 +324,7 @@ pub(crate) fn apply_forms(ui: &MainWindow, data: FormsData) {
     g.set_loaded(true);
     g.set_retention_error(SharedString::default());
     g.set_schedule_error(SharedString::default());
+    g.set_repo_settings_error(SharedString::default());
     match &data.config {
         Err(msg) => g.set_unavailable(msg.as_str().into()),
         Ok(cfg) => {
@@ -355,6 +357,7 @@ pub(crate) fn apply_forms(ui: &MainWindow, data: FormsData) {
         }
     }
     ui_state::set_config_forms(data);
+    crate::repo_settings::seed(ui, true);
 }
 
 /// Clear *_saving of `form` and set its error line (or clear it).
@@ -369,6 +372,19 @@ pub(crate) fn apply_edit_result(ui: &MainWindow, form: FormId, error: Option<Str
         FormId::Schedule => {
             g.set_schedule_saving(false);
             g.set_schedule_error(error);
+        }
+        FormId::Repository => {
+            g.set_repo_settings_saving(false);
+            g.set_repo_settings_error(error);
+        }
+        FormId::RepositoryRemoval => {
+            g.set_repo_settings_saving(false);
+            let removed = ui_state::take_removing_repo();
+            let succeeded = error.is_empty();
+            g.set_repo_settings_error(error);
+            if succeeded {
+                crate::repo_settings::after_removal(ui, removed.as_deref());
+            }
         }
     }
 }

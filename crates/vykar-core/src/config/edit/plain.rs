@@ -165,6 +165,25 @@ pub(super) fn encryption_state(entry: &PlainNode) -> EncryptionState {
     }
 }
 
+/// Whether `EncryptionEdit::Inherit` removes the entry's whole `encryption`
+/// key: it is absent or null, or a mapping holding only `passphrase`,
+/// `passcommand` and a `mode` equal to the top-level mode text (`auto` when
+/// the top level sets none). A block holding only secrets has the mode
+/// `auto`; removing it makes the entry take the top-level mode too.
+pub(super) fn encryption_inherits_cleanly(entry: &PlainNode, top_mode: Option<&str>) -> bool {
+    match entry.get("encryption") {
+        None | Some(PlainNode::Null) => true,
+        Some(PlainNode::Map(entries)) => entries.iter().all(|(k, v)| match k {
+            PlainNode::Str(s) if s == "passphrase" || s == "passcommand" => true,
+            PlainNode::Str(s) if s == "mode" => {
+                matches!(v, PlainNode::Str(m) if m == top_mode.unwrap_or("auto"))
+            }
+            _ => false,
+        }),
+        Some(_) => false,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The oracle
 // ---------------------------------------------------------------------------
@@ -434,14 +453,15 @@ fn update_repository(
                 }
             }
         }
-        EncryptionEdit::Inherit => match state {
-            EncryptionState::Absent | EncryptionState::OnlySecrets => remove(entry, "encryption"),
-            EncryptionState::HasOther => {
+        EncryptionEdit::Inherit => {
+            if encryption_inherits_cleanly(entry, mode) {
+                remove(entry, "encryption");
+            } else {
                 let e = find_mut(ensure_map(entry)?, "encryption").ok_or(INTERNAL)?;
                 remove(e, "passphrase");
                 remove(e, "passcommand");
             }
-        },
+        }
     }
 
     field(entry, "compression", &form.compression, |c| {

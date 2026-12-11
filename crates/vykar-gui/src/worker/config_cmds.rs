@@ -149,6 +149,12 @@ fn edit_config(
 /// editor keeps its text), and the error is returned for the caller to log.
 pub(super) fn send_config_text(ctx: &mut WorkerContext, path: &Path) -> std::io::Result<()> {
     ctx.config_revision += 1;
+    let repo_names: Vec<String> = ctx
+        .runtime
+        .repos
+        .iter()
+        .map(|r| r.label_or_url().to_string())
+        .collect();
     match std::fs::read_to_string(path) {
         Ok(text) => {
             let config = EditableConfig::parse(&text).map_err(|e| e.to_string());
@@ -156,6 +162,7 @@ pub(super) fn send_config_text(ctx: &mut WorkerContext, path: &Path) -> std::io:
             let _ = ctx.ui_tx.send(UiEvent::ConfigText(text));
             let _ = ctx.ui_tx.send(UiEvent::ConfigForms(Box::new(FormsData {
                 revision: ctx.config_revision,
+                repo_names,
                 config,
             })));
             Ok(())
@@ -164,6 +171,7 @@ pub(super) fn send_config_text(ctx: &mut WorkerContext, path: &Path) -> std::io:
             ctx.config_text_sent = None;
             let _ = ctx.ui_tx.send(UiEvent::ConfigForms(Box::new(FormsData {
                 revision: ctx.config_revision,
+                repo_names,
                 config: Err("the config file could not be read".into()),
             })));
             Err(e)
@@ -322,12 +330,14 @@ pub(super) fn apply_config(
 mod tests {
     use std::time::SystemTime;
 
+    use vykar_core::config::CompressionAlgorithm;
     use vykar_core::config::edit::{
-        EditError, NewRepository, ReadOnlyReason, RepositoryForm, RetentionForm, ScheduleForm,
+        CompressionForm, EditError, EncryptionEdit, FieldEdit, NewRepository, PassphraseSource,
+        ReadOnlyReason, RepositoryForm, RetentionForm, ScheduleForm,
     };
 
     use super::super::repo_setup::needs_upgrade_card;
-    use super::super::test_support::{Harness, harness};
+    use super::super::test_support::{Harness, harness, snapshot_harness};
     use super::*;
 
     const BASE: &str = "# top comment\n\
@@ -708,6 +718,258 @@ mod tests {
         );
         assert_eq!(read(&h), original);
         assert!(no_tmp_file(&h));
+    }
+
+    fn update_repo(index: usize, form: RepositoryForm) -> ConfigEdit {
+        ConfigEdit::UpdateRepository { index, form }
+    }
+
+    fn stored(p: &str) -> EncryptionEdit {
+        EncryptionEdit::Override(PassphraseSource::Stored(p.into()))
+    }
+
+    fn repo_names(events: &[UiEvent]) -> Vec<Vec<String>> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                UiEvent::ConfigForms(data) => Some(data.repo_names.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    const TWO_S3: &str = "# top comment\n\
+                          repositories:\n\
+                          \x20 # first\n\
+                          \x20 - url: s3://127.0.0.1:9/b/one\n    label: one   # one\n\
+                          \x20 # second\n\
+                          \x20 - url: s3://127.0.0.1:9/b/two\n    label: two   # two\n    region: old\n\
+                          encryption:\n  mode: aes256gcm\n  passphrase: gui-test\n\
+                          sources:\n  - path: '{tmp}'\n\
+                          # trailing comment\n";
+
+    #[test]
+    fn repository_credentials_edit_changes_only_that_entry() {
+        let mut h = custom_harness(TWO_S3);
+        let original = read(&h);
+        h.ctx
+            .repo_info
+            .insert("dummy".into(), needs_upgrade_card("one", "dummy", 1));
+        let rev = h.ctx.config_revision;
+        let form = RepositoryForm {
+            region: FieldEdit::Set("eu-1".into()),
+            access_key_id: FieldEdit::Set("AK".into()),
+            secret_access_key: FieldEdit::Set("SK".into()),
+            ..RepositoryForm::default()
+        };
+        handle_edit_config(&mut h.ctx, update_repo(1, form), FormId::Repository, rev);
+
+        let events = events(&h);
+        assert_eq!(edit_result(&events), (FormId::Repository, None));
+        let expected = original.replace(
+            "    region: old\n",
+            "    region: eu-1\n    access_key_id: AK\n    secret_access_key: SK\n",
+        );
+        assert_ne!(expected, original);
+        assert_eq!(read(&h), expected);
+        assert!(fetch_queued(&h));
+        assert!(h.ctx.repo_info.is_empty());
+        let repo = &h.ctx.runtime.repos.get(1).unwrap().config.repository;
+        assert_eq!(repo.region.as_deref(), Some("eu-1"));
+        assert_eq!(repo.access_key_id.as_deref(), Some("AK"));
+        assert_eq!(repo_names(&events), [vec!["one".to_string(), "two".into()]]);
+    }
+
+    /// A wrong stored passphrase shows on the card after the re-probe, and
+    /// the right one makes it healthy again.
+    #[test]
+    fn stored_passphrase_change_turns_card_to_error_and_back() {
+        let mut h = snapshot_harness();
+        let edit = |h: &mut Harness, passphrase: &str| {
+            let rev = h.ctx.config_revision;
+            let form = RepositoryForm {
+                encryption: stored(passphrase),
+                ..RepositoryForm::default()
+            };
+            handle_edit_config(&mut h.ctx, update_repo(0, form), FormId::Repository, rev);
+            assert_eq!(edit_result(&events(h)), (FormId::Repository, None));
+            assert!(fetch_queued(h));
+            let repo = h.ctx.runtime.repos.first().unwrap();
+            assert!(!h.ctx.service.is_cached(&repo.config));
+            super::super::repo_info::handle_fetch_all_repo_info(&mut h.ctx, false);
+            let _ = events(h);
+            let url = h
+                .ctx
+                .runtime
+                .repos
+                .first()
+                .unwrap()
+                .config
+                .repository
+                .url
+                .clone();
+            h.ctx.repo_info.get(&url).unwrap().clone()
+        };
+
+        let card = edit(&mut h, "wrong-passphrase");
+        assert!(card.has_error);
+        assert_eq!(card.error.as_str(), "Incorrect passphrase");
+
+        let card = edit(&mut h, vykar_core::testing::TEST_PASSPHRASE);
+        assert!(!card.has_error, "{}", card.error);
+    }
+
+    #[test]
+    fn encryption_and_compression_override_round_trip() {
+        let mut h = base_harness();
+        let original = read(&h);
+        let rev = h.ctx.config_revision;
+        let form = RepositoryForm {
+            encryption: stored("x"),
+            compression: FieldEdit::Set(CompressionForm {
+                algorithm: CompressionAlgorithm::Zstd,
+                zstd_level: Some(5),
+            }),
+            ..RepositoryForm::default()
+        };
+        handle_edit_config(&mut h.ctx, update_repo(0, form), FormId::Repository, rev);
+        assert_eq!(edit_result(&events(&h)), (FormId::Repository, None));
+        let expected = original.replace(
+            "    label: nas   # repo comment\n",
+            "    label: nas   # repo comment\n\
+             \x20   encryption:\n      mode: aes256gcm\n      passphrase: x\n\
+             \x20   compression:\n      algorithm: zstd\n      zstd_level: 5\n",
+        );
+        assert_eq!(read(&h), expected);
+
+        let rev = h.ctx.config_revision;
+        let form = RepositoryForm {
+            encryption: EncryptionEdit::Inherit,
+            compression: FieldEdit::Remove,
+            ..RepositoryForm::default()
+        };
+        handle_edit_config(&mut h.ctx, update_repo(0, form), FormId::Repository, rev);
+        assert_eq!(edit_result(&events(&h)), (FormId::Repository, None));
+        assert_eq!(read(&h), original);
+    }
+
+    #[test]
+    fn keep_mode_case_removes_only_the_passphrase() {
+        let mut h = custom_harness(
+            "repositories:\n  - url: '{repo}'\n    label: nas\n    encryption:\n      \
+             mode: chacha20poly1305\n      passphrase: pw\n\
+             sources:\n  - path: '{tmp}'\n",
+        );
+        let original = read(&h);
+        let rev = h.ctx.config_revision;
+        let form = RepositoryForm {
+            encryption: EncryptionEdit::Override(PassphraseSource::Prompt),
+            ..RepositoryForm::default()
+        };
+        handle_edit_config(&mut h.ctx, update_repo(0, form), FormId::Repository, rev);
+        assert_eq!(edit_result(&events(&h)), (FormId::Repository, None));
+        assert_eq!(read(&h), original.replace("      passphrase: pw\n", ""));
+        let enc = &h.ctx.runtime.repos.first().unwrap().config.encryption;
+        assert!(enc.passphrase.is_none());
+    }
+
+    #[test]
+    fn remove_repository_edits_the_list() {
+        let mut h = custom_harness(
+            "# top\nrepositories:\n  # first\n  - url: '{repo}'\n    label: nas\n\
+             \x20 # second\n  - url: '{tmp}/two'\n    label: two   # keep\n\
+             encryption:\n  mode: aes256gcm\n  passphrase: gui-test\n\
+             sources:\n  - path: '{tmp}'\n",
+        );
+        let original = read(&h);
+        let rev = h.ctx.config_revision;
+        handle_edit_config(
+            &mut h.ctx,
+            ConfigEdit::RemoveRepository { index: 0 },
+            FormId::RepositoryRemoval,
+            rev,
+        );
+        let sent = events(&h);
+        assert_eq!(edit_result(&sent), (FormId::RepositoryRemoval, None));
+        let (head, rest) = original.split_once("  - url:").unwrap();
+        let (_, tail) = rest.split_once("  # second").unwrap();
+        assert_eq!(read(&h), format!("{head}  # second{tail}"));
+        assert!(fetch_queued(&h));
+        assert_eq!(h.ctx.runtime.repos.len(), 1);
+        assert_eq!(repo_names(&sent), [vec!["two".to_string()]]);
+
+        // Removing the only repository leaves a repo-less config.
+        let rev = h.ctx.config_revision;
+        handle_edit_config(
+            &mut h.ctx,
+            ConfigEdit::RemoveRepository { index: 0 },
+            FormId::RepositoryRemoval,
+            rev,
+        );
+        let sent = events(&h);
+        assert_eq!(edit_result(&sent), (FormId::RepositoryRemoval, None));
+        assert!(h.ctx.runtime.repos.is_empty());
+        assert!(fetch_queued(&h));
+        assert_eq!(repo_names(&sent), [Vec::<String>::new()]);
+    }
+
+    #[test]
+    fn remove_referenced_repository_is_refused() {
+        let mut h = custom_harness(
+            "repositories:\n  - url: '{repo}'\n    label: nas\n\
+             \x20 - url: '{tmp}/two'\n    label: two\n\
+             encryption:\n  mode: aes256gcm\n  passphrase: gui-test\n\
+             sources:\n  - path: '{tmp}'\n    repos: [nas]\n",
+        );
+        // A second entry: a repo-less config skips the reference check.
+        let rev = h.ctx.config_revision;
+        let error = refused(
+            &mut h,
+            ConfigEdit::RemoveRepository { index: 0 },
+            FormId::RepositoryRemoval,
+            rev,
+        );
+        assert!(
+            error.contains("references unknown repository 'nas'"),
+            "{error}"
+        );
+    }
+
+    /// FormsData.repo_names is in raw entry order, which the Settings page
+    /// relies on to map the selected repository to its raw index.
+    #[test]
+    fn forms_repo_names_follow_raw_order() {
+        let mut h = custom_harness(
+            "repositories:\n  - url: '{tmp}/z'\n    label: zeta\n  - url: '{repo}'\n\
+             \x20 - url: '{tmp}/a'\n    label: alpha\n\
+             encryption:\n  mode: aes256gcm\n  passphrase: gui-test\n\
+             sources:\n  - path: '{tmp}'\n",
+        );
+        let path = config_path(&h);
+        send_config_text(&mut h.ctx, &path).unwrap();
+        let events = events(&h);
+        let data = events
+            .iter()
+            .find_map(|e| match e {
+                UiEvent::ConfigForms(data) => Some(data),
+                _ => None,
+            })
+            .unwrap();
+        let resolved: Vec<String> = h
+            .ctx
+            .runtime
+            .repos
+            .iter()
+            .map(|r| r.label_or_url().to_string())
+            .collect();
+        assert_eq!(data.repo_names, resolved);
+        assert_eq!(data.repo_names.first().map(String::as_str), Some("zeta"));
+        assert_eq!(data.repo_names.get(2).map(String::as_str), Some("alpha"));
+        let cfg = data.config.as_ref().unwrap();
+        for (item, name) in cfg.repositories.items.iter().zip(&data.repo_names) {
+            let raw = item.label.as_ref().or(item.url.as_ref()).unwrap();
+            assert_eq!(raw.text(), name);
+        }
     }
 
     #[test]

@@ -38,6 +38,7 @@ pub fn page_from_i32(i: i32) -> crate::Page {
         6 => crate::Page::Settings,
         7 => crate::Page::Retention,
         8 => crate::Page::Schedule,
+        9 => crate::Page::RepoSettings,
         _ => crate::Page::Overview,
     }
 }
@@ -53,6 +54,7 @@ pub fn page_to_i32(p: crate::Page) -> i32 {
         crate::Page::Settings => 6,
         crate::Page::Retention => 7,
         crate::Page::Schedule => 8,
+        crate::Page::RepoSettings => 9,
     }
 }
 
@@ -108,7 +110,7 @@ mod tests {
     /// in `ui/components/types.slint` and with [`page_from_i32`]/[`page_to_i32`].
     /// A missing/extra variant here (or a reordered one in the Slint enum) is
     /// caught by the round-trip below and by the exhaustive `page_to_i32` match.
-    const ALL_PAGES: [crate::Page; 9] = [
+    const ALL_PAGES: [crate::Page; 10] = [
         crate::Page::Overview,
         crate::Page::Snapshots,
         crate::Page::Find,
@@ -118,6 +120,7 @@ mod tests {
         crate::Page::Settings,
         crate::Page::Retention,
         crate::Page::Schedule,
+        crate::Page::RepoSettings,
     ];
 
     #[test]
@@ -149,7 +152,8 @@ mod tests {
     fn config_form_pages_have_the_appended_ordinals() {
         assert_eq!(page_from_i32(7), crate::Page::Retention);
         assert_eq!(page_from_i32(8), crate::Page::Schedule);
-        assert_eq!(page_from_i32(9), crate::Page::Overview);
+        assert_eq!(page_from_i32(9), crate::Page::RepoSettings);
+        assert_eq!(page_from_i32(10), crate::Page::Overview);
     }
 
     #[test]

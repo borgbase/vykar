@@ -452,3 +452,76 @@ fn source_removability() {
         ReadOnlyReason::Layout
     );
 }
+
+#[test]
+fn encryption_inheritable_matches_apply() {
+    let entry = |enc: &str| format!("repositories:\n  - url: /a\n{enc}    label: a\n");
+    let top = "encryption:\n  mode: aes256gcm\n";
+    let alias = |m: &str| format!("x-mode: &m {m}\nencryption:\n  mode: *m\n");
+    let cases = [
+        (String::new(), entry(""), true),
+        (String::new(), entry("    encryption:\n"), true),
+        (
+            String::new(),
+            entry("    encryption:\n      passphrase: pw\n"),
+            true,
+        ),
+        (
+            top.to_string(),
+            entry("    encryption:\n      mode: aes256gcm\n      passcommand: c\n"),
+            true,
+        ),
+        (
+            top.to_string(),
+            entry("    encryption:\n      mode: chacha20poly1305\n"),
+            false,
+        ),
+        (
+            top.to_string(),
+            entry("    encryption:\n      mode: auto\n"),
+            false,
+        ),
+        (
+            String::new(),
+            entry("    encryption:\n      mode: auto\n      passphrase: pw\n"),
+            true,
+        ),
+        (
+            String::new(),
+            entry("    encryption:\n      mode: aes256gcm\n"),
+            false,
+        ),
+        (
+            alias("aes256gcm"),
+            entry("    encryption:\n      mode: aes256gcm\n"),
+            true,
+        ),
+        (
+            alias("chacha20poly1305"),
+            entry("    encryption:\n      mode: aes256gcm\n"),
+            false,
+        ),
+    ];
+    for (head, body, expected) in cases {
+        let text = format!("{head}{body}");
+        let cfg = view(&text);
+        let inheritable = cfg.repositories.items[0].encryption_inheritable;
+        assert_eq!(inheritable, expected, "{text:?}");
+        let out = apply(
+            &text,
+            &ConfigEdit::UpdateRepository {
+                index: 0,
+                form: RepositoryForm {
+                    encryption: EncryptionEdit::Inherit,
+                    ..RepositoryForm::default()
+                },
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            inheritable,
+            !view(&out).repositories.items[0].encryption.present,
+            "{text:?}"
+        );
+    }
+}

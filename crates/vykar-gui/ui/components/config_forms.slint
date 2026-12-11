@@ -22,6 +22,19 @@ export struct ScheduleValues {
     jitter: int,
 }
 
+// Non-secret values of the repository Settings form. Secret values are
+// separate string properties: generated structs derive Debug.
+export struct RepoSettingsValues {
+    region: string,
+    access_key_id: string,
+    allow_insecure_http: bool,
+    enc_inherit: bool,
+    enc_source: int,      // 0 ask, 1 stored, 2 command
+    comp_inherit: bool,
+    comp_algorithm: int,  // 0 auto, 1 none, 2 lz4, 3 zstd
+    comp_level: int,
+}
+
 // State of the config form pages. Widgets bind the flat properties with <=>,
 // so a re-seed from Rust is always shown; dirty compares against the baseline.
 export global FormState {
@@ -109,9 +122,84 @@ export global FormState {
         root.schedule_error = "";
     }
 
+    // Repository Settings page: the selected repository's entry.
+    in-out property <bool> rs_present;       // the entry was found and seeded
+    in-out property <string> rs_missing;     // why it was not found ("" otherwise)
+    in-out property <int> rs_index;
+    in-out property <string> rs_backend;
+    in-out property <string> rs_url;
+    in-out property <string> rs_label;
+    in-out property <int> rs_connection;     // 0 none (local), 1 S3, 2 REST, 3 read-only
+    in-out property <bool> rs_insecure_scheme;
+    in-out property <string> rs_entry_readonly;
+    in-out property <string> rs_connection_readonly;
+    in-out property <string> rs_encryption_readonly;
+    in-out property <string> rs_compression_readonly;
+    in-out property <bool> rs_enc_inheritable;
+    in-out property <string> rs_enc_inherited;
+    in-out property <string> rs_mode;
+    in-out property <string> rs_comp_inherited;
+    in-out property <string> rs_remove_readonly;
+    in-out property <int> zstd_min;
+    in-out property <int> zstd_max;
+
+    in-out property <string> rs_region;
+    in-out property <string> rs_access_key_id;
+    in-out property <bool> rs_allow_insecure_http;
+    in-out property <bool> rs_enc_inherit;
+    in-out property <int> rs_enc_source;
+    in-out property <bool> rs_comp_inherit;
+    in-out property <int> rs_comp_algorithm;
+    in-out property <int> rs_comp_level;
+    in-out property <string> rs_secret_access_key;
+    in-out property <string> rs_secret_access_key_baseline;
+    in-out property <string> rs_access_token;
+    in-out property <string> rs_access_token_baseline;
+    in-out property <string> rs_passphrase;
+    in-out property <string> rs_passphrase_baseline;
+    in-out property <string> rs_passcommand;
+    in-out property <string> rs_passcommand_baseline;
+    in-out property <RepoSettingsValues> repo_settings_baseline;
+    out property <RepoSettingsValues> repo_settings: {
+        region: root.rs_region,
+        access_key_id: root.rs_access_key_id,
+        allow_insecure_http: root.rs_allow_insecure_http,
+        enc_inherit: root.rs_enc_inherit,
+        enc_source: root.rs_enc_source,
+        comp_inherit: root.rs_comp_inherit,
+        comp_algorithm: root.rs_comp_algorithm,
+        comp_level: root.rs_comp_level,
+    };
+    out property <bool> repo_settings_dirty: root.repo_settings != root.repo_settings_baseline
+        || root.rs_secret_access_key != root.rs_secret_access_key_baseline
+        || root.rs_access_token != root.rs_access_token_baseline
+        || root.rs_passphrase != root.rs_passphrase_baseline
+        || root.rs_passcommand != root.rs_passcommand_baseline;
+    in-out property <string> repo_settings_error;
+    in-out property <bool> repo_settings_saving;
+
+    public function discard_repo_settings() {
+        root.rs_region = root.repo_settings_baseline.region;
+        root.rs_access_key_id = root.repo_settings_baseline.access_key_id;
+        root.rs_allow_insecure_http = root.repo_settings_baseline.allow_insecure_http;
+        root.rs_enc_inherit = root.repo_settings_baseline.enc_inherit;
+        root.rs_enc_source = root.repo_settings_baseline.enc_source;
+        root.rs_comp_inherit = root.repo_settings_baseline.comp_inherit;
+        root.rs_comp_algorithm = root.repo_settings_baseline.comp_algorithm;
+        root.rs_comp_level = root.repo_settings_baseline.comp_level;
+        root.rs_secret_access_key = root.rs_secret_access_key_baseline;
+        root.rs_access_token = root.rs_access_token_baseline;
+        root.rs_passphrase = root.rs_passphrase_baseline;
+        root.rs_passcommand = root.rs_passcommand_baseline;
+        root.repo_settings_error = "";
+    }
+
     // One form save at a time: a second one would be refused as stale.
-    out property <bool> any_saving: root.retention_saving || root.schedule_saving;
+    out property <bool> any_saving: root.retention_saving || root.schedule_saving
+        || root.repo_settings_saving;
 
     callback save_retention();
     callback save_schedule();
+    callback save_repo_settings();
+    callback remove_repository();
 }

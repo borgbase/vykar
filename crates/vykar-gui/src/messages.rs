@@ -220,6 +220,10 @@ pub(crate) struct DiffResultRow {
 pub(crate) enum FormId {
     Retention,
     Schedule,
+    /// Save on the repository Settings page.
+    Repository,
+    /// "Remove from configuration" on the repository Settings page.
+    RepositoryRemoval,
 }
 
 /// The raw view the form pages are seeded from. `revision` is echoed back in
@@ -227,6 +231,10 @@ pub(crate) enum FormId {
 #[derive(Debug, Clone)]
 pub(crate) struct FormsData {
     pub revision: u64,
+    /// Display name (`label_or_url`) of each loaded repository, in
+    /// `runtime.repos` order, which is raw `repositories[]` order. Maps the
+    /// selected sidebar repository to its raw index.
+    pub repo_names: Vec<String>,
     /// Err: the forms are unavailable; the message says why (no values).
     pub config: Result<EditableConfig, String>,
 }

@@ -34,7 +34,6 @@ pub(crate) struct UiState {
     snapshot_rows: Rc<VecModel<ModelRc<StandardListViewItem>>>,
     recent_snapshot_rows: Rc<VecModel<ModelRc<StandardListViewItem>>>,
     repo_labels: Rc<VecModel<SharedString>>,
-    source_labels: Rc<VecModel<SharedString>>,
     repo_model: Rc<VecModel<RepoInfo>>,
     source_model: Rc<VecModel<SourceInfo>>,
     repo_source_model: Rc<VecModel<SourceInfo>>,
@@ -76,7 +75,6 @@ impl UiState {
             snapshot_rows: Rc::new(VecModel::default()),
             recent_snapshot_rows: Rc::new(VecModel::default()),
             repo_labels: Rc::new(VecModel::default()),
-            source_labels: Rc::new(VecModel::default()),
             repo_model: Rc::new(VecModel::default()),
             source_model: Rc::new(VecModel::default()),
             repo_source_model: Rc::new(VecModel::default()),
@@ -105,8 +103,6 @@ impl UiState {
         ui.set_source_nav_model(ModelRc::from(self.source_nav.clone()));
         ui.global::<AppData>()
             .set_repo_labels(ModelRc::from(self.repo_labels.clone()));
-        ui.global::<AppData>()
-            .set_source_labels(ModelRc::from(self.source_labels.clone()));
     }
 
     /// Rebuild the sidebar's source list from the last resolved list and the
@@ -356,13 +352,8 @@ pub(crate) fn replace_repo_model(items: Vec<RepoInfoData>, labels: Vec<SharedStr
     });
 }
 
-pub(crate) fn replace_source_model(
-    items: Vec<SourceInfoData>,
-    labels: Vec<SharedString>,
-    current_repo: Option<&str>,
-) {
+pub(crate) fn replace_source_model(items: Vec<SourceInfoData>, current_repo: Option<&str>) {
     with_state_mut(|state| {
-        state.source_labels.set_vec(labels);
         let source_rows: Vec<SourceInfo> = items.iter().map(SourceInfo::from).collect();
         state.source_model.set_vec(source_rows);
         state

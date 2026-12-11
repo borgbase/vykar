@@ -122,7 +122,6 @@ impl fmt::Debug for RepoSecrets {
 /// Display-only state of the page for one entry.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RepoPage {
-    pub index: usize,
     pub backend: String,
     /// Raw text, placeholders verbatim; "" when not text.
     pub url: String,
@@ -259,7 +258,6 @@ pub(crate) fn repo_seed(cfg: &EditableConfig, index: usize) -> Option<RepoSeed> 
     let mut values = RepoSettingsValues::default();
     let mut secrets = RepoSecrets::default();
     let mut page = RepoPage {
-        index,
         backend: backend_name(kind).to_string(),
         url,
         label: text_of(&entry.label),
@@ -592,7 +590,6 @@ fn set_values(g: &FormState<'_>, v: &RepoSettingsValues, s: &RepoSecrets) {
 }
 
 fn set_page(g: &FormState<'_>, p: &RepoPage) {
-    g.set_rs_index(i32::try_from(p.index).unwrap_or(i32::MAX));
     g.set_rs_backend(p.backend.as_str().into());
     g.set_rs_url(p.url.as_str().into());
     g.set_rs_label(p.label.as_str().into());

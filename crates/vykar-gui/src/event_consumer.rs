@@ -245,10 +245,10 @@ fn apply_source_model(
     source_items: Vec<crate::messages::SourceInfoData>,
     labels: Vec<SharedString>,
 ) {
-    crate::tray::set_source_labels(labels.clone());
+    crate::tray::set_source_labels(labels);
 
     let current_repo = ui_state::current_repo_name(ctx.ui);
-    ui_state::replace_source_model(source_items, labels, current_repo.as_deref());
+    ui_state::replace_source_model(source_items, current_repo.as_deref());
     ui_state::publish_source_nav(ctx.ui);
 }
 

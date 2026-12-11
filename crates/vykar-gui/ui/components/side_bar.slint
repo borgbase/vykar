@@ -19,7 +19,6 @@ export component SideBarSection inherits VerticalLayout {
 export component SideBarItem inherits Rectangle {
     in property <bool> selected;
     in property <string> text;
-    in property <int> count: 0;
     // Optional hover tooltip (e.g. a repo's full URL or its load-error message).
     in property <string> tooltip_text: "";
 
@@ -63,13 +62,6 @@ export component SideBarItem inherits Rectangle {
             font-weight: root.selected ? 700 : 400;
             overflow: elide;
         }
-
-        if root.count > 0: Text {
-            text: root.count;
-            vertical-alignment: center;
-            color: #888888;
-            font-size: 11px;
-        }
     }
 
     touch := TouchArea {
@@ -83,7 +75,6 @@ export component SideBarSubItem inherits Rectangle {
     in property <bool> selected;
     in property <string> text;
     in property <string> glyph: "";
-    in property <int> count: 0;
 
     callback clicked <=> touch.clicked;
 
@@ -129,13 +120,6 @@ export component SideBarSubItem inherits Rectangle {
             font-size: 12px;
             font-weight: root.selected ? 700 : 400;
             overflow: elide;
-        }
-
-        if root.count > 0: Text {
-            text: root.count;
-            vertical-alignment: center;
-            color: #888888;
-            font-size: 11px;
         }
     }
 

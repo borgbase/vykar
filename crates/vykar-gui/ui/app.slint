@@ -10,7 +10,6 @@ export { FormState, RetentionValues, ScheduleValues, RepoSettingsValues, SourceF
 export global AppData {
     // Label caches — written by event consumer, read by MainWindow callbacks.
     in-out property <[string]> repo-labels: [];
-    in-out property <[string]> source-labels: [];
     // Config path for GUI state persistence.
     in-out property <string> active-config-path: "";
 }

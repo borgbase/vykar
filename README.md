@@ -64,7 +64,7 @@ See the [full documentation](https://vykar.borgbase.com) for storage backends, r
 - List snapshots and browse snapshot contents
 - Extract snapshot contents
 - Run in the system tray with periodic background backups
-- Uses `vykar.yaml` as the source of truth and auto-reloads config changes
+- Uses `vykar.yaml` as the source of truth; edits made in the GUI apply on save, edits made elsewhere on Reload
 
 Periodic GUI scheduling is configured in `vykar.yaml` via:
 

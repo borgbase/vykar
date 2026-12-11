@@ -178,7 +178,8 @@ pub(crate) fn check_add_source(
 }
 
 /// One display line per raw `sources` item: a plain entry's path text, a rich
-/// entry's label text, or "source N" (1-based) for an unlabelled rich entry or Other.
+/// entry's label text or derived label (source_page::rich_label, as the
+/// sidebar names it), or "source N" (1-based) when neither is decided.
 pub(crate) fn pending_source_lines(cfg: &EditableConfig) -> Vec<String> {
     cfg.sources
         .items
@@ -189,7 +190,9 @@ pub(crate) fn pending_source_lines(cfg: &EditableConfig) -> Vec<String> {
             SourceView::Rich {
                 label: Some(label), ..
             } if label.as_text().is_some() => label.text().to_string(),
-            _ => format!("source {}", i + 1),
+            _ => {
+                source_page::rich_label(&item.source).unwrap_or_else(|| format!("source {}", i + 1))
+            }
         })
         .collect()
 }
@@ -481,8 +484,20 @@ mod tests {
 
     #[test]
     fn pending_lines() {
-        let cfg = parse("sources:\n  - /a\n  - path: /r\n    label: r\n  - path: /u\n");
-        assert_eq!(pending_source_lines(&cfg), ["/a", "r", "source 3"]);
+        let cfg = parse(
+            "sources:\n  - /a\n  - path: /r\n    label: r\n  - path: /u\n  - path: '${D}/z'\n  - path: /w\n    label: ~\n",
+        );
+        assert_eq!(
+            pending_source_lines(&cfg),
+            ["/a", "r", "u", "source 4", "w"]
+        );
+        // Rich items carry the sidebar's names (the first raw row is the plain group).
+        let sidebar: Vec<String> = crate::source_page::raw_source_infos(&cfg)
+            .iter()
+            .skip(1)
+            .map(|r| r.label.to_string())
+            .collect();
+        assert_eq!(sidebar, ["r", "u", "source 4", "w"]);
     }
 
     #[test]

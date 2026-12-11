@@ -1,23 +1,6 @@
 import { Button, ScrollView } from "std-widgets.slint";
 import { FormState } from "config_forms.slint";
-
-// Why sources cannot be added now, with a link to Advanced.
-export component AddSourceBlocked inherits HorizontalLayout {
-    in property <string> text;
-    callback open_advanced();
-    spacing: 6px;
-    Text {
-        text: root.text;
-        color: #888888;
-        wrap: word-wrap;
-        horizontal-stretch: 1;
-    }
-    TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.open_advanced(); }
-        Text { text: "Open Advanced"; color: #4a90d9; }
-    }
-}
+import { AdvancedNote } from "advanced_note.slint";
 
 // The sources step of the setup shell: folders to add as plain sources.
 export component SourcesStep inherits VerticalLayout {
@@ -31,7 +14,7 @@ export component SourcesStep inherits VerticalLayout {
         wrap: word-wrap;
     }
 
-    if root.blocked != "": AddSourceBlocked {
+    if root.blocked != "": AdvancedNote {
         text: root.blocked;
         open_advanced => { root.open_advanced(); }
     }

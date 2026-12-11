@@ -48,6 +48,8 @@ export component SummaryPage inherits Rectangle {
     in property <[SourceInfo]> source_model;
     in property <[[StandardListViewItem]]> snapshot_rows;
     in property <bool> operation_busy;
+    // The setup flow just added this repository.
+    in property <bool> show_schedule_hint;
 
     callback backup_clicked();
     callback retry_clicked();
@@ -82,6 +84,17 @@ export component SummaryPage inherits Rectangle {
                         clicked => { root.backup_clicked(); }
                     }
                 }
+            }
+        }
+
+        if root.show_schedule_hint && !root.repo.has_error: HorizontalLayout {
+            alignment: start;
+            spacing: 6px;
+            Text { text: "Repository added."; color: #888888; }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.schedule_clicked(); }
+                Text { text: "Set up a schedule"; color: #4a90d9; }
             }
         }
 

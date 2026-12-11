@@ -19,6 +19,7 @@ mod config_cmds;
 mod mount;
 mod repo_info;
 mod repo_setup;
+pub(crate) mod setup;
 mod shared;
 mod snapshots;
 #[cfg(test)]
@@ -110,8 +111,8 @@ fn startup(ctx: &mut WorkerContext) {
 }
 
 /// Rebuild the scheduler's per-repo entries from `ctx.runtime.repos` and return
-/// the Overview schedule summary. Shared by startup and config reload so the
-/// two cannot drift apart. `honor_on_startup` is true only at startup: a
+/// the brief for the Summary page's schedule card. Shared by startup and config
+/// reload so the two cannot drift apart. `honor_on_startup` is true only at startup: a
 /// reload must not re-trigger a repo's `on_startup` run.
 pub(super) fn rebuild_scheduler_state(ctx: &mut WorkerContext, honor_on_startup: bool) -> String {
     let schedules: Vec<&vykar_core::config::ScheduleConfig> = ctx
@@ -245,6 +246,12 @@ pub(crate) fn run_worker(
             AppCommand::ClearRepoSessions { repo_name } => {
                 config_cmds::handle_clear_repo_sessions(&mut ctx, repo_name)
             }
+            AppCommand::SetupProbe(request) => setup::handle_setup_probe(&mut ctx, request),
+            AppCommand::SetupCommit {
+                request,
+                passphrase,
+                expect_existing,
+            } => setup::handle_setup_commit(&mut ctx, request, passphrase, expect_existing),
             AppCommand::StartMount {
                 repo_name,
                 snapshot_name,

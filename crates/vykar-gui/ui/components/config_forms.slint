@@ -207,9 +207,36 @@ export global FormState {
     in-out property <bool> src_saving;
     in-out property <bool> src_picking;          // a folder dialog is open
 
+    // Repositories list: "" = an entry can be added, else the reason sentence.
+    in-out property <string> repositories_readonly;
+
+    // Add repository steps (setup shell). Cleared when the shell closes.
+    in-out property <bool> ar_flow;              // the shell runs a repository flow
+    in-out property <bool> ar_first_run;         // sources step first; folders commit with the repository
+    in-out property <int> ar_kind;               // 0 local, 1 S3, 2 REST
+    in-out property <string> ar_label;
+    in-out property <string> ar_path;
+    in-out property <string> ar_endpoint;
+    in-out property <string> ar_bucket;
+    in-out property <string> ar_prefix;
+    in-out property <string> ar_region;
+    in-out property <string> ar_access_key_id;
+    in-out property <string> ar_secret_access_key;
+    in-out property <string> ar_rest_url;
+    in-out property <string> ar_access_token;
+    in-out property <bool> ar_insecure;
+    in-out property <string> ar_passphrase;
+    in-out property <string> ar_passphrase_confirm;
+    in-out property <int> ar_target;             // 0 unknown, 1 new, 2 existing
+    in-out property <string> ar_target_note;
+    in-out property <string> ar_summary;
+    in-out property <string> ar_error;
+    in-out property <bool> ar_busy;              // probe or commit in flight
+    in-out property <bool> ar_picking;           // the folder dialog is open
+
     // One form save at a time: a second one would be refused as stale.
     out property <bool> any_saving: root.retention_saving || root.schedule_saving
-        || root.repo_settings_saving || root.src_saving;
+        || root.repo_settings_saving || root.src_saving || root.ar_busy;
 
     callback save_retention();
     callback save_schedule();
@@ -218,4 +245,7 @@ export global FormState {
     callback src_add_folder();
     callback src_remove_folder(int);
     callback save_sources();
+    callback ar_browse();
+    callback ar_next();
+    callback ar_back();
 }

@@ -5,6 +5,7 @@ import { SummaryPage } from "pages/summary.slint";
 import { HomePage } from "pages/home.slint";
 import { SetupShell } from "components/setup_shell.slint";
 import { SourcesStep } from "components/sources_step.slint";
+import { RepoLocationStep, PassphraseStep, FinishStep } from "components/repository_steps.slint";
 import { SnapshotsPage } from "pages/snapshots.slint";
 import { FindPage } from "pages/find.slint";
 import { SourcesPage } from "pages/sources.slint";
@@ -36,7 +37,7 @@ export component MainWindow inherits Window {
     // Operation busy state — disables all action buttons
     in-out property <bool> operation_busy: false;
 
-    // Repo model — drives the sidebar REPOSITORIES section and overview
+    // Repo model: drives the sidebar REPOSITORIES section, the Overview page and the Summary page
     in-out property <bool> repo_loading: true;
     in-out property <[RepoInfo]> repo_model: [];
     // First-run / empty state: config resolved but no repositories present.
@@ -92,6 +93,27 @@ export component MainWindow inherits Window {
         : "";
     property <bool> can_add_source: FormState.loaded && root.add_source_blocked == ""
         && !FormState.any_saving;
+    property <string> add_repository_blocked:
+        !FormState.loaded ? ""
+        : FormState.unavailable != "" ? "The configuration file cannot be read."
+        : FormState.repositories_readonly != "" ? FormState.repositories_readonly
+        : root.editor_dirty ? "The YAML editor has unsaved changes. Save or discard them in Advanced first."
+        : "";
+    // A probe or commit never queues behind a running operation.
+    property <string> add_repository_waiting:
+        root.operation_busy && !FormState.ar_busy
+            ? "Another operation is running. Wait for it to finish or cancel it." : "";
+    // A busy shell cannot be cancelled, so the page must not change under it.
+    function setup_leave_for_advanced() {
+        if (!FormState.ar_busy && !FormState.src_saving) {
+            root.setup_cancel();
+            root.select_page(Page.advanced);
+        }
+    }
+    property <bool> can_add_repository: FormState.loaded && root.add_repository_blocked == ""
+        && !FormState.any_saving && !root.operation_busy;
+    // The repository the setup flow just added; its Summary shows the schedule hint.
+    in-out property <string> setup_added_repo;
 
     // Mount state (WebDAV server)
     in-out property <bool> is_mount_active: false;
@@ -150,6 +172,7 @@ export component MainWindow inherits Window {
     callback add_source_clicked();
     callback add_repository_clicked();
     callback setup_cancel();
+    callback setup_open_existing();
     callback select_repo_and_page(/* repo_index */ int, Page);
     callback cancel_operation_clicked();
     callback close_window();
@@ -167,7 +190,7 @@ export component MainWindow inherits Window {
         root.active_repo.name != "" ? " - " + root.active_repo.name : "";
 
     property <string> window_title:
-        root.setup_active ? "Add Source - Vykar Backup"
+        root.setup_active ? (FormState.ar_first_run ? "Set Up Vykar" : FormState.ar_flow ? "Add Repository" : "Add Source") + " - Vykar Backup"
         : root.home_shown ? "Overview - Vykar Backup"
         : root.current_page == Page.summary ? "Summary" + root.active_repo_title_suffix + " - Vykar Backup"
         : root.current_page == Page.snapshots ? "Snapshots" + root.active_repo_title_suffix + " - Vykar Backup"
@@ -296,6 +319,10 @@ export component MainWindow inherits Window {
                                         }
                                     }
                                 }
+                                SideBarActionRow {
+                                    text: "+ Add repository";
+                                    clicked => { root.add_repository_clicked(); }
+                                }
                             }
 
                             // CONFIG
@@ -365,6 +392,9 @@ export component MainWindow inherits Window {
                     config_path: root.config_path;
                     can_add_source: root.can_add_source;
                     add_source_blocked: root.add_source_blocked;
+                    can_add_repository: root.can_add_repository;
+                    add_repository_blocked: root.add_repository_blocked;
+                    add_repository_waiting: root.add_repository_waiting;
                     open_repo(i) => { root.select_repo_and_page(i, Page.summary); }
                     open_sources => { root.select_page(Page.sources); }
                     add_repository => { root.add_repository_clicked(); }
@@ -378,6 +408,7 @@ export component MainWindow inherits Window {
                     source_model: root.repo_source_model;
                     snapshot_rows: root.recent_snapshot_rows;
                     operation_busy: root.operation_busy;
+                    show_schedule_hint: root.setup_added_repo != "" && root.setup_added_repo == root.active_repo.name;
                     backup_clicked => { root.backup_repo_clicked(root.current_repo_index); }
                     retry_clicked => { root.retry_repo(root.active_repo.name); }
                     view_all_snapshots_clicked => {
@@ -490,17 +521,63 @@ export component MainWindow inherits Window {
                 }
 
                 if root.setup_active: SetupShell {
-                    title: root.setup_step == SetupStep.sources ? "Add source" : "";
-                    primary_text: "Save";
-                    primary_enabled: FormState.src_new.length > 0 && root.can_add_source;
-                    back_enabled: false;            // first step; part 5 computes this
-                    busy: FormState.src_saving;
+                    property <SetupStep> step: root.setup_step;
+                    title: self.step == SetupStep.sources ? (FormState.ar_first_run ? "What to back up" : "Add source")
+                        : self.step == SetupStep.repo_location ? "Where to back up"
+                        : self.step == SetupStep.repo_passphrase ? "Passphrase"
+                        : "Add the repository";
+                    primary_text: self.step == SetupStep.sources && !FormState.ar_first_run ? "Save"
+                        : self.step == SetupStep.repo_finish ? (FormState.ar_target == 2 ? "Add repository" : "Create repository")
+                        : "Next";
+                    primary_enabled: self.step == SetupStep.sources
+                        ? FormState.src_new.length > 0 && root.can_add_source
+                            && (!FormState.ar_first_run || root.can_add_repository)
+                        : root.can_add_repository;
+                    back_enabled: self.step == SetupStep.repo_passphrase || self.step == SetupStep.repo_finish
+                        || (self.step == SetupStep.repo_location && FormState.ar_first_run);
+                    busy: FormState.src_saving || FormState.ar_busy;
+                    busy_text: !FormState.ar_busy ? "Saving..."
+                        : self.step == SetupStep.repo_finish ? "Adding repository..." : "Checking location...";
                     cancel => { root.setup_cancel(); }
-                    back => { }
-                    primary => { FormState.save_sources(); }
+                    back => { FormState.ar_back(); }
+                    primary => {
+                        if (self.step == SetupStep.sources && !FormState.ar_first_run) {
+                            FormState.save_sources();
+                        } else {
+                            FormState.ar_next();
+                        }
+                    }
                     if root.setup_step == SetupStep.sources: SourcesStep {
                         blocked: root.add_source_blocked;
-                        open_advanced => { root.setup_cancel(); root.select_page(Page.advanced); }
+                        open_advanced => { root.setup_leave_for_advanced(); }
+                    }
+                    if root.setup_step == SetupStep.sources && FormState.ar_first_run: HorizontalLayout {
+                        alignment: start;
+                        spacing: 16px;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.setup_open_existing(); }
+                            Text { text: "Open an existing config file"; color: root.link_color; }
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.setup_leave_for_advanced(); }
+                            Text { text: "Edit YAML instead"; color: root.link_color; }
+                        }
+                    }
+                    if root.setup_step == SetupStep.repo_location: RepoLocationStep {
+                        blocked: root.add_repository_blocked;
+                        waiting: root.add_repository_waiting;
+                        open_advanced => { root.setup_leave_for_advanced(); }
+                    }
+                    if root.setup_step == SetupStep.repo_passphrase: PassphraseStep { }
+                    if root.setup_step == SetupStep.repo_finish: FinishStep { }
+                    // The location step shows this itself.
+                    if root.add_repository_waiting != "" && root.setup_step != SetupStep.repo_location
+                        && (root.setup_step != SetupStep.sources || FormState.ar_first_run): Text {
+                        text: root.add_repository_waiting;
+                        color: #888888;
+                        wrap: word-wrap;
                     }
                 }
             }

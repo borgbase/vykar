@@ -1,6 +1,7 @@
 use crossbeam_channel::Sender;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
+use crate::add_repository;
 use crate::add_sources;
 use crate::cancel::CancelSlot;
 use crate::config_forms;
@@ -57,6 +58,7 @@ pub(crate) fn wire_callbacks(
     wire_config_forms(ui, &app_tx);
     wire_repo_settings(ui, &app_tx);
     wire_add_sources(ui, &app_tx);
+    wire_add_repository(ui, &app_tx);
     wire_backup_actions(ui, &app_tx);
     wire_navigation(ui, &app_tx);
     wire_snapshots(ui, &app_tx, &ui_tx);
@@ -272,7 +274,15 @@ fn wire_add_sources(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
     let ui_weak = ui.as_weak();
     ui.on_setup_cancel(move || {
         let Some(ui) = ui_weak.upgrade() else { return };
-        if !ui.global::<FormState>().get_src_saving() {
+        let g = ui.global::<FormState>();
+        if g.get_src_saving() || g.get_ar_busy() {
+            return;
+        }
+        if g.get_ar_flow() {
+            // A repository flow always lands on Overview.
+            add_repository::close(&ui);
+            ui.set_current_page(Page::Home);
+        } else {
             add_sources::close(&ui);
         }
     });
@@ -333,6 +343,75 @@ fn wire_add_sources(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
     });
 }
 
+/// Add repository and the first-run wizard: open, steps, Browse, and
+/// "Open an existing config file".
+fn wire_add_repository(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
+    let ui_weak = ui.as_weak();
+    ui.on_add_repository_clicked(move || {
+        let Some(ui) = ui_weak.upgrade() else { return };
+        if !ui.get_setup_active() {
+            add_repository::open(&ui, false);
+        }
+    });
+
+    let tx = app_tx.clone();
+    let ui_weak = ui.as_weak();
+    ui.global::<FormState>().on_ar_next(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            add_repository::next(&ui, &tx);
+        }
+    });
+
+    let ui_weak = ui.as_weak();
+    ui.global::<FormState>().on_ar_back(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            add_repository::back(&ui);
+        }
+    });
+
+    let ui_weak = ui.as_weak();
+    ui.global::<FormState>().on_ar_browse(move || {
+        let Some(ui) = ui_weak.upgrade() else { return };
+        let g = ui.global::<FormState>();
+        if g.get_ar_picking() {
+            return;
+        }
+        g.set_ar_picking(true);
+        let weak = ui.as_weak();
+        // The dialog blocks; keep it off the UI thread (as restore does).
+        std::thread::spawn(move || {
+            let start = vykar_common::paths::home_dir()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            let picked =
+                tinyfiledialogs::select_folder_dialog("Choose where to store backups", &start);
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = weak.upgrade() else { return };
+                let g = ui.global::<FormState>();
+                g.set_ar_picking(false);
+                if let Some(path) = picked
+                    && ui.get_setup_active()
+                    && g.get_ar_flow()
+                {
+                    g.set_ar_path(path.into());
+                }
+            });
+        });
+    });
+
+    let ui_weak = ui.as_weak();
+    ui.on_setup_open_existing(move || {
+        let Some(ui) = ui_weak.upgrade() else { return };
+        if ui.global::<FormState>().get_ar_busy() {
+            return;
+        }
+        add_repository::close(&ui);
+        ui.set_current_page(Page::Home);
+        // Keeps the unsaved-editor confirmation of Advanced's Switch.
+        ui.invoke_switch_config_clicked();
+    });
+}
+
 /// The selected repository's name, when the Settings page was seeded for it
 /// at the current forms revision. Otherwise re-seeds and says so.
 fn selection_unchanged(ui: &MainWindow, g: &FormState<'_>) -> Option<String> {
@@ -365,7 +444,7 @@ fn may_save_form(
     !g.get_any_saving()
 }
 
-/// Backup triggers and source-row expansion (Overview + Sources pages).
+/// Backup triggers and source-row expansion (Summary + Sources pages).
 fn wire_backup_actions(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
     let tx = app_tx.clone();
     ui.on_backup_repo_clicked(move |idx| {
@@ -374,7 +453,7 @@ fn wire_backup_actions(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
         }
     });
 
-    // Retry a single repo after a load failure (Overview error banner).
+    // Retry a single repo after a load failure (Summary error banner).
     let tx = app_tx.clone();
     ui.on_retry_repo(move |name| {
         let name = name.to_string();
@@ -420,15 +499,8 @@ fn wire_navigation(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
     let ui_weak = ui.as_weak();
     ui.on_select_page(move |page| {
         if let Some(ui) = ui_weak.upgrade() {
+            ui.set_setup_added_repo(SharedString::default());
             ui.set_current_page(page);
-        }
-    });
-
-    // Part 5 replaces this with the add-repository flow.
-    let ui_weak = ui.as_weak();
-    ui.on_add_repository_clicked(move || {
-        if let Some(ui) = ui_weak.upgrade() {
-            ui.set_current_page(Page::Advanced);
         }
     });
 
@@ -439,6 +511,7 @@ fn wire_navigation(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
             return;
         };
         let prev_repo = ui.get_current_repo_index();
+        ui.set_setup_added_repo(SharedString::default());
         ui.set_current_repo_index(repo_idx);
         ui.set_current_page(page);
         repo_settings::seed(&ui, false);

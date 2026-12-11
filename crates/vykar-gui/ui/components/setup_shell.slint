@@ -6,7 +6,8 @@ export component SetupShell inherits Rectangle {
     in property <string> primary_text;
     in property <bool> primary_enabled;
     in property <bool> back_enabled;
-    in property <bool> busy;            // shows "Saving..."; disables every button
+    in property <bool> busy;            // shows busy_text; disables every button
+    in property <string> busy_text: "Saving...";
     callback cancel();
     callback back();
     callback primary();
@@ -36,7 +37,7 @@ export component SetupShell inherits Rectangle {
             }
             Rectangle { horizontal-stretch: 1; }
             if root.busy: Text {
-                text: "Saving...";
+                text: root.busy_text;
                 color: #888888;
                 vertical-alignment: center;
             }

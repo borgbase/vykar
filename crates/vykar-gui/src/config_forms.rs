@@ -360,9 +360,11 @@ pub(crate) fn apply_forms(ui: &MainWindow, data: FormsData) {
         }
     }
     crate::add_sources::seed_forms(&g, &data.config);
+    crate::add_repository::seed_forms(&g, &data.config);
     ui_state::set_config_forms(data);
     crate::repo_settings::seed(ui, true);
     crate::add_sources::refresh_note(ui);
+    crate::add_repository::after_forms(ui);
 }
 
 /// Clear *_saving of `form` and set its error line (or clear it).

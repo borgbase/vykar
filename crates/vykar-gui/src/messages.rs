@@ -1,8 +1,9 @@
 use chrono::Local;
 use slint::SharedString;
 use vykar_core::commands::diff::DiffChangeKind;
-use vykar_core::config::edit::{ConfigEdit, EditableConfig};
+use vykar_core::config::edit::{ConfigEdit, EditableConfig, NewRepository};
 use vykar_core::snapshot::item::Item;
+use zeroize::Zeroizing;
 
 /// Current local time formatted as the canonical log-row stamp: `(date, time)`
 /// where `date` is `"%b %d"` and `time` is `"%H:%M:%S"`. Shared by worker log
@@ -53,7 +54,7 @@ pub(crate) enum AppCommand {
     FetchAllRepoInfo {
         after_backup: bool,
     },
-    /// Re-probe a single repository (the Overview "Retry" button after a load
+    /// Re-probe a single repository (the Summary "Retry" button after a load
     /// failure). Re-offers a declined or failed upgrade. Re-emits a full
     /// `RepoModelData` from cached results.
     FetchRepoInfo {
@@ -111,6 +112,15 @@ pub(crate) enum AppCommand {
     ClearRepoSessions {
         repo_name: String,
     },
+    /// Check the location of the repository a setup flow adds.
+    SetupProbe(SetupRequest),
+    /// Write the repository (and the first-run sources), creating or
+    /// verifying it first. expect_existing: the probe found a repository.
+    SetupCommit {
+        request: SetupRequest,
+        passphrase: SetupSecret,
+        expect_existing: bool,
+    },
     StartMount {
         repo_name: String,
         snapshot_name: Option<String>,
@@ -119,6 +129,42 @@ pub(crate) enum AppCommand {
 }
 
 // ── Data transfer structs ──
+
+/// The repository a setup flow adds. repo.passphrase is always None here;
+/// the passphrase travels separately as a SetupSecret. NewRepository's
+/// Debug redacts the S3 secret and the access token.
+#[derive(Debug, Clone)]
+pub(crate) struct SetupRequest {
+    pub repo: NewRepository,
+    /// First-run folders, committed with the repository; empty otherwise.
+    pub sources: Vec<String>,
+    /// FormsData revision the flow was started from.
+    pub revision: u64,
+}
+
+/// A passphrase typed in the setup flow. Debug never prints it.
+pub(crate) struct SetupSecret(pub Zeroizing<String>);
+
+impl std::fmt::Debug for SetupSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SetupSecret(<redacted>)")
+    }
+}
+
+/// What the location check found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SetupTarget {
+    /// No repository there; one will be created.
+    New,
+    /// A vykar repository exists there.
+    Existing,
+    /// A local folder with other files and no vykar config.
+    NotEmpty,
+    /// A local folder whose parent is missing (drive not connected?).
+    Unavailable,
+    /// Refused or failed: the sentence to show (never a secret or the URL text).
+    Refused(String),
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct RepoInfoData {
@@ -130,7 +176,7 @@ pub(crate) struct RepoInfoData {
     /// True when the repo could not be loaded (locked, unreachable, wrong
     /// passphrase, declined init). Metric fields hold placeholders in that case.
     pub has_error: bool,
-    /// Human-readable failure reason shown in the Overview error banner /
+    /// Human-readable failure reason shown in the Summary error banner /
     /// sidebar tooltip; empty when `has_error` is false.
     pub error: SharedString,
     /// Shown as a non-blocking banner above the metrics (a compact that
@@ -321,6 +367,12 @@ pub(crate) enum UiEvent {
     /// Outcome of one EditConfig; `error` is None on success.
     ConfigEditResult {
         form: FormId,
+        error: Option<String>,
+    },
+    /// Outcome of one SetupProbe.
+    SetupProbeResult(SetupTarget),
+    /// Outcome of one SetupCommit; error is None on success.
+    SetupCommitResult {
         error: Option<String>,
     },
     OperationStarted,

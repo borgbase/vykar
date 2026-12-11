@@ -3,24 +3,7 @@ import { RepoInfo } from "../components/types.slint";
 import { FormState } from "../components/config_forms.slint";
 import { FormHeader, FormStatus } from "../components/form_header.slint";
 import { RepoErrorBanner } from "../components/repo_banner.slint";
-
-// A grey sentence with an "Open Advanced" link.
-component AdvancedNote inherits HorizontalLayout {
-    in property <string> text;
-    callback open_advanced();
-    spacing: 6px;
-    Text {
-        text: root.text;
-        color: #888888;
-        wrap: word-wrap;
-        horizontal-stretch: 1;
-    }
-    TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.open_advanced(); }
-        Text { text: "Open Advanced"; color: #4a90d9; }
-    }
-}
+import { AdvancedNote } from "../components/advanced_note.slint";
 
 component Note inherits Text {
     color: #888888;

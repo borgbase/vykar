@@ -13,9 +13,12 @@ export enum Page {
     home,           // top-level Overview (ordinal 10)
 }
 
-// Steps of the setup shell; not persisted. Part 5 appends.
+// Steps of the setup shell; not persisted.
 export enum SetupStep {
     sources,
+    repo_location,
+    repo_passphrase,
+    repo_finish,
 }
 
 // An entry with its own retention or schedule (Overridden by).

@@ -1,7 +1,7 @@
 import { VerticalBox, HorizontalBox, Button, ListView } from "std-widgets.slint";
 import { SourceInfo } from "../components/types.slint";
 import { SourceRow } from "../components/source_row.slint";
-import { AddSourceBlocked } from "../components/sources_step.slint";
+import { AdvancedNote } from "../components/advanced_note.slint";
 
 export component SourcesPage inherits Rectangle {
     in property <[SourceInfo]> source_model;
@@ -41,7 +41,7 @@ export component SourcesPage inherits Rectangle {
             }
         }
 
-        if root.add_source_blocked != "": AddSourceBlocked {
+        if root.add_source_blocked != "": AdvancedNote {
             text: root.add_source_blocked;
             open_advanced => { root.open_advanced(); }
         }

@@ -1,0 +1,213 @@
+import { Button, CheckBox, ComboBox, LineEdit } from "std-widgets.slint";
+import { FormState } from "config_forms.slint";
+import { AdvancedNote } from "advanced_note.slint";
+
+component Note inherits Text {
+    color: #888888;
+    font-size: 12px;
+    wrap: word-wrap;
+}
+
+component ErrorLine inherits Text {
+    text: FormState.ar_error;
+    color: #cc0000;
+    wrap: word-wrap;
+}
+
+component FieldLabel inherits Text {
+    vertical-alignment: center;
+    min-width: 130px;
+}
+
+// Where the repository is: a local folder, an S3-compatible bucket or a
+// Vykar server.
+export component RepoLocationStep inherits VerticalLayout {
+    in property <string> blocked;       // why adding is not possible now ("" = ok)
+    in property <string> waiting;       // another operation runs ("" = none)
+    callback open_advanced();
+    spacing: 8px;
+    alignment: start;
+
+    property <bool> inputs_enabled: !FormState.ar_busy;
+
+    Note {
+        text: "Choose where Vykar stores the backups. A new location gets a new repository; a location that already holds a Vykar repository is added as it is.";
+    }
+
+    if root.blocked != "": AdvancedNote {
+        text: root.blocked;
+        open_advanced => { root.open_advanced(); }
+    }
+
+    if root.waiting != "": Note { text: root.waiting; }
+
+    GridLayout {
+        spacing: 8px;
+        Row {
+            FieldLabel { text: "Type"; }
+            ComboBox {
+                model: ["Local folder", "S3-compatible", "Vykar server (REST)"];
+                current-index <=> FormState.ar_kind;
+                enabled: root.inputs_enabled;
+            }
+        }
+        Row {
+            FieldLabel { text: "Name"; }
+            LineEdit {
+                text <=> FormState.ar_label;
+                enabled: root.inputs_enabled;
+            }
+        }
+    }
+
+    if FormState.ar_kind == 0: HorizontalLayout {
+        spacing: 8px;
+        FieldLabel { text: "Folder"; }
+        LineEdit {
+            text <=> FormState.ar_path;
+            placeholder-text: "/path/to/backups";
+            enabled: root.inputs_enabled;
+            horizontal-stretch: 1;
+        }
+        Button {
+            text: "Browse...";
+            enabled: !FormState.ar_picking && root.inputs_enabled;
+            clicked => { FormState.ar_browse(); }
+        }
+    }
+
+    if FormState.ar_kind == 1: GridLayout {
+        spacing: 8px;
+        Row {
+            FieldLabel { text: "Endpoint"; }
+            LineEdit {
+                text <=> FormState.ar_endpoint;
+                placeholder-text: "s3.example.com or host:port";
+                enabled: root.inputs_enabled;
+            }
+        }
+        Row {
+            FieldLabel { text: "Bucket"; }
+            LineEdit { text <=> FormState.ar_bucket; enabled: root.inputs_enabled; }
+        }
+        Row {
+            FieldLabel { text: "Path prefix"; }
+            LineEdit {
+                text <=> FormState.ar_prefix;
+                placeholder-text: "optional";
+                enabled: root.inputs_enabled;
+            }
+        }
+        Row {
+            FieldLabel { text: "Region"; }
+            LineEdit {
+                text <=> FormState.ar_region;
+                placeholder-text: "optional (us-east-1)";
+                enabled: root.inputs_enabled;
+            }
+        }
+        Row {
+            FieldLabel { text: "Access key ID"; }
+            LineEdit { text <=> FormState.ar_access_key_id; enabled: root.inputs_enabled; }
+        }
+        Row {
+            FieldLabel { text: "Secret access key"; }
+            LineEdit {
+                text <=> FormState.ar_secret_access_key;
+                input-type: password;
+                enabled: root.inputs_enabled;
+            }
+        }
+    }
+
+    if FormState.ar_kind == 2: GridLayout {
+        spacing: 8px;
+        Row {
+            FieldLabel { text: "Server URL"; }
+            LineEdit {
+                text <=> FormState.ar_rest_url;
+                placeholder-text: "https://backup.example.com/repo";
+                enabled: root.inputs_enabled;
+            }
+        }
+        Row {
+            FieldLabel { text: "Access token"; }
+            LineEdit {
+                text <=> FormState.ar_access_token;
+                input-type: password;
+                placeholder-text: "optional";
+                enabled: root.inputs_enabled;
+            }
+        }
+    }
+
+    if FormState.ar_kind != 0: CheckBox {
+        text: "plain HTTP (insecure)";
+        checked <=> FormState.ar_insecure;
+        enabled: root.inputs_enabled;
+    }
+
+    if FormState.ar_error != "": ErrorLine { }
+}
+
+// The repository's passphrase: chosen for a new one, entered for an existing one.
+export component PassphraseStep inherits VerticalLayout {
+    spacing: 8px;
+    alignment: start;
+
+    property <bool> inputs_enabled: !FormState.ar_busy;
+
+    Text {
+        text: FormState.ar_target_note;
+        wrap: word-wrap;
+    }
+
+    if FormState.ar_target == 1: GridLayout {
+        spacing: 8px;
+        Row {
+            FieldLabel { text: "Passphrase"; }
+            LineEdit {
+                text <=> FormState.ar_passphrase;
+                input-type: password;
+                enabled: root.inputs_enabled;
+            }
+        }
+        Row {
+            FieldLabel { text: "Repeat passphrase"; }
+            LineEdit {
+                text <=> FormState.ar_passphrase_confirm;
+                input-type: password;
+                enabled: root.inputs_enabled;
+            }
+        }
+    }
+    if FormState.ar_target == 1: Note {
+        text: "The passphrase is stored in the configuration file, which only your user can read. Without it the backups cannot be restored: if both the file and your copy of the passphrase are lost, so are the backups. Keep a copy somewhere safe.";
+    }
+
+    if FormState.ar_target == 2: HorizontalLayout {
+        spacing: 8px;
+        FieldLabel { text: "Passphrase of this repository"; }
+        LineEdit {
+            text <=> FormState.ar_passphrase;
+            input-type: password;
+            enabled: root.inputs_enabled;
+            horizontal-stretch: 1;
+        }
+    }
+
+    if FormState.ar_error != "": ErrorLine { }
+}
+
+// What the last step writes.
+export component FinishStep inherits VerticalLayout {
+    spacing: 8px;
+    alignment: start;
+
+    Text {
+        text: FormState.ar_summary;
+        wrap: word-wrap;
+    }
+
+    if FormState.ar_error != "": ErrorLine { }
+}

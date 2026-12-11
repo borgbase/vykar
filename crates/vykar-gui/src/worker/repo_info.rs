@@ -261,7 +261,7 @@ pub(super) fn handle_fetch_all_repo_info(ctx: &mut WorkerContext, after_backup: 
     );
 }
 
-/// The Overview "Retry" button: re-probe `repo_name`, offering a declined or
+/// The Summary "Retry" button: re-probe `repo_name`, offering a declined or
 /// failed upgrade again.
 pub(super) fn handle_fetch_repo_info(ctx: &mut WorkerContext, repo_name: String) {
     fetch_single_repo_info(ctx, repo_name, true);

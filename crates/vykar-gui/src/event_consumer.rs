@@ -364,7 +364,7 @@ pub(crate) fn spawn(
                     }
                     UiEvent::SnapshotTableData { data } => {
                         // Reverse once to newest-first; both the Snapshots table
-                        // (default order) and the Overview "latest 3" consume this
+                        // (default order) and the Summary "latest 3" consume this
                         // same canonical order. Column-header clicks on the
                         // Snapshots table reorder this list in place afterwards.
                         ui_state::replace_snapshot_data(&ui, data);
@@ -432,6 +432,12 @@ pub(crate) fn spawn(
                     UiEvent::ConfigForms(data) => crate::config_forms::apply_forms(&ui, *data),
                     UiEvent::ConfigEditResult { form, error } => {
                         crate::config_forms::apply_edit_result(&ui, form, error)
+                    }
+                    UiEvent::SetupProbeResult(target) => {
+                        crate::add_repository::apply_probe_result(&ui, target)
+                    }
+                    UiEvent::SetupCommitResult { error } => {
+                        crate::add_repository::apply_commit_result(&ui, error)
                     }
                     UiEvent::OperationStarted => {
                         // Starting a new operation clears the previous error state.

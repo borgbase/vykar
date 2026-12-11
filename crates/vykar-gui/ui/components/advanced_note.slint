@@ -1,0 +1,17 @@
+// A grey sentence with an "Open Advanced" link.
+export component AdvancedNote inherits HorizontalLayout {
+    in property <string> text;
+    callback open_advanced();
+    spacing: 6px;
+    Text {
+        text: root.text;
+        color: #888888;
+        wrap: word-wrap;
+        horizontal-stretch: 1;
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.open_advanced(); }
+        Text { text: "Open Advanced"; color: #4a90d9; }
+    }
+}

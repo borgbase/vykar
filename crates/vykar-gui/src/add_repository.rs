@@ -1,0 +1,850 @@
+//! The Add repository flow and the first-run wizard: the location and
+//! passphrase checks (pure), plus the UI glue that drives the setup shell's
+//! repository steps.
+
+use std::fmt;
+use std::path::Path;
+
+use crossbeam_channel::Sender;
+use slint::{ComponentHandle, Model, SharedString};
+use vykar_core::config::edit::{Editability, EditableConfig, NewRepository};
+use vykar_core::config::{contains_placeholder, expand_tilde};
+use vykar_core::storage::{ParsedUrl, compose_repo_url};
+use zeroize::Zeroizing;
+
+use crate::messages::{AppCommand, SetupRequest, SetupSecret, SetupTarget};
+use crate::worker::setup::{NOT_EMPTY, UNAVAILABLE};
+use crate::{FormState, MainWindow, Page, SetupStep, ui_state};
+
+const PLAIN_HTTP: &str = "Plain HTTP needs 'plain HTTP (insecure)'.";
+const NOT_A_URL: &str = "This location cannot be written as a repository URL.";
+const NOTE_NEW: &str = "No repository exists here yet. Vykar will create one.";
+const NOTE_EXISTING: &str =
+    "A Vykar repository already exists here. Enter its passphrase to add it.";
+
+/// Values of the location step as typed.
+#[derive(Clone, Default)]
+pub(crate) struct LocationForm {
+    /// 0 local, 1 S3, 2 REST (ComboBox index).
+    pub kind: i32,
+    pub label: String,
+    /// Local folder.
+    pub path: String,
+    /// S3: `host[:port]`, optionally with https:// or http://.
+    pub endpoint: String,
+    pub bucket: String,
+    pub prefix: String,
+    pub region: String,
+    pub access_key_id: String,
+    pub secret_access_key: String,
+    pub rest_url: String,
+    pub access_token: String,
+    pub insecure: bool,
+}
+
+impl fmt::Debug for LocationForm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let presence = |s: &str| if s.is_empty() { "<empty>" } else { "<set>" };
+        f.debug_struct("LocationForm")
+            .field("kind", &self.kind)
+            .field("label", &self.label)
+            .field("path", &self.path)
+            .field("endpoint", &self.endpoint)
+            .field("bucket", &self.bucket)
+            .field("prefix", &self.prefix)
+            .field("region", &self.region)
+            .field("access_key_id", &self.access_key_id)
+            .field("secret_access_key", &presence(&self.secret_access_key))
+            .field("rest_url", &self.rest_url)
+            .field("access_token", &presence(&self.access_token))
+            .field("insecure", &self.insecure)
+            .finish()
+    }
+}
+
+fn placeholder_refusal(what: &str) -> String {
+    format!(
+        "The {what} contains a ${{...}} placeholder, which Vykar would replace from the \
+         environment. Set it in Advanced if that is intended."
+    )
+}
+
+/// Names of the raw entries: text labels, and the url text of unlabelled ones.
+pub(crate) fn existing_names(cfg: &EditableConfig) -> Vec<String> {
+    cfg.repositories
+        .items
+        .iter()
+        .filter_map(|r| r.label.as_ref().or(r.url.as_ref()))
+        .map(|raw| raw.text().to_string())
+        .collect()
+}
+
+/// "backup", then "backup-2", "backup-3", ...: the first not in `names`.
+pub(crate) fn suggest_label(names: &[String]) -> String {
+    let free = |candidate: &String| !names.contains(candidate);
+    // names.len() + 1 candidates: one of them is free.
+    std::iter::once("backup".to_string())
+        .chain((2..=names.len() + 1).map(|n| format!("backup-{n}")))
+        .find(free)
+        .unwrap_or_default()
+}
+
+/// Trimmed, non-empty, no `${` placeholder, not one of `names`. Ok is the trimmed label.
+pub(crate) fn check_label(label: &str, names: &[String]) -> Result<String, String> {
+    let label = label.trim();
+    if label.is_empty() {
+        return Err("Enter a name for the repository.".into());
+    }
+    if contains_placeholder(label) {
+        return Err(placeholder_refusal("name"));
+    }
+    if names.iter().any(|n| n == label) {
+        return Err(format!("A repository named {label} already exists."));
+    }
+    Ok(label.to_string())
+}
+
+fn compose(parsed: &ParsedUrl) -> Result<String, String> {
+    compose_repo_url(parsed).map_err(|_| NOT_A_URL.to_string())
+}
+
+fn starts_with_ignore_case(s: &str, prefix: &str) -> bool {
+    s.get(..prefix.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+}
+
+fn non_empty(s: &str) -> Option<String> {
+    let s = s.trim();
+    (!s.is_empty()).then(|| s.to_string())
+}
+
+/// The entry to add (passphrase None). Err is the sentence to show; it never
+/// contains a secret or the composed URL.
+pub(crate) fn new_repository(
+    form: &LocationForm,
+    names: &[String],
+) -> Result<NewRepository, String> {
+    let label = check_label(&form.label, names)?;
+    let fields: &[(&str, &str)] = match form.kind {
+        0 => &[("folder", &form.path)],
+        1 => &[
+            ("endpoint", &form.endpoint),
+            ("bucket", &form.bucket),
+            ("path prefix", &form.prefix),
+            ("region", &form.region),
+            ("access key ID", &form.access_key_id),
+            ("secret access key", &form.secret_access_key),
+        ],
+        _ => &[
+            ("server URL", &form.rest_url),
+            ("access token", &form.access_token),
+        ],
+    };
+    if let Some((what, _)) = fields.iter().find(|(_, v)| contains_placeholder(v)) {
+        return Err(placeholder_refusal(what));
+    }
+    let mut repo = NewRepository {
+        label: Some(label),
+        ..NewRepository::default()
+    };
+    match form.kind {
+        0 => {
+            let path = form.path.trim();
+            if path.is_empty() {
+                return Err("Choose a folder.".into());
+            }
+            if !Path::new(&expand_tilde(path)).is_absolute() {
+                return Err("Use a full path for the folder.".into());
+            }
+            repo.url = compose(&ParsedUrl::Local {
+                path: path.to_string(),
+            })?;
+        }
+        1 => {
+            let endpoint = form.endpoint.trim().trim_end_matches('/');
+            if endpoint.is_empty() {
+                return Err("Enter the endpoint.".into());
+            }
+            let bucket = form.bucket.trim();
+            if bucket.is_empty() {
+                return Err("Enter the bucket.".into());
+            }
+            let (Some(key_id), Some(secret)) = (
+                non_empty(&form.access_key_id),
+                non_empty(&form.secret_access_key),
+            ) else {
+                return Err("Enter the access key ID and secret.".into());
+            };
+            let (endpoint, http) = if starts_with_ignore_case(endpoint, "https://") {
+                (format!("https://{}", &endpoint["https://".len()..]), false)
+            } else if starts_with_ignore_case(endpoint, "http://") {
+                if !form.insecure {
+                    return Err(PLAIN_HTTP.into());
+                }
+                (format!("http://{}", &endpoint["http://".len()..]), true)
+            } else if form.insecure {
+                (format!("http://{endpoint}"), true)
+            } else {
+                (format!("https://{endpoint}"), false)
+            };
+            repo.url = compose(&ParsedUrl::S3 {
+                bucket: bucket.to_string(),
+                root: form.prefix.trim().trim_matches('/').to_string(),
+                endpoint,
+            })?;
+            repo.region = non_empty(&form.region);
+            repo.access_key_id = Some(key_id);
+            repo.secret_access_key = Some(secret);
+            repo.allow_insecure_http = http;
+        }
+        _ => {
+            let url = form.rest_url.trim();
+            let http = if starts_with_ignore_case(url, "https://") {
+                false
+            } else if starts_with_ignore_case(url, "http://") {
+                if !form.insecure {
+                    return Err(PLAIN_HTTP.into());
+                }
+                true
+            } else {
+                return Err("Enter an https:// or http:// server URL.".into());
+            };
+            repo.url = compose(&ParsedUrl::Rest {
+                url: url.to_string(),
+            })?;
+            repo.access_token = non_empty(&form.access_token);
+            repo.allow_insecure_http = http;
+        }
+    }
+    Ok(repo)
+}
+
+/// New repository (`confirm` Some): non-empty, equal to `confirm`, no
+/// placeholder. Existing (`confirm` None): non-empty, no placeholder.
+pub(crate) fn check_passphrase(pass: &str, confirm: Option<&str>) -> Result<(), String> {
+    if pass.is_empty() {
+        return Err("Enter the passphrase.".into());
+    }
+    if contains_placeholder(pass) {
+        return Err(placeholder_refusal("passphrase"));
+    }
+    if confirm.is_some_and(|c| c != pass) {
+        return Err("The two passphrases do not match.".into());
+    }
+    Ok(())
+}
+
+/// Open the wizard by itself: no repositories items and no sources items in
+/// the raw view, and both lists editable.
+pub(crate) fn should_auto_open(cfg: &EditableConfig) -> bool {
+    cfg.repositories.items.is_empty()
+        && cfg.sources.items.is_empty()
+        && cfg.repositories.editability.is_editable()
+        && cfg.sources.editability.is_editable()
+}
+
+/// The finish step's text.
+pub(crate) fn summary(repo: &NewRepository, sources: &[String], existing: bool) -> String {
+    let mut lines = Vec::new();
+    if !sources.is_empty() {
+        lines.push("Folders to back up:".to_string());
+        lines.extend(sources.iter().map(|s| format!("    {s}")));
+        lines.push(String::new());
+    }
+    lines.push(format!(
+        "Name: {}",
+        repo.label.as_deref().unwrap_or_default()
+    ));
+    lines.push(format!("Location: {}", repo.url));
+    lines.push(String::new());
+    lines.push(if existing {
+        "The existing repository will be added.".to_string()
+    } else {
+        "A new repository will be created.".to_string()
+    });
+    lines.push("The passphrase will be stored in the configuration file.".to_string());
+    lines.join("\n")
+}
+
+/// The read-only sentence for adding repositories ("" when editable).
+fn repositories_readonly(cfg: &EditableConfig) -> String {
+    match &cfg.repositories.editability {
+        Editability::ReadOnly(reason) => {
+            crate::config_forms::read_only_sentence(&reason.to_string())
+        }
+        Editability::Editable => String::new(),
+    }
+}
+
+/// Seed repositories_readonly from a ConfigForms config.
+pub(crate) fn seed_forms(g: &FormState<'_>, config: &Result<EditableConfig, String>) {
+    let readonly = config
+        .as_ref()
+        .map(repositories_readonly)
+        .unwrap_or_default();
+    g.set_repositories_readonly(readonly.into());
+}
+
+fn cached_names() -> Vec<String> {
+    ui_state::with_config_forms(|forms| {
+        forms
+            .and_then(|f| f.config.as_ref().ok())
+            .map(existing_names)
+            .unwrap_or_default()
+    })
+}
+
+fn location_form(g: &FormState<'_>) -> LocationForm {
+    LocationForm {
+        kind: g.get_ar_kind(),
+        label: g.get_ar_label().into(),
+        path: g.get_ar_path().into(),
+        endpoint: g.get_ar_endpoint().into(),
+        bucket: g.get_ar_bucket().into(),
+        prefix: g.get_ar_prefix().into(),
+        region: g.get_ar_region().into(),
+        access_key_id: g.get_ar_access_key_id().into(),
+        secret_access_key: g.get_ar_secret_access_key().into(),
+        rest_url: g.get_ar_rest_url().into(),
+        access_token: g.get_ar_access_token().into(),
+        insecure: g.get_ar_insecure(),
+    }
+}
+
+/// Clear every ar_* property and the checked entry.
+fn reset(ui: &MainWindow) {
+    let g = ui.global::<FormState>();
+    let empty = SharedString::default;
+    g.set_ar_flow(false);
+    g.set_ar_first_run(false);
+    g.set_ar_kind(0);
+    g.set_ar_label(empty());
+    g.set_ar_path(empty());
+    g.set_ar_endpoint(empty());
+    g.set_ar_bucket(empty());
+    g.set_ar_prefix(empty());
+    g.set_ar_region(empty());
+    g.set_ar_access_key_id(empty());
+    g.set_ar_secret_access_key(empty());
+    g.set_ar_rest_url(empty());
+    g.set_ar_access_token(empty());
+    g.set_ar_insecure(false);
+    g.set_ar_passphrase(empty());
+    g.set_ar_passphrase_confirm(empty());
+    g.set_ar_target(0);
+    g.set_ar_target_note(empty());
+    g.set_ar_summary(empty());
+    g.set_ar_error(empty());
+    g.set_ar_busy(false);
+    g.set_ar_picking(false);
+    ui_state::set_setup_repo(None);
+}
+
+/// Open the setup shell on a repository flow: the first-run wizard starts
+/// with the sources step, Add repository with the location step.
+pub(crate) fn open(ui: &MainWindow, first_run: bool) {
+    reset(ui);
+    crate::add_sources::reset(ui);
+    let g = ui.global::<FormState>();
+    g.set_ar_flow(true);
+    g.set_ar_first_run(first_run);
+    g.set_ar_label(suggest_label(&cached_names()).into());
+    ui.set_setup_added_repo(SharedString::default());
+    ui.set_setup_step(if first_run {
+        SetupStep::Sources
+    } else {
+        SetupStep::RepoLocation
+    });
+    ui.set_setup_active(true);
+}
+
+/// Close the shell and clear the flow's state, secrets included.
+pub(crate) fn close(ui: &MainWindow) {
+    reset(ui);
+    crate::add_sources::close(ui);
+}
+
+/// The folders the first run commits with the repository; empty otherwise.
+fn first_run_sources(g: &FormState<'_>) -> Vec<String> {
+    if g.get_ar_first_run() {
+        ui_state::with_new_sources(|v| v.clone())
+    } else {
+        Vec::new()
+    }
+}
+
+/// The checks the disabled Next button already makes: no unsaved editor text
+/// and no form save in flight.
+fn may_send(ui: &MainWindow, g: &FormState<'_>) -> bool {
+    if ui.get_editor_dirty() {
+        g.set_ar_error("Save or discard the YAML editor changes first.".into());
+        return false;
+    }
+    !g.get_any_saving()
+}
+
+pub(crate) fn next(ui: &MainWindow, tx: &Sender<AppCommand>) {
+    let g = ui.global::<FormState>();
+    if g.get_ar_busy() {
+        return;
+    }
+    match ui.get_setup_step() {
+        SetupStep::Sources => {
+            if ui_state::with_new_sources(|v| v.is_empty()) {
+                g.set_src_error("Choose at least one folder.".into());
+                return;
+            }
+            g.set_src_error(SharedString::default());
+            ui.set_setup_step(SetupStep::RepoLocation);
+        }
+        SetupStep::RepoLocation => {
+            if !may_send(ui, &g) {
+                return;
+            }
+            match new_repository(&location_form(&g), &cached_names()) {
+                Err(msg) => g.set_ar_error(msg.into()),
+                Ok(repo) => {
+                    ui_state::set_setup_repo(Some(repo.clone()));
+                    g.set_ar_error(SharedString::default());
+                    g.set_ar_busy(true);
+                    let _ = tx.send(AppCommand::SetupProbe(SetupRequest {
+                        repo,
+                        sources: first_run_sources(&g),
+                        revision: ui_state::config_forms_revision(),
+                    }));
+                }
+            }
+        }
+        SetupStep::RepoPassphrase => {
+            let pass = g.get_ar_passphrase();
+            let confirm = g.get_ar_passphrase_confirm();
+            let confirm = (g.get_ar_target() == 1).then_some(confirm.as_str());
+            if let Err(msg) = check_passphrase(&pass, confirm) {
+                g.set_ar_error(msg.into());
+                return;
+            }
+            let Some(repo) = ui_state::setup_repo() else {
+                return back_to_location(ui);
+            };
+            g.set_ar_error(SharedString::default());
+            g.set_ar_summary(summary(&repo, &first_run_sources(&g), g.get_ar_target() == 2).into());
+            ui.set_setup_step(SetupStep::RepoFinish);
+        }
+        SetupStep::RepoFinish => {
+            if !may_send(ui, &g) {
+                return;
+            }
+            let Some(repo) = ui_state::setup_repo() else {
+                return back_to_location(ui);
+            };
+            g.set_ar_error(SharedString::default());
+            g.set_ar_busy(true);
+            let _ = tx.send(AppCommand::SetupCommit {
+                request: SetupRequest {
+                    repo,
+                    sources: first_run_sources(&g),
+                    revision: ui_state::config_forms_revision(),
+                },
+                passphrase: SetupSecret(Zeroizing::new(g.get_ar_passphrase().to_string())),
+                expect_existing: g.get_ar_target() == 2,
+            });
+        }
+    }
+}
+
+/// Back to the location step: the passphrase fields and the check's result
+/// are cleared.
+fn back_to_location(ui: &MainWindow) {
+    let g = ui.global::<FormState>();
+    g.set_ar_passphrase(SharedString::default());
+    g.set_ar_passphrase_confirm(SharedString::default());
+    g.set_ar_target(0);
+    g.set_ar_target_note(SharedString::default());
+    ui.set_setup_step(SetupStep::RepoLocation);
+}
+
+pub(crate) fn back(ui: &MainWindow) {
+    let g = ui.global::<FormState>();
+    if g.get_ar_busy() {
+        return;
+    }
+    g.set_ar_error(SharedString::default());
+    match ui.get_setup_step() {
+        SetupStep::RepoFinish => ui.set_setup_step(SetupStep::RepoPassphrase),
+        SetupStep::RepoPassphrase => back_to_location(ui),
+        SetupStep::RepoLocation if g.get_ar_first_run() => ui.set_setup_step(SetupStep::Sources),
+        _ => {}
+    }
+}
+
+/// A result is for the open flow only while it waits for one.
+fn waiting(ui: &MainWindow) -> bool {
+    ui.get_setup_active() && ui.global::<FormState>().get_ar_busy()
+}
+
+pub(crate) fn apply_probe_result(ui: &MainWindow, target: SetupTarget) {
+    if !waiting(ui) {
+        return;
+    }
+    let g = ui.global::<FormState>();
+    g.set_ar_busy(false);
+    let (code, note) = match target {
+        SetupTarget::New => (1, NOTE_NEW),
+        SetupTarget::Existing => (2, NOTE_EXISTING),
+        SetupTarget::NotEmpty => return g.set_ar_error(NOT_EMPTY.into()),
+        SetupTarget::Unavailable => return g.set_ar_error(UNAVAILABLE.into()),
+        SetupTarget::Refused(msg) => return g.set_ar_error(msg.into()),
+    };
+    g.set_ar_target(code);
+    g.set_ar_target_note(note.into());
+    ui.set_setup_step(SetupStep::RepoPassphrase);
+}
+
+pub(crate) fn apply_commit_result(ui: &MainWindow, error: Option<String>) {
+    if !waiting(ui) {
+        return;
+    }
+    let g = ui.global::<FormState>();
+    g.set_ar_busy(false);
+    if let Some(msg) = error {
+        g.set_ar_error(msg.into());
+        return;
+    }
+    let name = ui_state::setup_repo()
+        .and_then(|r| r.label)
+        .unwrap_or_default();
+    close(ui);
+    // The queued fetch's RepoModelData selects the new repository. With no
+    // repositories yet, Overview stays until it arrives.
+    ui_state::set_pending_repo_name(Some(name.clone()));
+    if ui.get_repo_model().row_count() > 0 {
+        ui.set_repo_loading(true);
+    }
+    ui.set_current_page(Page::Summary);
+    ui.set_setup_added_repo(name.into());
+}
+
+/// After a ConfigForms: the first one of the process opens the wizard on a
+/// config with neither repositories nor sources.
+pub(crate) fn after_forms(ui: &MainWindow) {
+    if !ui_state::take_auto_open_pending() {
+        return;
+    }
+    let open_it = ui_state::with_config_forms(|forms| {
+        forms
+            .and_then(|f| f.config.as_ref().ok())
+            .is_some_and(should_auto_open)
+    });
+    if open_it && !ui.get_setup_active() {
+        open(ui, true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vykar_core::config::edit::{self as config_edit, ConfigEdit};
+    use vykar_core::config::minimal_config_template;
+
+    fn parse(text: &str) -> EditableConfig {
+        EditableConfig::parse(text).unwrap()
+    }
+
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    fn abs_path() -> String {
+        std::env::temp_dir()
+            .join("vykar-repo")
+            .display()
+            .to_string()
+    }
+
+    fn local(path: &str) -> LocationForm {
+        LocationForm {
+            kind: 0,
+            label: "backup".into(),
+            path: path.into(),
+            ..LocationForm::default()
+        }
+    }
+
+    fn s3(endpoint: &str, insecure: bool) -> LocationForm {
+        LocationForm {
+            kind: 1,
+            label: "cloud".into(),
+            endpoint: endpoint.into(),
+            bucket: "b".into(),
+            access_key_id: "AKID".into(),
+            secret_access_key: "s3-secret-value".into(),
+            insecure,
+            ..LocationForm::default()
+        }
+    }
+
+    fn rest(url: &str, insecure: bool) -> LocationForm {
+        LocationForm {
+            kind: 2,
+            label: "server".into(),
+            rest_url: url.into(),
+            access_token: "rest-token-value".into(),
+            insecure,
+            ..LocationForm::default()
+        }
+    }
+
+    #[test]
+    fn suggest_label_skips_taken_names() {
+        assert_eq!(suggest_label(&[]), "backup");
+        assert_eq!(suggest_label(&strings(&["backup"])), "backup-2");
+        assert_eq!(suggest_label(&strings(&["backup", "backup-2"])), "backup-3");
+    }
+
+    #[test]
+    fn check_label_rules() {
+        let names = strings(&["nas"]);
+        assert!(check_label("", &names).is_err());
+        assert!(check_label("  ", &names).is_err());
+        assert_eq!(
+            check_label("${X}", &names),
+            Err(placeholder_refusal("name"))
+        );
+        assert!(check_label("nas", &names).is_err());
+        assert_eq!(check_label(" nas2 ", &names), Ok("nas2".into()));
+    }
+
+    #[test]
+    fn existing_names_use_label_or_url() {
+        let cfg = parse(
+            "repositories:\n  - url: /a\n    label: nas\n  - url: /b\n  - url: /c\n    label: c\n",
+        );
+        assert_eq!(existing_names(&cfg), ["nas", "/b", "c"]);
+    }
+
+    #[test]
+    fn local_repository() {
+        let path = abs_path();
+        let repo = new_repository(&local(&path), &[]).unwrap();
+        assert_eq!(repo.url, path);
+        assert_eq!(repo.label.as_deref(), Some("backup"));
+        assert_eq!(repo.region, None);
+        assert_eq!(repo.access_key_id, None);
+        assert_eq!(repo.secret_access_key, None);
+        assert_eq!(repo.access_token, None);
+        assert!(!repo.allow_insecure_http);
+        assert_eq!(repo.passphrase, None);
+
+        assert_eq!(
+            new_repository(&local("relative/repo"), &[]).unwrap_err(),
+            "Use a full path for the folder."
+        );
+        assert_eq!(
+            new_repository(&local("  "), &[]).unwrap_err(),
+            "Choose a folder."
+        );
+        let repo = new_repository(&local("~/b"), &[]).unwrap();
+        assert_eq!(repo.url, "~/b");
+        assert_eq!(
+            new_repository(&local(&path), &strings(&["backup"])).unwrap_err(),
+            "A repository named backup already exists."
+        );
+    }
+
+    #[test]
+    fn s3_repository() {
+        let form = LocationForm {
+            prefix: "/x/y/".into(),
+            ..s3("s3.example.com", false)
+        };
+        let repo = new_repository(&form, &[]).unwrap();
+        assert_eq!(repo.url, "s3://s3.example.com/b/x/y");
+        assert_eq!(repo.region, None);
+        assert_eq!(repo.access_key_id.as_deref(), Some("AKID"));
+        assert_eq!(repo.secret_access_key.as_deref(), Some("s3-secret-value"));
+        assert!(!repo.allow_insecure_http);
+
+        let insecure = new_repository(&s3("minio:9000", true), &[]).unwrap();
+        assert_eq!(insecure.url, "s3+http://minio:9000/b");
+        assert!(insecure.allow_insecure_http);
+
+        // An explicit https:// ignores the checkbox.
+        let explicit = new_repository(&s3("https://h", true), &[]).unwrap();
+        assert_eq!(explicit.url, "s3://h/b");
+        assert!(!explicit.allow_insecure_http);
+
+        assert_eq!(
+            new_repository(&s3("http://h", false), &[]).unwrap_err(),
+            PLAIN_HTTP
+        );
+        let no_bucket = LocationForm {
+            bucket: " ".into(),
+            ..s3("h", false)
+        };
+        assert_eq!(
+            new_repository(&no_bucket, &[]).unwrap_err(),
+            "Enter the bucket."
+        );
+        let no_secret = LocationForm {
+            secret_access_key: String::new(),
+            ..s3("h", false)
+        };
+        assert_eq!(
+            new_repository(&no_secret, &[]).unwrap_err(),
+            "Enter the access key ID and secret."
+        );
+        assert_eq!(
+            new_repository(&s3(" ", false), &[]).unwrap_err(),
+            "Enter the endpoint."
+        );
+    }
+
+    #[test]
+    fn s3_entry_reads_back() {
+        let form = LocationForm {
+            region: " eu-1 ".into(),
+            ..s3("minio:9000", true)
+        };
+        let repo = new_repository(&form, &[]).unwrap();
+        let text = config_edit::apply(minimal_config_template(), &ConfigEdit::AddRepository(repo))
+            .unwrap();
+        let cfg = parse(&text);
+        let entry = cfg.repositories.items.first().unwrap();
+        let raw = |r: &Option<vykar_core::config::edit::RawScalar>| {
+            r.as_ref().map(|s| s.text().to_string())
+        };
+        assert_eq!(raw(&entry.url).as_deref(), Some("s3+http://minio:9000/b"));
+        assert_eq!(raw(&entry.label).as_deref(), Some("cloud"));
+        let conn = &entry.connection;
+        assert_eq!(raw(&conn.region).as_deref(), Some("eu-1"));
+        assert_eq!(raw(&conn.access_key_id).as_deref(), Some("AKID"));
+        assert_eq!(
+            raw(&conn.secret_access_key).as_deref(),
+            Some("s3-secret-value")
+        );
+        assert_eq!(
+            conn.allow_insecure_http.as_ref().and_then(|r| r.as_bool()),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn rest_repository() {
+        let repo = new_repository(&rest("https://backup.example.com/r", false), &[]).unwrap();
+        assert_eq!(repo.url, "https://backup.example.com/r");
+        assert_eq!(repo.access_token.as_deref(), Some("rest-token-value"));
+        assert!(!repo.allow_insecure_http);
+
+        assert_eq!(
+            new_repository(&rest("http://h:8080", false), &[]).unwrap_err(),
+            PLAIN_HTTP
+        );
+        let insecure = new_repository(&rest("http://h:8080", true), &[]).unwrap();
+        assert!(insecure.allow_insecure_http);
+        assert_eq!(
+            new_repository(&rest("ftp://x", true), &[]).unwrap_err(),
+            "Enter an https:// or http:// server URL."
+        );
+    }
+
+    #[test]
+    fn placeholders_are_refused() {
+        let cases = [
+            (local("${HOME}/repo"), "folder"),
+            (
+                LocationForm {
+                    secret_access_key: "${S3_SECRET}".into(),
+                    ..s3("h", false)
+                },
+                "secret access key",
+            ),
+            (
+                LocationForm {
+                    bucket: "b-${X}".into(),
+                    ..s3("h", false)
+                },
+                "bucket",
+            ),
+            (
+                LocationForm {
+                    access_token: "${TOKEN}".into(),
+                    ..rest("https://h", false)
+                },
+                "access token",
+            ),
+        ];
+        for (form, what) in cases {
+            assert_eq!(
+                new_repository(&form, &[]).unwrap_err(),
+                placeholder_refusal(what),
+                "{form:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn passphrase_rules() {
+        assert!(check_passphrase("", Some("")).is_err());
+        assert!(check_passphrase("a", Some("b")).is_err());
+        assert_eq!(
+            check_passphrase("${PW}", Some("${PW}")),
+            Err(placeholder_refusal("passphrase"))
+        );
+        assert_eq!(check_passphrase("pw", Some("pw")), Ok(()));
+        assert!(check_passphrase("", None).is_err());
+        assert_eq!(check_passphrase("pw", None), Ok(()));
+    }
+
+    #[test]
+    fn auto_open_only_on_an_empty_editable_config() {
+        assert!(should_auto_open(&parse(minimal_config_template())));
+        assert!(should_auto_open(&parse("")));
+        assert!(!should_auto_open(&parse("sources:\n  - /a\n")));
+        assert!(!should_auto_open(&parse("repositories:\n  - url: /r\n")));
+        assert!(!should_auto_open(&parse("repositories: []\n")));
+    }
+
+    #[test]
+    fn debug_output_has_no_secrets() {
+        let form = LocationForm {
+            access_token: "rest-token-value".into(),
+            ..s3("h", false)
+        };
+        let shown = format!("{form:?}");
+        assert!(!shown.contains("s3-secret-value"), "{shown}");
+        assert!(!shown.contains("rest-token-value"), "{shown}");
+
+        let repo = NewRepository {
+            access_token: Some("rest-token-value".into()),
+            ..new_repository(&s3("h", false), &[]).unwrap()
+        };
+        let command = AppCommand::SetupCommit {
+            request: SetupRequest {
+                repo,
+                sources: Vec::new(),
+                revision: 1,
+            },
+            passphrase: SetupSecret(Zeroizing::new("typed-passphrase".into())),
+            expect_existing: false,
+        };
+        let shown = format!("{command:?}");
+        for secret in ["s3-secret-value", "rest-token-value", "typed-passphrase"] {
+            assert!(!shown.contains(secret), "{shown}");
+        }
+    }
+
+    #[test]
+    fn summary_text() {
+        let repo = new_repository(&local(&abs_path()), &[]).unwrap();
+        let text = summary(&repo, &strings(&["/a"]), false);
+        assert!(text.contains("/a"), "{text}");
+        assert!(text.contains("Name: backup"), "{text}");
+        assert!(text.contains("A new repository will be created."), "{text}");
+        let text = summary(&repo, &[], true);
+        assert!(!text.contains("Folders"), "{text}");
+        assert!(
+            text.contains("The existing repository will be added."),
+            "{text}"
+        );
+    }
+}

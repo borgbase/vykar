@@ -4,6 +4,7 @@ use crate::config_helpers;
 use crate::messages::{AppCommand, FormId, FormsData, UiEvent};
 use crate::repo_helpers::send_log;
 use crate::view_models::send_structured_data;
+use vykar_core::config::ResolvedRepo;
 use vykar_core::config::edit::{self as config_edit, ConfigEdit, EditableConfig};
 use vykar_core::{repo::sessions, storage};
 use vykar_types::error::Result;
@@ -85,19 +86,39 @@ pub(super) fn save_text_and_apply(
     text: &str,
     scope: ApplyScope,
 ) -> std::result::Result<(), String> {
-    let config_path = ctx.config_display_path.clone();
-    let tmp_path = config_path.with_extension("yaml.tmp");
+    let (tmp_path, _) = stage_candidate(ctx, text)?;
+    commit_staged(ctx, &tmp_path, scope)
+}
+
+/// Write `text` to the tmp path (0600) and validate it. Ok: the tmp path and
+/// the resolved repositories. On Err the tmp file has been removed.
+pub(super) fn stage_candidate(
+    ctx: &WorkerContext,
+    text: &str,
+) -> std::result::Result<(PathBuf, Vec<ResolvedRepo>), String> {
+    let tmp_path = ctx.config_display_path.with_extension("yaml.tmp");
     if let Err(e) = config_helpers::write_tmp_secure(&tmp_path, text.as_bytes()) {
         return Err(format!("Write failed: {e}"));
     }
-
-    if let Err(msg) = config_helpers::validate_config(&tmp_path) {
-        cleanup_tmp(ctx, &tmp_path);
-        return Err(msg);
+    match config_helpers::validate_config(&tmp_path) {
+        Ok(repos) => Ok((tmp_path, repos)),
+        Err(msg) => {
+            cleanup_tmp(ctx, &tmp_path);
+            Err(msg)
+        }
     }
+}
 
-    if let Err(e) = std::fs::rename(&tmp_path, &config_path) {
-        cleanup_tmp(ctx, &tmp_path);
+/// Rename a staged tmp file into place and apply it with `scope`. Logs
+/// "Configuration saved and applied." on success.
+pub(super) fn commit_staged(
+    ctx: &mut WorkerContext,
+    tmp_path: &Path,
+    scope: ApplyScope,
+) -> std::result::Result<(), String> {
+    let config_path = ctx.config_display_path.clone();
+    if let Err(e) = std::fs::rename(tmp_path, &config_path) {
+        cleanup_tmp(ctx, tmp_path);
         return Err(format!("Rename failed: {e}"));
     }
 
@@ -111,9 +132,9 @@ pub(super) fn save_text_and_apply(
     }
 }
 
-const STALE_FORM: &str = "The configuration was reloaded while this form was open. \
+pub(super) const STALE_FORM: &str = "The configuration was reloaded while this form was open. \
                           Check the values and save again.";
-const CHANGED_ON_DISK: &str = "The config file changed on disk since it was loaded. \
+pub(super) const CHANGED_ON_DISK: &str = "The config file changed on disk since it was loaded. \
                                Reload it (Advanced, Reload) and try again.";
 
 /// Apply a form edit. Sends exactly one ConfigEditResult, whatever happens.
@@ -132,15 +153,7 @@ fn edit_config(
     edit: &ConfigEdit,
     revision: u64,
 ) -> std::result::Result<(), String> {
-    if revision != ctx.config_revision {
-        return Err(STALE_FORM.into());
-    }
-    let path = ctx.config_display_path.clone();
-    let on_disk = std::fs::read_to_string(&path)
-        .map_err(|e| format!("Could not read the config file: {e}"))?;
-    if ctx.config_text_sent.as_deref() != Some(on_disk.as_str()) {
-        return Err(CHANGED_ON_DISK.into());
-    }
+    let on_disk = read_for_edit(ctx, revision)?;
     if let ConfigEdit::AddSources(paths) = edit {
         // A parse failure skips the raw part; apply then refuses with Parse.
         let view = EditableConfig::parse(&on_disk).ok();
@@ -148,6 +161,22 @@ fn edit_config(
     }
     let text = config_edit::apply(&on_disk, edit).map_err(|e| e.to_string())?;
     save_text_and_apply(ctx, &text, ApplyScope::of_edit(edit))
+}
+
+/// Revision and on-disk checks of a form edit; Ok is the file text.
+pub(super) fn read_for_edit(
+    ctx: &WorkerContext,
+    revision: u64,
+) -> std::result::Result<String, String> {
+    if revision != ctx.config_revision {
+        return Err(STALE_FORM.into());
+    }
+    let on_disk = std::fs::read_to_string(&ctx.config_display_path)
+        .map_err(|e| format!("Could not read the config file: {e}"))?;
+    if ctx.config_text_sent.as_deref() != Some(on_disk.as_str()) {
+        return Err(CHANGED_ON_DISK.into());
+    }
+    Ok(on_disk)
 }
 
 /// Read the config file and send it as ConfigText plus ConfigForms. Records
@@ -189,7 +218,7 @@ pub(super) fn send_config_text(ctx: &mut WorkerContext, path: &Path) -> std::io:
 /// Best-effort removal of a save-flow tmp file. A NotFound error is silent
 /// (rename succeeded or a prior cleanup ran); any other failure is logged so
 /// a stuck tmp file (e.g. a still-locked file on Windows) is visible.
-fn cleanup_tmp(ctx: &WorkerContext, path: &Path) {
+pub(super) fn cleanup_tmp(ctx: &WorkerContext, path: &Path) {
     if let Err(e) = std::fs::remove_file(path)
         && e.kind() != std::io::ErrorKind::NotFound
     {
@@ -305,7 +334,7 @@ pub(super) fn apply_config(
     }
 
     // A repo-less config (starter template) has no schedule; the scheduler is
-    // switched off and the Overview shows "Off".
+    // switched off and the Summary page shows "Off".
     let schedule_brief = super::rebuild_scheduler_state(ctx, false);
 
     let canonical = dunce::canonicalize(&config_path).unwrap_or_else(|_| config_path.clone());

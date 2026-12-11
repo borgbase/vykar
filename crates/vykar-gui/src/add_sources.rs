@@ -181,7 +181,7 @@ fn publish_list(ui: &MainWindow) {
 }
 
 /// Clear the step state: list, note, error, saving, picking.
-fn reset(ui: &MainWindow) {
+pub(crate) fn reset(ui: &MainWindow) {
     ui_state::with_new_sources(Vec::clear);
     publish_list(ui);
     let g = ui.global::<FormState>();

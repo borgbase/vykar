@@ -3,6 +3,8 @@ use std::rc::Rc;
 
 use slint::{ComponentHandle, Model, ModelRc, SharedString, StandardListViewItem, VecModel};
 
+use vykar_core::config::edit::NewRepository;
+
 use crate::messages::{
     FormsData, RepoInfoData, SnapshotRowData, SnapshotSelection, SourceInfoData,
 };
@@ -50,6 +52,10 @@ pub(crate) struct UiState {
     removing_repo: Option<String>,
     /// The Add source step's folder list.
     new_sources: Vec<String>,
+    /// The entry the setup flow's location step checked.
+    setup_repo: Option<NewRepository>,
+    /// True until the first ConfigForms decided whether the wizard opens.
+    auto_open_pending: bool,
 }
 
 impl UiState {
@@ -71,6 +77,8 @@ impl UiState {
             repo_form_key: None,
             removing_repo: None,
             new_sources: Vec::new(),
+            setup_repo: None,
+            auto_open_pending: true,
         }
     }
 
@@ -121,6 +129,23 @@ pub(crate) fn pending_repo_name() -> Option<String> {
 
 pub(crate) fn take_pending_repo_name() -> Option<String> {
     with_state_mut(|state| state.pending_repo_name.take())
+}
+
+pub(crate) fn set_pending_repo_name(name: Option<String>) {
+    with_state_mut(|state| state.pending_repo_name = name);
+}
+
+pub(crate) fn set_setup_repo(repo: Option<NewRepository>) {
+    with_state_mut(|state| state.setup_repo = repo);
+}
+
+pub(crate) fn setup_repo() -> Option<NewRepository> {
+    with_state(|state| state.setup_repo.clone())
+}
+
+/// True once per process: the first ConfigForms decides auto-open.
+pub(crate) fn take_auto_open_pending() -> bool {
+    with_state_mut(|state| std::mem::take(&mut state.auto_open_pending))
 }
 
 pub(crate) fn set_last_gui_state(gui_state: state::GuiState) {

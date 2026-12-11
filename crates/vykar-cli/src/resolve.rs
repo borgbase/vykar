@@ -3,6 +3,7 @@ use std::sync::atomic::Ordering;
 
 use vykar_core::app::AppService;
 use vykar_core::app::passphrase::RepoPassphrase;
+use vykar_core::app::preflight::{Availability, availability};
 use vykar_core::config::ResolvedRepo;
 
 use crate::cli::{self, Cli};
@@ -34,15 +35,16 @@ pub(crate) enum SnapshotDispatch {
     RequireRepo,
     /// Snapshot not found in any repo (and all probes succeeded).
     NotFound,
-    /// Exactly one repo contains the snapshot.
-    Unique(usize),
+    /// Exactly one available repo contains the snapshot.
+    /// `skipped` lists any other repos that could not be probed.
+    Unique {
+        repo_idx: usize,
+        skipped: Vec<(usize, String)>,
+    },
     /// Multiple repos contain the snapshot.
     Ambiguous(Vec<usize>),
-    /// At least one probe failed — we can't be sure of the result.
-    ProbeError {
-        matches: Vec<usize>,
-        errors: Vec<(usize, String)>,
-    },
+    /// Snapshot was not found in any available repo and at least one probe failed.
+    ProbeError { errors: Vec<(usize, String)> },
 }
 
 /// Classify where a snapshot lives across multiple repos.
@@ -60,6 +62,13 @@ pub(crate) fn classify_snapshot_target(
     let mut errors: Vec<(usize, String)> = Vec::new();
 
     for (i, repo) in repos.iter().enumerate() {
+        if signal::SHUTDOWN.load(Ordering::SeqCst) {
+            break;
+        }
+        if let Availability::LocalMissing(path) = availability(repo) {
+            errors.push((i, format!("repository not found at '{path}'")));
+            continue;
+        }
         let mut prompt = TtyPrompt;
         let mut pass = service.passphrase(&repo.config, repo.label.as_deref(), &mut prompt);
         match probe_snapshot(&mut pass, &repo.config, snap) {
@@ -69,14 +78,14 @@ pub(crate) fn classify_snapshot_target(
         }
     }
 
-    if !errors.is_empty() {
-        return SnapshotDispatch::ProbeError { matches, errors };
-    }
-
     match matches.as_slice() {
+        [only] => SnapshotDispatch::Unique {
+            repo_idx: *only,
+            skipped: errors,
+        },
+        [_, _, ..] => SnapshotDispatch::Ambiguous(matches),
+        [] if !errors.is_empty() => SnapshotDispatch::ProbeError { errors },
         [] => SnapshotDispatch::NotFound,
-        [only] => SnapshotDispatch::Unique(*only),
-        _ => SnapshotDispatch::Ambiguous(matches),
     }
 }
 
@@ -97,10 +106,36 @@ fn probe_snapshot(
     })
 }
 
+/// Probe whether a repo's manifest contains each of two snapshots in a single open.
+fn probe_diff_snapshots(
+    passphrase: &mut RepoPassphrase<'_>,
+    config: &vykar_core::config::VykarConfig,
+    snap_a: &str,
+    snap_b: &str,
+) -> CliResult<(bool, bool)> {
+    passphrase.with(|passphrase| -> CliResult<_> {
+        let repo = vykar_core::commands::util::open_repo(
+            config,
+            passphrase,
+            vykar_core::OpenOptions::new(),
+            crate::signal::shutdown_token(),
+        )?;
+        let manifest = repo.manifest();
+        Ok((
+            manifest.find_snapshot(snap_a).is_some(),
+            manifest.find_snapshot(snap_b).is_some(),
+        ))
+    })
+}
+
 /// Result of probing multiple repos for two snapshot names (snapshot diff).
 pub(crate) enum DiffDispatch {
-    /// Both snapshots found uniquely in the same repo.
-    Unique(usize),
+    /// Both snapshots found uniquely in the same available repo.
+    /// `skipped` lists any other repos that could not be probed.
+    Unique {
+        repo_idx: usize,
+        skipped: Vec<(usize, String)>,
+    },
     /// One of the snapshots is missing in every probed repo.
     SnapshotNotFound { snapshot: String },
     /// Snapshots resolve to different repos.
@@ -109,7 +144,7 @@ pub(crate) enum DiffDispatch {
     Ambiguous { snapshot: String, repos: Vec<usize> },
     /// "latest" is meaningless across repos.
     LatestRequiresRepo,
-    /// At least one probe failed.
+    /// No available repo contained both snapshots and at least one probe failed.
     ProbeError { errors: Vec<(usize, String)> },
 }
 
@@ -129,13 +164,18 @@ pub(crate) fn classify_diff_target(
     let mut errors: Vec<(usize, String)> = Vec::new();
 
     for (i, repo) in repos.iter().enumerate() {
-        // One scope for both probes: one prompt per repository.
+        if signal::SHUTDOWN.load(Ordering::SeqCst) {
+            break;
+        }
+        if let Availability::LocalMissing(path) = availability(repo) {
+            errors.push((i, format!("repository not found at '{path}'")));
+            continue;
+        }
+        // One open and one passphrase scope for both snapshots.
         let mut prompt = TtyPrompt;
         let mut pass = service.passphrase(&repo.config, repo.label.as_deref(), &mut prompt);
-        let a = probe_snapshot(&mut pass, &repo.config, snap_a);
-        let b = probe_snapshot(&mut pass, &repo.config, snap_b);
-        match (a, b) {
-            (Ok(found_a), Ok(found_b)) => {
+        match probe_diff_snapshots(&mut pass, &repo.config, snap_a, snap_b) {
+            Ok((found_a, found_b)) => {
                 if found_a {
                     matches_a.push(i);
                 }
@@ -143,44 +183,24 @@ pub(crate) fn classify_diff_target(
                     matches_b.push(i);
                 }
             }
-            (Err(e), _) | (_, Err(e)) => errors.push((i, e.to_string())),
+            Err(e) => errors.push((i, e.to_string())),
         }
     }
 
-    if !errors.is_empty() {
-        return DiffDispatch::ProbeError { errors };
-    }
-
-    if matches_a.is_empty() {
-        return DiffDispatch::SnapshotNotFound {
-            snapshot: snap_a.to_string(),
-        };
-    }
-    if matches_b.is_empty() {
-        return DiffDispatch::SnapshotNotFound {
-            snapshot: snap_b.to_string(),
-        };
-    }
-
     // Classify by intersection: the diff can run iff there is exactly one
-    // repo containing both snapshots, even if one name is also present in
-    // other repos that lack the other snapshot.
+    // available repo containing both snapshots, even if another configured
+    // repo is unavailable or one name also appears elsewhere without its pair.
     let intersection: Vec<usize> = matches_a
         .iter()
         .copied()
         .filter(|i| matches_b.contains(i))
         .collect();
     match intersection.as_slice() {
-        [unique] => DiffDispatch::Unique(*unique),
-        [] => {
-            // matches_a/matches_b are non-empty (checked above), so .first() is Some.
-            let a_idx = *matches_a.first().expect("matches_a non-empty");
-            let b_idx = *matches_b.first().expect("matches_b non-empty");
-            let a_repo = repo_name_at(repos, a_idx).to_string();
-            let b_repo = repo_name_at(repos, b_idx).to_string();
-            DiffDispatch::DifferentRepos { a_repo, b_repo }
-        }
-        _ => {
+        [unique] => DiffDispatch::Unique {
+            repo_idx: *unique,
+            skipped: errors,
+        },
+        [_, _, ..] => {
             // Both snapshot names collide in multiple repos. Report the
             // narrower of the two name's match sets so the user can see
             // exactly where the ambiguity is.
@@ -193,6 +213,27 @@ pub(crate) fn classify_diff_target(
                 snapshot: snapshot.to_string(),
                 repos: ambiguous_in,
             }
+        }
+        [] => {
+            if !errors.is_empty() {
+                return DiffDispatch::ProbeError { errors };
+            }
+            if matches_a.is_empty() {
+                return DiffDispatch::SnapshotNotFound {
+                    snapshot: snap_a.to_string(),
+                };
+            }
+            if matches_b.is_empty() {
+                return DiffDispatch::SnapshotNotFound {
+                    snapshot: snap_b.to_string(),
+                };
+            }
+            // matches_a/matches_b are non-empty (checked above), so .first() is Some.
+            let a_idx = *matches_a.first().expect("matches_a non-empty");
+            let b_idx = *matches_b.first().expect("matches_b non-empty");
+            let a_repo = repo_name_at(repos, a_idx).to_string();
+            let b_repo = repo_name_at(repos, b_idx).to_string();
+            DiffDispatch::DifferentRepos { a_repo, b_repo }
         }
     }
 }
@@ -285,7 +326,12 @@ fn dispatch_diff(
     for repo in repos {
         warn_if_untrusted_rest(&repo.config, repo.label.as_deref());
     }
-    match classify_diff_target(service, snapshot_a, snapshot_b, repos) {
+    let outcome = classify_diff_target(service, snapshot_a, snapshot_b, repos);
+    if signal::SHUTDOWN.load(Ordering::SeqCst) {
+        eprintln!("Interrupted");
+        return ExitCode::from(EXIT_INTERRUPTED);
+    }
+    match outcome {
         DiffDispatch::LatestRequiresRepo => {
             eprintln!(
                 "Error: \'latest\' requires -R / --repo in snapshot diff when multiple \
@@ -323,8 +369,14 @@ fn dispatch_diff(
             eprintln!("Use -R / --repo to target a specific repository.");
             ExitCode::from(EXIT_ERROR)
         }
-        DiffDispatch::Unique(idx) => {
-            let Some(repo) = repos.get(idx).copied() else {
+        DiffDispatch::Unique { repo_idx, skipped } => {
+            for (i, err) in &skipped {
+                eprintln!(
+                    "Warning: skipping unavailable repository '{}': {err}",
+                    repo_name_at(repos, *i)
+                );
+            }
+            let Some(repo) = repos.get(repo_idx).copied() else {
                 eprintln!("Internal error: diff target repo index out of range");
                 return ExitCode::from(EXIT_ERROR);
             };
@@ -351,7 +403,12 @@ fn dispatch_snapshot(
         warn_if_untrusted_rest(&repo.config, repo.label.as_deref());
     }
 
-    match classify_snapshot_target(service, snap, repos) {
+    let outcome = classify_snapshot_target(service, snap, repos);
+    if signal::SHUTDOWN.load(Ordering::SeqCst) {
+        eprintln!("Interrupted");
+        return ExitCode::from(EXIT_INTERRUPTED);
+    }
+    match outcome {
         SnapshotDispatch::RequireRepo => {
             eprintln!(
                 "Error: \'latest\' requires -R / --repo when multiple repositories are configured"
@@ -362,9 +419,15 @@ fn dispatch_snapshot(
             eprintln!("Error: snapshot \'{snap}\' not found in any configured repository");
             ExitCode::from(EXIT_ERROR)
         }
-        SnapshotDispatch::Unique(idx) => {
+        SnapshotDispatch::Unique { repo_idx, skipped } => {
+            for (i, err) in &skipped {
+                eprintln!(
+                    "Warning: skipping unavailable repository '{}': {err}",
+                    repo_name_at(repos, *i)
+                );
+            }
             // Single match — dispatch without banner
-            let Some(repo) = repos.get(idx).copied() else {
+            let Some(repo) = repos.get(repo_idx).copied() else {
                 eprintln!("Internal error: snapshot dispatch index out of range");
                 return ExitCode::from(EXIT_ERROR);
             };
@@ -383,13 +446,10 @@ fn dispatch_snapshot(
             );
             ExitCode::from(EXIT_ERROR)
         }
-        SnapshotDispatch::ProbeError { matches, errors } => {
+        SnapshotDispatch::ProbeError { errors } => {
             eprintln!("Error: could not probe all repositories");
             for (i, err) in &errors {
                 eprintln!("  {}:  {err}", repo_name_at(repos, *i));
-            }
-            for i in &matches {
-                eprintln!("  {}:  found \'{snap}\'", repo_name_at(repos, *i));
             }
             eprintln!("Use -R / --repo to target a specific repository.");
             ExitCode::from(EXIT_ERROR)

@@ -271,10 +271,9 @@ pub(crate) fn retention_overrides(cfg: &EditableConfig) -> Vec<ConfigOverride> {
         } = &item.source
         {
             out.push(ConfigOverride {
-                name: label
-                    .as_ref()
-                    .and_then(|l| l.as_text())
-                    .map_or_else(|| format!("source {}", i + 1), str::to_string)
+                name: crate::source_page::rich_label(&item.source)
+                    .or_else(|| label.as_ref().and_then(|l| l.as_text()).map(str::to_string))
+                    .unwrap_or_else(|| format!("source {}", i + 1))
                     .into(),
                 is_source: true,
             });
@@ -362,6 +361,7 @@ pub(crate) fn apply_forms(ui: &MainWindow, data: FormsData) {
     crate::add_sources::seed_forms(&g, &data.config);
     crate::add_repository::seed_forms(&g, &data.config);
     ui_state::set_config_forms(data);
+    ui_state::publish_source_nav(ui);
     crate::repo_settings::seed(ui, true);
     crate::add_sources::refresh_note(ui);
     crate::add_repository::after_forms(ui);
@@ -580,7 +580,8 @@ mod tests {
              sources:\n\
              \x20 - path: /x\n    label: docs\n    retention:\n      keep_last: 2\n\
              \x20 - path: /y\n    retention:\n      keep_last: 2\n\
-             \x20 - /z\n",
+             \x20 - /z\n\
+             \x20 - path: '${D}/w'\n    retention:\n      keep_last: 2\n",
         );
         let names = |v: Vec<ConfigOverride>| -> Vec<(String, bool)> {
             v.into_iter()
@@ -592,7 +593,8 @@ mod tests {
             [
                 ("nas".to_string(), false),
                 ("docs".to_string(), true),
-                ("source 2".to_string(), true),
+                ("y".to_string(), true),
+                ("source 4".to_string(), true),
             ]
         );
         assert_eq!(names(schedule_overrides(&cfg)), [("/b".to_string(), false)]);

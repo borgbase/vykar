@@ -5,7 +5,7 @@ import { FormHeader, FormStatus } from "../components/form_header.slint";
 export component RetentionPage inherits Rectangle {
     in property <bool> editor_dirty;
     callback open_advanced();
-    callback override_clicked(/* is_source */ bool);
+    callback override_clicked(/* name */ string, /* is_source */ bool);
 
     property <bool> editable: FormState.loaded && FormState.unavailable == ""
         && FormState.retention_readonly == "" && !FormState.retention_saving;
@@ -168,7 +168,7 @@ export component RetentionPage inherits Rectangle {
                         alignment: start;
                         TouchArea {
                             mouse-cursor: pointer;
-                            clicked => { root.override_clicked(item.is_source); }
+                            clicked => { root.override_clicked(item.name, item.is_source); }
                             Text {
                                 text: item.name + (item.is_source ? " (source)" : " (repository)");
                                 color: #4a90d9;

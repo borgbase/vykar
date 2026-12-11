@@ -61,7 +61,7 @@ export component HomePage inherits Rectangle {
     in property <string> add_repository_blocked;
     in property <string> add_repository_waiting;
     callback open_repo(int);
-    callback open_sources();
+    callback open_source(/* label */ string);
     callback add_repository();
     callback add_source();
     callback open_advanced();
@@ -191,7 +191,7 @@ export component HomePage inherits Rectangle {
                         open_advanced => { root.open_advanced(); }
                     }
                     for source in root.source_model: ClickRow {
-                        clicked => { root.open_sources(); }
+                        clicked => { root.open_source(source.label); }
                         VerticalLayout {
                             padding: 8px;
                             Text {

@@ -141,6 +141,7 @@ pub(crate) fn capture_gui_state(
         start_in_background: Some(start_in_background_pref.load(Ordering::Relaxed)),
         last_page: Some(state::page_to_i32(ui.get_current_page())),
         last_repo_name,
+        last_source_label: ui_state::selected_source(),
     })
 }
 
@@ -248,6 +249,7 @@ fn apply_source_model(
 
     let current_repo = ui_state::current_repo_name(ctx.ui);
     ui_state::replace_source_model(source_items, labels, current_repo.as_deref());
+    ui_state::publish_source_nav(ctx.ui);
 }
 
 fn apply_find_results(ctx: &EventCtx, groups: Vec<crate::messages::FindSnapshotGroup>) {

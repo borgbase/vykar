@@ -1,0 +1,94 @@
+import { VerticalBox, HorizontalBox, Button, ScrollView } from "std-widgets.slint";
+import { SourceInfo } from "../components/types.slint";
+import { SourceDetails } from "../components/source_row.slint";
+import { FormState } from "../components/config_forms.slint";
+
+// One source, read-only: what it resolves to, and Run Backup.
+export component SourcePage inherits Rectangle {
+    in property <SourceInfo> source;
+    in property <bool> found;        // the selected label is in the sidebar list
+    in property <bool> unresolved;   // no repository: values as written
+    in property <bool> operation_busy;
+    callback backup_clicked();
+    callback open_advanced();
+    callback open_overview();
+
+    VerticalBox {
+        padding: 12px;
+        spacing: 8px;
+
+        if root.found: HorizontalBox {
+            padding: 0px;
+            spacing: 8px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                Text {
+                    text: root.source.label;
+                    font-weight: 700;
+                    font-size: 16px;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.source.paths;
+                    color: #888888;
+                    font-size: 11px;
+                    overflow: elide;
+                }
+            }
+            Button {
+                text: "Advanced Config";
+                clicked => { root.open_advanced(); }
+            }
+            Button {
+                text: "Run Backup";
+                primary: true;
+                enabled: !root.operation_busy && !root.unresolved;
+                clicked => { root.backup_clicked(); }
+            }
+        }
+
+        if root.found && root.unresolved: Text {
+            text: "No repository backs up this source yet. The values below are as written in the configuration file.";
+            color: #888888;
+            wrap: word-wrap;
+        }
+
+        if root.found: ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                SourceDetails {
+                    source: root.source;
+                }
+            }
+        }
+
+        if !root.found && !FormState.loaded: Text {
+            text: "Loading configuration...";
+            color: #888888;
+        }
+
+        if !root.found && FormState.loaded: VerticalLayout {
+            spacing: 4px;
+            Text {
+                text: "This source is not in the configuration.";
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: start;
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open_overview(); }
+                    Text {
+                        text: "Go to Overview";
+                        color: #4a90d9;
+                    }
+                }
+            }
+        }
+
+        if !root.found: Rectangle { vertical-stretch: 1; }
+    }
+}

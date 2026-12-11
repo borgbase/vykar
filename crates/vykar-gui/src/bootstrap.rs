@@ -31,8 +31,13 @@ pub(crate) fn init_main_window(
     }
     // Selection is resolved by name once RepoModelData arrives. Holding the
     // name in UI-thread state avoids the stale-index bug where repo filtering
-    // leaves the saved index pointing at the wrong row.
-    ui_state::install(&ui, gui_state.last_repo_name.clone());
+    // leaves the saved index pointing at the wrong row. The source label is
+    // resolved the same way each time the sidebar's source list changes.
+    ui_state::install(
+        &ui,
+        gui_state.last_repo_name.clone(),
+        gui_state.last_source_label.clone(),
+    );
     ui.set_config_path("(loading...)".into());
     ui.set_editor_font_family(
         if cfg!(target_os = "macos") {

@@ -10,7 +10,7 @@ use crate::messages::{
 };
 use crate::state;
 use crate::view_models::build_repo_source_model;
-use crate::{AppData, MainWindow, RepoInfo, SourceInfo};
+use crate::{AppData, MainWindow, Page, RepoInfo, SourceInfo, source_page};
 
 /// Glyph prefixed onto the ID cell when a snapshot row is selected.
 const SELECTED_PREFIX: &str = "● ";
@@ -23,12 +23,6 @@ thread_local! {
 pub(crate) struct SelectedSnapshot {
     pub repo_name: String,
     pub snapshot_id: String,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum SourceModelScope {
-    All,
-    Repo,
 }
 
 pub(crate) struct UiState {
@@ -44,6 +38,11 @@ pub(crate) struct UiState {
     repo_model: Rc<VecModel<RepoInfo>>,
     source_model: Rc<VecModel<SourceInfo>>,
     repo_source_model: Rc<VecModel<SourceInfo>>,
+    /// The sidebar's sources (`source_page::nav_sources`).
+    source_nav: Rc<VecModel<SourceInfo>>,
+    source_nav_labels: Vec<String>,
+    /// Label of the selected source; the index is re-derived from it.
+    selected_source: Option<String>,
     /// The last ConfigForms; the form pages were seeded from it.
     forms: Option<FormsData>,
     /// (forms revision, repository name) the Settings page was last seeded for.
@@ -59,7 +58,7 @@ pub(crate) struct UiState {
 }
 
 impl UiState {
-    fn new(pending_repo_name: Option<String>) -> Self {
+    fn new(pending_repo_name: Option<String>, selected_source: Option<String>) -> Self {
         Self {
             snapshot_data: Vec::new(),
             snapshot_selection: SnapshotSelection::default(),
@@ -73,6 +72,9 @@ impl UiState {
             repo_model: Rc::new(VecModel::default()),
             source_model: Rc::new(VecModel::default()),
             repo_source_model: Rc::new(VecModel::default()),
+            source_nav: Rc::new(VecModel::default()),
+            source_nav_labels: Vec::new(),
+            selected_source,
             forms: None,
             repo_form_key: None,
             removing_repo: None,
@@ -88,15 +90,50 @@ impl UiState {
         ui.set_repo_model(ModelRc::from(self.repo_model.clone()));
         ui.set_source_model(ModelRc::from(self.source_model.clone()));
         ui.set_repo_source_model(ModelRc::from(self.repo_source_model.clone()));
+        ui.set_source_nav_model(ModelRc::from(self.source_nav.clone()));
         ui.global::<AppData>()
             .set_repo_labels(ModelRc::from(self.repo_labels.clone()));
         ui.global::<AppData>()
             .set_source_labels(ModelRc::from(self.source_labels.clone()));
     }
+
+    /// Rebuild the sidebar's source list from the last resolved list and the
+    /// last ConfigForms. Returns the rows, whether they are the raw ones and
+    /// the selected label's index in them (-1 when absent).
+    fn rebuild_source_nav(&mut self) -> (Vec<SourceInfo>, bool, i32) {
+        let raw = self.forms.as_ref().and_then(|f| f.config.as_ref().ok());
+        let (items, unresolved) = source_page::nav_sources(&self.source_cache, raw);
+        self.source_nav_labels = items.iter().map(|d| d.label.to_string()).collect();
+        let index =
+            source_page::source_index(&self.source_nav_labels, self.selected_source.as_deref());
+        (
+            items.iter().map(SourceInfo::from).collect(),
+            unresolved,
+            index,
+        )
+    }
+
+    /// Select the sidebar source at `index`; false when out of range.
+    fn select_source_at(&mut self, index: i32) -> bool {
+        let label = usize::try_from(index)
+            .ok()
+            .and_then(|i| self.source_nav_labels.get(i));
+        match label {
+            Some(label) => {
+                self.selected_source = Some(label.clone());
+                true
+            }
+            None => false,
+        }
+    }
 }
 
-pub(crate) fn install(ui: &MainWindow, pending_repo_name: Option<String>) {
-    let state = UiState::new(pending_repo_name);
+pub(crate) fn install(
+    ui: &MainWindow,
+    pending_repo_name: Option<String>,
+    selected_source: Option<String>,
+) {
+    let state = UiState::new(pending_repo_name, selected_source);
     state.install_models(ui);
     UI_STATE.with(|cell| {
         *cell.borrow_mut() = Some(state);
@@ -240,18 +277,6 @@ pub(crate) fn current_repo_name(ui: &MainWindow) -> Option<String> {
     repo_name_at(ui.get_current_repo_index())
 }
 
-pub(crate) fn source_label_at(index: i32) -> Option<String> {
-    if index < 0 {
-        return None;
-    }
-    with_state(|state| {
-        state
-            .source_labels
-            .row_data(index as usize)
-            .map(|label| label.to_string())
-    })
-}
-
 pub(crate) fn replace_repo_model(items: Vec<RepoInfoData>, labels: Vec<SharedString>) {
     with_state_mut(|state| {
         state.repo_labels.set_vec(labels);
@@ -284,11 +309,45 @@ pub(crate) fn refresh_repo_source_model(current_repo: Option<&str>) {
     });
 }
 
-pub(crate) fn toggle_source_expanded(scope: SourceModelScope, idx: i32) -> bool {
-    with_state(|state| match scope {
-        SourceModelScope::All => toggle_source_row_expanded(&state.source_model, idx),
-        SourceModelScope::Repo => toggle_source_row_expanded(&state.repo_source_model, idx),
-    })
+/// Expand or collapse a row of the Summary page's source list.
+pub(crate) fn toggle_source_expanded(idx: i32) -> bool {
+    with_state(|state| toggle_source_row_expanded(&state.repo_source_model, idx))
+}
+
+/// Rebuild the sidebar's source list from the last resolved list and the
+/// last ConfigForms, and re-derive the selected index from its label.
+pub(crate) fn publish_source_nav(ui: &MainWindow) {
+    let (unresolved, index) = with_state_mut(|state| {
+        let (rows, unresolved, index) = state.rebuild_source_nav();
+        state.source_nav.set_vec(rows);
+        (unresolved, index)
+    });
+    ui.set_sources_unresolved(unresolved);
+    ui.set_current_source_index(index);
+}
+
+/// Select the source at `index` of the sidebar list and show its page.
+/// False (nothing changes) when the index is out of range.
+pub(crate) fn select_source(ui: &MainWindow, index: i32) -> bool {
+    if !with_state_mut(|state| state.select_source_at(index)) {
+        return false;
+    }
+    ui.set_setup_added_repo(SharedString::default());
+    ui.set_current_source_index(index);
+    ui.set_current_page(Page::Source);
+    true
+}
+
+/// Select the source labelled `label` and show its page; false when the
+/// sidebar list has no such label.
+pub(crate) fn open_source(ui: &MainWindow, label: &str) -> bool {
+    let index =
+        with_state(|state| source_page::source_index(&state.source_nav_labels, Some(label)));
+    select_source(ui, index)
+}
+
+pub(crate) fn selected_source() -> Option<String> {
+    with_state(|state| state.selected_source.clone())
 }
 
 pub(crate) fn toggle_source_row_expanded(model: &Rc<VecModel<SourceInfo>>, idx: i32) -> bool {
@@ -658,5 +717,73 @@ mod tests {
         assert_eq!(model.row_count(), 2);
         assert!(!model.row_data(0).unwrap().expanded);
         assert!(model.row_data(1).unwrap().expanded);
+    }
+
+    fn source_data(label: &str) -> SourceInfoData {
+        SourceInfoData {
+            label: label.into(),
+            paths: SharedString::default(),
+            excludes: SharedString::default(),
+            target_repos: SharedString::default(),
+            target_repo_names: Vec::new(),
+            detail_paths: SharedString::default(),
+            detail_excludes: SharedString::default(),
+            detail_exclude_if_present: SharedString::default(),
+            detail_flags: SharedString::default(),
+            detail_hooks: SharedString::default(),
+            detail_retention: SharedString::default(),
+            detail_command_dumps: SharedString::default(),
+        }
+    }
+
+    fn nav_labels(rows: &[SourceInfo]) -> Vec<String> {
+        rows.iter().map(|r| r.label.to_string()).collect()
+    }
+
+    #[test]
+    fn source_nav_uses_raw_rows_when_nothing_resolves() {
+        let mut state = UiState::new(None, Some("docs".into()));
+        state.forms = Some(FormsData {
+            revision: 1,
+            repo_names: Vec::new(),
+            config: Ok(vykar_core::config::edit::EditableConfig::parse(
+                "sources:\n  - /a/docs\n  - path: /r\n    label: r\n",
+            )
+            .unwrap()),
+        });
+        let (rows, unresolved, index) = state.rebuild_source_nav();
+        assert_eq!(nav_labels(&rows), ["docs", "r"]);
+        assert!(unresolved);
+        assert_eq!(index, 0);
+    }
+
+    #[test]
+    fn source_nav_selection_follows_the_label() {
+        let mut state = UiState::new(None, Some("r".into()));
+        state.source_cache = vec![source_data("docs"), source_data("r")];
+        let (rows, unresolved, index) = state.rebuild_source_nav();
+        assert_eq!(nav_labels(&rows), ["docs", "r"]);
+        assert!(!unresolved);
+        assert_eq!(index, 1);
+
+        state.source_cache = vec![source_data("r"), source_data("docs")];
+        assert_eq!(state.rebuild_source_nav().2, 0);
+
+        state.source_cache = vec![source_data("docs")];
+        assert_eq!(state.rebuild_source_nav().2, -1);
+        // The label stays selected while it is missing.
+        assert_eq!(state.selected_source.as_deref(), Some("r"));
+    }
+
+    #[test]
+    fn select_source_stores_the_label() {
+        let mut state = UiState::new(None, None);
+        state.source_cache = vec![source_data("docs"), source_data("r")];
+        state.rebuild_source_nav();
+        assert!(state.select_source_at(1));
+        assert_eq!(state.selected_source.as_deref(), Some("r"));
+        assert!(!state.select_source_at(2));
+        assert!(!state.select_source_at(-1));
+        assert_eq!(state.selected_source.as_deref(), Some("r"));
     }
 }

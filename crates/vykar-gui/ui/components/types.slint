@@ -3,7 +3,7 @@ export enum Page {
     summary,        // per-repository Summary (was "overview"; ordinal 0)
     snapshots,
     find,
-    sources,
+    sources,        // retired list page (ordinal 3, reserved): opens Overview
     advanced,
     log,
     settings,
@@ -11,6 +11,7 @@ export enum Page {
     schedule,
     repo_settings,
     home,           // top-level Overview (ordinal 10)
+    source,         // one source's page (ordinal 11)
 }
 
 // Steps of the setup shell; not persisted.

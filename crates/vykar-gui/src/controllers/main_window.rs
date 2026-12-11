@@ -9,7 +9,7 @@ use crate::controllers;
 use crate::messages::{AppCommand, FormId, UiEvent};
 use crate::repo_helpers::send_log;
 use crate::repo_settings;
-use crate::ui_state::{self, SourceModelScope};
+use crate::ui_state;
 use crate::view_models::to_find_groups_model;
 use crate::{FormState, MainWindow, Page, TreeRowData};
 use vykar_core::config::edit::ConfigEdit;
@@ -444,7 +444,7 @@ fn may_save_form(
     !g.get_any_saving()
 }
 
-/// Backup triggers and source-row expansion (Summary + Sources pages).
+/// Backup triggers and source-row expansion (Summary + source pages).
 fn wire_backup_actions(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
     let tx = app_tx.clone();
     ui.on_backup_repo_clicked(move |idx| {
@@ -463,20 +463,17 @@ fn wire_backup_actions(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
     });
 
     let tx = app_tx.clone();
-    ui.on_backup_source_clicked(move |idx| {
-        if let Some(label) = ui_state::source_label_at(idx) {
+    ui.on_backup_source_clicked(move |label| {
+        let label = label.to_string();
+        if !label.is_empty() {
             let _ = tx.send(AppCommand::RunBackupSource {
                 source_label: label,
             });
         }
     });
 
-    ui.on_toggle_source_expanded(move |idx| {
-        ui_state::toggle_source_expanded(SourceModelScope::All, idx);
-    });
-
     ui.on_toggle_repo_source_expanded(move |idx| {
-        ui_state::toggle_source_expanded(SourceModelScope::Repo, idx);
+        ui_state::toggle_source_expanded(idx);
     });
 
     let tx = app_tx.clone();
@@ -501,6 +498,25 @@ fn wire_navigation(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
         if let Some(ui) = ui_weak.upgrade() {
             ui.set_setup_added_repo(SharedString::default());
             ui.set_current_page(page);
+        }
+    });
+
+    let ui_weak = ui.as_weak();
+    ui.on_select_source(move |idx| {
+        if let Some(ui) = ui_weak.upgrade() {
+            ui_state::select_source(&ui, idx);
+        }
+    });
+
+    // Overview rows and Retention overrides. A label the sidebar does not
+    // list (e.g. "source 2" for an entry whose label needs expansion) opens
+    // Advanced, as the Retention link did before.
+    let ui_weak = ui.as_weak();
+    ui.on_open_source(move |label| {
+        let Some(ui) = ui_weak.upgrade() else { return };
+        if !ui_state::open_source(&ui, label.as_str()) {
+            ui.set_setup_added_repo(SharedString::default());
+            ui.set_current_page(Page::Advanced);
         }
     });
 

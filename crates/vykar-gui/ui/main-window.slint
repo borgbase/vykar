@@ -8,7 +8,7 @@ import { SourcesStep } from "components/sources_step.slint";
 import { RepoLocationStep, PassphraseStep, FinishStep } from "components/repository_steps.slint";
 import { SnapshotsPage } from "pages/snapshots.slint";
 import { FindPage } from "pages/find.slint";
-import { SourcesPage } from "pages/sources.slint";
+import { SourcePage } from "pages/source.slint";
 import { AdvancedPage } from "pages/advanced.slint";
 import { RetentionPage } from "pages/retention.slint";
 import { SchedulePage } from "pages/schedule.slint";
@@ -47,6 +47,11 @@ export component MainWindow inherits Window {
     in-out property <[SourceInfo]> source_model: [];
     // Per-repo filtered source model for the Summary page
     in-out property <[SourceInfo]> repo_source_model: [];
+    // Sidebar SOURCES list: the resolved sources, or the raw ones when
+    // nothing resolves (sources_unresolved). Selection follows the label (Rust).
+    in-out property <[SourceInfo]> source_nav_model: [];
+    in-out property <bool> sources_unresolved: false;
+    in-out property <int> current_source_index: -1;
 
     // Snapshot table
     in-out property <[[StandardListViewItem]]> snapshot_rows: [];
@@ -84,6 +89,7 @@ export component MainWindow inherits Window {
     in-out property <SetupStep> setup_step: SetupStep.sources;
     // The top-level Overview is shown: selected, or a repo page restored with no repos.
     property <bool> home_shown: root.current_page == Page.home
+        || root.current_page == Page.sources
         || (root.no_repos && root.repo_scoped_page);
     property <string> add_source_blocked:
         !FormState.loaded ? ""
@@ -153,8 +159,7 @@ export component MainWindow inherits Window {
     callback clear_sessions_clicked();
     callback backup_repo_clicked(/* index */ int);
     callback retry_repo(/* repo_name */ string);
-    callback backup_source_clicked(/* index */ int);
-    callback toggle_source_expanded(/* index */ int);
+    callback backup_source_clicked(/* label */ string);
     callback backup_repo_source_clicked(/* index */ int);
     callback toggle_repo_source_expanded(/* index */ int);
     callback refresh_snapshots_clicked();
@@ -169,6 +174,8 @@ export component MainWindow inherits Window {
     callback snapshot_sort_descending(/* column */ int);
     callback find_search_clicked();
     callback select_page(Page);
+    callback select_source(/* index */ int);
+    callback open_source(/* label */ string);
     callback add_source_clicked();
     callback add_repository_clicked();
     callback setup_cancel();
@@ -186,6 +193,11 @@ export component MainWindow inherits Window {
         ? root.repo_model[root.current_repo_index]
         : { name: "", url: "", snapshots: "", last_snapshot: "", size: "" };
 
+    property <bool> active_source_found: root.current_source_index >= 0
+        && root.current_source_index < root.source_nav_model.length;
+    property <SourceInfo> active_source: root.active_source_found
+        ? root.source_nav_model[root.current_source_index] : { label: "" };
+
     property <string> active_repo_title_suffix:
         root.active_repo.name != "" ? " - " + root.active_repo.name : "";
 
@@ -195,7 +207,7 @@ export component MainWindow inherits Window {
         : root.current_page == Page.summary ? "Summary" + root.active_repo_title_suffix + " - Vykar Backup"
         : root.current_page == Page.snapshots ? "Snapshots" + root.active_repo_title_suffix + " - Vykar Backup"
         : root.current_page == Page.find ? "Find Files" + root.active_repo_title_suffix + " - Vykar Backup"
-        : root.current_page == Page.sources ? "Sources - Vykar Backup"
+        : root.current_page == Page.source ? "Source" + (root.active_source_found ? " - " + root.active_source.label : "") + " - Vykar Backup"
         : root.current_page == Page.advanced ? "Advanced Config - Vykar Backup"
         : root.current_page == Page.log ? "Activity Log - Vykar Backup"
         : root.current_page == Page.retention ? "Retention - Vykar Backup"
@@ -325,15 +337,30 @@ export component MainWindow inherits Window {
                                 }
                             }
 
+                            // SOURCES
+                            SideBarSection {
+                                title: "SOURCES";
+                                if FormState.loaded && root.source_nav_model.length == 0: Text {
+                                    text: "No sources configured";
+                                    color: #888888;
+                                    font-size: 11px;
+                                    wrap: word-wrap;
+                                }
+                                for source[idx] in root.source_nav_model: SideBarItem {
+                                    text: source.label;
+                                    selected: root.current_page == Page.source
+                                        && root.current_source_index == idx;
+                                    clicked => { root.select_source(idx); }
+                                }
+                                SideBarActionRow {
+                                    text: "+ Add source";
+                                    clicked => { root.add_source_clicked(); }
+                                }
+                            }
+
                             // CONFIG
                             SideBarSection {
                                 title: "CONFIG";
-                                SideBarItem {
-                                    text: "Sources";
-                                    count: root.source_model.length;
-                                    selected: root.current_page == Page.sources;
-                                    clicked => { root.select_page(Page.sources); }
-                                }
                                 SideBarItem {
                                     text: "Retention";
                                     selected: root.current_page == Page.retention;
@@ -396,7 +423,7 @@ export component MainWindow inherits Window {
                     add_repository_blocked: root.add_repository_blocked;
                     add_repository_waiting: root.add_repository_waiting;
                     open_repo(i) => { root.select_repo_and_page(i, Page.summary); }
-                    open_sources => { root.select_page(Page.sources); }
+                    open_source(label) => { root.open_source(label); }
                     add_repository => { root.add_repository_clicked(); }
                     add_source => { root.add_source_clicked(); }
                     open_advanced => { root.select_page(Page.advanced); }
@@ -414,7 +441,7 @@ export component MainWindow inherits Window {
                     view_all_snapshots_clicked => {
                         root.select_repo_and_page(root.current_repo_index, Page.snapshots);
                     }
-                    view_all_sources_clicked => { root.select_page(Page.sources); }
+                    view_all_sources_clicked => { root.select_page(Page.home); }
                     schedule_clicked => { root.select_page(Page.schedule); }
                     toggle_source_expanded(i) => { root.toggle_repo_source_expanded(i); }
                     backup_source(i) => { root.backup_repo_source_clicked(i); }
@@ -447,17 +474,14 @@ export component MainWindow inherits Window {
                     search_clicked => { root.find_search_clicked(); }
                 }
 
-                if !root.setup_active && root.current_page == Page.sources: SourcesPage {
-                    source_model: root.source_model;
-                    sources_pending: FormState.sources_pending;
+                if !root.setup_active && root.current_page == Page.source: SourcePage {
+                    source: root.active_source;
+                    found: root.active_source_found;
+                    unresolved: root.sources_unresolved;
                     operation_busy: root.operation_busy;
-                    can_add_source: root.can_add_source;
-                    add_source_blocked: root.add_source_blocked;
-                    add_source_clicked => { root.add_source_clicked(); }
+                    backup_clicked => { root.backup_source_clicked(root.active_source.label); }
                     open_advanced => { root.select_page(Page.advanced); }
-                    backup_source(i) => { root.backup_source_clicked(i); }
-                    toggle_source_expanded(i) => { root.toggle_source_expanded(i); }
-                    edit_config_clicked => { root.select_page(Page.advanced); }
+                    open_overview => { root.select_page(Page.home); }
                 }
 
                 if !root.setup_active && root.current_page == Page.advanced: AdvancedPage {
@@ -482,8 +506,12 @@ export component MainWindow inherits Window {
                 if !root.setup_active && root.current_page == Page.retention: RetentionPage {
                     editor_dirty: root.editor_dirty;
                     open_advanced => { root.select_page(Page.advanced); }
-                    override_clicked(is_source) => {
-                        root.select_page(is_source ? Page.sources : Page.advanced);
+                    override_clicked(name, is_source) => {
+                        if (is_source) {
+                            root.open_source(name);
+                        } else {
+                            root.select_page(Page.advanced);
+                        }
                     }
                 }
 

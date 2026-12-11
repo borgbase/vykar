@@ -1,6 +1,52 @@
 import { Button, GroupBox } from "std-widgets.slint";
 import { SourceInfo } from "types.slint";
 
+// What a source resolves to: folders, exclusions, options, targets, hooks.
+export component SourceDetails inherits VerticalLayout {
+    in property <SourceInfo> source;
+    spacing: 6px;
+    VerticalLayout {
+        spacing: 2px;
+        Text { text: "Folders"; font-weight: 700; font-size: 11px; color: #888888; }
+        Text { text: root.source.detail_paths; font-size: 11px; wrap: word-wrap; }
+    }
+    if root.source.detail_excludes != "": VerticalLayout {
+        spacing: 2px;
+        Text { text: "Exclusions"; font-weight: 700; font-size: 11px; color: #888888; }
+        Text { text: root.source.detail_excludes; font-size: 11px; wrap: word-wrap; }
+    }
+    if root.source.detail_exclude_if_present != "": VerticalLayout {
+        spacing: 2px;
+        Text { text: "Exclude If Present"; font-weight: 700; font-size: 11px; color: #888888; }
+        Text { text: root.source.detail_exclude_if_present; font-size: 11px; wrap: word-wrap; }
+    }
+    if root.source.detail_flags != "": VerticalLayout {
+        spacing: 2px;
+        Text { text: "Options"; font-weight: 700; font-size: 11px; color: #888888; }
+        Text { text: root.source.detail_flags; font-size: 11px; }
+    }
+    if root.source.target_repos != "": VerticalLayout {
+        spacing: 2px;
+        Text { text: "Target Repositories"; font-weight: 700; font-size: 11px; color: #888888; }
+        Text { text: root.source.target_repos; font-size: 11px; }
+    }
+    if root.source.detail_command_dumps != "": VerticalLayout {
+        spacing: 2px;
+        Text { text: "Command Dumps"; font-weight: 700; font-size: 11px; color: #888888; }
+        Text { text: root.source.detail_command_dumps; font-size: 11px; wrap: word-wrap; }
+    }
+    if root.source.detail_hooks != "": VerticalLayout {
+        spacing: 2px;
+        Text { text: "Hooks"; font-weight: 700; font-size: 11px; color: #888888; }
+        Text { text: root.source.detail_hooks; font-size: 11px; wrap: word-wrap; }
+    }
+    if root.source.detail_retention != "": VerticalLayout {
+        spacing: 2px;
+        Text { text: "Retention"; font-weight: 700; font-size: 11px; color: #888888; }
+        Text { text: root.source.detail_retention; font-size: 11px; }
+    }
+}
+
 export component SourceRow inherits GroupBox {
     in property <SourceInfo> source;
     in property <bool> operation_busy;
@@ -69,51 +115,11 @@ export component SourceRow inherits GroupBox {
             }
         }
         // Expanded detail section
-        if root.source.expanded: VerticalLayout {
+        if root.source.expanded: SourceDetails {
+            source: root.source;
             padding-left: 42px;
             padding-right: 8px;
             padding-bottom: 8px;
-            spacing: 6px;
-            VerticalLayout {
-                spacing: 2px;
-                Text { text: "Folders"; font-weight: 700; font-size: 11px; color: #888888; }
-                Text { text: root.source.detail_paths; font-size: 11px; wrap: word-wrap; }
-            }
-            if root.source.detail_excludes != "": VerticalLayout {
-                spacing: 2px;
-                Text { text: "Exclusions"; font-weight: 700; font-size: 11px; color: #888888; }
-                Text { text: root.source.detail_excludes; font-size: 11px; wrap: word-wrap; }
-            }
-            if root.source.detail_exclude_if_present != "": VerticalLayout {
-                spacing: 2px;
-                Text { text: "Exclude If Present"; font-weight: 700; font-size: 11px; color: #888888; }
-                Text { text: root.source.detail_exclude_if_present; font-size: 11px; wrap: word-wrap; }
-            }
-            if root.source.detail_flags != "": VerticalLayout {
-                spacing: 2px;
-                Text { text: "Options"; font-weight: 700; font-size: 11px; color: #888888; }
-                Text { text: root.source.detail_flags; font-size: 11px; }
-            }
-            VerticalLayout {
-                spacing: 2px;
-                Text { text: "Target Repositories"; font-weight: 700; font-size: 11px; color: #888888; }
-                Text { text: root.source.target_repos; font-size: 11px; }
-            }
-            if root.source.detail_command_dumps != "": VerticalLayout {
-                spacing: 2px;
-                Text { text: "Command Dumps"; font-weight: 700; font-size: 11px; color: #888888; }
-                Text { text: root.source.detail_command_dumps; font-size: 11px; wrap: word-wrap; }
-            }
-            if root.source.detail_hooks != "": VerticalLayout {
-                spacing: 2px;
-                Text { text: "Hooks"; font-weight: 700; font-size: 11px; color: #888888; }
-                Text { text: root.source.detail_hooks; font-size: 11px; wrap: word-wrap; }
-            }
-            if root.source.detail_retention != "": VerticalLayout {
-                spacing: 2px;
-                Text { text: "Retention"; font-weight: 700; font-size: 11px; color: #888888; }
-                Text { text: root.source.detail_retention; font-size: 11px; }
-            }
         }
     }
 }

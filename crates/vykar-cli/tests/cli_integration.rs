@@ -2048,6 +2048,110 @@ fn cli_snapshot_diff_empty_diff_reports_no_changes() {
 }
 
 #[test]
+fn cli_snapshot_diff_skips_unavailable_repo_when_both_found() {
+    let fx = CliFixture::new();
+    let missing_repo = fx._tmp.path().join("unmounted").join("remote-repo");
+
+    let config = format!(
+        "repositories:\n  - url: {}\n    label: local\n  - url: {}\n    label: remote\n{}sources: []\n",
+        yaml_quote_path(&fx.repo_dir),
+        yaml_quote_path(&missing_repo),
+        enc_yaml(),
+    );
+    std::fs::write(&fx.config_path, config).unwrap();
+    let cfg = fx.config_path.to_string_lossy().to_string();
+    let source = fx.source_a.to_string_lossy().to_string();
+
+    fx.run_ok(&["--config", &cfg, "init", "-R", "local"]);
+
+    std::fs::write(fx.source_a.join("modified.txt"), b"before").unwrap();
+    let out1 = fx.run_ok(&["--config", &cfg, "backup", "-R", "local", &source]);
+    let snap1 = parse_snapshot_name(&out1);
+    std::thread::sleep(Duration::from_millis(10));
+    std::fs::write(fx.source_a.join("modified.txt"), b"after").unwrap();
+    std::fs::write(fx.source_a.join("added.txt"), b"added").unwrap();
+    let out2 = fx.run_ok(&["--config", &cfg, "backup", "-R", "local", &source]);
+    let snap2 = parse_snapshot_name(&out2);
+
+    // Without -R, auto-probe should skip the unavailable repo and diff in local.
+    let output = fx.run(&["--config", &cfg, "snapshot", "diff", &snap1, &snap2]);
+    assert!(
+        output.status.success(),
+        "expected snapshot diff to skip unavailable repo, got:\nstdout:\n{}\nstderr:\n{}",
+        stdout(&output),
+        stderr(&output)
+    );
+    let diff = stdout(&output);
+    let err = stderr(&output);
+    assert!(
+        diff.contains("Modified") && diff.contains("modified.txt"),
+        "expected modified row, got:\n{diff}"
+    );
+    assert!(
+        diff.contains("Added") && diff.contains("added.txt"),
+        "expected added row, got:\n{diff}"
+    );
+    assert!(
+        err.contains("Warning:") && err.contains("remote"),
+        "expected warning mentioning skipped unavailable repo, got:\n{err}"
+    );
+
+    // When a snapshot is not found in the available repo, still report probe errors.
+    let (_out, probe_err) = fx.run_err(&["--config", &cfg, "snapshot", "diff", &snap1, "missing"]);
+    assert!(
+        probe_err.contains("could not probe all repositories") && probe_err.contains("remote"),
+        "expected probe error when snapshot missing from available repo, got:\n{probe_err}"
+    );
+}
+
+#[test]
+fn cli_snapshot_info_skips_unavailable_repo_when_found() {
+    let fx = CliFixture::new();
+    let missing_repo = fx._tmp.path().join("unmounted").join("remote-repo");
+
+    let config = format!(
+        "repositories:\n  - url: {}\n    label: local\n  - url: {}\n    label: remote\n{}sources: []\n",
+        yaml_quote_path(&fx.repo_dir),
+        yaml_quote_path(&missing_repo),
+        enc_yaml(),
+    );
+    std::fs::write(&fx.config_path, config).unwrap();
+    let cfg = fx.config_path.to_string_lossy().to_string();
+    let source = fx.source_a.to_string_lossy().to_string();
+
+    fx.run_ok(&["--config", &cfg, "init", "-R", "local"]);
+
+    std::fs::write(fx.source_a.join("file.txt"), b"hello").unwrap();
+    let out = fx.run_ok(&["--config", &cfg, "backup", "-R", "local", &source]);
+    let snap = parse_snapshot_name(&out);
+
+    let output = fx.run(&["--config", &cfg, "snapshot", "info", &snap]);
+    assert!(
+        output.status.success(),
+        "expected snapshot info to skip unavailable repo, got:\nstdout:\n{}\nstderr:\n{}",
+        stdout(&output),
+        stderr(&output)
+    );
+    assert!(
+        stdout(&output).contains(&snap),
+        "expected snapshot info for {snap}, got:\n{}",
+        stdout(&output)
+    );
+    assert!(
+        stderr(&output).contains("Warning:") && stderr(&output).contains("remote"),
+        "expected warning mentioning skipped unavailable repo, got:\n{}",
+        stderr(&output)
+    );
+
+    // When the snapshot is not found in any available repo, still report probe errors.
+    let (_out, probe_err) = fx.run_err(&["--config", &cfg, "snapshot", "info", "missing"]);
+    assert!(
+        probe_err.contains("could not probe all repositories") && probe_err.contains("remote"),
+        "expected probe error when snapshot missing from available repo, got:\n{probe_err}"
+    );
+}
+
+#[test]
 fn cli_snapshot_delete_latest_rejects_alias() {
     let fx = CliFixture::new();
     write_test_config(&fx.config_path, &fx.repo_dir);

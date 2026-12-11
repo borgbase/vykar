@@ -479,6 +479,7 @@ export component MainWindow inherits Window {
                     found: root.active_source_found;
                     unresolved: root.sources_unresolved;
                     operation_busy: root.operation_busy;
+                    editor_dirty: root.editor_dirty;
                     backup_clicked => { root.backup_source_clicked(root.active_source.label); }
                     open_advanced => { root.select_page(Page.advanced); }
                     open_overview => { root.select_page(Page.home); }

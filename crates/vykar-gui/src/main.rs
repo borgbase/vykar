@@ -27,6 +27,7 @@ mod progress;
 mod repo_helpers;
 mod repo_settings;
 mod scheduler;
+mod source_form;
 mod source_page;
 mod state;
 mod tray;

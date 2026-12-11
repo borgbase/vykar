@@ -74,7 +74,7 @@ pub(crate) fn label_note(existing_plain: &[String], added: usize) -> LabelNote {
 
 /// `path` with `~` expanded and trailing separators trimmed; a path that is
 /// only separators is kept as is.
-fn comparable(path: &str) -> String {
+pub(crate) fn comparable(path: &str) -> String {
     let expanded = expand_tilde(path);
     let trimmed = expanded.trim_end_matches(['/', '\\']);
     if trimmed.is_empty() {
@@ -151,7 +151,7 @@ pub(crate) fn sources_readonly(cfg: &EditableConfig) -> String {
     }
 }
 
-fn string_model(items: Vec<String>) -> ModelRc<SharedString> {
+pub(crate) fn string_model(items: Vec<String>) -> ModelRc<SharedString> {
     ModelRc::new(VecModel::from(
         items
             .into_iter()

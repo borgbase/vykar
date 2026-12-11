@@ -272,6 +272,10 @@ pub(crate) enum FormId {
     RepositoryRemoval,
     /// Add source (setup shell sources step).
     Sources,
+    /// Save on the source page (UpdateSource or ConvertPlainSources).
+    Source,
+    /// "Remove source" on the source page.
+    SourceRemoval,
 }
 
 /// The raw view the form pages are seeded from. `revision` is echoed back in

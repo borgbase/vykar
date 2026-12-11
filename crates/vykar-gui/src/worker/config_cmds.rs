@@ -52,8 +52,8 @@ pub(super) enum ApplyScope {
     /// Repositories may have changed: drop cached card data and closed
     /// upgrade offers, and re-probe every repository.
     Full,
-    /// Only top-level retention or schedule, or sources, changed: keep card
-    /// data, no re-probe.
+    /// Only top-level retention or schedule, or the sources list, changed:
+    /// keep card data, no re-probe.
     SettingsOnly,
 }
 
@@ -65,11 +65,11 @@ impl ApplyScope {
             | ConfigEdit::AddSources(_)
             | ConfigEdit::AddSource(_)
             | ConfigEdit::UpdateSource { .. }
-            | ConfigEdit::ConvertPlainSources { .. } => Self::SettingsOnly,
+            | ConfigEdit::ConvertPlainSources { .. }
+            | ConfigEdit::RemoveSource { .. } => Self::SettingsOnly,
             ConfigEdit::UpdateRepository { .. }
             | ConfigEdit::AddRepository(_)
-            | ConfigEdit::RemoveRepository { .. }
-            | ConfigEdit::RemoveSource { .. } => Self::Full,
+            | ConfigEdit::RemoveRepository { .. } => Self::Full,
         }
     }
 }
@@ -1216,6 +1216,70 @@ mod tests {
     }
 
     #[test]
+    fn convert_plain_sources_keeps_label() {
+        const PLAIN: &str = "repositories:\n  - url: '{repo}'\n    label: nas\n\
+                             encryption:\n  mode: aes256gcm\n  passphrase: gui-test\n\
+                             sources:\n  - '{tmp}'\n";
+        let mut h = custom_harness(PLAIN);
+        h.ctx
+            .repo_info
+            .insert("dummy".into(), needs_upgrade_card("nas", "dummy", 1));
+        let label = vykar_core::config::label_from_path(&h.tmp.path().display().to_string());
+        let before = h
+            .ctx
+            .runtime
+            .repos
+            .first()
+            .unwrap()
+            .sources
+            .first()
+            .unwrap();
+        assert_eq!(before.label, label);
+        let rev = h.ctx.config_revision;
+        handle_edit_config(
+            &mut h.ctx,
+            ConfigEdit::ConvertPlainSources {
+                label: label.clone(),
+                form: SourceForm {
+                    one_file_system: FieldEdit::Set(true),
+                    ..SourceForm::default()
+                },
+            },
+            FormId::Source,
+            rev,
+        );
+        assert_eq!(edit_result(&events(&h)), (FormId::Source, None));
+        let sources = &h.ctx.runtime.repos.first().unwrap().sources;
+        assert_eq!(sources.len(), 1);
+        let source = sources.first().unwrap();
+        assert_eq!(source.label, label);
+        assert!(source.one_file_system);
+        assert!(h.ctx.repo_info.contains_key("dummy"));
+        assert!(!fetch_queued(&h));
+    }
+
+    #[test]
+    fn remove_source_keeps_card_data() {
+        let mut h = base_harness();
+        h.ctx
+            .repo_info
+            .insert("dummy".into(), needs_upgrade_card("nas", "dummy", 1));
+        let rev = h.ctx.config_revision;
+        handle_edit_config(
+            &mut h.ctx,
+            ConfigEdit::RemoveSource { index: 0 },
+            FormId::SourceRemoval,
+            rev,
+        );
+        assert_eq!(edit_result(&events(&h)), (FormId::SourceRemoval, None));
+        // The last source is gone and the config still loads.
+        assert!(h.ctx.runtime.repos.first().unwrap().sources.is_empty());
+        assert!(vykar_core::config::load_and_resolve(&config_path(&h)).is_ok());
+        assert!(h.ctx.repo_info.contains_key("dummy"));
+        assert!(!fetch_queued(&h));
+    }
+
+    #[test]
     fn apply_scope_of_edit() {
         let cases = [
             (ConfigEdit::SetRetention(None), ApplyScope::SettingsOnly),
@@ -1251,7 +1315,10 @@ mod tests {
                 },
                 ApplyScope::SettingsOnly,
             ),
-            (ConfigEdit::RemoveSource { index: 0 }, ApplyScope::Full),
+            (
+                ConfigEdit::RemoveSource { index: 0 },
+                ApplyScope::SettingsOnly,
+            ),
         ];
         for (edit, scope) in cases {
             assert_eq!(ApplyScope::of_edit(&edit), scope, "{edit:?}");

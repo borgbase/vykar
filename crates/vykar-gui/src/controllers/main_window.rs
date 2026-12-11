@@ -9,6 +9,7 @@ use crate::controllers;
 use crate::messages::{AppCommand, FormId, UiEvent};
 use crate::repo_helpers::send_log;
 use crate::repo_settings;
+use crate::source_form;
 use crate::ui_state;
 use crate::view_models::to_find_groups_model;
 use crate::{FormState, MainWindow, Page, TreeRowData};
@@ -57,6 +58,7 @@ pub(crate) fn wire_callbacks(
     wire_config_editor(ui, &app_tx);
     wire_config_forms(ui, &app_tx);
     wire_repo_settings(ui, &app_tx);
+    wire_source_form(ui, &app_tx);
     wire_add_sources(ui, &app_tx);
     wire_add_repository(ui, &app_tx);
     wire_backup_actions(ui, &app_tx);
@@ -295,22 +297,13 @@ fn wire_add_sources(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
             return;
         }
         g.set_src_picking(true);
-        let weak = ui.as_weak();
-        // The dialog blocks; keep it off the UI thread (as restore does).
-        std::thread::spawn(move || {
-            let start = vykar_common::paths::home_dir()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default();
-            let picked = tinyfiledialogs::select_folder_dialog("Add folder to back up", &start);
-            let _ = slint::invoke_from_event_loop(move || {
-                let Some(ui) = weak.upgrade() else { return };
-                ui.global::<FormState>().set_src_picking(false);
-                if let Some(path) = picked
-                    && ui.get_setup_active()
-                {
-                    add_sources::add_folder(&ui, path);
-                }
-            });
+        pick_folder(&ui, "Add folder to back up", |ui, picked| {
+            ui.global::<FormState>().set_src_picking(false);
+            if let Some(path) = picked
+                && ui.get_setup_active()
+            {
+                add_sources::add_folder(ui, path);
+            }
         });
     });
 
@@ -339,6 +332,189 @@ fn wire_add_sources(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
             edit: ConfigEdit::AddSources(paths),
             form: FormId::Sources,
             revision: ui_state::config_forms_revision(),
+        });
+    });
+}
+
+/// Open the blocking folder dialog off the UI thread (as restore does), starting
+/// at the home folder, and run `done` on the event loop with the pick.
+fn pick_folder(
+    ui: &MainWindow,
+    title: &'static str,
+    done: impl FnOnce(&MainWindow, Option<String>) + Send + 'static,
+) {
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let start = vykar_common::paths::home_dir()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        let picked = tinyfiledialogs::select_folder_dialog(title, &start);
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                done(&ui, picked);
+            }
+        });
+    });
+}
+
+/// Source page form: Save, Discard, list and repository edits, Remove source.
+fn wire_source_form(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
+    let g = ui.global::<FormState>();
+
+    let tx = app_tx.clone();
+    let ui_weak = ui.as_weak();
+    g.on_save_source_form(move || {
+        let Some(ui) = ui_weak.upgrade() else { return };
+        let g = ui.global::<FormState>();
+        if !may_save_form(&ui, &g, |g, msg| g.set_sf_error(msg)) {
+            return;
+        }
+        let Some(live) = source_form::current(&ui) else {
+            return;
+        };
+        let Some(seed) = live.seed.as_ref() else {
+            return;
+        };
+        let values = g.get_sf_values();
+        let toggles = source_form::Toggles {
+            one_file_system: values.one_file_system,
+            git_ignore: values.git_ignore,
+            xattrs: values.xattrs,
+            eip_inherit: values.eip_inherit,
+        };
+        let flags = source_form::repo_flags(&g);
+        match source_form::build_edit(seed, &live.lists, toggles, g.get_sf_repos_all(), &flags) {
+            Ok(None) => g.invoke_discard_source_form(),
+            Err(msg) => g.set_sf_error(msg.into()),
+            Ok(Some(edit)) => {
+                g.set_sf_error(SharedString::default());
+                g.set_sf_saving(true);
+                ui_state::set_saving_source(live.key.1.clone());
+                let _ = tx.send(AppCommand::EditConfig {
+                    edit,
+                    form: FormId::Source,
+                    revision: live.key.0,
+                });
+            }
+        }
+    });
+
+    let ui_weak = ui.as_weak();
+    g.on_discard_source_form(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            source_form::seed(&ui, true);
+        }
+    });
+
+    let ui_weak = ui.as_weak();
+    g.on_sf_add_folder(move || {
+        let Some(ui) = ui_weak.upgrade() else { return };
+        let g = ui.global::<FormState>();
+        if g.get_sf_picking() {
+            return;
+        }
+        let Some(picked_for) = ui_state::source_form_key() else {
+            return;
+        };
+        g.set_sf_picking(true);
+        pick_folder(&ui, "Add folder to this source", move |ui, picked| {
+            ui.global::<FormState>().set_sf_picking(false);
+            if let Some(path) = picked
+                && source_form::pick_applies(&picked_for)
+                && ui.get_current_page() == Page::Source
+                && !ui.get_setup_active()
+            {
+                source_form::add_folder(ui, path);
+            }
+        });
+    });
+
+    let ui_weak = ui.as_weak();
+    g.on_sf_remove_folder(move |index| {
+        if let Some(ui) = ui_weak.upgrade() {
+            source_form::remove_folder(&ui, index);
+        }
+    });
+
+    let ui_weak = ui.as_weak();
+    g.on_sf_add_exclude(move |text| {
+        if let Some(ui) = ui_weak.upgrade() {
+            source_form::add_exclude(&ui, &text);
+        }
+    });
+
+    let ui_weak = ui.as_weak();
+    g.on_sf_remove_exclude(move |index| {
+        if let Some(ui) = ui_weak.upgrade() {
+            source_form::remove_exclude(&ui, index);
+        }
+    });
+
+    let ui_weak = ui.as_weak();
+    g.on_sf_add_eip(move |text| {
+        if let Some(ui) = ui_weak.upgrade() {
+            source_form::add_eip(&ui, &text);
+        }
+    });
+
+    let ui_weak = ui.as_weak();
+    g.on_sf_remove_eip(move |index| {
+        if let Some(ui) = ui_weak.upgrade() {
+            source_form::remove_eip(&ui, index);
+        }
+    });
+
+    let ui_weak = ui.as_weak();
+    g.on_sf_repo_toggled(move |index| {
+        if let Some(ui) = ui_weak.upgrade() {
+            source_form::repo_toggled(&ui, index);
+        }
+    });
+
+    let ui_weak = ui.as_weak();
+    g.on_sf_repos_all_toggled(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            source_form::repos_all_toggled(&ui);
+        }
+    });
+
+    let tx = app_tx.clone();
+    let ui_weak = ui.as_weak();
+    g.on_remove_source(move || {
+        let Some(ui) = ui_weak.upgrade() else { return };
+        let g = ui.global::<FormState>();
+        if !may_save_form(&ui, &g, |g, msg| g.set_sf_error(msg)) {
+            return;
+        }
+        let Some(live) = source_form::current(&ui) else {
+            return;
+        };
+        let removal = match live.remove {
+            Ok(removal) => removal,
+            Err(msg) => return g.set_sf_error(msg.into()),
+        };
+        let Some(label) = ui_state::selected_source() else {
+            return;
+        };
+        let revision = live.key.0;
+        let confirmed = tinyfiledialogs::message_box_yes_no(
+            "Remove Source",
+            &source_form::remove_confirm_text(&label, removal.has_retention),
+            tinyfiledialogs::MessageBoxIcon::Question,
+            tinyfiledialogs::YesNo::No,
+        );
+        if confirmed == tinyfiledialogs::YesNo::No {
+            return;
+        }
+        g.set_sf_error(SharedString::default());
+        g.set_sf_saving(true);
+        ui_state::set_removing_source(Some(label));
+        let _ = tx.send(AppCommand::EditConfig {
+            edit: ConfigEdit::RemoveSource {
+                index: removal.index,
+            },
+            form: FormId::SourceRemoval,
+            revision,
         });
     });
 }

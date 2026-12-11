@@ -120,10 +120,6 @@ pub(crate) fn raw_sources(cfg: &EditableConfig) -> Vec<RawSourceEntry> {
 /// when no raw entry has that label, or more than one does (the file changed
 /// since it was loaded, or a label is only known after expansion): the caller
 /// then shows the source read-only.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the source form (part 3) calls it")
-)]
 pub(crate) fn raw_source_for(cfg: &EditableConfig, label: &str) -> Option<RawSource> {
     let mut hits = raw_sources(cfg)
         .into_iter()

@@ -1,8 +1,8 @@
 //! Form pages (Retention, Schedule): conversion between the config edit
 //! layer's view and the Slint form state, and seeding from ConfigForms. The
-//! repository Settings page is in `repo_settings`; the Add source step's
-//! state (sources_readonly, sources_pending, the label note) is seeded
-//! through `add_sources`.
+//! repository Settings page is in `repo_settings`, the source page's form in
+//! `source_form`; the Add source step's state (sources_readonly,
+//! sources_pending, the label note) is seeded through `add_sources`.
 
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use vykar_core::config::edit::{
@@ -327,6 +327,7 @@ pub(crate) fn apply_forms(ui: &MainWindow, data: FormsData) {
     g.set_schedule_error(SharedString::default());
     g.set_repo_settings_error(SharedString::default());
     g.set_src_error(SharedString::default());
+    g.set_sf_error(SharedString::default());
     match &data.config {
         Err(msg) => g.set_unavailable(msg.as_str().into()),
         Ok(cfg) => {
@@ -391,6 +392,23 @@ pub(crate) fn apply_edit_result(ui: &MainWindow, form: FormId, error: Option<Str
             g.set_repo_settings_error(error);
             if succeeded {
                 crate::repo_settings::after_removal(ui, removed.as_deref());
+            }
+        }
+        FormId::Source => {
+            g.set_sf_saving(false);
+            if ui_state::take_saving_source() == ui_state::selected_source() {
+                g.set_sf_error(error);
+            }
+        }
+        FormId::SourceRemoval => {
+            g.set_sf_saving(false);
+            let removed = ui_state::take_removing_source();
+            let succeeded = error.is_empty();
+            if removed == ui_state::selected_source() {
+                g.set_sf_error(error);
+            }
+            if succeeded {
+                crate::source_form::after_removal(ui, removed.as_deref());
             }
         }
         FormId::Sources => {

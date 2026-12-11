@@ -35,6 +35,23 @@ export struct RepoSettingsValues {
     comp_level: int,
 }
 
+// Checkbox values of the source form; the baseline is the last seed.
+export struct SourceFormValues {
+    one_file_system: bool,
+    git_ignore: bool,
+    xattrs: bool,
+    eip_inherit: bool,     // use the global exclude_if_present list
+}
+
+// One repository checkbox on the source page. checked is written back by
+// the CheckBox (two-way binding to the model row).
+export struct SourceRepoChoice {
+    name: string,
+    checked: bool,
+    enabled: bool,
+    note: string,
+}
+
 // State of the config form pages. Widgets bind the flat properties with <=>,
 // so a re-seed from Rust is always shown; dirty compares against the baseline.
 export global FormState {
@@ -194,6 +211,43 @@ export global FormState {
         root.repo_settings_error = "";
     }
 
+    // Source page form for the selected source. Lists and repository choices
+    // are owned by Rust; sf_lists_dirty says whether they differ from the seed.
+    in-out property <bool> sf_present;          // seeded for an editable source
+    in-out property <string> sf_readonly;       // "" or why it is read-only
+    in-out property <string> sf_label_text;     // the entry's label key ("" = none)
+    in-out property <string> sf_convert_note;   // plain group: what Save does
+    in-out property <[string]> sf_folders;
+    in-out property <[string]> sf_excludes;
+    in-out property <[string]> sf_eip;
+    in-out property <string> sf_eip_global;
+    in-out property <bool> sf_one_file_system;
+    in-out property <bool> sf_git_ignore;
+    in-out property <bool> sf_xattrs;
+    in-out property <bool> sf_eip_inherit;
+    in-out property <string> sf_ofs_note;
+    in-out property <string> sf_gi_note;
+    in-out property <string> sf_xattrs_note;
+    in-out property <string> sf_options_readonly;
+    in-out property <bool> sf_repos_all;        // "All repositories, including ones added later"
+    in-out property <bool> sf_repos_can_limit;  // a labelled repository exists to choose
+    in-out property <[SourceRepoChoice]> sf_repos;
+    in-out property <string> sf_repos_mode;
+    in-out property <string> sf_repos_readonly;
+    in-out property <string> sf_remove_readonly;
+    in-out property <bool> sf_lists_dirty;
+    in-out property <SourceFormValues> sf_baseline;
+    out property <SourceFormValues> sf_values: {
+        one_file_system: root.sf_one_file_system,
+        git_ignore: root.sf_git_ignore,
+        xattrs: root.sf_xattrs,
+        eip_inherit: root.sf_eip_inherit,
+    };
+    out property <bool> sf_dirty: root.sf_values != root.sf_baseline || root.sf_lists_dirty;
+    in-out property <string> sf_error;
+    in-out property <bool> sf_saving;
+    in-out property <bool> sf_picking;          // the folder dialog is open
+
     // Sources: editability of the top-level list and the raw entries
     // (shown on Overview when no repository resolves them).
     in-out property <string> sources_readonly;   // "" = can add, else the reason sentence
@@ -236,7 +290,7 @@ export global FormState {
 
     // One form save at a time: a second one would be refused as stale.
     out property <bool> any_saving: root.retention_saving || root.schedule_saving
-        || root.repo_settings_saving || root.src_saving || root.ar_busy;
+        || root.repo_settings_saving || root.src_saving || root.ar_busy || root.sf_saving;
 
     callback save_retention();
     callback save_schedule();
@@ -248,4 +302,15 @@ export global FormState {
     callback ar_browse();
     callback ar_next();
     callback ar_back();
+    callback save_source_form();
+    callback discard_source_form();
+    callback remove_source();
+    callback sf_add_folder();
+    callback sf_remove_folder(int);
+    callback sf_add_exclude(string);
+    callback sf_remove_exclude(int);
+    callback sf_add_eip(string);
+    callback sf_remove_eip(int);
+    callback sf_repo_toggled(int);
+    callback sf_repos_all_toggled();
 }

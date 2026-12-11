@@ -10,7 +10,7 @@ use crate::messages::{
 };
 use crate::state;
 use crate::view_models::build_repo_source_model;
-use crate::{AppData, MainWindow, Page, RepoInfo, SourceInfo, source_page};
+use crate::{AppData, MainWindow, Page, RepoInfo, SourceInfo, source_form, source_page};
 
 /// Glyph prefixed onto the ID cell when a snapshot row is selected.
 const SELECTED_PREFIX: &str = "● ";
@@ -49,6 +49,12 @@ pub(crate) struct UiState {
     repo_form_key: Option<(u64, Option<String>)>,
     /// The repository a pending "Remove from configuration" removes.
     removing_repo: Option<String>,
+    /// The source form as it is being edited.
+    source_form: Option<source_form::Live>,
+    /// The source label a pending "Remove source" removes.
+    removing_source: Option<String>,
+    /// The source label a pending source form save edits.
+    saving_source: Option<String>,
     /// The Add source step's folder list.
     new_sources: Vec<String>,
     /// The entry the setup flow's location step checked.
@@ -78,6 +84,9 @@ impl UiState {
             forms: None,
             repo_form_key: None,
             removing_repo: None,
+            source_form: None,
+            removing_source: None,
+            saving_source: None,
             new_sources: Vec::new(),
             setup_repo: None,
             auto_open_pending: true,
@@ -221,6 +230,40 @@ pub(crate) fn take_removing_repo() -> Option<String> {
     with_state_mut(|state| state.removing_repo.take())
 }
 
+pub(crate) fn source_form_key() -> Option<(u64, Option<String>)> {
+    with_state(|state| state.source_form.as_ref().map(|live| live.key.clone()))
+}
+
+pub(crate) fn set_source_form(live: Option<source_form::Live>) {
+    with_state_mut(|state| state.source_form = live);
+}
+
+/// Run `f` on the live source form. `f` must not call other ui_state functions.
+pub(crate) fn with_source_form<R>(f: impl FnOnce(&mut Option<source_form::Live>) -> R) -> R {
+    with_state_mut(|state| f(&mut state.source_form))
+}
+
+pub(crate) fn set_removing_source(label: Option<String>) {
+    with_state_mut(|state| state.removing_source = label);
+}
+
+pub(crate) fn take_removing_source() -> Option<String> {
+    with_state_mut(|state| state.removing_source.take())
+}
+
+pub(crate) fn set_saving_source(label: Option<String>) {
+    with_state_mut(|state| state.saving_source = label);
+}
+
+pub(crate) fn take_saving_source() -> Option<String> {
+    with_state_mut(|state| state.saving_source.take())
+}
+
+/// Forget the selected source (after it was removed).
+pub(crate) fn clear_selected_source() {
+    with_state_mut(|state| state.selected_source = None);
+}
+
 /// Run `f` on the Add source step's folder list.
 pub(crate) fn with_new_sources<R>(f: impl FnOnce(&mut Vec<String>) -> R) -> R {
     with_state_mut(|state| f(&mut state.new_sources))
@@ -324,6 +367,7 @@ pub(crate) fn publish_source_nav(ui: &MainWindow) {
     });
     ui.set_sources_unresolved(unresolved);
     ui.set_current_source_index(index);
+    source_form::seed(ui, false);
 }
 
 /// Select the source at `index` of the sidebar list and show its page.
@@ -335,6 +379,7 @@ pub(crate) fn select_source(ui: &MainWindow, index: i32) -> bool {
     ui.set_setup_added_repo(SharedString::default());
     ui.set_current_source_index(index);
     ui.set_current_page(Page::Source);
+    source_form::seed(ui, false);
     true
 }
 

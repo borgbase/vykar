@@ -80,6 +80,13 @@ pub(super) struct Expanded {
     pub(super) vars: Vec<String>,
 }
 
+/// Whether `value` goes through environment expansion when the config is
+/// loaded: it contains `${`. A malformed placeholder counts too (the load
+/// reports it), so a caller never treats such a value as literal text.
+pub fn contains_placeholder(value: &str) -> bool {
+    value.contains("${")
+}
+
 /// Expand ${VAR} and ${VAR:-default} placeholders in one parsed value.
 /// Variables are looked up first in overlay (from env_file), then in
 /// std::env. The result is never parsed as YAML. Errors carry no location;

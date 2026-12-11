@@ -98,6 +98,67 @@ pub fn parse_repo_url(raw: &str) -> Result<ParsedUrl> {
     }
 }
 
+/// The URL text that `parse_repo_url` reads back as `parsed`.
+///
+/// `S3` is written as `s3://host[:port]/bucket[/root]` for an `https://`
+/// endpoint and `s3+http://...` for an `http://` one; `Local` and `Rest`
+/// are returned as they are; `Sftp` as `sftp://[user@]host[:port]path`.
+///
+/// # Errors
+///
+/// Returns an error when the result would not parse back to `parsed`: an
+/// endpoint without `https://`/`http://` or with a path, a bucket with `/`,
+/// characters the URL parser re-encodes or case-folds, leading or trailing
+/// whitespace, a local path containing `://`. The message never contains the
+/// URL, which could carry a token.
+pub fn compose_repo_url(parsed: &ParsedUrl) -> Result<String> {
+    let (kind, candidate) = match parsed {
+        ParsedUrl::Local { path } => ("local", Some(path.clone())),
+        ParsedUrl::Rest { url } => ("REST", Some(url.clone())),
+        ParsedUrl::S3 {
+            bucket,
+            root,
+            endpoint,
+        } => {
+            let split = endpoint
+                .strip_prefix("https://")
+                .map(|rest| ("s3", rest))
+                .or_else(|| {
+                    endpoint
+                        .strip_prefix("http://")
+                        .map(|rest| ("s3+http", rest))
+                });
+            let candidate = split
+                .filter(|(_, host)| !host.is_empty() && !host.contains('/'))
+                .map(|(scheme, host)| {
+                    if root.is_empty() {
+                        format!("{scheme}://{host}/{bucket}")
+                    } else {
+                        format!("{scheme}://{host}/{bucket}/{root}")
+                    }
+                });
+            ("S3", candidate)
+        }
+        ParsedUrl::Sftp {
+            user,
+            host,
+            port,
+            path,
+        } => {
+            let user = user.as_ref().map(|u| format!("{u}@")).unwrap_or_default();
+            let port = port.map(|p| format!(":{p}")).unwrap_or_default();
+            ("SFTP", Some(format!("sftp://{user}{host}{port}{path}")))
+        }
+    };
+    candidate
+        .filter(|c| parse_repo_url(c).ok().as_ref() == Some(parsed))
+        .ok_or_else(|| {
+            VykarError::Config(format!(
+                "this {kind} location cannot be written as a repository URL"
+            ))
+        })
+}
+
 /// Parse an S3 URL (`s3://` or `s3+http://`).
 ///
 /// S3 URLs must always include an endpoint host and bucket path:
@@ -711,5 +772,104 @@ mod tests {
             (55_000..=85_000).contains(&avg_ms),
             "expected avg cumulative backoff near 1 minute, got {avg_ms}ms"
         );
+    }
+
+    fn s3(endpoint: &str, bucket: &str, root: &str) -> ParsedUrl {
+        ParsedUrl::S3 {
+            bucket: bucket.into(),
+            root: root.into(),
+            endpoint: endpoint.into(),
+        }
+    }
+
+    #[test]
+    fn compose_repo_url_round_trips() {
+        let cases = vec![
+            s3("https://s3.example.com", "b", "r"),
+            s3("http://minio.local", "b", "r"),
+            s3("https://minio.local:9000", "b", "nested/deeper/root"),
+            s3("https://s3.example.com", "b", ""),
+            s3("https://[::1]:9000", "b", "r"),
+            s3("https://Example.COM:9000", "Bucket", "r"),
+            ParsedUrl::Local {
+                path: "/backups/repo".into(),
+            },
+            ParsedUrl::Local {
+                path: "relative/repo".into(),
+            },
+            ParsedUrl::Local { path: "./x".into() },
+            ParsedUrl::Local {
+                path: r"C:\Users\me".into(),
+            },
+            ParsedUrl::Rest {
+                url: "https://backup.example.com/repo".into(),
+            },
+            ParsedUrl::Rest {
+                url: "http://localhost:8080/repo".into(),
+            },
+            ParsedUrl::Sftp {
+                user: None,
+                host: "nas.local".into(),
+                port: None,
+                path: "/backups/vykar".into(),
+            },
+            ParsedUrl::Sftp {
+                user: Some("backup".into()),
+                host: "nas.local".into(),
+                port: Some(2222),
+                path: "/repo".into(),
+            },
+        ];
+        for parsed in cases {
+            let url = compose_repo_url(&parsed).unwrap();
+            assert_eq!(parse_repo_url(&url).unwrap(), parsed, "{url}");
+        }
+    }
+
+    #[test]
+    fn compose_repo_url_inverts_canonical_parse() {
+        for url in [
+            "/backups/repo",
+            "./my-repo",
+            "my-repo",
+            "s3://s3.us-east-1.amazonaws.com/my-bucket/vykar",
+            "s3://s3.us-east-1.amazonaws.com/my-bucket/backups/vykar",
+            "s3://minio.local:9000/my-bucket/vykar",
+            "s3://s3.example.com/my-bucket/vykar",
+            "s3+http://minio.local:9000/my-bucket/vykar",
+            "sftp://nas.local/backups/vykar",
+            "sftp://backup@nas.local/repo",
+            "sftp://backup@nas.local:2222/repo",
+            "https://backup.example.com/repo",
+            "http://localhost:8080/repo",
+        ] {
+            let parsed = parse_repo_url(url).unwrap();
+            assert_eq!(compose_repo_url(&parsed).unwrap(), url);
+        }
+    }
+
+    #[test]
+    fn compose_repo_url_refuses_what_does_not_round_trip() {
+        let cases = vec![
+            s3("s3.example.com", "b", "r"),
+            s3("https://s3.example.com/", "b", "r"),
+            s3("https://s3.example.com", "a/b", "r"),
+            s3("https://s3.example.com", "b", "has space"),
+            ParsedUrl::Local { path: " x".into() },
+            ParsedUrl::Local {
+                path: "a://secret-token@b".into(),
+            },
+        ];
+        for parsed in cases {
+            let err = compose_repo_url(&parsed).unwrap_err().to_string();
+            assert!(
+                err.contains("cannot be written as a repository URL"),
+                "{err}"
+            );
+            assert!(
+                !err.contains("secret-token") && !err.contains("example.com"),
+                "{err}"
+            );
+        }
     }
 }

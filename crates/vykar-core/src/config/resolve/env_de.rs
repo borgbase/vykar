@@ -116,7 +116,7 @@ impl<'de> Deserialize<'de> for ScanNode {
                 f.write_str("any YAML node")
             }
             fn visit_str<E: de::Error>(self, v: &str) -> Result<ScanNode, E> {
-                Ok(if v.contains("${") {
+                Ok(if super::env::contains_placeholder(v) {
                     ScanNode::Placeholder
                 } else {
                     ScanNode::Other

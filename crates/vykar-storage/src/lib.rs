@@ -42,7 +42,8 @@ pub use conditional::{
     Verifier, put_if_absent_unavailable,
 };
 pub use config::{
-    ParsedUrl, RetryConfig, S3ConditionalWrites, StorageConfig, backend_from_config, parse_repo_url,
+    ParsedUrl, RetryConfig, S3ConditionalWrites, StorageConfig, backend_from_config,
+    compose_repo_url, parse_repo_url,
 };
 pub use s3_backend::services::{S3_SERVICES, S3Service, ServiceStatus, s3_service_of};
 

@@ -1,5 +1,6 @@
 mod defaults;
 mod deserialize;
+pub mod edit;
 mod hooks;
 mod limits;
 mod resolve;
@@ -16,8 +17,8 @@ pub use self::limits::{ResourceLimitsConfig, THREADS_MAX, THREADS_MIN};
 // Re-export from submodules
 pub use self::defaults::parse_interval;
 pub use self::resolve::{
-    ConfigSource, RepositoryEntry, ResolvedRepo, default_config_search_paths, load_and_resolve,
-    minimal_config_template, resolve_config_path, select_repo, select_sources,
+    ConfigSource, RepositoryEntry, ResolvedRepo, contains_placeholder, default_config_search_paths,
+    load_and_resolve, minimal_config_template, resolve_config_path, select_repo, select_sources,
 };
 pub use self::sources::{CommandDump, SourceEntry, SourceInput};
 pub(crate) use self::types::parse_cron;

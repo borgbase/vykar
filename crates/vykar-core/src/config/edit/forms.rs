@@ -22,6 +22,23 @@ pub enum ConfigEdit {
     },
     /// Plain paths, written verbatim (quoted as needed).
     AddSources(Vec<String>),
+    /// Append one rich `sources` entry: `label`, then `path` (one folder) or
+    /// `paths` (several).
+    AddSource(NewSource),
+    /// Change the keys the form owns in the rich `sources` entry `index`.
+    UpdateSource {
+        index: usize,
+        form: SourceForm,
+    },
+    /// Rewrite every plain `sources` entry as one rich entry with the
+    /// explicit `label`, placed where the first plain entry was, with `form`
+    /// applied. The caller passes the label load_and_resolve gives the plain
+    /// group today (see [`plain_group_label`](crate::config::plain_group_label)),
+    /// so snapshots keep matching.
+    ConvertPlainSources {
+        label: String,
+        form: SourceForm,
+    },
     RemoveSource {
         index: usize,
     },
@@ -131,6 +148,42 @@ pub struct NewRepository {
     /// stored literally; the caller must check it with
     /// [`contains_placeholder`](crate::config::contains_placeholder).
     pub passphrase: Option<String>,
+}
+
+/// A new labelled source.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NewSource {
+    pub label: String,
+    /// At least one; written verbatim (quoted as needed), not expanded.
+    pub paths: Vec<String>,
+}
+
+/// Key-level changes to one source entry. Keys the form does not own
+/// (`hooks`, `retention`, `command_dumps`, unknown keys) are never touched.
+/// Keys are processed, and new keys appended, in field order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SourceForm {
+    /// For pinning the resolved label on an entry without one. `Remove` is
+    /// refused. Must be `Keep` for `ConvertPlainSources`.
+    pub label: FieldEdit<String>,
+    /// The folders. `Set` needs at least one; `Remove` is refused. Written to
+    /// the key the entry already uses: `paths` stays `paths`; `path` stays
+    /// `path` for one folder and is renamed in place to `paths` for several;
+    /// with neither, `path` for one and `paths` for several.
+    pub paths: FieldEdit<Vec<String>>,
+    /// `Set` of an empty list removes the key (absent means none).
+    pub exclude: FieldEdit<Vec<String>>,
+    /// `Remove` inherits the top-level list; `Set` of an empty list writes
+    /// `exclude_if_present: []`, which overrides it with none.
+    pub exclude_if_present: FieldEdit<Vec<String>>,
+    /// `Remove` inherits the top-level value.
+    pub one_file_system: FieldEdit<bool>,
+    pub git_ignore: FieldEdit<bool>,
+    /// Written as a block `xattrs:` mapping with `enabled`; `Remove` inherits.
+    pub xattrs: FieldEdit<bool>,
+    /// Repository labels. `Set` of an empty list removes the key, which means
+    /// every repository.
+    pub repos: FieldEdit<Vec<String>>,
 }
 
 const REDACTED: &str = "<redacted>";

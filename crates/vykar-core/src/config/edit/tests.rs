@@ -5,6 +5,7 @@ mod primitives;
 mod props;
 mod quoting;
 mod repository;
+mod sources;
 mod views;
 
 fn keep_daily(n: u64) -> RetentionForm {

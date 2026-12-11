@@ -293,6 +293,30 @@ pub(super) fn remove_item(
     replace_range(&tree, layout.dash_line_start, tree.line_end(item.end), "")
 }
 
+/// Replace item `index` of the block list under `key` with `value`, at the
+/// item's dash and content indentation. A comment on the item's own lines is
+/// lost; the lines around it are kept.
+pub(super) fn replace_item(
+    text: &str,
+    parent_path: &[Seg],
+    key: &'static str,
+    index: usize,
+    value: &Value<'_>,
+) -> Result<String, EditError> {
+    let tree = parse_tree(text)?;
+    let out_of_range = EditError::IndexOutOfRange { list: key, index };
+    let seq = block_seq(&tree, parent_path, key)?.ok_or(out_of_range.clone())?;
+    let item = seq.items().get(index).ok_or(out_of_range)?;
+    let layout = tree.item_layout(item).map_err(read_only)?;
+    let block = emit::item(key, value, layout.dash_indent, layout.content_indent, 2)?;
+    replace_range(
+        &tree,
+        layout.dash_line_start,
+        tree.line_end(item.end),
+        &block,
+    )
+}
+
 /// The byte range of the pair (or item) an edit at `path` targets in the
 /// old text, for tests that check nothing outside it changed.
 #[cfg(test)]

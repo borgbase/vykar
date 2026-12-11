@@ -125,10 +125,14 @@ fn sample_gives_raw_scalars_and_forms() {
             label,
             has_retention,
             repos,
+            ..
         } => {
             assert_eq!(label.as_ref().unwrap().text(), "srv");
             assert!(*has_retention);
-            assert_eq!(repos, &vec!["nas".to_string()]);
+            assert_eq!(
+                repos.iter().map(RawScalar::text).collect::<Vec<_>>(),
+                ["nas"]
+            );
         }
         other => panic!("{other:?}"),
     }

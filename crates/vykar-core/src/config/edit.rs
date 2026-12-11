@@ -10,10 +10,12 @@
 //! `apply` does not validate the configuration as a whole. The caller still
 //! checks, with `load_and_resolve` or its own rules: duplicate labels,
 //! `sources[].repos` references after a removed repository, duplicate source
-//! labels after added sources, every/cron exclusivity, the zstd level range,
-//! `keep_within` syntax, per-repository schedule rules, and a typed
-//! passphrase containing a placeholder (see
-//! [`contains_placeholder`](crate::config::contains_placeholder)).
+//! labels after added sources (`AddSources`, `AddSource`), every/cron exclusivity, the zstd level range,
+//! `keep_within` syntax, per-repository schedule rules, a typed passphrase
+//! containing a placeholder (see
+//! [`contains_placeholder`](crate::config::contains_placeholder)), `repos` naming a repository that does
+//! not exist or has no label, and a label passed to `ConvertPlainSources` or
+//! pinned by `UpdateSource` that differs from the resolved label.
 
 mod emit;
 mod error;
@@ -28,13 +30,13 @@ mod tests;
 
 pub use error::{EditError, Editability, ReadOnlyReason};
 pub use forms::{
-    CompressionForm, ConfigEdit, EncryptionEdit, FieldEdit, NewRepository, PassphraseSource,
-    RepositoryForm, RetentionForm, ScheduleForm,
+    CompressionForm, ConfigEdit, EncryptionEdit, FieldEdit, NewRepository, NewSource,
+    PassphraseSource, RepositoryForm, RetentionForm, ScheduleForm, SourceForm,
 };
 pub use view::{
     CompressionView, ConnectionView, EditableConfig, EncryptionView, ListSection,
-    PassphraseSourceKind, RawScalar, RepositoryView, RetentionView, ScheduleView, Section,
-    SourceItem, SourceView, TokenKey,
+    PassphraseSourceKind, PathsKey, RawScalar, RepositoryView, RetentionView, ScheduleView,
+    Section, SourceDefaultsView, SourceItem, SourceValues, SourceView, TokenKey,
 };
 
 use emit::Value;
@@ -42,7 +44,7 @@ use plain::{
     EncryptionState, PlainNode, encryption_inherits_cleanly, encryption_state, model_apply,
     parse_plain, top_level_mode,
 };
-use splice::{append_items, remove_item, remove_key, rename_key, set_key};
+use splice::{append_items, remove_item, remove_key, rename_key, replace_item, set_key};
 use tree::Seg;
 
 /// The splicing step of [`apply`]; tests substitute a broken one.
@@ -134,6 +136,47 @@ fn check_target(view: &EditableConfig, edit: &ConfigEdit) -> Result<(), EditErro
             require("sources", &view.sources.editability)?;
             require("source", &source.removability)
         }
+        ConfigEdit::AddSource(_) => require("sources", &view.sources.editability),
+        ConfigEdit::UpdateSource { index, form } => {
+            let entry = item(&view.sources, "sources", *index)?;
+            let SourceView::Rich { label, .. } = &entry.source else {
+                if matches!(entry.source, SourceView::Other) {
+                    require("source", &entry.editability)?;
+                }
+                return Err(EditError::ReadOnly {
+                    section: "source",
+                    reason: ReadOnlyReason::NotAMapping,
+                });
+            };
+            require("source", &entry.editability)?;
+            // An unlabelled entry is named after its first folder, and several
+            // folders need a label (normalize_sources).
+            if matches!(form.paths, FieldEdit::Set(_))
+                && label.is_none()
+                && !matches!(form.label, FieldEdit::Set(_))
+            {
+                return Err(EditError::InvalidValue {
+                    field: "label",
+                    problem: "is required when the folders of an unlabelled source change",
+                });
+            }
+            Ok(())
+        }
+        ConfigEdit::ConvertPlainSources { .. } => {
+            require("sources", &view.plain_group)?;
+            if !view
+                .sources
+                .items
+                .iter()
+                .any(|i| matches!(i.source, SourceView::Plain { .. }))
+            {
+                return Err(EditError::InvalidValue {
+                    field: "sources",
+                    problem: "there are no plain entries to convert",
+                });
+            }
+            Ok(())
+        }
     }
 }
 
@@ -149,8 +192,62 @@ fn validate(edit: &ConfigEdit) -> Result<(), EditError> {
                 problem: "a path must not be empty",
             })
         }
+        ConfigEdit::AddSource(n) => {
+            if n.label.trim().is_empty() {
+                return Err(invalid("label", "must not be empty"));
+            }
+            if n.paths.is_empty() {
+                return Err(invalid("paths", "must not be empty"));
+            }
+            if n.paths.iter().any(|p| p.trim().is_empty()) {
+                return Err(invalid("paths", "a path must not be empty"));
+            }
+            Ok(())
+        }
+        ConfigEdit::UpdateSource { form, .. } => validate_source_form(form),
+        ConfigEdit::ConvertPlainSources { label, form } => {
+            if label.trim().is_empty() {
+                return Err(invalid("label", "must not be empty"));
+            }
+            if form.label != FieldEdit::Keep {
+                return Err(invalid("label", "is set by the conversion"));
+            }
+            validate_source_form(form)
+        }
         _ => Ok(()),
     }
+}
+
+fn invalid(field: &'static str, problem: &'static str) -> EditError {
+    EditError::InvalidValue { field, problem }
+}
+
+fn validate_source_form(form: &SourceForm) -> Result<(), EditError> {
+    match &form.label {
+        FieldEdit::Remove => return Err(invalid("label", "must not be empty")),
+        FieldEdit::Set(s) if s.trim().is_empty() => {
+            return Err(invalid("label", "must not be empty"));
+        }
+        _ => {}
+    }
+    match &form.paths {
+        FieldEdit::Remove => return Err(invalid("paths", "must not be empty")),
+        FieldEdit::Set(v) if v.is_empty() => return Err(invalid("paths", "must not be empty")),
+        _ => {}
+    }
+    for (name, edit) in [
+        ("paths", &form.paths),
+        ("exclude", &form.exclude),
+        ("exclude_if_present", &form.exclude_if_present),
+        ("repos", &form.repos),
+    ] {
+        if let FieldEdit::Set(v) = edit
+            && v.iter().any(|s| s.trim().is_empty())
+        {
+            return Err(invalid(name, "an entry must not be empty"));
+        }
+    }
+    Ok(())
 }
 
 const ROOT: &[Seg] = &[];
@@ -361,6 +458,159 @@ fn update_repository(
     })
 }
 
+fn str_seq(items: &[String]) -> Value<'_> {
+    Value::Seq(items.iter().map(|s| Value::Str(s)).collect())
+}
+
+/// `label`, then `path` for one folder or `paths` for several.
+fn new_source_entries<'a>(label: &'a str, paths: &'a [String]) -> Vec<(&'static str, Value<'a>)> {
+    let folders = match paths {
+        [one] => ("path", Value::Str(one)),
+        _ => ("paths", str_seq(paths)),
+    };
+    vec![("label", Value::Str(label)), folders]
+}
+
+/// The keys the form sets on a new entry, in field order. Keep and Remove
+/// are absent, so is an empty `exclude` / `repos`. Never label or paths.
+fn source_form_entries(form: &SourceForm) -> Vec<(&'static str, Value<'_>)> {
+    let mut entries = Vec::new();
+    if let FieldEdit::Set(v) = &form.exclude
+        && !v.is_empty()
+    {
+        entries.push(("exclude", str_seq(v)));
+    }
+    if let FieldEdit::Set(v) = &form.exclude_if_present {
+        entries.push(("exclude_if_present", str_seq(v)));
+    }
+    if let FieldEdit::Set(b) = form.one_file_system {
+        entries.push(("one_file_system", Value::Bool(b)));
+    }
+    if let FieldEdit::Set(b) = form.git_ignore {
+        entries.push(("git_ignore", Value::Bool(b)));
+    }
+    if let FieldEdit::Set(b) = form.xattrs {
+        entries.push(("xattrs", xattrs_value(b)));
+    }
+    if let FieldEdit::Set(v) = &form.repos
+        && !v.is_empty()
+    {
+        entries.push(("repos", str_seq(v)));
+    }
+    entries
+}
+
+fn xattrs_value<'a>(enabled: bool) -> Value<'a> {
+    Value::Map(vec![("enabled", Value::Bool(enabled))])
+}
+
+/// `exclude` and `repos`: an empty list is written as no key.
+fn list_field(
+    text: String,
+    path: &[Seg],
+    key: &'static str,
+    edit: &FieldEdit<Vec<String>>,
+) -> Result<String, EditError> {
+    match edit {
+        FieldEdit::Keep => Ok(text),
+        FieldEdit::Set(v) if !v.is_empty() => set_key(&text, path, key, &str_seq(v)),
+        FieldEdit::Set(_) | FieldEdit::Remove => remove_key(&text, path, key),
+    }
+}
+
+fn update_source(
+    text: &str,
+    index: usize,
+    form: &SourceForm,
+    old: &PlainNode,
+) -> Result<String, EditError> {
+    let entry_path = [Seg::Key("sources"), Seg::Index(index)];
+    let old_entry = match old.get("sources") {
+        Some(PlainNode::Seq(items)) => items.get(index),
+        _ => None,
+    }
+    .ok_or(EditError::IndexOutOfRange {
+        list: "sources",
+        index,
+    })?;
+
+    let mut out = text_field(text.to_string(), &entry_path, "label", &form.label)?;
+    out = match &form.paths {
+        FieldEdit::Keep => out,
+        FieldEdit::Remove => return Err(EditError::Internal("the folders cannot be removed")),
+        FieldEdit::Set(v) => {
+            let has = |key| old_entry.get(key).is_some();
+            match (has("paths"), has("path"), v.as_slice()) {
+                (true, _, _) | (false, false, [_, _, ..]) => {
+                    set_key(&out, &entry_path, "paths", &str_seq(v))?
+                }
+                (false, _, [one]) => set_key(&out, &entry_path, "path", &Value::Str(one))?,
+                (false, true, _) => rename_key(&out, &entry_path, "path", "paths", &str_seq(v))?,
+                (false, false, []) => return Err(EditError::Internal("no folders to write")),
+            }
+        }
+    };
+    out = list_field(out, &entry_path, "exclude", &form.exclude)?;
+    out = field_edit(
+        out,
+        &entry_path,
+        "exclude_if_present",
+        &form.exclude_if_present,
+        |v| str_seq(v),
+    )?;
+    out = field_edit(
+        out,
+        &entry_path,
+        "one_file_system",
+        &form.one_file_system,
+        |b| Value::Bool(*b),
+    )?;
+    out = field_edit(out, &entry_path, "git_ignore", &form.git_ignore, |b| {
+        Value::Bool(*b)
+    })?;
+    out = field_edit(out, &entry_path, "xattrs", &form.xattrs, |b| {
+        xattrs_value(*b)
+    })?;
+    list_field(out, &entry_path, "repos", &form.repos)
+}
+
+fn convert_plain_sources(
+    text: &str,
+    label: &str,
+    form: &SourceForm,
+    old: &PlainNode,
+) -> Result<String, EditError> {
+    let Some(PlainNode::Seq(items)) = old.get("sources") else {
+        return Err(EditError::Internal("sources is not a list"));
+    };
+    // check_target refused `Other` items, so the strings are the plain items.
+    let plain: Vec<(usize, String)> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| match item {
+            PlainNode::Str(s) => Some((i, s.clone())),
+            _ => None,
+        })
+        .collect();
+    let ((first, _), rest) = plain
+        .split_first()
+        .ok_or(EditError::Internal("there is no plain source"))?;
+    let texts: Vec<String> = plain.iter().map(|(_, s)| s.clone()).collect();
+    let folders = match &form.paths {
+        FieldEdit::Set(v) => v.as_slice(),
+        _ => texts.as_slice(),
+    };
+    let mut entries = new_source_entries(label, folders);
+    entries.extend(source_form_entries(form));
+    let value = Value::Map(entries);
+
+    let mut out = text.to_string();
+    for (i, _) in rest.iter().rev() {
+        out = remove_item(&out, ROOT, "sources", *i)?;
+    }
+    replace_item(&out, ROOT, "sources", *first, &value)
+}
+
 /// Store a passphrase or passcommand in an entry and drop the other one.
 fn set_secret(
     out: String,
@@ -410,5 +660,15 @@ fn splice_edit(text: &str, edit: &ConfigEdit, old: &PlainNode) -> Result<String,
             append_items(text, ROOT, "sources", &items)
         }
         ConfigEdit::RemoveSource { index } => remove_item(text, ROOT, "sources", *index),
+        ConfigEdit::AddSource(n) => append_items(
+            text,
+            ROOT,
+            "sources",
+            &[Value::Map(new_source_entries(&n.label, &n.paths))],
+        ),
+        ConfigEdit::UpdateSource { index, form } => update_source(text, *index, form, old),
+        ConfigEdit::ConvertPlainSources { label, form } => {
+            convert_plain_sources(text, label, form, old)
+        }
     }
 }

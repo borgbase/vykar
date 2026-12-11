@@ -118,6 +118,28 @@ impl Node {
         }
     }
 
+    /// The whole subtree has no anchor, alias, tag or merge key. Flow style is
+    /// allowed: the caller replaces the value as a whole.
+    pub fn check_replaceable(&self) -> Result<(), ReadOnlyReason> {
+        if matches!(self.kind, Kind::Alias) || self.anchor {
+            return Err(ReadOnlyReason::AnchorOrAlias);
+        }
+        if self.tag {
+            return Err(ReadOnlyReason::Tag);
+        }
+        if self.has_merge_key() {
+            return Err(ReadOnlyReason::MergeKey);
+        }
+        match &self.kind {
+            Kind::Map { entries, .. } => entries.iter().try_for_each(|(k, v)| {
+                k.check_replaceable()?;
+                v.check_replaceable()
+            }),
+            Kind::Seq { items, .. } => items.iter().try_for_each(Node::check_replaceable),
+            Kind::Scalar { .. } | Kind::Alias => Ok(()),
+        }
+    }
+
     /// An anchor is defined anywhere in the subtree.
     pub fn has_anchor(&self) -> bool {
         self.anchor

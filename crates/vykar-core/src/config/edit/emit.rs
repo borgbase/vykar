@@ -98,7 +98,7 @@ pub(super) fn block(
         }
         Value::Seq(items) => {
             if items.is_empty() {
-                return Err(EditError::Internal("an empty list cannot be written"));
+                return Ok(format!("{pad}{key}: []\n"));
             }
             let mut out = format!("{pad}{key}:\n");
             for v in items {

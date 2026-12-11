@@ -20,6 +20,18 @@ pub struct CommandDump {
     pub command: String,
 }
 
+/// The label load_and_resolve gives the plain (string) entries of
+/// `sources`, which it groups into one source: the folder name of a single
+/// path, `default` for several, `None` for none. `expanded` are the entries
+/// after `expand_tilde` (and placeholder expansion, when the caller has it).
+pub fn plain_group_label(expanded: &[String]) -> Option<String> {
+    match expanded {
+        [] => None,
+        [only] => Some(label_from_path(only)),
+        _ => Some("default".to_string()),
+    }
+}
+
 /// YAML input for a source entry — either a plain path or a rich object.
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
@@ -303,12 +315,7 @@ pub(super) fn normalize_sources(
     let mut result = Vec::new();
 
     // Group all simple entries into one SourceEntry
-    if !simple_paths.is_empty() {
-        let label = if let [only] = simple_paths.as_slice() {
-            label_from_path(only)
-        } else {
-            "default".to_string()
-        };
+    if let Some(label) = plain_group_label(&simple_paths) {
         result.push(SourceEntry {
             paths: simple_paths,
             label,

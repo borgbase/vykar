@@ -500,3 +500,35 @@ fn parse_error_inside_the_splicer_is_a_mismatch() {
         Err(MISMATCH)
     );
 }
+
+#[test]
+fn replace_item_keeps_neighbours_and_wide_indent() {
+    let before = "sources:\n  # c1\n  -   /a   # same line, lost\n  # c2\n  - /b\n";
+    let value = emit::Value::Map(vec![
+        ("label", emit::Value::Str("x")),
+        ("path", emit::Value::Str("/a")),
+    ]);
+    assert_eq!(
+        splice::replace_item(before, &[], "sources", 0, &value).unwrap(),
+        "sources:\n  # c1\n  -   label: x\n      path: /a\n  # c2\n  - /b\n"
+    );
+    assert_eq!(
+        splice::replace_item(before, &[], "sources", 1, &emit::Value::Str("/c")).unwrap(),
+        "sources:\n  # c1\n  -   /a   # same line, lost\n  # c2\n  - /c\n"
+    );
+    assert_eq!(
+        splice::replace_item(before, &[], "sources", 2, &value),
+        Err(EditError::IndexOutOfRange {
+            list: "sources",
+            index: 2
+        })
+    );
+}
+
+#[test]
+fn empty_list_is_written_flow() {
+    assert_eq!(
+        emit::block("k", &emit::Value::Seq(Vec::new()), 4, 2, false).unwrap(),
+        "    k: []\n"
+    );
+}

@@ -9,7 +9,7 @@ use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use super::error::EditError;
 use super::forms::{
     ConfigEdit, EncryptionEdit, FieldEdit, NewRepository, PassphraseSource, RepositoryForm,
-    RetentionForm, ScheduleForm,
+    RetentionForm, ScheduleForm, SourceForm,
 };
 
 /// A YAML node as the config loader reads it (`config::yaml` options), with
@@ -473,6 +473,168 @@ fn update_repository(
     })
 }
 
+fn str_seq(items: &[String]) -> PlainNode {
+    PlainNode::Seq(items.iter().map(|s| PlainNode::str(s)).collect())
+}
+
+/// Replace the pair `from` with `to: value` at the same position.
+fn rename(node: &mut PlainNode, from: &str, to: &str, value: PlainNode) -> Result<(), EditError> {
+    let PlainNode::Map(pairs) = node else {
+        return Err(INTERNAL);
+    };
+    let pair = pairs
+        .iter_mut()
+        .find(|(k, _)| matches!(k, PlainNode::Str(s) if s == from))
+        .ok_or(INTERNAL)?;
+    *pair = (PlainNode::str(to), value);
+    Ok(())
+}
+
+fn new_source_node(label: &str, paths: &[String]) -> Vec<(&'static str, PlainNode)> {
+    let folders = if let [one] = paths {
+        ("path", PlainNode::str(one))
+    } else {
+        ("paths", str_seq(paths))
+    };
+    vec![("label", PlainNode::str(label)), folders]
+}
+
+fn xattrs_node(enabled: bool) -> PlainNode {
+    map_of(vec![("enabled", PlainNode::Bool(enabled))])
+}
+
+/// The keys the form writes on a new entry: Set fields only, in field order,
+/// without an empty `exclude` or `repos`.
+fn source_form_nodes(form: &SourceForm) -> Vec<(&'static str, PlainNode)> {
+    let mut pairs = Vec::new();
+    for (key, edit, empty_is_absent) in [
+        ("exclude", &form.exclude, true),
+        ("exclude_if_present", &form.exclude_if_present, false),
+    ] {
+        if let FieldEdit::Set(v) = edit
+            && !(empty_is_absent && v.is_empty())
+        {
+            pairs.push((key, str_seq(v)));
+        }
+    }
+    for (key, edit) in [
+        ("one_file_system", &form.one_file_system),
+        ("git_ignore", &form.git_ignore),
+    ] {
+        if let FieldEdit::Set(b) = edit {
+            pairs.push((key, PlainNode::Bool(*b)));
+        }
+    }
+    if let FieldEdit::Set(b) = form.xattrs {
+        pairs.push(("xattrs", xattrs_node(b)));
+    }
+    if let FieldEdit::Set(v) = &form.repos
+        && !v.is_empty()
+    {
+        pairs.push(("repos", str_seq(v)));
+    }
+    pairs
+}
+
+fn sources_mut(root: &mut PlainNode) -> Result<&mut Vec<PlainNode>, EditError> {
+    let PlainNode::Map(entries) = root else {
+        return Err(INTERNAL);
+    };
+    match find_mut(entries, "sources") {
+        Some(PlainNode::Seq(items)) => Ok(items),
+        _ => Err(INTERNAL),
+    }
+}
+
+/// `exclude` / `repos`: `Set` of an empty list removes the key.
+fn list_or_absent(
+    entry: &mut PlainNode,
+    key: &str,
+    edit: &FieldEdit<Vec<String>>,
+) -> Result<(), EditError> {
+    match edit {
+        FieldEdit::Set(v) if v.is_empty() => {
+            remove(entry, key);
+            Ok(())
+        }
+        _ => field(entry, key, edit, |v| str_seq(v)),
+    }
+}
+
+fn update_source(root: &mut PlainNode, index: usize, form: &SourceForm) -> Result<(), EditError> {
+    let entry = sources_mut(root)?
+        .get_mut(index)
+        .ok_or(EditError::IndexOutOfRange {
+            list: "sources",
+            index,
+        })?;
+    if !matches!(entry, PlainNode::Map(_)) {
+        return Err(INTERNAL);
+    }
+    field(entry, "label", &form.label, |s| PlainNode::str(s))?;
+    match &form.paths {
+        FieldEdit::Keep => {}
+        FieldEdit::Remove => return Err(INTERNAL),
+        FieldEdit::Set(v) => {
+            if entry.has("paths") {
+                set(entry, "paths", str_seq(v))?;
+            } else if entry.has("path") {
+                match v.as_slice() {
+                    [one] => set(entry, "path", PlainNode::str(one))?,
+                    _ => rename(entry, "path", "paths", str_seq(v))?,
+                }
+            } else {
+                match v.as_slice() {
+                    [one] => set(entry, "path", PlainNode::str(one))?,
+                    _ => set(entry, "paths", str_seq(v))?,
+                }
+            }
+        }
+    }
+    list_or_absent(entry, "exclude", &form.exclude)?;
+    field(entry, "exclude_if_present", &form.exclude_if_present, |v| {
+        str_seq(v)
+    })?;
+    field(entry, "one_file_system", &form.one_file_system, |b| {
+        PlainNode::Bool(*b)
+    })?;
+    field(entry, "git_ignore", &form.git_ignore, |b| {
+        PlainNode::Bool(*b)
+    })?;
+    field(entry, "xattrs", &form.xattrs, |b| xattrs_node(*b))?;
+    list_or_absent(entry, "repos", &form.repos)
+}
+
+fn convert_plain_sources(
+    root: &mut PlainNode,
+    label: &str,
+    form: &SourceForm,
+) -> Result<(), EditError> {
+    let items = sources_mut(root)?;
+    let plain: Vec<usize> = (0..items.len())
+        .filter(|i| matches!(items.get(*i), Some(PlainNode::Str(_))))
+        .collect();
+    let texts: Vec<String> = plain
+        .iter()
+        .filter_map(|i| match items.get(*i) {
+            Some(PlainNode::Str(s)) => Some(s.clone()),
+            _ => None,
+        })
+        .collect();
+    let first = *plain.first().ok_or(INTERNAL)?;
+    let folders = match &form.paths {
+        FieldEdit::Set(v) => v.clone(),
+        _ => texts,
+    };
+    let mut pairs = new_source_node(label, &folders);
+    pairs.extend(source_form_nodes(form));
+    *items.get_mut(first).ok_or(INTERNAL)? = map_of(pairs);
+    for i in plain.iter().skip(1).rev() {
+        items.remove(*i);
+    }
+    Ok(())
+}
+
 /// The data `apply` must produce: `edit` applied to `old`.
 pub(super) fn model_apply(old: &PlainNode, edit: &ConfigEdit) -> Result<PlainNode, EditError> {
     let mut root = old.clone();
@@ -503,6 +665,15 @@ pub(super) fn model_apply(old: &PlainNode, edit: &ConfigEdit) -> Result<PlainNod
             }
         }
         ConfigEdit::RemoveSource { index } => remove_item(&mut root, "sources", *index)?,
+        ConfigEdit::AddSource(n) => append(
+            &mut root,
+            "sources",
+            vec![map_of(new_source_node(&n.label, &n.paths))],
+        )?,
+        ConfigEdit::UpdateSource { index, form } => update_source(&mut root, *index, form)?,
+        ConfigEdit::ConvertPlainSources { label, form } => {
+            convert_plain_sources(&mut root, label, form)?;
+        }
     }
     Ok(root)
 }

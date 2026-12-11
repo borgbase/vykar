@@ -28,6 +28,13 @@ pub struct EditableConfig {
     pub compression: Section<CompressionView>,
     pub repositories: ListSection<RepositoryView>,
     pub sources: ListSection<SourceItem>,
+    /// Whether `ConvertPlainSources` can rewrite the plain entries: the
+    /// `sources` list path is editable, every plain item is editable and no
+    /// item is `Other` (an alias could be a plain path). Says nothing about
+    /// whether a plain entry exists.
+    pub plain_group: Editability,
+    /// Display only.
+    pub source_defaults: SourceDefaultsView,
 }
 
 #[derive(Debug, Clone)]
@@ -425,23 +432,134 @@ pub enum TokenKey {
 #[derive(Debug, Clone)]
 pub struct SourceItem {
     pub source: SourceView,
+    /// Rich: whether `UpdateSource` can change this entry. Plain: whether
+    /// `ConvertPlainSources` can rewrite it. Other: never.
+    pub editability: Editability,
     /// Whether `RemoveSource` can remove this item.
     pub removability: Editability,
 }
 
+/// The key a rich source entry keeps its folders under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathsKey {
+    Path,
+    Paths,
+}
+
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum SourceView {
     Plain {
         path: RawScalar,
     },
     Rich {
         label: Option<RawScalar>,
+        /// The value of `path`, or the scalar items of `paths`; empty when
+        /// neither is set (a dump-only source).
+        paths: Vec<RawScalar>,
+        /// Which key holds them; `None` when neither is set.
+        paths_key: Option<PathsKey>,
+        exclude: Vec<RawScalar>,
+        /// `None`: absent, the top-level list applies.
+        exclude_if_present: Option<Vec<RawScalar>>,
+        /// `None`: absent, the top-level value applies.
+        one_file_system: Option<RawScalar>,
+        git_ignore: Option<RawScalar>,
+        /// `xattrs.enabled`; `None` when `xattrs` is absent.
+        xattrs: Option<RawScalar>,
+        /// Repository labels; empty means every repository.
+        repos: Vec<RawScalar>,
         has_retention: bool,
-        repos: Vec<String>,
+        has_hooks: bool,
+        has_command_dumps: bool,
     },
-    /// Neither a scalar nor a mapping (the load fails anyway).
+    /// Neither a scalar nor a mapping (an alias, a nested list).
     Other,
 }
+
+/// The typed values of a rich entry that the form shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SourceValues {
+    pub label: Option<String>,
+    pub paths: Vec<String>,
+    pub exclude: Vec<String>,
+    pub exclude_if_present: Option<Vec<String>>,
+    pub one_file_system: Option<bool>,
+    pub git_ignore: Option<bool>,
+    pub xattrs: Option<bool>,
+    pub repos: Vec<String>,
+}
+
+impl SourceItem {
+    /// The values of a rich, editable entry; `None` for Plain, Other or a
+    /// read-only entry.
+    pub fn values(&self) -> Option<SourceValues> {
+        let SourceView::Rich {
+            label,
+            paths,
+            exclude,
+            exclude_if_present,
+            one_file_system,
+            git_ignore,
+            xattrs,
+            repos,
+            ..
+        } = &self.source
+        else {
+            return None;
+        };
+        if !self.editability.is_editable() {
+            return None;
+        }
+        let text = |r: &RawScalar| r.as_text().map(str::to_string);
+        let texts = |v: &[RawScalar]| v.iter().map(text).collect::<Option<Vec<_>>>();
+        let flag = |r: &Option<RawScalar>| match r {
+            None => Some(None),
+            Some(r) => r.as_bool().map(Some),
+        };
+        Some(SourceValues {
+            label: match label {
+                None => None,
+                Some(r) => Some(text(r)?),
+            },
+            paths: texts(paths)?,
+            exclude: texts(exclude)?,
+            exclude_if_present: match exclude_if_present {
+                None => None,
+                Some(v) => Some(texts(v)?),
+            },
+            one_file_system: flag(one_file_system)?,
+            git_ignore: flag(git_ignore)?,
+            xattrs: flag(xattrs)?,
+            repos: texts(repos)?,
+        })
+    }
+}
+
+/// Top-level settings a source inherits when it does not set its own;
+/// display only (raw, unexpanded; `None` = absent, the built-in default).
+#[derive(Debug, Clone, Default)]
+pub struct SourceDefaultsView {
+    pub exclude_if_present: Option<Vec<RawScalar>>,
+    pub one_file_system: Option<RawScalar>,
+    pub git_ignore: Option<RawScalar>,
+    /// `xattrs.enabled`.
+    pub xattrs: Option<RawScalar>,
+}
+
+/// Keys of a source entry the form writes; their values are replaced whole,
+/// so flow style is fine.
+const SOURCE_OWNED_KEYS: &[&str] = &[
+    "label",
+    "path",
+    "paths",
+    "exclude",
+    "exclude_if_present",
+    "one_file_system",
+    "git_ignore",
+    "xattrs",
+    "repos",
+];
 
 /// Keys of a repository entry the form writes; their values must be plain block YAML.
 const REPOSITORY_OWNED_KEYS: &[&str] = &[
@@ -457,6 +575,14 @@ const REPOSITORY_OWNED_KEYS: &[&str] = &[
 
 fn raw_field(map: &Node, key: &str) -> Option<RawScalar> {
     map.entry(key).and_then(|(_, v)| RawScalar::from_node(v))
+}
+
+/// The scalar items of the list under `key`; `None` when it is absent or
+/// not a list.
+fn raw_list(map: &Node, key: &str) -> Option<Vec<RawScalar>> {
+    let (_, v) = map.entry(key)?;
+    matches!(v.kind, Kind::Seq { .. })
+        .then(|| v.items().iter().filter_map(RawScalar::from_node).collect())
 }
 
 fn non_null(node: Option<&(Node, Node)>) -> bool {
@@ -634,29 +760,170 @@ fn repository(
     }
 }
 
-fn source_item(tree: &Tree<'_>, path: &Check, node: &Node) -> SourceItem {
-    let source = match &node.kind {
-        Kind::Scalar { .. } => {
-            RawScalar::from_node(node).map_or(SourceView::Other, |path| SourceView::Plain { path })
+/// The scalar value of `key`, when present, read by `read`.
+fn scalar_check(map: &Node, key: &'static str, read: impl Fn(&RawScalar) -> bool) -> Check {
+    let Some((_, v)) = map.entry(key) else {
+        return Ok(());
+    };
+    let raw = RawScalar::from_node(v).ok_or(ReadOnlyReason::Unrepresentable { field: key })?;
+    field(key, Some(&raw), |r| read(r).then_some(())).map(drop)
+}
+
+/// The list under `key`, when present, is a sequence of text scalars.
+fn list_check(map: &Node, key: &'static str) -> Check {
+    let Some((_, v)) = map.entry(key) else {
+        return Ok(());
+    };
+    let bad = ReadOnlyReason::Unrepresentable { field: key };
+    if !matches!(v.kind, Kind::Seq { .. }) {
+        return Err(bad);
+    }
+    for item in v.items() {
+        let raw = RawScalar::from_node(item).ok_or(bad.clone())?;
+        field(key, Some(&raw), |r| r.as_text().map(drop))?;
+    }
+    Ok(())
+}
+
+/// Whether `UpdateSource` can change the rich entry `node`.
+fn rich_check(tree: &Tree<'_>, path: &Check, node: &Node) -> Check {
+    path.clone()?;
+    match &node.kind {
+        Kind::Map { .. } => {}
+        Kind::Alias => return Err(ReadOnlyReason::AnchorOrAlias),
+        _ => return Err(ReadOnlyReason::NotAMapping),
+    }
+    node.check_container()?;
+    let entries = node.entries();
+    if let Some((first, _)) = entries.first() {
+        tree.key_layout(first)?;
+    }
+    for (k, v) in entries {
+        if k.scalar_text()
+            .is_some_and(|t| SOURCE_OWNED_KEYS.contains(&t))
+        {
+            tree.key_layout(k)?;
+            v.check_replaceable()?;
         }
-        Kind::Map { .. } => SourceView::Rich {
-            label: raw_field(node, "label"),
-            has_retention: non_null(node.entry("retention")),
-            repos: node
-                .entry("repos")
-                .map(|(_, v)| {
-                    v.items()
-                        .iter()
-                        .filter_map(|i| i.scalar_text().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default(),
+    }
+
+    let text = |r: &RawScalar| r.as_text().is_some();
+    scalar_check(node, "label", text)?;
+    if node.entry("path").is_some() && node.entry("paths").is_some() {
+        return Err(ReadOnlyReason::Unrepresentable { field: "paths" });
+    }
+    scalar_check(node, "path", text)?;
+    for key in ["paths", "exclude", "exclude_if_present", "repos"] {
+        list_check(node, key)?;
+    }
+    scalar_check(node, "one_file_system", |r| r.as_bool().is_some())?;
+    scalar_check(node, "git_ignore", |r| r.as_bool().is_some())?;
+    if let Some((_, v)) = node.entry("xattrs") {
+        let bad = ReadOnlyReason::Unrepresentable { field: "xattrs" };
+        match (&v.kind, v.entries()) {
+            (Kind::Map { .. }, [(k, _)]) if k.scalar_text() == Some("enabled") => {
+                scalar_check(v, "enabled", |r| r.as_bool().is_some()).map_err(|e| match e {
+                    ReadOnlyReason::Placeholder { .. } => {
+                        ReadOnlyReason::Placeholder { field: "xattrs" }
+                    }
+                    _ => bad,
+                })?;
+            }
+            _ => return Err(bad),
+        }
+    }
+    Ok(())
+}
+
+fn rich_source(node: &Node) -> SourceView {
+    let (paths, paths_key) = if let Some((_, v)) = node.entry("path") {
+        (
+            RawScalar::from_node(v).into_iter().collect(),
+            Some(PathsKey::Path),
+        )
+    } else if node.entry("paths").is_some() {
+        (
+            raw_list(node, "paths").unwrap_or_default(),
+            Some(PathsKey::Paths),
+        )
+    } else {
+        (Vec::new(), None)
+    };
+    SourceView::Rich {
+        label: raw_field(node, "label"),
+        paths,
+        paths_key,
+        exclude: raw_list(node, "exclude").unwrap_or_default(),
+        exclude_if_present: raw_list(node, "exclude_if_present"),
+        one_file_system: raw_field(node, "one_file_system"),
+        git_ignore: raw_field(node, "git_ignore"),
+        xattrs: node
+            .entry("xattrs")
+            .and_then(|(_, v)| raw_field(v, "enabled")),
+        repos: raw_list(node, "repos").unwrap_or_default(),
+        has_retention: non_null(node.entry("retention")),
+        has_hooks: non_null(node.entry("hooks")),
+        has_command_dumps: non_null(node.entry("command_dumps")),
+    }
+}
+
+/// Whether `ConvertPlainSources` can rewrite the plain item `node`.
+fn plain_check(tree: &Tree<'_>, path: &Check, node: &Node, raw: &RawScalar) -> Check {
+    path.clone()?;
+    // Before the layout: an anchor sits between the dash and the scalar.
+    node.check_container()?;
+    tree.item_layout(node)?;
+    raw.as_text()
+        .map(drop)
+        .ok_or(ReadOnlyReason::Unrepresentable { field: "sources" })
+}
+
+fn source_item(tree: &Tree<'_>, path: &Check, node: &Node) -> SourceItem {
+    let (source, editability) = match &node.kind {
+        Kind::Scalar { .. } => match RawScalar::from_node(node) {
+            Some(raw) => {
+                let check = plain_check(tree, path, node, &raw);
+                (SourceView::Plain { path: raw }, check)
+            }
+            None => (SourceView::Other, Err(ReadOnlyReason::NotAMapping)),
         },
-        Kind::Seq { .. } | Kind::Alias => SourceView::Other,
+        Kind::Map { .. } => (rich_source(node), rich_check(tree, path, node)),
+        Kind::Alias => (SourceView::Other, Err(ReadOnlyReason::AnchorOrAlias)),
+        Kind::Seq { .. } => (SourceView::Other, Err(ReadOnlyReason::NotAMapping)),
     };
     SourceItem {
         source,
+        editability: Editability::from_result(editability),
         removability: removability(tree, path, node),
+    }
+}
+
+/// Whether `ConvertPlainSources` can rewrite the plain items: the list path,
+/// then the first plain item that is read-only or any `Other` item.
+fn plain_group(path: &Check, items: &[SourceItem]) -> Editability {
+    Editability::from_result(path.clone().and_then(|()| {
+        for item in items {
+            if let (SourceView::Plain { .. } | SourceView::Other, Editability::ReadOnly(reason)) =
+                (&item.source, &item.editability)
+            {
+                return Err(reason.clone());
+            }
+        }
+        Ok(())
+    }))
+}
+
+fn source_defaults(root: Option<&Node>) -> SourceDefaultsView {
+    let Some(root) = root else {
+        return SourceDefaultsView::default();
+    };
+    SourceDefaultsView {
+        exclude_if_present: raw_list(root, "exclude_if_present"),
+        one_file_system: raw_field(root, "one_file_system"),
+        git_ignore: raw_field(root, "git_ignore"),
+        xattrs: root
+            .entry("xattrs")
+            .and_then(|(_, v)| raw_field(v, "enabled")),
     }
 }
 
@@ -715,6 +982,11 @@ impl EditableConfig {
             _ => &[],
         };
 
+        let source_items: Vec<SourceItem> = sources
+            .iter()
+            .map(|node| source_item(&tree, &sources_path, node))
+            .collect();
+
         Ok(EditableConfig {
             retention: section(
                 &tree,
@@ -761,12 +1033,11 @@ impl EditableConfig {
                     })
                     .collect(),
             },
+            plain_group: plain_group(&sources_path, &source_items),
+            source_defaults: source_defaults(root),
             sources: ListSection {
                 editability: Editability::from_result(sources_append),
-                items: sources
-                    .iter()
-                    .map(|node| source_item(&tree, &sources_path, node))
-                    .collect(),
+                items: source_items,
             },
         })
     }

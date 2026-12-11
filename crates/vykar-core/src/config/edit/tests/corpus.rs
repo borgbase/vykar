@@ -2,7 +2,7 @@
 //! forms can.
 
 use super::*;
-use crate::config::minimal_config_template;
+use crate::config::{expand_tilde, minimal_config_template, plain_group_label};
 use splice::locate;
 use tree::Seg;
 
@@ -126,6 +126,58 @@ fn cases(text: &str, view: &EditableConfig) -> Vec<Case> {
             ),
             editability: entry.editability.clone(),
             target: Some(vec![Seg::Key("repositories"), Seg::Index(0)]),
+            load_check: true,
+        });
+    }
+    cases.push(Case {
+        name: "add source",
+        edit: ConfigEdit::AddSource(NewSource {
+            label: "corpus-new-source".into(),
+            paths: vec!["/tmp/corpus src".into()],
+        }),
+        editability: view.sources.editability.clone(),
+        target: root_key("sources"),
+        load_check: true,
+    });
+    if let Some((i, source)) = view
+        .sources
+        .items
+        .iter()
+        .enumerate()
+        .find(|(_, s)| matches!(s.source, SourceView::Rich { .. }))
+    {
+        cases.push(Case {
+            name: "update source",
+            edit: ConfigEdit::UpdateSource {
+                index: i,
+                form: SourceForm {
+                    one_file_system: FieldEdit::Set(true),
+                    ..SourceForm::default()
+                },
+            },
+            editability: source.editability.clone(),
+            target: Some(vec![Seg::Key("sources"), Seg::Index(i)]),
+            load_check: true,
+        });
+    }
+    let plain: Vec<String> = view
+        .sources
+        .items
+        .iter()
+        .filter_map(|s| match &s.source {
+            SourceView::Plain { path } => Some(expand_tilde(path.text())),
+            _ => None,
+        })
+        .collect();
+    if let Some(label) = plain_group_label(&plain) {
+        cases.push(Case {
+            name: "convert plain sources",
+            edit: ConfigEdit::ConvertPlainSources {
+                label,
+                form: SourceForm::default(),
+            },
+            editability: view.plain_group.clone(),
+            target: root_key("sources"),
             load_check: true,
         });
     }

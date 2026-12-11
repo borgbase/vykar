@@ -52,8 +52,8 @@ pub(super) enum ApplyScope {
     /// Repositories may have changed: drop cached card data and closed
     /// upgrade offers, and re-probe every repository.
     Full,
-    /// Only top-level retention, schedule or new plain sources changed: keep
-    /// card data, no re-probe.
+    /// Only top-level retention or schedule, or sources, changed: keep card
+    /// data, no re-probe.
     SettingsOnly,
 }
 
@@ -62,7 +62,10 @@ impl ApplyScope {
         match edit {
             ConfigEdit::SetRetention(_)
             | ConfigEdit::SetSchedule(_)
-            | ConfigEdit::AddSources(_) => Self::SettingsOnly,
+            | ConfigEdit::AddSources(_)
+            | ConfigEdit::AddSource(_)
+            | ConfigEdit::UpdateSource { .. }
+            | ConfigEdit::ConvertPlainSources { .. } => Self::SettingsOnly,
             ConfigEdit::UpdateRepository { .. }
             | ConfigEdit::AddRepository(_)
             | ConfigEdit::RemoveRepository { .. }
@@ -368,8 +371,9 @@ mod tests {
 
     use vykar_core::config::CompressionAlgorithm;
     use vykar_core::config::edit::{
-        CompressionForm, EditError, EncryptionEdit, FieldEdit, NewRepository, PassphraseSource,
-        ReadOnlyReason, RepositoryForm, RetentionForm, ScheduleForm, SourceView,
+        CompressionForm, EditError, EncryptionEdit, FieldEdit, NewRepository, NewSource,
+        PassphraseSource, ReadOnlyReason, RepositoryForm, RetentionForm, ScheduleForm, SourceForm,
+        SourceView,
     };
 
     use super::super::repo_setup::needs_upgrade_card;
@@ -1167,6 +1171,51 @@ mod tests {
     }
 
     #[test]
+    fn update_source_keeps_card_data() {
+        let mut h = base_harness();
+        h.ctx
+            .repo_info
+            .insert("dummy".into(), needs_upgrade_card("nas", "dummy", 1));
+        h.ctx.upgrade_offer_closed.insert("dummy".into(), 1);
+        let original = read(&h);
+        let rev = h.ctx.config_revision;
+        handle_edit_config(
+            &mut h.ctx,
+            ConfigEdit::UpdateSource {
+                index: 0,
+                form: SourceForm {
+                    one_file_system: FieldEdit::Set(true),
+                    ..SourceForm::default()
+                },
+            },
+            FormId::Sources,
+            rev,
+        );
+        assert_eq!(edit_result(&events(&h)), (FormId::Sources, None));
+        assert!(h.ctx.repo_info.contains_key("dummy"));
+        assert!(h.ctx.upgrade_offer_closed.contains_key("dummy"));
+        assert!(!fetch_queued(&h));
+        let repo = h.ctx.runtime.repos.first().unwrap();
+        assert!(
+            repo.sources.first().unwrap().one_file_system,
+            "{:?}",
+            repo.sources
+        );
+        let item_line = original
+            .lines()
+            .find(|l| l.starts_with("  - path: "))
+            .unwrap();
+        assert_eq!(
+            read(&h),
+            original.replacen(
+                &format!("{item_line}\n"),
+                &format!("{item_line}\n    one_file_system: true\n"),
+                1
+            )
+        );
+    }
+
+    #[test]
     fn apply_scope_of_edit() {
         let cases = [
             (ConfigEdit::SetRetention(None), ApplyScope::SettingsOnly),
@@ -1184,6 +1233,24 @@ mod tests {
             ),
             (ConfigEdit::RemoveRepository { index: 0 }, ApplyScope::Full),
             (ConfigEdit::AddSources(Vec::new()), ApplyScope::SettingsOnly),
+            (
+                ConfigEdit::AddSource(NewSource::default()),
+                ApplyScope::SettingsOnly,
+            ),
+            (
+                ConfigEdit::UpdateSource {
+                    index: 0,
+                    form: SourceForm::default(),
+                },
+                ApplyScope::SettingsOnly,
+            ),
+            (
+                ConfigEdit::ConvertPlainSources {
+                    label: String::new(),
+                    form: SourceForm::default(),
+                },
+                ApplyScope::SettingsOnly,
+            ),
             (ConfigEdit::RemoveSource { index: 0 }, ApplyScope::Full),
         ];
         for (edit, scope) in cases {

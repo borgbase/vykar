@@ -40,7 +40,7 @@ impl Availability {
 
 /// A missing drive, an empty mount point and a never-initialized path all look
 /// the same here: the repository's `config` file is not there.
-pub(crate) fn availability(repo: &ResolvedRepo) -> Availability {
+pub fn availability(repo: &ResolvedRepo) -> Availability {
     let Ok(ParsedUrl::Local { path }) = parse_repo_url(&repo.config.repository.url) else {
         return Availability::Unknown;
     };

@@ -161,7 +161,7 @@ pub fn checked_threshold(threshold: f64, fallback: f64) -> f64 {
 /// through [`checked_threshold`] against `config.compact.threshold`.
 pub fn run(
     config: &VykarConfig,
-    passphrase: Option<&str>,
+    passphrase: &str,
     req: &CompactRequest,
     cancel: &CancelToken,
 ) -> Result<CompactStats> {

@@ -24,7 +24,7 @@ fn init(mem: &Arc<dyn StorageBackend>) -> Repo {
         Box::new(Arc::clone(mem)),
         EncryptionMode::Aes256Gcm,
         ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         None,
         None,
     )
@@ -35,7 +35,7 @@ fn init(mem: &Arc<dyn StorageBackend>) -> Repo {
 fn open(mem: &Arc<dyn StorageBackend>) -> Repo {
     Repo::open(
         Box::new(Arc::clone(mem)),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         None,
         OpenOptions::new().with_index(),
     )

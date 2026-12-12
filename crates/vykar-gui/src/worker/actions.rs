@@ -412,7 +412,7 @@ mod tests {
         vykar_core::testing::with_cheap_kdf(|| {
             commands::init::run(
                 &h.ctx.runtime.repos.first().unwrap().config,
-                Some(vykar_core::testing::TEST_PASSPHRASE),
+                vykar_core::testing::TEST_PASSPHRASE,
             )
         })
         .unwrap();

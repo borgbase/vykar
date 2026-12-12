@@ -356,7 +356,7 @@ impl Sim {
                     Box::new(store.handle(init)),
                     EncryptionMode::Aes256Gcm,
                     ChunkerParams::default(),
-                    cfg.encryption.passphrase.as_deref(),
+                    crate::testing::pass(&cfg),
                     Some(&cfg.repository.init_options()),
                     util::cache_dir_from_config(&cfg),
                 )
@@ -1049,7 +1049,7 @@ impl Sim {
                         let mut repo = util::open_repo_on(
                             Box::new(store.handle(c)),
                             &util::open_request(&cfg),
-                            cfg.encryption.passphrase.as_deref(),
+                            crate::testing::pass(&cfg),
                             OpenOptions::new().host_env(env),
                         )?;
                         let result = check::run_on_repo(
@@ -1077,7 +1077,7 @@ impl Sim {
                         let mut repo = util::open_repo_on(
                             Box::new(store.handle(c)),
                             &util::open_request(&cfg),
-                            cfg.encryption.passphrase.as_deref(),
+                            crate::testing::pass(&cfg),
                             check::repair_open_options(mode).host_env(env),
                         )?;
                         let result = check::run_with_repair_on_repo(
@@ -1164,7 +1164,7 @@ impl Sim {
                         let mut repo = util::open_repo_on(
                             Box::new(store.handle(c)),
                             &util::open_request(&cfg),
-                            cfg.encryption.passphrase.as_deref(),
+                            crate::testing::pass(&cfg),
                             OpenOptions::new().legacy_format().host_env(env),
                         )?;
                         let outcome =
@@ -1192,7 +1192,7 @@ impl Sim {
                         let mut repo = util::open_repo_on(
                             Box::new(store.handle(c)),
                             &util::open_request(&cfg),
-                            cfg.encryption.passphrase.as_deref(),
+                            crate::testing::pass(&cfg),
                             OpenOptions::new().host_env(env),
                         )?;
                         let dest = dir.join(format!("restore-{idx}"));
@@ -1461,7 +1461,7 @@ pub(super) fn backup_request<'a>(
     source_paths: &'a [String],
 ) -> backup::BackupRequest<'a> {
     backup::BackupRequest {
-        passphrase: cfg.encryption.passphrase.as_deref(),
+        passphrase: crate::testing::pass(cfg),
         ..crate::testing::backup_request(snapshot, source_paths, "sim")
     }
 }
@@ -1479,7 +1479,7 @@ fn open_for(store: &SimStore, c: ClientId, cfg: &VykarConfig, env: HostEnv) -> R
     util::open_repo_on(
         Box::new(store.handle(c)),
         &util::open_request(cfg),
-        cfg.encryption.passphrase.as_deref(),
+        crate::testing::pass(cfg),
         OpenOptions::new().host_env(env),
     )
 }
@@ -1539,7 +1539,7 @@ fn observe_store(store: &SimStore, cause: ObservationCause) -> Observation {
     let cache = tempfile::tempdir().expect("observer cache");
     let repo = Repo::open(
         Box::new(store.observer()),
-        Some(SIM_PASSPHRASE),
+        SIM_PASSPHRASE,
         Some(cache.path().to_path_buf()),
         OpenOptions::new()
             .tolerate_broken_index()

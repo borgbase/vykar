@@ -59,7 +59,7 @@ pub(crate) fn with_identity_context(opts: OpenOptions, req: &OpenRequest) -> Ope
 /// The backend observes `cancel` in its retry waits.
 pub fn open_repo(
     config: &VykarConfig,
-    passphrase: Option<&str>,
+    passphrase: &str,
     opts: OpenOptions,
     cancel: &CancelToken,
 ) -> Result<Repo> {
@@ -78,7 +78,7 @@ pub fn open_repo(
 pub(crate) fn open_repo_on(
     backend: Box<dyn StorageBackend>,
     req: &OpenRequest,
-    passphrase: Option<&str>,
+    passphrase: &str,
     opts: OpenOptions,
 ) -> Result<Repo> {
     let opts = with_identity_context(opts, req);

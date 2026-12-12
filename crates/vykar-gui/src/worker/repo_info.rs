@@ -92,7 +92,7 @@ fn fetch_one_repo_info(
     // reuse it (a configured passcommand is then not executed a second time).
     let mut probe_pass: Option<zeroize::Zeroizing<String>> = None;
     let outcome = run_with_passphrase(service, repo, |pass| {
-        probe_pass = pass.map(|s| zeroize::Zeroizing::new(s.to_string()));
+        probe_pass = Some(zeroize::Zeroizing::new(pass.to_string()));
         vykar_core::commands::info::run(&repo.config, pass)
     });
 
@@ -351,7 +351,7 @@ mod tests {
         vykar_core::testing::with_cheap_kdf(|| {
             init::run(
                 &h.ctx.runtime.repos.first().unwrap().config,
-                Some(vykar_core::testing::TEST_PASSPHRASE),
+                vykar_core::testing::TEST_PASSPHRASE,
             )
         })
         .unwrap();

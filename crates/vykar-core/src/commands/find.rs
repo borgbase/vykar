@@ -131,7 +131,7 @@ pub struct PathTimeline {
 /// snapshots is read and decoded once.
 pub fn run(
     config: &VykarConfig,
-    passphrase: Option<&str>,
+    passphrase: &str,
     scope: &FindScope,
     filter: &FindFilter,
 ) -> Result<Vec<PathTimeline>> {

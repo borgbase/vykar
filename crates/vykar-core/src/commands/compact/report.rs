@@ -43,7 +43,7 @@ pub struct UnreferencedReport {
 /// `vykar compact --report-unreferenced`.
 pub fn report_unreferenced(
     config: &VykarConfig,
-    passphrase: Option<&str>,
+    passphrase: &str,
     cancel: &CancelToken,
 ) -> Result<UnreferencedReport> {
     let mut repo = open_repo(config, passphrase, OpenOptions::new(), cancel)?;

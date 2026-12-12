@@ -765,7 +765,7 @@ fn old_release_binaries_refuse_v6_map_by_version() {
             refused_by_version(
                 release,
                 &format!("an upgraded {prefix} fixture"),
-                run_info_on(bin, &fx.repo_dir(), fx.passphrase().unwrap_or("probe")),
+                run_info_on(bin, &fx.repo_dir(), fx.passphrase()),
             );
         }
         refused_by_version(

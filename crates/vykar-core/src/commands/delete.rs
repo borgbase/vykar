@@ -11,7 +11,7 @@ use crate::repo::{OpenOptions, Repo, RepoWriter};
 /// [`run_on_repo`] on a repository it opens.
 pub fn run(
     config: &crate::config::VykarConfig,
-    passphrase: Option<&str>,
+    passphrase: &str,
     snapshot_names: &[&str],
     dry_run: bool,
     cancel: &CancelToken,

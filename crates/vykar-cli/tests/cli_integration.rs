@@ -109,10 +109,8 @@ impl CliFixture {
                 ),
                 None => TEST_PASS.to_string(),
             };
-            vykar_core::testing::with_cheap_kdf(|| {
-                vykar_core::commands::init::run(&config, Some(&pass))
-            })
-            .unwrap();
+            vykar_core::testing::with_cheap_kdf(|| vykar_core::commands::init::run(&config, &pass))
+                .unwrap();
             initialized += 1;
         }
         assert!(initialized > 0, "{cfg} names no repository to initialize");
@@ -126,24 +124,17 @@ impl CliFixture {
             .remove(0);
         let mut config = repo.config;
         config.cache_dir = Some(self.child_cache_root().to_string_lossy().into_owned());
-        let snapshot = vykar_core::commands::list::list_snapshots(&config, Some(TEST_PASS))
+        let snapshot = vykar_core::commands::list::list_snapshots(&config, TEST_PASS)
             .unwrap()
             .last()
             .unwrap()
             .name
             .clone();
         let items =
-            vykar_core::commands::list::list_snapshot_items(&config, Some(TEST_PASS), &snapshot)
-                .unwrap();
+            vykar_core::commands::list::list_snapshot_items(&config, TEST_PASS, &snapshot).unwrap();
         let item = items.iter().find(|i| i.path.ends_with(name)).unwrap();
         let storage = Box::new(LocalBackend::new(&config.repository.url).unwrap());
-        let opened = Repo::open(
-            storage,
-            Some(TEST_PASS),
-            None,
-            OpenOptions::new().with_index(),
-        )
-        .unwrap();
+        let opened = Repo::open(storage, TEST_PASS, None, OpenOptions::new().with_index()).unwrap();
         let entry = opened.chunk_index().get(&item.chunks[0].id).unwrap();
         let path = Path::new(&config.repository.url).join(entry.pack_id.storage_key());
         let mut pack = std::fs::read(&path).unwrap();
@@ -321,13 +312,7 @@ fn parse_snapshot_name(output: &str) -> String {
 
 fn delete_pack_for_first_chunk(repo_dir: &Path) {
     let storage = Box::new(LocalBackend::new(repo_dir.to_str().unwrap()).unwrap());
-    let repo = Repo::open(
-        storage,
-        Some(TEST_PASS),
-        None,
-        OpenOptions::new().with_index(),
-    )
-    .unwrap();
+    let repo = Repo::open(storage, TEST_PASS, None, OpenOptions::new().with_index()).unwrap();
     let (_chunk_id, entry) = repo
         .chunk_index()
         .iter()
@@ -343,13 +328,7 @@ fn delete_pack_for_first_chunk(repo_dir: &Path) {
 
 fn corrupt_first_snapshot(repo_dir: &Path) {
     let storage = Box::new(LocalBackend::new(repo_dir.to_str().unwrap()).unwrap());
-    let repo = Repo::open(
-        storage,
-        Some(TEST_PASS),
-        None,
-        OpenOptions::new().with_index(),
-    )
-    .unwrap();
+    let repo = Repo::open(storage, TEST_PASS, None, OpenOptions::new().with_index()).unwrap();
     let entry = repo
         .manifest()
         .snapshots
@@ -449,7 +428,7 @@ fn init_empty_v3(repo_dir: &Path) {
             storage(),
             vykar_core::repo::EncryptionMode::Aes256Gcm,
             vykar_core::repo::ChunkerParams::default(),
-            Some(TEST_PASS),
+            TEST_PASS,
             None,
             None,
         )
@@ -458,7 +437,7 @@ fn init_empty_v3(repo_dir: &Path) {
     let cache = TempDir::new().unwrap();
     let repo = Repo::open(
         storage(),
-        Some(TEST_PASS),
+        TEST_PASS,
         Some(cache.path().to_path_buf()),
         OpenOptions::new(),
     )

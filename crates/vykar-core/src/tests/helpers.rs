@@ -65,7 +65,7 @@ pub(crate) fn legacy_index_blob(
 /// v6 with BLAKE2b, and between v3 and v6 with BLAKE3 (see `RepoFormat`). Returns the legacy format.
 pub(crate) fn downgrade_to_legacy(
     repo_dir: &Path,
-    passphrase: Option<&str>,
+    passphrase: &str,
     cache_dir: &Path,
 ) -> RepoFormat {
     const GENERATION: u64 = 0x24;
@@ -138,7 +138,7 @@ pub fn open_local_repo(repo_dir: &Path) -> Repo {
     );
     Repo::open(
         storage,
-        Some(TEST_PASSPHRASE),
+        TEST_PASSPHRASE,
         None,
         crate::repo::OpenOptions::new().with_index(),
     )
@@ -229,7 +229,7 @@ pub fn backup_single_source(
 /// [`backup_single_source`] with a passphrase, for encrypted repositories.
 pub fn backup_single_source_with(
     config: &VykarConfig,
-    passphrase: Option<&str>,
+    passphrase: &str,
     source_dir: &Path,
     source_label: &str,
     snapshot_name: &str,
@@ -257,7 +257,7 @@ pub fn try_backup_single_source(
 
 fn try_backup_with(
     config: &VykarConfig,
-    passphrase: Option<&str>,
+    passphrase: &str,
     source_dir: &Path,
     source_label: &str,
     snapshot_name: &str,

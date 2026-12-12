@@ -25,7 +25,7 @@ fn repo_on_counting_backend() -> (Repo, crate::repo::WriteSession, PutLog) {
         Box::new(backend),
         crate::repo::EncryptionMode::Aes256Gcm,
         crate::repo::ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         None,
         None,
     )
@@ -41,7 +41,7 @@ fn aes_repo_on_counting_backend() -> (Repo, crate::repo::WriteSession, PutLog) {
         Box::new(backend),
         crate::repo::EncryptionMode::Aes256Gcm,
         crate::repo::ChunkerParams::default(),
-        Some("test-pass"),
+        "test-pass",
         None,
         None,
     )
@@ -291,7 +291,7 @@ fn lazy_stream_follows_two_packs_moved_at_two_heads() {
         local(),
         crate::repo::EncryptionMode::Aes256Gcm,
         crate::repo::ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         None,
         None,
     )
@@ -307,7 +307,7 @@ fn lazy_stream_follows_two_packs_moved_at_two_heads() {
 
     let h = Repo::open(
         local(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         None,
         crate::repo::OpenOptions::new().with_index(),
     )

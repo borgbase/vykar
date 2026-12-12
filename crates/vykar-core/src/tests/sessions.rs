@@ -2300,7 +2300,7 @@ mod deadline {
             local(),
             EncryptionMode::Aes256Gcm,
             config.chunker.params(),
-            Some(crate::testing::TEST_PASSPHRASE),
+            crate::testing::TEST_PASSPHRASE,
             Some(&config.repository.init_options()),
             Some(cache.clone()),
             RepoFormat::CURRENT,
@@ -2308,7 +2308,7 @@ mod deadline {
         .unwrap();
         let mut repo = Repo::open(
             local(),
-            Some(crate::testing::TEST_PASSPHRASE),
+            crate::testing::TEST_PASSPHRASE,
             Some(cache.clone()),
             OpenOptions::new().legacy_format(),
         )

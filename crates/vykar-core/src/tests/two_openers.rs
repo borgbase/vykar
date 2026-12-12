@@ -49,7 +49,7 @@ impl Env {
             Box::new(storage),
             EncryptionMode::Aes256Gcm,
             ChunkerParams::default(),
-            Some(crate::testing::TEST_PASSPHRASE),
+            crate::testing::TEST_PASSPHRASE,
             None,
             Some(setup_cache),
         )
@@ -83,7 +83,7 @@ impl Env {
         );
         let repo = Repo::open(
             Box::new(storage),
-            Some(crate::testing::TEST_PASSPHRASE),
+            crate::testing::TEST_PASSPHRASE,
             Some(self.cache.clone()),
             OpenOptions::new().with_index(),
         )
@@ -96,7 +96,7 @@ impl Env {
         let storage = LocalBackend::new(self.repo_dir.to_str().unwrap()).unwrap();
         Repo::open(
             Box::new(storage),
-            Some(crate::testing::TEST_PASSPHRASE),
+            crate::testing::TEST_PASSPHRASE,
             Some(self.cache.clone()),
             OpenOptions::new().with_file_cache(),
         )
@@ -347,7 +347,7 @@ fn an_open_with_both_joins_the_file_cache_at_the_index_gate() {
     crate::repo::FILE_CACHE_JOINED_AT_INDEX_GATE.with(|c| c.set(false));
     let repo = Repo::open(
         Box::new(LocalBackend::new(env.repo_dir.to_str().unwrap()).unwrap()),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         Some(env.cache.clone()),
         OpenOptions::new().with_index().with_file_cache(),
     )

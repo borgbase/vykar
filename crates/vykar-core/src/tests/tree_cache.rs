@@ -70,7 +70,7 @@ fn memory_repo() -> (Repo, crate::repo::WriteSession, PutLog) {
         Box::new(backend),
         EncryptionMode::Aes256Gcm,
         ChunkerParams::default(),
-        Some(TEST_PASSPHRASE),
+        TEST_PASSPHRASE,
         None,
         None,
     )
@@ -459,7 +459,7 @@ struct Host {
     repo_dir: PathBuf,
     source_dir: PathBuf,
     config: VykarConfig,
-    pass: Option<&'static str>,
+    pass: &'static str,
 }
 
 impl Host {
@@ -470,7 +470,7 @@ impl Host {
         std::fs::create_dir_all(&repo_dir).unwrap();
         std::fs::create_dir_all(&source_dir).unwrap();
         let mut config = make_test_config(&repo_dir);
-        let pass = Some(TEST_PASSPHRASE);
+        let pass = TEST_PASSPHRASE;
         commands::init::run(&config, pass).unwrap();
         config.retention = RetentionConfig {
             keep_last: Some(2),
@@ -636,7 +636,7 @@ fn check_reads_tree_chunks_from_storage() {
     assert!(host.cached().is_empty());
 }
 
-fn compact(config: &crate::config::VykarConfig, pass: Option<&str>) {
+fn compact(config: &crate::config::VykarConfig, pass: &str) {
     commands::compact::run(
         config,
         pass,

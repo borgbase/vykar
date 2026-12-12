@@ -82,8 +82,8 @@ pub(super) fn init_repo_interactive(
         },
     );
 
-    let init_pass: Option<zeroize::Zeroizing<String>> = match outcome {
-        Ok(passphrase::InitPassphrase::Provided(p)) => Some(p),
+    let init_pass: zeroize::Zeroizing<String> = match outcome {
+        Ok(passphrase::InitPassphrase::Provided(p)) => p,
         // Dismissing either dialog, or leaving the first one blank, means "don't
         // create the repository" — log-only, so the footer stays clean.
         Ok(passphrase::InitPassphrase::Cancelled) => {
@@ -138,12 +138,10 @@ pub(super) fn init_repo_interactive(
     };
 
     let retry_pass = init_pass.clone();
-    match init::run(&repo.config, init_pass.as_deref().map(|s| s.as_str())) {
+    match init::run(&repo.config, &init_pass) {
         Ok(_) => {
             send_log(ui_tx, format!("[{repo_name}] Repository initialized."));
-            if let Some(p) = init_pass {
-                service.remember(&repo.config, p);
-            }
+            service.remember(&repo.config, init_pass);
         }
         Err(VykarError::RepoAlreadyExists(_)) => {
             send_log(
@@ -161,7 +159,7 @@ pub(super) fn init_repo_interactive(
     }
 
     // Re-probe with the init passphrase to populate the card.
-    match vykar_core::commands::info::run(&repo.config, retry_pass.as_deref().map(|s| s.as_str())) {
+    match vykar_core::commands::info::run(&repo.config, &retry_pass) {
         Ok(stats) => (ok_repo_info(repo_name, url, &stats), None),
         Err(e) => {
             send_log(ui_tx, format!("[{repo_name}] info failed after init: {e}"));
@@ -278,7 +276,7 @@ pub(super) fn upgrade_repo_interactive(
     // one is the error (resolving it again gives the same value).
     let configured = passphrase::has_configured_source(&repo.config);
     let mut typed_refused = false;
-    let first = probe_pass.and_then(|p| match upgrade::run(&repo.config, Some(p.as_str())) {
+    let first = probe_pass.and_then(|p| match upgrade::run(&repo.config, p.as_str()) {
         Ok(outcome) => {
             service.remember(&repo.config, p);
             Some(Ok(PassphraseRun::Ran(outcome)))
@@ -289,7 +287,7 @@ pub(super) fn upgrade_repo_interactive(
         }
         Err(e) => Some(Err(e)),
     });
-    let run_upgrade = |pass: Option<&str>| upgrade::run(&repo.config, pass);
+    let run_upgrade = |pass: &str| upgrade::run(&repo.config, pass);
     let outcome = match first {
         Some(result) => result,
         None if typed_refused => run_with_passphrase_after_refusal(service, repo, run_upgrade),

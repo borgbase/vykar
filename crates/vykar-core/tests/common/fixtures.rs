@@ -40,8 +40,10 @@ impl Fixture {
     pub fn cache_dir(&self) -> PathBuf {
         self.root.join("cache")
     }
-    pub fn passphrase(&self) -> Option<&str> {
-        self.passphrase.as_deref()
+    pub fn passphrase(&self) -> &str {
+        self.passphrase
+            .as_deref()
+            .expect("an encrypted fixture records its passphrase")
     }
     /// The snapshot the fixture's `source/` tree corresponds to (the last one).
     pub fn latest_snapshot(&self) -> &str {

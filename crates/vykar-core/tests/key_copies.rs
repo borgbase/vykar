@@ -61,9 +61,9 @@ impl Fixture {
         config.encryption.mode = EncryptionModeConfig::Aes256Gcm;
         config.cache_dir = Some(cache_dir.to_string_lossy().into_owned());
 
-        vykar_core::testing::with_cheap_kdf(|| commands::init::run(&config, Some(PASS))).unwrap();
+        vykar_core::testing::with_cheap_kdf(|| commands::init::run(&config, PASS)).unwrap();
         if with_snapshot {
-            backup_source(&config, &source_dir, "src", "snap1", Some(PASS), false);
+            backup_source(&config, &source_dir, "src", "snap1", PASS, false);
         }
 
         Self {
@@ -89,7 +89,7 @@ impl Fixture {
         let storage = Box::new(LocalBackend::new(self.repo_dir.to_str().unwrap()).unwrap());
         Repo::open(
             storage,
-            Some(PASS),
+            PASS,
             Some(self.cache_dir.clone()),
             OpenOptions::new(),
         )
@@ -101,7 +101,7 @@ impl Fixture {
     fn open_on(&self, storage: Box<dyn StorageBackend>) -> vykar_types::error::Result<Repo> {
         Repo::open(
             storage,
-            Some(PASS),
+            PASS,
             Some(self.cache_dir.clone()),
             OpenOptions::new(),
         )
@@ -123,7 +123,7 @@ impl Fixture {
         let storage = Box::new(LocalBackend::new(self.repo_dir.to_str().unwrap()).unwrap());
         Repo::open(
             storage,
-            Some(PASS),
+            PASS,
             Some(self.cache_dir.clone()),
             OpenOptions::new().with_repo_url(self.config.repository.url.clone()),
         )
@@ -143,7 +143,7 @@ impl Fixture {
         let storage = Box::new(LocalBackend::new(self.repo_dir.to_str().unwrap()).unwrap());
         Repo::open(
             storage,
-            Some(passphrase),
+            passphrase,
             Some(self.cache_dir.clone()),
             OpenOptions::new(),
         )
@@ -396,14 +396,7 @@ fn importing_the_key_back_makes_the_repository_readable_again() {
     assert_eq!(repo.manifest().snapshots.len(), 1);
 
     // And a fresh backup still round-trips through the restored key.
-    backup_source(
-        &fx.config,
-        &fx.source_dir,
-        "src",
-        "snap2",
-        Some(PASS),
-        false,
-    );
+    backup_source(&fx.config, &fx.source_dir, "src", "snap2", PASS, false);
     let repo = fx.open().unwrap();
     assert_eq!(repo.manifest().snapshots.len(), 2);
 }
@@ -466,12 +459,8 @@ fn a_corrupt_copy_does_not_stop_the_open_and_check_reports_it() {
 
     fx.open().expect("the good copy must carry the open");
 
-    let result = commands::check::run(
-        &fx.config,
-        Some(PASS),
-        &commands::check::CheckRequest::default(),
-    )
-    .unwrap();
+    let result =
+        commands::check::run(&fx.config, PASS, &commands::check::CheckRequest::default()).unwrap();
     assert_eq!(result.key_files_checked, 2);
     assert!(
         result
@@ -485,7 +474,7 @@ fn a_corrupt_copy_does_not_stop_the_open_and_check_reports_it() {
     // Repair heals it, and never touches the good copy.
     let repaired = commands::check::run_with_repair(
         &fx.config,
-        Some(PASS),
+        PASS,
         false,
         RepairMode::Apply,
         None,
@@ -519,12 +508,8 @@ fn divergent_but_resolvable_opens_off_the_real_key_and_repairs_the_other() {
         .expect("the genuine key is provable, so this opens");
     assert_eq!(repo.manifest().snapshots.len(), 1);
 
-    let result = commands::check::run(
-        &fx.config,
-        Some(PASS),
-        &commands::check::CheckRequest::default(),
-    )
-    .unwrap();
+    let result =
+        commands::check::run(&fx.config, PASS, &commands::check::CheckRequest::default()).unwrap();
     assert!(
         result
             .errors
@@ -536,7 +521,7 @@ fn divergent_but_resolvable_opens_off_the_real_key_and_repairs_the_other() {
 
     commands::check::run_with_repair(
         &fx.config,
-        Some(PASS),
+        PASS,
         false,
         RepairMode::Apply,
         None,
@@ -579,17 +564,12 @@ fn divergent_and_unresolvable_fails_at_open_and_changes_nothing() {
 
     // `check` and `check --repair` cannot get past the same open.
     assert!(
-        commands::check::run(
-            &fx.config,
-            Some(PASS),
-            &commands::check::CheckRequest::default()
-        )
-        .is_err()
+        commands::check::run(&fx.config, PASS, &commands::check::CheckRequest::default()).is_err()
     );
     assert!(
         commands::check::run_with_repair(
             &fx.config,
-            Some(PASS),
+            PASS,
             false,
             RepairMode::Apply,
             None,
@@ -620,7 +600,7 @@ fn same_key_wrapped_twice_resolves_without_complaint() {
 
     commands::check::run_with_repair(
         &fx.config,
-        Some(PASS),
+        PASS,
         false,
         RepairMode::Apply,
         None,
@@ -650,7 +630,7 @@ fn same_key_wrapped_twice_needs_no_proof() {
     let storage = Box::new(fx.storage());
     Repo::open(
         storage,
-        Some(PASS),
+        PASS,
         Some(fx.cache_dir.clone()),
         OpenOptions::new()
             .with_repo_url(fx.config.repository.url.clone())
@@ -694,7 +674,7 @@ fn dry_run_repair_does_not_backfill_the_missing_copy() {
 
     commands::check::run_with_repair(
         &fx.config,
-        Some(PASS),
+        PASS,
         false,
         RepairMode::PlanOnly,
         None,
@@ -710,7 +690,7 @@ fn dry_run_repair_does_not_backfill_the_missing_copy() {
     assert!(!fx.secondary().exists());
 
     // The suppression is scoped to dry-run: an ordinary read path still heals.
-    commands::info::run(&fx.config, Some(PASS)).unwrap();
+    commands::info::run(&fx.config, PASS).unwrap();
     assert!(
         fx.secondary().exists(),
         "an ordinary open must still backfill"
@@ -792,7 +772,7 @@ fn a_contradicting_pin_beats_self_consistent_repository_data() {
         storage,
         EncryptionMode::Aes256Gcm,
         fresh_config.chunker.params(),
-        Some(PASS),
+        PASS,
         Some(&fresh_config.repository.init_options()),
         Some(fx.cache_dir.clone()),
     )
@@ -937,12 +917,12 @@ fn a_matching_pin_short_circuits_before_any_storage_read() {
 #[test]
 fn a_matching_pin_authorizes_an_import_without_data_or_force() {
     let fx = Fixture::new();
-    let exported = commands::key::export(&fx.config, Some(PASS)).unwrap();
+    let exported = commands::key::export(&fx.config, PASS).unwrap();
     fx.strip_provable_data();
     std::fs::remove_file(fx.primary()).unwrap();
     std::fs::remove_file(fx.secondary()).unwrap();
 
-    let report = commands::key::import(&fx.config, Some(PASS), &exported.export, false)
+    let report = commands::key::import(&fx.config, PASS, &exported.export, false)
         .expect("a matching pin is sufficient");
     assert_eq!(report.proof, KeyProof::PinMatch);
     assert!(report.restored());
@@ -955,9 +935,9 @@ fn a_matching_pin_authorizes_an_import_without_data_or_force() {
 fn import_refuses_an_export_for_another_repository() {
     let fx = Fixture::new();
     let other = Fixture::new();
-    let foreign = commands::key::export(&other.config, Some(PASS)).unwrap();
+    let foreign = commands::key::export(&other.config, PASS).unwrap();
 
-    let err = commands::key::import(&fx.config, Some(PASS), &foreign.export, true)
+    let err = commands::key::import(&fx.config, PASS, &foreign.export, true)
         .err()
         .expect("a mismatched repository id must be refused before anything else");
     assert!(err.to_string().contains("different repository"), "{err}");
@@ -971,7 +951,7 @@ fn import_rejects_a_malformed_blob_before_touching_storage() {
         repo_id: fx.repo_config().id,
         blob: b"not an EncryptedKey".to_vec(),
     };
-    let err = commands::key::import(&fx.config, Some(PASS), &export, true)
+    let err = commands::key::import(&fx.config, PASS, &export, true)
         .err()
         .expect("must fail");
     assert!(err.to_string().contains("malformed key export"), "{err}");
@@ -1000,7 +980,7 @@ fn export_works_on_a_repository_open_would_choke_on_and_writes_nothing() {
 
     // Export first: `open` backfills the missing copy before it trips over
     // the index head, which would mask whether *export* wrote anything.
-    let exported = commands::key::export(&fx.config, Some(PASS))
+    let exported = commands::key::export(&fx.config, PASS)
         .expect("export must not depend on opening the repository");
     assert_eq!(
         key_dir_snapshot(&fx.repo_dir),
@@ -1056,7 +1036,7 @@ fn an_unprovable_divergent_candidate_cannot_win_and_cannot_drive_repair() {
     assert!(
         commands::check::run_with_repair(
             &attacker_config,
-            Some(ATTACKER_PASS),
+            ATTACKER_PASS,
             false,
             RepairMode::Apply,
             None,
@@ -1160,12 +1140,8 @@ fn check_reports_an_unreadable_copy_without_promising_a_rewrite() {
     let fx = Fixture::new();
     make_unreadable_via_fs(&fx.secondary());
 
-    let result = commands::check::run(
-        &fx.config,
-        Some(PASS),
-        &commands::check::CheckRequest::default(),
-    )
-    .unwrap();
+    let result =
+        commands::check::run(&fx.config, PASS, &commands::check::CheckRequest::default()).unwrap();
     assert_eq!(result.key_files_checked, 1);
     let issue = result
         .errors

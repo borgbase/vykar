@@ -355,7 +355,7 @@ fn run_backup_with_passphrase(
     config: &crate::config::VykarConfig,
     src: &Path,
     shared: &Shared,
-    passphrase: Option<&str>,
+    passphrase: &str,
 ) -> Result<backup::BackupOutcome> {
     let source_paths = vec![src.to_string_lossy().to_string()];
     let cancel = shared.interrupt_after_pack.clone().unwrap_or_default();
@@ -784,7 +784,7 @@ fn setup_encrypted() -> (
     fs::write(src_dir.join("a.txt"), b"x").unwrap();
     let mut config = crate::tests::helpers::make_test_config(&repo_dir);
     config.encryption.mode = crate::config::EncryptionModeConfig::Aes256Gcm;
-    crate::commands::init::run(&config, Some("right")).unwrap();
+    crate::commands::init::run(&config, "right").unwrap();
     crate::tests::helpers::make_single_writer(&repo_dir);
     (dir, config, src_dir)
 }
@@ -802,7 +802,7 @@ fn session_markers(config: &crate::config::VykarConfig) -> Vec<String> {
 fn open_failure_deregisters_backup_session() {
     let (_dir, config, src) = setup_encrypted();
     let shared = Shared::default();
-    let err = run_backup_with_passphrase(&config, &src, &shared, Some("wrong")).unwrap_err();
+    let err = run_backup_with_passphrase(&config, &src, &shared, "wrong").unwrap_err();
     assert!(err.is_passphrase_failure(), "{err:?}");
 
     let events = shared.events.lock().unwrap().clone();
@@ -817,7 +817,7 @@ fn reader_open_failure_writes_no_session_marker() {
     let (_dir, config, _src) = setup_encrypted();
     let res = crate::commands::util::open_repo(
         &config,
-        Some("wrong"),
+        "wrong",
         crate::repo::OpenOptions::new(),
         &crate::repo::control::CancelToken::new(),
     );
@@ -1110,7 +1110,7 @@ fn cold_repo(config: &crate::config::VykarConfig, cache: &Path) -> crate::repo::
         crate::storage::backend_from_config(&config.repository.storage_config(1)).unwrap();
     crate::repo::Repo::open(
         storage,
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         Some(cache.to_path_buf()),
         crate::repo::OpenOptions::new().with_index(),
     )

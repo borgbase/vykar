@@ -739,7 +739,7 @@ mod tests {
             Box::new(MemoryBackend::new()),
             EncryptionMode::Aes256Gcm,
             ChunkerParams::default(),
-            Some("repair-writes-key-blob"),
+            "repair-writes-key-blob",
             None,
             None,
         )

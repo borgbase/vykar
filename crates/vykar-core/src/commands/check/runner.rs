@@ -304,11 +304,7 @@ impl Default for CheckRequest {
 }
 
 /// Run `vykar check`.
-pub fn run(
-    config: &VykarConfig,
-    passphrase: Option<&str>,
-    req: &CheckRequest,
-) -> Result<CheckResult> {
+pub fn run(config: &VykarConfig, passphrase: &str, req: &CheckRequest) -> Result<CheckResult> {
     run_with_progress(config, passphrase, req, None, &CancelToken::new())
 }
 
@@ -317,7 +313,7 @@ pub fn run(
 /// without opening.
 pub fn run_with_progress(
     config: &VykarConfig,
-    passphrase: Option<&str>,
+    passphrase: &str,
     req: &CheckRequest,
     events: Option<&dyn EventSink<CheckProgressEvent>>,
     cancel: &CancelToken,
@@ -707,7 +703,7 @@ fn refuse_repair_if_unreadable_snapshots(scan: &ScanResult) -> Result<()> {
 /// one shown.
 pub fn run_with_repair(
     config: &VykarConfig,
-    passphrase: Option<&str>,
+    passphrase: &str,
     verify_data: bool,
     mode: RepairMode,
     events: Option<&dyn EventSink<CheckProgressEvent>>,
@@ -899,7 +895,7 @@ mod tests {
             Box::new(MemoryBackend::new()),
             EncryptionMode::Aes256Gcm,
             ChunkerParams::default(),
-            Some(crate::testing::TEST_PASSPHRASE),
+            crate::testing::TEST_PASSPHRASE,
             None,
             None,
         )

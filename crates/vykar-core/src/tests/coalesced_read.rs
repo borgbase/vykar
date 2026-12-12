@@ -21,7 +21,7 @@ fn repo_on_counting_backend() -> (Repo, WriteSession, PutLog) {
         Box::new(backend),
         crate::repo::EncryptionMode::Aes256Gcm,
         crate::repo::ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         None,
         None,
     )
@@ -451,7 +451,7 @@ fn repo_with_cancelling_backend(
         Box::new(backend),
         crate::repo::EncryptionMode::Aes256Gcm,
         crate::repo::ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         None,
         None,
     )
@@ -655,7 +655,7 @@ fn repo_on_tuned_backend() -> (Repo, WriteSession, Arc<Probe>) {
         Box::new(backend),
         EncryptionMode::Aes256Gcm,
         crate::repo::ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         None,
         None,
     )
@@ -959,7 +959,7 @@ fn coalesced_read_on_local_backend() {
         Box::new(backend),
         EncryptionMode::Aes256Gcm,
         crate::repo::ChunkerParams::default(),
-        Some("test-pass"),
+        "test-pass",
         None,
         None,
     )

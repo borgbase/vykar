@@ -138,7 +138,7 @@ fn lifecycle_delete_compact_check_and_restore() {
         "new file"
     );
 
-    let repo = open_local_repo(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let repo = open_local_repo(&repo_dir, common::TEST_PASSPHRASE);
     assert!(repo.manifest().find_snapshot("snap-v1").is_none());
     assert!(repo.manifest().find_snapshot("snap-v2").is_some());
 }
@@ -244,7 +244,7 @@ fn prune_compact_check_and_restore_kept_snapshots() {
     .unwrap();
     assert!(check.errors.is_empty());
 
-    let repo = open_local_repo(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let repo = open_local_repo(&repo_dir, common::TEST_PASSPHRASE);
     let names: Vec<_> = repo
         .manifest()
         .snapshots
@@ -317,7 +317,7 @@ fn run_encrypted_lifecycle(mode: EncryptionModeConfig, expected_mode: Encryption
     let mut config = make_test_config(&repo_dir);
     config.encryption.mode = mode;
 
-    let repo = commands::init::run(&config, Some(passphrase)).unwrap();
+    let repo = commands::init::run(&config, passphrase).unwrap();
     assert_eq!(repo.config().encryption, expected_mode);
     drop(repo);
 
@@ -326,13 +326,13 @@ fn run_encrypted_lifecycle(mode: EncryptionModeConfig, expected_mode: Encryption
         &source_dir,
         "encrypted-src",
         "snap-secret",
-        Some(passphrase),
+        passphrase,
         config.xattrs.enabled,
     );
 
     let check = commands::check::run(
         &config,
-        Some(passphrase),
+        passphrase,
         &commands::check::CheckRequest {
             verify_data: true,
             ..Default::default()
@@ -344,7 +344,7 @@ fn run_encrypted_lifecycle(mode: EncryptionModeConfig, expected_mode: Encryption
     let restore_dir = tmp.path().join("restore");
     commands::restore::run(
         &config,
-        Some(passphrase),
+        passphrase,
         &RestoreRequest {
             snapshot: "snap-secret",
             dest: restore_dir.to_str().unwrap(),
@@ -367,7 +367,7 @@ fn run_encrypted_lifecycle(mode: EncryptionModeConfig, expected_mode: Encryption
     // unwrap is *weighted* evidence for a wrong passphrase, and the wording
     // must stay hedged — see `key_copies` tests for the full guard.
     let storage = Box::new(LocalBackend::new(repo_dir.to_str().unwrap()).unwrap());
-    let wrong_open = Repo::open(storage, Some(wrong_passphrase), None, OpenOptions::new());
+    let wrong_open = Repo::open(storage, wrong_passphrase, None, OpenOptions::new());
     let msg = wrong_open
         .err()
         .expect("wrong passphrase must fail")
@@ -379,7 +379,7 @@ fn run_encrypted_lifecycle(mode: EncryptionModeConfig, expected_mode: Encryption
 
     let wrong_extract = commands::restore::run(
         &config,
-        Some(wrong_passphrase),
+        wrong_passphrase,
         &RestoreRequest {
             snapshot: "snap-secret",
             dest: tmp.path().join("bad-restore").to_str().unwrap(),
@@ -400,7 +400,7 @@ fn run_encrypted_lifecycle(mode: EncryptionModeConfig, expected_mode: Encryption
 
     let wrong_check = commands::check::run(
         &config,
-        Some(wrong_passphrase),
+        wrong_passphrase,
         &commands::check::CheckRequest {
             verify_data: true,
             ..Default::default()
@@ -417,7 +417,7 @@ fn run_encrypted_lifecycle(mode: EncryptionModeConfig, expected_mode: Encryption
 /// by their BLAKE3 digest.
 #[test]
 fn v3_pack_names_survive_backup_and_compaction() {
-    let passphrase = Some("pack-naming-passphrase");
+    let passphrase = "pack-naming-passphrase";
     let tmp = tempfile::tempdir().unwrap();
     let repo_dir = tmp.path().join("repo");
     let source_dir = tmp.path().join("source");
@@ -468,7 +468,7 @@ fn command_dump_failure_does_not_mutate_repository_state() {
         config.xattrs.enabled,
     );
 
-    let before = open_local_repo(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let before = open_local_repo(&repo_dir, common::TEST_PASSPHRASE);
     let snapshots_before = before.manifest().snapshots.len();
     let chunks_before = before.chunk_index().len();
     drop(before);
@@ -488,7 +488,7 @@ fn command_dump_failure_does_not_mutate_repository_state() {
     );
     assert!(result.is_err());
 
-    let after = open_local_repo(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let after = open_local_repo(&repo_dir, common::TEST_PASSPHRASE);
     assert_eq!(after.manifest().snapshots.len(), snapshots_before);
     assert_eq!(after.chunk_index().len(), chunks_before);
     assert!(after.manifest().find_snapshot("snap-atomic-fail").is_none());
@@ -555,7 +555,7 @@ fn backup_fails_while_an_exclusive_session_is_live() {
         common::pass(&config),
         config.xattrs.enabled,
     );
-    let repo = open_local_repo(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let repo = open_local_repo(&repo_dir, common::TEST_PASSPHRASE);
     assert!(repo.manifest().find_snapshot("snap-after-lock").is_some());
 }
 
@@ -606,7 +606,7 @@ fn restore_downloads_the_index_when_the_local_table_is_gone() {
         config.xattrs.enabled,
     );
 
-    let repo = open_local_repo(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let repo = open_local_repo(&repo_dir, common::TEST_PASSPHRASE);
     let repo_id = repo.config().id.clone();
     drop(repo);
     let tables = chunk_tables(&repo_id);
@@ -669,7 +669,7 @@ fn one_file_repo(
         config.xattrs.enabled,
     );
 
-    let repo = open_local_repo(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let repo = open_local_repo(&repo_dir, common::TEST_PASSPHRASE);
     let items = commands::list::load_snapshot_items(&repo, "snap1", &CancelToken::new()).unwrap();
     let file = items
         .iter()
@@ -731,7 +731,7 @@ fn restore_reports_an_unreadable_data_chunk() {
         let tmp = tempfile::tempdir().unwrap();
         let (config, _, _, data_chunk) = one_file_repo(tmp.path());
         let repo_dir = tmp.path().join("repo");
-        let repo = open_local_repo(&repo_dir, Some(common::TEST_PASSPHRASE));
+        let repo = open_local_repo(&repo_dir, common::TEST_PASSPHRASE);
         let pack_id = repo.chunk_index().get(&data_chunk).unwrap().pack_id;
         drop(repo);
         std::fs::remove_file(repo_dir.join(pack_id.storage_key())).unwrap();
@@ -794,7 +794,7 @@ fn restore_streams_a_multi_chunk_item_stream() {
         common::pass(&config),
         config.xattrs.enabled,
     );
-    let repo = open_local_repo(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let repo = open_local_repo(&repo_dir, common::TEST_PASSPHRASE);
     let ptrs = commands::list::load_snapshot_meta(&repo, "snap1")
         .unwrap()
         .item_ptrs
@@ -884,7 +884,7 @@ fn two_snapshot_repo(tmp: &std::path::Path) -> (vykar_core::config::VykarConfig,
         config.xattrs.enabled,
     );
 
-    let repo = open_local_repo(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let repo = open_local_repo(&repo_dir, common::TEST_PASSPHRASE);
     let ids = (repo.config().id.clone(), repo.index_generation());
     drop(repo);
     (config, ids.0, ids.1)
@@ -896,13 +896,7 @@ fn open_counting_repo(repo_dir: &std::path::Path) -> (Repo, Arc<AtomicUsize>) {
         inner: LocalBackend::new(repo_dir.to_str().unwrap()).unwrap(),
         index_gets: index_gets.clone(),
     });
-    let repo = Repo::open(
-        storage,
-        Some(common::TEST_PASSPHRASE),
-        None,
-        OpenOptions::new(),
-    )
-    .unwrap();
+    let repo = Repo::open(storage, common::TEST_PASSPHRASE, None, OpenOptions::new()).unwrap();
     (repo, index_gets)
 }
 
@@ -1051,7 +1045,7 @@ fn parent_fallback_survives_label_rename() {
     );
 
     // Delete the local file cache to force a cold start (parent fallback path).
-    let repo = open_local_repo(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let repo = open_local_repo(&repo_dir, common::TEST_PASSPHRASE);
     let filecache = filecache_path(&repo.config().id);
     drop(repo);
     let _ = std::fs::remove_file(&filecache);
@@ -1124,7 +1118,7 @@ fn command_dump_only_backup_does_not_load_or_mutate_file_cache() {
     );
 
     // Step 2: locate the filecache file and snapshot its contents + mtime.
-    let repo = open_local_repo(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let repo = open_local_repo(&repo_dir, common::TEST_PASSPHRASE);
     let repo_id_hex = hex::encode(&repo.config().id);
     drop(repo);
 
@@ -1170,6 +1164,6 @@ fn command_dump_only_backup_does_not_load_or_mutate_file_cache() {
     );
 
     // Verify the dump-only snapshot was actually created.
-    let repo = open_local_repo(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let repo = open_local_repo(&repo_dir, common::TEST_PASSPHRASE);
     assert!(repo.manifest().find_snapshot("snap-dump").is_some());
 }

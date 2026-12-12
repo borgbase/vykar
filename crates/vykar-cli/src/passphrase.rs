@@ -38,7 +38,7 @@ impl PassphrasePrompt for TtyPrompt {
 pub(crate) fn get_init_passphrase(
     config: &VykarConfig,
     label: Option<&str>,
-) -> CliResult<Option<Zeroizing<String>>> {
+) -> CliResult<Zeroizing<String>> {
     // `encryption.passphrase` is first in the resolution order, so its presence
     // means it is the value being used.
     if config.encryption.passphrase.is_some() {
@@ -57,7 +57,7 @@ pub(crate) fn get_init_passphrase(
     })?;
 
     match outcome {
-        InitPassphrase::Provided(p) => Ok(Some(p)),
+        InitPassphrase::Provided(p) => Ok(p),
         // Unreachable from a terminal: `prompt_hidden` never reports a
         // cancellation (Ctrl-C terminates the process, EOF is an I/O error).
         InitPassphrase::Cancelled => Err(CliError::from("passphrase entry cancelled")),

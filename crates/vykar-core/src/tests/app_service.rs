@@ -110,9 +110,9 @@ fn run_hooked_asks_after_before_hooks_and_not_on_a_hook_skip() {
         false,
         &mut prompt,
         &mut |_| {},
-        |pass| pass.with(|p| Ok::<_, OpsError>(p.map(str::to_string))),
+        |pass| pass.with(|p| Ok::<_, OpsError>(p.to_string())),
     );
-    assert_eq!(result.unwrap().as_deref(), Some("p"));
+    assert_eq!(result.unwrap(), "p");
     assert_eq!(prompt.asks(), 1);
 
     repo.repo_hooks = hooks(&[("before_prune", "exit 75")]);

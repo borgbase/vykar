@@ -120,7 +120,7 @@ pub(crate) struct DiffStats {
 /// Diff two snapshots: the older one is the base, the newer the target.
 pub fn run(
     config: &VykarConfig,
-    passphrase: Option<&str>,
+    passphrase: &str,
     snapshot_a: &str,
     snapshot_b: &str,
 ) -> Result<DiffResult> {

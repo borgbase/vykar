@@ -384,7 +384,7 @@ pub struct RepoPassphrase<'a> {
 enum PassState {
     Unresolved,
     Resolved {
-        value: Option<Zeroizing<String>>,
+        value: Zeroizing<String>,
         origin: Origin,
     },
     /// The error went to the caller that asked first.
@@ -429,11 +429,11 @@ impl<'a> RepoPassphrase<'a> {
         cache: &'a mut PassphraseCache,
         prompt: &'a mut dyn PassphrasePrompt,
         config: &'a VykarConfig,
-        value: Option<&str>,
+        value: &str,
     ) -> Self {
         let mut scope = Self::new(cache, prompt, config, None);
         scope.state = PassState::Resolved {
-            value: value.map(|v| Zeroizing::new(v.to_string())),
+            value: Zeroizing::new(value.to_string()),
             origin: Origin::Preset,
         };
         scope
@@ -452,7 +452,7 @@ impl<'a> RepoPassphrase<'a> {
     /// replaced and `action` runs again.
     pub fn with<T, E>(
         &mut self,
-        action: impl FnMut(Option<&str>) -> std::result::Result<T, E>,
+        action: impl FnMut(&str) -> std::result::Result<T, E>,
     ) -> std::result::Result<T, E>
     where
         E: From<OpsError> + PassphraseFailure,
@@ -489,7 +489,7 @@ impl<'a> RepoPassphrase<'a> {
     /// The resolved value, if resolution succeeded.
     pub(crate) fn value(&self) -> Option<Zeroizing<String>> {
         match &self.state {
-            PassState::Resolved { value, .. } => value.clone(),
+            PassState::Resolved { value, .. } => Some(value.clone()),
             _ => None,
         }
     }
@@ -497,7 +497,7 @@ impl<'a> RepoPassphrase<'a> {
     /// [`Self::with`] without the accept (the cycle accepts per step).
     pub(crate) fn run<T, E>(
         &mut self,
-        mut action: impl FnMut(Option<&str>) -> std::result::Result<T, E>,
+        mut action: impl FnMut(&str) -> std::result::Result<T, E>,
     ) -> std::result::Result<T, E>
     where
         E: From<OpsError> + PassphraseFailure,
@@ -512,7 +512,7 @@ impl<'a> RepoPassphrase<'a> {
                 ))));
             };
             let origin = *origin;
-            let failure = match action(value.as_deref().map(String::as_str)) {
+            let failure = match action(value.as_str()) {
                 Ok(v) => return Ok(v),
                 // Once accepted, a decryption failure is the action's own error.
                 Err(e) if self.accepted || !e.is_passphrase_failure() => return Err(e),
@@ -541,7 +541,7 @@ impl<'a> RepoPassphrase<'a> {
                     match self.ask(Some(INCORRECT_PASSPHRASE)) {
                         Ok(PromptReply::Value(v)) => {
                             self.state = PassState::Resolved {
-                                value: Some(v),
+                                value: v,
                                 origin: Origin::Prompt,
                             };
                         }
@@ -576,8 +576,8 @@ impl<'a> RepoPassphrase<'a> {
     pub(crate) fn accept(&mut self) {
         if let PassState::Resolved { value, origin } = &self.state {
             self.accepted = true;
-            if let (Some(v), Origin::Configured | Origin::Prompt) = (value, origin) {
-                self.cache.insert(self.config, v.clone());
+            if matches!(origin, Origin::Configured | Origin::Prompt) {
+                self.cache.insert(self.config, value.clone());
             }
         }
     }
@@ -591,7 +591,7 @@ impl<'a> RepoPassphrase<'a> {
     fn resolve<E: From<OpsError>>(&mut self) -> std::result::Result<(), E> {
         if let Some(value) = self.cache.get(self.config) {
             self.state = PassState::Resolved {
-                value: Some(value),
+                value,
                 origin: Origin::Cache,
             };
             if self.trust_cache {
@@ -607,7 +607,7 @@ impl<'a> RepoPassphrase<'a> {
         let reply = match configured_passphrase(self.config) {
             Ok(Some(value)) => {
                 self.state = PassState::Resolved {
-                    value: Some(value),
+                    value,
                     origin: Origin::Configured,
                 };
                 return Ok(());
@@ -618,7 +618,7 @@ impl<'a> RepoPassphrase<'a> {
         match reply {
             Ok(PromptReply::Value(value)) => {
                 self.state = PassState::Resolved {
-                    value: Some(value),
+                    value,
                     origin: Origin::Prompt,
                 };
                 Ok(())
@@ -680,8 +680,8 @@ mod scope_tests {
     }
 
     /// Accepts only `right`.
-    fn accepts_right(pass: Option<&str>) -> std::result::Result<&'static str, OpsError> {
-        if pass == Some("right") {
+    fn accepts_right(pass: &str) -> std::result::Result<&'static str, OpsError> {
+        if pass == "right" {
             Ok("ok")
         } else {
             Err(VykarError::DecryptionFailed.into())
@@ -897,11 +897,11 @@ mod scope_tests {
             if runs.get() == 1 {
                 refused()
             } else {
-                Ok(p.map(str::to_string))
+                Ok(p.to_string())
             }
         });
         drop(scope);
-        assert_eq!(r.unwrap().as_deref(), Some("right"));
+        assert_eq!(r.unwrap(), "right");
         assert_eq!(runs.get(), 2);
         assert_eq!(prompt.asks(), 1);
     }
@@ -1037,11 +1037,11 @@ mod scope_tests {
         let config = config();
         let mut cache = PassphraseCache::default();
         let mut prompt = ScriptedPrompt::new(&[]);
-        let mut scope = RepoPassphrase::preset(&mut cache, &mut prompt, &config, Some("p"));
+        let mut scope = RepoPassphrase::preset(&mut cache, &mut prompt, &config, "p");
         assert!(scope.with(|_| refused::<()>()).is_err());
         scope
             .with(|p| {
-                assert_eq!(p, Some("p"));
+                assert_eq!(p, "p");
                 Ok::<_, OpsError>(())
             })
             .unwrap();
@@ -1058,9 +1058,9 @@ mod scope_tests {
 
     fn open_with(
         repo_dir: &std::path::Path,
-    ) -> impl FnMut(Option<&str>) -> std::result::Result<(), OpsError> + use<> {
+    ) -> impl FnMut(&str) -> std::result::Result<(), OpsError> + use<> {
         let repo_dir = repo_dir.to_path_buf();
-        move |pass: Option<&str>| {
+        move |pass: &str| {
             let storage = Box::new(vykar_storage::local_backend::LocalBackend::new(
                 repo_dir.to_str().expect("temp path is UTF-8"),
             )?);
@@ -1087,7 +1087,7 @@ mod scope_tests {
                 storage,
                 crate::repo::EncryptionMode::Aes256Gcm,
                 crate::repo::ChunkerParams::default(),
-                Some(pass),
+                pass,
                 None,
                 None,
             )

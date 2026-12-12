@@ -5,17 +5,13 @@ use vykar_crypto::select::{self, AutoAeadMode};
 use vykar_types::error::Result;
 
 /// Run `vykar init`.
-pub fn run(config: &VykarConfig, passphrase: Option<&str>) -> Result<Repo> {
+pub fn run(config: &VykarConfig, passphrase: &str) -> Result<Repo> {
     run_at_format(config, passphrase, RepoFormat::CURRENT)
 }
 
 /// [`run`] at an explicit format, for tests of formats `init` no longer creates.
 #[doc(hidden)]
-pub fn run_at_format(
-    config: &VykarConfig,
-    passphrase: Option<&str>,
-    format: RepoFormat,
-) -> Result<Repo> {
+pub fn run_at_format(config: &VykarConfig, passphrase: &str, format: RepoFormat) -> Result<Repo> {
     let backend =
         storage::backend_from_config(&config.repository.storage_config(config.limits.connections))?;
 

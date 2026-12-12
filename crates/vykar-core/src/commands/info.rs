@@ -135,7 +135,7 @@ pub(crate) fn snapshot_totals(repo: &Repo) -> Result<SnapshotTotals> {
 }
 
 /// Run `vykar info`.
-pub fn run(config: &VykarConfig, passphrase: Option<&str>) -> Result<InfoStats> {
+pub fn run(config: &VykarConfig, passphrase: &str) -> Result<InfoStats> {
     let repo = open_repo(
         config,
         passphrase,

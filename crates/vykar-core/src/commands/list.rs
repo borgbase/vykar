@@ -16,10 +16,7 @@ pub use super::listing::stream::*;
 
 /// List all snapshots in the repository.
 #[cfg(any(test, feature = "testing"))]
-pub fn list_snapshots(
-    config: &VykarConfig,
-    passphrase: Option<&str>,
-) -> Result<Vec<SnapshotEntry>> {
+pub fn list_snapshots(config: &VykarConfig, passphrase: &str) -> Result<Vec<SnapshotEntry>> {
     let repo = open_repo(config, passphrase, OpenOptions::new(), &CancelToken::new())?;
     Ok(repo.manifest().snapshots.clone())
 }
@@ -31,7 +28,7 @@ pub fn list_snapshots(
 #[cfg(any(test, feature = "testing"))]
 pub fn list_snapshot_items(
     config: &VykarConfig,
-    passphrase: Option<&str>,
+    passphrase: &str,
     snapshot_name: &str,
 ) -> Result<Vec<Item>> {
     let mut items = Vec::new();
@@ -49,7 +46,7 @@ pub fn list_snapshot_items(
 #[cfg(any(test, feature = "testing"))]
 pub fn for_each_listed_item(
     config: &VykarConfig,
-    passphrase: Option<&str>,
+    passphrase: &str,
     snapshot_name: &str,
     visit: impl FnMut(Item) -> Result<()>,
 ) -> Result<()> {
@@ -61,7 +58,7 @@ pub fn for_each_listed_item(
 #[cfg(any(test, feature = "testing"))]
 fn for_each_listed_item_inner(
     config: &VykarConfig,
-    passphrase: Option<&str>,
+    passphrase: &str,
     snapshot_name: &str,
     visit: impl FnMut(Item) -> Result<()>,
 ) -> Result<Vec<String>> {
@@ -216,7 +213,7 @@ pub struct SnapshotListing {
 /// Returns `None` for stats when the snapshot blob cannot be read or decrypted.
 pub fn list_snapshots_with_stats(
     config: &VykarConfig,
-    passphrase: Option<&str>,
+    passphrase: &str,
 ) -> Result<SnapshotListing> {
     let repo = open_repo(config, passphrase, OpenOptions::new(), &CancelToken::new())?;
     Ok(list_snapshots_with_stats_on_repo(&repo))

@@ -20,7 +20,7 @@ use vykar_core::app::scheduler::repos_schedule_brief;
 use vykar_core::app::service::CycleReport;
 use vykar_core::app::views::{self, SnapshotRecord};
 use vykar_core::commands::list;
-use vykar_core::config::ResolvedRepo;
+use vykar_core::config::{ResolvedRepo, VykarConfig};
 use vykar_types::error::{Result, VykarError};
 use zeroize::Zeroizing;
 
@@ -336,6 +336,33 @@ fn carry_over_next_runs(new_rows: &mut [RepoInfo], previous: &[RepoInfo]) {
     }
 }
 
+/// The passphrase a status refresh opens `repo` with: the value a cycle
+/// accepted, else the inline passphrase or VYKAR_PASSPHRASE. Never a
+/// passcommand: that runs only in a cycle, after the repository's hooks.
+fn status_passphrase(
+    repo: &ResolvedRepo,
+    accepted: Option<&str>,
+    configured: impl FnOnce(&VykarConfig) -> Result<Option<Zeroizing<String>>>,
+) -> Result<Zeroizing<String>> {
+    if let Some(p) = accepted {
+        return Ok(Zeroizing::new(p.to_string()));
+    }
+    // The worker never gets here for a passcommand repo; refuse rather
+    // than run a passcommand before the repo's hooks.
+    if resolving_runs_command(&repo.config) {
+        return Err(VykarError::Other(
+            "no passphrase accepted by a cycle yet".into(),
+        ));
+    }
+    configured(&repo.config)?.ok_or_else(|| {
+        VykarError::Config(format!(
+            "no passphrase for '{}': configure encryption.passcommand, \
+             encryption.passphrase, or set VYKAR_PASSPHRASE",
+            repo.label_or_url()
+        ))
+    })
+}
+
 /// Read one repo's summary row and its newest `RECENT_SNAPSHOTS_LIMIT`
 /// snapshots. The returned row has `status`/`refreshed_at` unset; the caller
 /// stamps them.
@@ -346,20 +373,9 @@ pub(crate) fn fetch_repo(
     accepted: Option<&str>,
 ) -> Result<(RepoInfo, Vec<SnapshotRow>)> {
     let name = repo.label_or_url().to_string();
-    let pass = match accepted {
-        Some(p) => Some(Zeroizing::new(p.to_string())),
-        // The worker never gets here for a passcommand repo; refuse rather
-        // than run a passcommand before the repo's hooks.
-        None if resolving_runs_command(&repo.config) => {
-            return Err(VykarError::Other(
-                "no passphrase accepted by a cycle yet".into(),
-            ));
-        }
-        None => configured_passphrase(&repo.config)?,
-    };
-    let pass_ref = pass.as_deref().map(|s| s.as_str());
+    let pass = status_passphrase(repo, accepted, configured_passphrase)?;
 
-    let stats = vykar_core::commands::info::run(&repo.config, pass_ref)?;
+    let stats = vykar_core::commands::info::run(&repo.config, &pass)?;
     let info = RepoInfo {
         snapshot_count: Some(stats.snapshot_count),
         last_snapshot_at: stats.last_snapshot_at,
@@ -367,7 +383,7 @@ pub(crate) fn fetch_repo(
         ..RepoInfo::placeholder(repo)
     };
 
-    let listing = list::list_snapshots_with_stats(&repo.config, pass_ref)?;
+    let listing = list::list_snapshots_with_stats(&repo.config, &pass)?;
     if let Some(msg) = vykar_core::repo::snapshot_cache::describe_skipped(&listing.hidden) {
         tracing::warn!(repo = %name, "status refresh: {msg}");
     }
@@ -740,6 +756,56 @@ mod tests {
         carry_over_next_runs(&mut rebuilt, &previous);
 
         assert_eq!(rebuilt[0].next_run_at, None);
+    }
+
+    #[test]
+    fn status_passphrase_prefers_the_accepted_value() {
+        let mut repo = resolved("nas", "/nas");
+        repo.config.encryption.passcommand = Some("echo c".into());
+        let pass = status_passphrase(&repo, Some("a"), |_| {
+            panic!("the configured source must not be consulted")
+        })
+        .unwrap();
+        assert_eq!(pass.as_str(), "a");
+    }
+
+    #[test]
+    fn status_passphrase_never_runs_a_passcommand() {
+        let mut repo = resolved("nas", "/nas");
+        repo.config.encryption.passcommand = Some("echo c".into());
+        match status_passphrase(&repo, None, |_| {
+            panic!("the configured source must not be consulted")
+        }) {
+            Err(VykarError::Other(m)) => assert_eq!(m, "no passphrase accepted by a cycle yet"),
+            other => panic!("expected the no-accepted-value refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn status_passphrase_without_a_source_is_refused() {
+        let repo = resolved("nas", "/nas");
+        match status_passphrase(&repo, None, |_| Ok(None)) {
+            Err(VykarError::Config(m)) => assert_eq!(
+                m,
+                "no passphrase for 'nas': configure encryption.passcommand, \
+                 encryption.passphrase, or set VYKAR_PASSPHRASE"
+            ),
+            other => panic!("expected the no-source refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn status_passphrase_uses_the_configured_value() {
+        let repo = resolved("nas", "/nas");
+        let pass =
+            status_passphrase(&repo, None, |_| Ok(Some(Zeroizing::new("c".into())))).unwrap();
+        assert_eq!(pass.as_str(), "c");
+        match status_passphrase(&repo, None, |_| {
+            Err(VykarError::Other("passphrase source failed".into()))
+        }) {
+            Err(VykarError::Other(m)) => assert_eq!(m, "passphrase source failed"),
+            other => panic!("expected the source's error, got {other:?}"),
+        }
     }
 
     #[test]

@@ -2049,7 +2049,7 @@ fn verify_pack_full_decodes_a_repeated_entry_under_aead() {
         Box::new(crate::testutil::MemoryBackend::new()),
         crate::repo::EncryptionMode::Aes256Gcm,
         crate::repo::ChunkerParams::default(),
-        Some("test-pass"),
+        "test-pass",
         None,
         None,
     )
@@ -2158,7 +2158,7 @@ fn repair_on(
 ) -> Result<commands::check::RepairResult> {
     let mut repo = crate::repo::Repo::open(
         Box::new(storage),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         config.cache_dir.as_ref().map(std::path::PathBuf::from),
         commands::check::repair_open_options(RepairMode::Apply),
     )?;

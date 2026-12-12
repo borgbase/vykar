@@ -15,7 +15,7 @@ use vykar_types::error::Result;
 /// upgrade as an exclusive session.
 /// The only command that opens a v2/v3 repository; it opens it without its
 /// index, and the upgrade reads the legacy index itself.
-pub fn run(config: &VykarConfig, passphrase: Option<&str>) -> Result<UpgradeOutcome> {
+pub fn run(config: &VykarConfig, passphrase: &str) -> Result<UpgradeOutcome> {
     run_with_mode(config, passphrase, None)
 }
 
@@ -25,7 +25,7 @@ pub fn run(config: &VykarConfig, passphrase: Option<&str>) -> Result<UpgradeOutc
 /// check must pass; `Single`: no check). Same exclusion and session refusal.
 pub fn run_with_mode(
     config: &VykarConfig,
-    passphrase: Option<&str>,
+    passphrase: &str,
     mode: Option<WriterMode>,
 ) -> Result<UpgradeOutcome> {
     let opts = OpenOptions::new().legacy_format();

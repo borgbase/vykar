@@ -17,11 +17,7 @@ pub use crate::repo::pack_map::PackMapStats;
 /// point (tests and fixtures do): `vykar upgrade` and `check --repair`
 /// write maps through `Repo::write_pack_maps` inside their own exclusive
 /// sessions.
-pub fn run(
-    config: &VykarConfig,
-    passphrase: Option<&str>,
-    cancel: &CancelToken,
-) -> Result<PackMapStats> {
+pub fn run(config: &VykarConfig, passphrase: &str, cancel: &CancelToken) -> Result<PackMapStats> {
     let mut repo = open_repo(config, passphrase, OpenOptions::new(), cancel)?;
     with_exclusive_session(&mut repo, |repo| {
         repo.load_latest_chunk_index()?;

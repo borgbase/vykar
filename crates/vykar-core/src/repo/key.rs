@@ -271,11 +271,6 @@ impl KeyCopies {
     }
 }
 
-fn require_passphrase(passphrase: Option<&str>) -> Result<&str> {
-    passphrase
-        .ok_or_else(|| VykarError::Config("passphrase required for encrypted repository".into()))
-}
-
 /// Select and unwrap the repository key from **raw storage**, without opening
 /// the repository.
 ///
@@ -291,12 +286,11 @@ fn require_passphrase(passphrase: Option<&str>) -> Result<&str> {
 ///
 /// # Errors
 ///
-/// A missing passphrase, no usable copy, a copy that does not unwrap, or a
-/// divergence that cannot be resolved — the same failures `Repo::open`
-/// reports.
+/// No usable copy, a copy that does not unwrap, or a divergence that cannot
+/// be resolved — the same failures `Repo::open` reports.
 pub fn select_repository_key(
     storage: &dyn StorageBackend,
-    passphrase: Option<&str>,
+    passphrase: &str,
     repo_config: &RepoConfig,
     format: RepoFormat,
     url: Option<&str>,
@@ -325,7 +319,7 @@ pub fn select_repository_key(
 /// gains nothing it did not already hold.
 pub(super) fn load_master_key(
     storage: &dyn StorageBackend,
-    passphrase: Option<&str>,
+    passphrase: &str,
     ctx: &KeyProofCtx,
     backfill: bool,
 ) -> Result<LoadedKey> {
@@ -337,19 +331,18 @@ pub(super) fn load_master_key(
 /// still used for the proof reads and the backfill.
 pub(super) fn load_master_key_with(
     storage: &dyn StorageBackend,
-    passphrase: Option<&str>,
+    passphrase: &str,
     ctx: &KeyProofCtx,
     backfill: bool,
     copies: KeyCopies,
 ) -> Result<LoadedKey> {
     match (copies.primary, copies.secondary) {
         (CopyRead::Present(a), CopyRead::Present(b)) => {
-            let pass = require_passphrase(passphrase)?;
             if a != b {
-                return resolve_divergent(storage, ctx, pass, a, b);
+                return resolve_divergent(storage, ctx, passphrase, a, b);
             }
             // The copies corroborate each other.
-            match unwrap_copy(&a, pass, ctx.key_memo)? {
+            match unwrap_copy(&a, passphrase, ctx.key_memo)? {
                 Ok(master_key) => Ok(LoadedKey {
                     master_key,
                     blob: a,
@@ -442,7 +435,7 @@ enum OtherCopy {
 /// same as the matched two-copy case.
 fn load_single_copy(
     storage: &dyn StorageBackend,
-    passphrase: Option<&str>,
+    passphrase: &str,
     bytes: Vec<u8>,
     present: &'static str,
     other: OtherCopy,
@@ -454,8 +447,7 @@ fn load_single_copy(
     } else {
         KEY_PRIMARY
     };
-    let pass = require_passphrase(passphrase)?;
-    let master_key = match unwrap_copy(&bytes, pass, memo)? {
+    let master_key = match unwrap_copy(&bytes, passphrase, memo)? {
         Ok(key) => key,
         Err(fault) => return Err(single_copy_error(present, missing, other, &fault)),
     };
@@ -712,7 +704,7 @@ mod tests {
             Box::new(Arc::clone(&inner)),
             EncryptionMode::Aes256Gcm,
             ChunkerParams::default(),
-            Some(TEST_PASSPHRASE),
+            TEST_PASSPHRASE,
             None,
             None,
         )
@@ -725,7 +717,7 @@ mod tests {
             Some(memo) => OpenOptions::new().key_memo(memo.clone()),
             None => OpenOptions::new(),
         };
-        Repo::open(Box::new(Arc::clone(inner)), Some(pass), None, opts)
+        Repo::open(Box::new(Arc::clone(inner)), pass, None, opts)
     }
 
     /// Open and return the result with the number of derivations it cost.

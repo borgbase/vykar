@@ -121,7 +121,7 @@ pub(super) struct Fx {
     tmp: tempfile::TempDir,
     pub(super) repo_dir: PathBuf,
     pub(super) config: VykarConfig,
-    pub(super) pass: Option<&'static str>,
+    pub(super) pass: &'static str,
 }
 
 impl Fx {
@@ -131,7 +131,7 @@ impl Fx {
         std::fs::create_dir_all(&repo_dir).unwrap();
         let mut config = make_test_config(&repo_dir);
         config.xattrs.enabled = false;
-        let pass = Some(TEST_PASSPHRASE);
+        let pass = TEST_PASSPHRASE;
         commands::init::run(&config, pass).unwrap();
         Self {
             tmp,

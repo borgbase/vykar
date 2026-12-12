@@ -398,7 +398,7 @@ fn v2_encrypted_fixtures_reject_a_wrong_passphrase() {
     for mode in MODES {
         let fx = extract(mode);
         let config = fx.config();
-        let wrong = Some("definitely-not-the-fixture-passphrase");
+        let wrong = "definitely-not-the-fixture-passphrase";
 
         // A frozen v2 fixture predates key redundancy, so it carries a single
         // copy: the diagnosis says so rather than claiming corroboration.

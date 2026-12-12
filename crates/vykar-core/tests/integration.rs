@@ -123,7 +123,7 @@ fn init_store_reopen_read() {
     };
 
     // Reopen and verify
-    let repo = open_local_repo_cached(dir, Some(common::TEST_PASSPHRASE));
+    let repo = open_local_repo_cached(dir, common::TEST_PASSPHRASE);
     assert_eq!(repo.chunk_index().len(), 2);
     let read1 = repo.read_chunk(&id1).unwrap();
     let read2 = repo.read_chunk(&id2).unwrap();
@@ -152,7 +152,7 @@ fn snapshot_list_survives_reopen() {
     .unwrap();
 
     // Reopen and check snapshot list
-    let repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let repo = open_local_repo_cached(&repo_dir, common::TEST_PASSPHRASE);
     assert_eq!(repo.manifest().snapshots.len(), 1);
     assert_eq!(repo.manifest().snapshots[0].name, "test-snapshot");
 }
@@ -286,7 +286,7 @@ fn backup_rejects_stored_invalid_chunker_parameters_but_restore_still_works() {
             );
         }
 
-        let repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+        let repo = open_local_repo_cached(&repo_dir, common::TEST_PASSPHRASE);
         assert_eq!(repo.manifest().snapshots.len(), 1);
         assert_eq!(repo.manifest().snapshots[0].name, "before");
         drop(repo);
@@ -324,7 +324,7 @@ fn init_auto_mode_persists_concrete_encryption_mode() {
 
     let repo = vykar_core::testing::with_cheap_kdf(|| {
         vykar_core::testing::with_quick_cipher_selection(|| {
-            commands::init::run(&config, Some("test-passphrase"))
+            commands::init::run(&config, "test-passphrase")
         })
     })
     .unwrap();
@@ -338,7 +338,7 @@ fn init_auto_mode_persists_concrete_encryption_mode() {
     let storage = Box::new(LocalBackend::new(repo_dir.to_str().unwrap()).unwrap());
     let reopened = Repo::open(
         storage,
-        Some("test-passphrase"),
+        "test-passphrase",
         None,
         OpenOptions::new().with_index(),
     )
@@ -455,7 +455,7 @@ fn backup_deduplicates_identical_files_and_extracts_correctly() {
     assert!(stats.deduplicated_size > 0);
     assert!(stats.deduplicated_size < stats.compressed_size);
 
-    let repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let repo = open_local_repo_cached(&repo_dir, common::TEST_PASSPHRASE);
     let items =
         commands::list::load_snapshot_items(&repo, "snap-dedup", &CancelToken::new()).unwrap();
     let file_items: Vec<_> = items
@@ -717,7 +717,7 @@ fn backup_warns_but_does_not_fail_on_unsupported_special_file() {
         );
 
         // The regular file alongside the socket must still have been backed up.
-        let repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+        let repo = open_local_repo_cached(&repo_dir, common::TEST_PASSPHRASE);
         let items =
             commands::list::load_snapshot_items(&repo, snapshot_name, &CancelToken::new()).unwrap();
         assert!(
@@ -765,7 +765,7 @@ fn backup_and_restore_preserves_file_xattrs_when_enabled() {
     )
     .unwrap();
 
-    let repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let repo = open_local_repo_cached(&repo_dir, common::TEST_PASSPHRASE);
     let items =
         commands::list::load_snapshot_items(&repo, "snap-xattrs", &CancelToken::new()).unwrap();
     let item = items.iter().find(|i| i.path == "file.txt").unwrap();
@@ -829,7 +829,7 @@ fn backup_skips_xattrs_when_disabled() {
     )
     .unwrap();
 
-    let repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let repo = open_local_repo_cached(&repo_dir, common::TEST_PASSPHRASE);
     let items =
         commands::list::load_snapshot_items(&repo, "snap-no-xattrs", &CancelToken::new()).unwrap();
     let item = items.iter().find(|i| i.path == "file.txt").unwrap();
@@ -874,7 +874,7 @@ fn backup_and_restore_preserves_hard_links() {
     backup_sources(&config, "snap-hl", &sources);
 
     // Both items carry the same hardlink key.
-    let repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let repo = open_local_repo_cached(&repo_dir, common::TEST_PASSPHRASE);
     let items = commands::list::load_snapshot_items(&repo, "snap-hl", &CancelToken::new()).unwrap();
     let a_item = items.iter().find(|i| i.path == "a.txt").unwrap();
     let b_item = items.iter().find(|i| i.path == "b.txt").unwrap();
@@ -982,7 +982,7 @@ fn restore_single_in_set_hardlink_is_standalone_file() {
     backup_sources(&config, "snap-hl-single", &sources);
 
     // The item records hardlink (nlink > 1) but is the only member in the set.
-    let repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let repo = open_local_repo_cached(&repo_dir, common::TEST_PASSPHRASE);
     let items =
         commands::list::load_snapshot_items(&repo, "snap-hl-single", &CancelToken::new()).unwrap();
     let item = items.iter().find(|i| i.path == "in_set.txt").unwrap();
@@ -1095,7 +1095,7 @@ fn second_backup_cache_hit_preserves_hard_link() {
     // Second backup of the unchanged tree: file bodies hit the local cache.
     backup_sources(&config, "snap-hl-2", &sources);
 
-    let repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let repo = open_local_repo_cached(&repo_dir, common::TEST_PASSPHRASE);
     let items =
         commands::list::load_snapshot_items(&repo, "snap-hl-2", &CancelToken::new()).unwrap();
     let a_item = items.iter().find(|i| i.path == "a.txt").unwrap();
@@ -1547,7 +1547,7 @@ fn file_cache_persists_and_matches_snapshot_items() {
 
     // Verify file cache was persisted and its chunk_refs match the snapshot.
     {
-        let mut repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+        let mut repo = open_local_repo_cached(&repo_dir, common::TEST_PASSPHRASE);
         let items =
             commands::list::load_snapshot_items(&repo, "snap-1", &CancelToken::new()).unwrap();
         let files: Vec<_> = items
@@ -1602,7 +1602,7 @@ fn file_cache_persists_and_matches_snapshot_items() {
     )
     .unwrap();
 
-    let repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let repo = open_local_repo_cached(&repo_dir, common::TEST_PASSPHRASE);
     let items1 = commands::list::load_snapshot_items(&repo, "snap-1", &CancelToken::new()).unwrap();
     let items2 = commands::list::load_snapshot_items(&repo, "snap-2", &CancelToken::new()).unwrap();
     let files1: Vec<_> = items1
@@ -1666,7 +1666,7 @@ fn file_cache_misses_on_modified_file() {
 
     // Collect chunk IDs from the first snapshot.
     let snap1_chunks: std::collections::HashMap<String, Vec<_>> = {
-        let repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+        let repo = open_local_repo_cached(&repo_dir, common::TEST_PASSPHRASE);
         let items =
             commands::list::load_snapshot_items(&repo, "snap-1", &CancelToken::new()).unwrap();
         items
@@ -1690,7 +1690,7 @@ fn file_cache_misses_on_modified_file() {
     )
     .unwrap();
 
-    let mut repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let mut repo = open_local_repo_cached(&repo_dir, common::TEST_PASSPHRASE);
     let items2 = commands::list::load_snapshot_items(&repo, "snap-2", &CancelToken::new()).unwrap();
     let files2: std::collections::HashMap<String, Vec<_>> = items2
         .iter()
@@ -1835,7 +1835,7 @@ fn command_dump_backup_and_restore() {
     assert!(stats.original_size > 0);
 
     // List snapshot contents — verify vykar-dumps/hello.txt appears
-    let repo = open_local_repo_cached(repo_dir.path(), Some(common::TEST_PASSPHRASE));
+    let repo = open_local_repo_cached(repo_dir.path(), common::TEST_PASSPHRASE);
     let items =
         commands::list::load_snapshot_items(&repo, "snap-dumps", &CancelToken::new()).unwrap();
     let dump_items: Vec<_> = items
@@ -1934,7 +1934,7 @@ fn command_dump_mixed_with_files() {
     // Should have both the real file and the dump
     assert_eq!(stats.nfiles, 2);
 
-    let repo = open_local_repo_cached(repo_dir.path(), Some(common::TEST_PASSPHRASE));
+    let repo = open_local_repo_cached(repo_dir.path(), common::TEST_PASSPHRASE);
     let items =
         commands::list::load_snapshot_items(&repo, "snap-mixed", &CancelToken::new()).unwrap();
     let has_real = items.iter().any(|i| i.path == "real.txt");
@@ -2007,7 +2007,7 @@ fn backup_many_small_files_plus_large_file_roundtrip() {
 
     // Verify all items present in the snapshot.
     {
-        let repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+        let repo = open_local_repo_cached(&repo_dir, common::TEST_PASSPHRASE);
         let items = commands::list::load_snapshot_items(&repo, "snap-small-1", &CancelToken::new())
             .unwrap();
         let files: Vec<_> = items
@@ -2079,7 +2079,7 @@ fn backup_many_small_files_plus_large_file_roundtrip() {
 
     // Verify the second snapshot also has correct walk order.
     {
-        let repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+        let repo = open_local_repo_cached(&repo_dir, common::TEST_PASSPHRASE);
         let items = commands::list::load_snapshot_items(&repo, "snap-small-2", &CancelToken::new())
             .unwrap();
         let files: Vec<_> = items
@@ -2245,7 +2245,7 @@ fn backup_pipeline_preserves_walk_order_with_mixed_file_sizes() {
 
     assert_eq!(stats.nfiles, 4);
 
-    let repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let repo = open_local_repo_cached(&repo_dir, common::TEST_PASSPHRASE);
     let items =
         commands::list::load_snapshot_items(&repo, "snap-order", &CancelToken::new()).unwrap();
     let mut paths: Vec<_> = items.iter().map(|i| i.path.clone()).collect();
@@ -2808,7 +2808,7 @@ fn maintenance_refuses_beside_a_live_session_guard() {
 
     // An exclusive session refuses while the session is live, and leaves
     // its marker.
-    let mut repo2 = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let mut repo2 = open_local_repo_cached(&repo_dir, common::TEST_PASSPHRASE);
     let refused = with_exclusive_session(&mut repo2, |_| Ok(()));
     assert!(
         matches!(refused, Err(VykarError::ActiveSessions(_))),
@@ -2827,7 +2827,7 @@ fn maintenance_refuses_beside_a_live_session_guard() {
             .is_empty()
     );
 
-    let mut repo3 = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let mut repo3 = open_local_repo_cached(&repo_dir, common::TEST_PASSPHRASE);
     with_exclusive_session(&mut repo3, |_| Ok(())).unwrap();
 }
 
@@ -2871,7 +2871,7 @@ fn maintenance_reaps_session_older_than_45_minutes() {
 
     // An exclusive session's registration should clean the stale marker and
     // succeed.
-    let mut repo2 = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let mut repo2 = open_local_repo_cached(&repo_dir, common::TEST_PASSPHRASE);
     with_exclusive_session(&mut repo2, |_| Ok(())).unwrap();
 
     assert!(
@@ -2903,7 +2903,7 @@ fn maintenance_refuses_beside_a_young_malformed_session_marker() {
     let marker_path = sessions_dir.join("corrupt-session.json");
     std::fs::write(&marker_path, b"this is not json at all").unwrap();
 
-    let mut repo2 = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let mut repo2 = open_local_repo_cached(&repo_dir, common::TEST_PASSPHRASE);
     match with_exclusive_session(&mut repo2, |_| Ok(())) {
         Err(VykarError::ActiveSessions(list)) => {
             assert!(list.has_malformed(), "{list}");
@@ -2983,7 +2983,7 @@ fn large_file_chunk_ids_do_not_depend_on_threads() {
             "threads {threads}: big.bin must be read, not taken from the file cache"
         );
 
-        let repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+        let repo = open_local_repo_cached(&repo_dir, common::TEST_PASSPHRASE);
         let items = commands::list::load_snapshot_items(&repo, &snapshot_name, &CancelToken::new())
             .unwrap();
         let item = items
@@ -3070,7 +3070,7 @@ fn backup_item_metadata_does_not_depend_on_threads() {
     .unwrap();
 
     // Compare item lists — should be identical
-    let repo = open_local_repo_cached(&repo_dir, Some(common::TEST_PASSPHRASE));
+    let repo = open_local_repo_cached(&repo_dir, common::TEST_PASSPHRASE);
     let items_p =
         commands::list::load_snapshot_items(&repo, "snap-pipeline", &CancelToken::new()).unwrap();
     let items_s =

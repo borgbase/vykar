@@ -49,7 +49,7 @@ fn fixture(format: RepoFormat) -> Fixture {
         Box::new(LocalBackend::new(repo_dir.to_str().unwrap()).unwrap()),
         EncryptionMode::Aes256Gcm,
         config.chunker.params(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         Some(&config.repository.init_options()),
         Some(cache),
         format,
@@ -87,7 +87,7 @@ impl Fixture {
     ) -> Result<Repo> {
         Repo::open(
             storage,
-            Some(crate::testing::TEST_PASSPHRASE),
+            crate::testing::TEST_PASSPHRASE,
             Some(cache.to_path_buf()),
             opts,
         )

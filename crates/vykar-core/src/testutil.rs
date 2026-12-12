@@ -196,7 +196,7 @@ pub fn test_repo() -> Repo {
         storage,
         EncryptionMode::Aes256Gcm,
         ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         None,
         None,
     )

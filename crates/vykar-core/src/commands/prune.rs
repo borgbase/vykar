@@ -50,7 +50,7 @@ pub struct PruneRequest<'a> {
 
 pub fn run(
     config: &VykarConfig,
-    passphrase: Option<&str>,
+    passphrase: &str,
     req: &PruneRequest<'_>,
     cancel: &CancelToken,
 ) -> Result<(PruneStats, Vec<PruneListEntry>)> {

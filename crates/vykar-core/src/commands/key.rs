@@ -104,14 +104,6 @@ fn pin_url(config: &VykarConfig) -> Option<&str> {
     }
 }
 
-fn require_passphrase<'a>(passphrase: Option<&'a str>, what: &str) -> Result<&'a str> {
-    passphrase.ok_or_else(|| {
-        VykarError::Config(format!(
-            "a passphrase is required to {what} this repository's key"
-        ))
-    })
-}
-
 /// Read, verify and hand back the repository key for safekeeping.
 ///
 /// Uses the same copy selection as `Repo::open`, so a planted copy can
@@ -125,16 +117,14 @@ fn require_passphrase<'a>(passphrase: Option<&'a str>, what: &str) -> Result<&'a
 ///
 /// # Errors
 ///
-/// Anything `Repo::open` would refuse the key for, plus a missing
-/// passphrase, or an identity mismatch.
-pub fn export(config: &VykarConfig, passphrase: Option<&str>) -> Result<ExportedKey> {
+/// Anything `Repo::open` would refuse the key for, or an identity mismatch.
+pub fn export(config: &VykarConfig, passphrase: &str) -> Result<ExportedKey> {
     let (backend, repo_config, format) = open_raw(config)?;
-    let passphrase = require_passphrase(passphrase, "export")?;
     let cache_dir = cache_dir_from_config(config);
 
     let loaded = select_repository_key(
         backend.as_ref(),
-        Some(passphrase),
+        passphrase,
         &repo_config,
         format,
         pin_url(config),
@@ -180,7 +170,7 @@ pub fn export(config: &VykarConfig, passphrase: Option<&str>) -> Result<Exported
 /// errors, so a partial success is visible as such.
 pub fn import(
     config: &VykarConfig,
-    passphrase: Option<&str>,
+    passphrase: &str,
     export: &KeyExport,
     force: bool,
 ) -> Result<ImportReport> {
@@ -196,7 +186,6 @@ pub fn import(
         )));
     }
 
-    let passphrase = require_passphrase(passphrase, "import")?;
     let encrypted = vykar_crypto::key::inspect_key_blob(&export.blob)
         .map_err(|d| VykarError::Other(format!("malformed key export: {d}")))?;
     let candidate = MasterKey::from_encrypted(&encrypted, passphrase).map_err(|_| {

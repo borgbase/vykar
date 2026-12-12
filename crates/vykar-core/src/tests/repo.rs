@@ -15,7 +15,7 @@ fn init_creates_required_keys() {
         storage,
         EncryptionMode::Aes256Gcm,
         ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         None,
         None,
     )
@@ -38,7 +38,7 @@ fn init_refuses_encryption_none_before_any_io() {
         Box::new(storage),
         EncryptionMode::None,
         ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         None,
         None,
     )
@@ -63,7 +63,7 @@ fn init_twice_fails() {
         storage,
         EncryptionMode::Aes256Gcm,
         ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         None,
         None,
     )
@@ -74,7 +74,7 @@ fn init_twice_fails() {
         Box::new(repo.storage().clone()),
         EncryptionMode::Aes256Gcm,
         ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         None,
         None,
     );
@@ -184,7 +184,7 @@ fn read_chunk_without_loaded_index_is_chunk_not_in_index() {
     let dir = tempfile::tempdir().unwrap();
     let bare = Repo::open(
         Box::new(std::sync::Arc::clone(repo.storage())),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         Some(dir.path().to_path_buf()),
         crate::repo::OpenOptions::new(),
     )
@@ -233,7 +233,7 @@ fn repo_on_recording_backend() -> (Repo, WriteSession, PutLog) {
         Box::new(backend),
         EncryptionMode::Aes256Gcm,
         ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         None,
         None,
     )
@@ -535,7 +535,7 @@ fn init_rejects_oversized_max_pack_size() {
         Box::new(MemoryBackend::new()),
         EncryptionMode::Aes256Gcm,
         ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         Some(&oversized_config),
         None,
     );
@@ -557,7 +557,7 @@ fn init_rejects_oversized_max_pack_size() {
         Box::new(MemoryBackend::new()),
         EncryptionMode::Aes256Gcm,
         ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         Some(&valid_config),
         None,
     );
@@ -585,7 +585,7 @@ fn flush_on_abort_writes_pending_index() {
         Box::new(MemoryBackend::new()),
         EncryptionMode::Aes256Gcm,
         ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         Some(&small_config),
         None,
     )
@@ -728,7 +728,7 @@ fn flush_on_abort_survives_pack_upload_failure() {
         Box::new(FailPackUploadsBackend::new()),
         EncryptionMode::Aes256Gcm,
         ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         Some(&small_config),
         None,
     )
@@ -842,7 +842,7 @@ fn init_refuses_a_v3_repository_against_a_pre_blake3_server() {
         storage,
         EncryptionMode::Aes256Gcm,
         ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         Some(&crate::repo::InitOptions {
             url: Some(url.clone()),
             ..Default::default()
@@ -884,7 +884,7 @@ fn init_creates_the_current_repository_format() {
         Box::new(MemoryBackend::new()),
         EncryptionMode::Aes256Gcm,
         ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         None,
         None,
     )
@@ -912,7 +912,7 @@ fn open_rejects_an_unknown_repository_version() {
         Box::new(MemoryBackend::new()),
         EncryptionMode::Aes256Gcm,
         ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         None,
         None,
     )
@@ -925,7 +925,7 @@ fn open_rejects_an_unknown_repository_version() {
 
     let result = Repo::open(
         Box::new(repo.storage().clone()),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         None,
         crate::repo::OpenOptions::new(),
     );
@@ -948,7 +948,7 @@ fn open_rejects_a_newer_config_that_does_not_decode() {
         Box::new(MemoryBackend::new()),
         EncryptionMode::Aes256Gcm,
         ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         None,
         None,
     )
@@ -971,7 +971,7 @@ fn open_rejects_a_newer_config_that_does_not_decode() {
 
     let result = Repo::open(
         Box::new(repo.storage().clone()),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         None,
         crate::repo::OpenOptions::new(),
     );
@@ -994,7 +994,7 @@ fn open_rejects_oversized_max_pack_size() {
         storage,
         EncryptionMode::Aes256Gcm,
         ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         None,
         None,
     )
@@ -1009,7 +1009,7 @@ fn open_rejects_oversized_max_pack_size() {
     // Re-open should fail.
     let result = Repo::open(
         Box::new(repo.storage().clone()),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         None,
         crate::repo::OpenOptions::new().with_index(),
     );
@@ -1040,7 +1040,7 @@ fn repo_with_small_packs(min_pack: u32, max_pack: u32) -> (Repo, WriteSession) {
         Box::new(MemoryBackend::new()),
         EncryptionMode::Aes256Gcm,
         ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         Some(&small_config),
         None,
     )
@@ -1208,7 +1208,7 @@ fn cross_session_pending_index_recovery() {
         Box::new(MemoryBackend::with_mtimes()),
         EncryptionMode::Aes256Gcm,
         ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         Some(&small_config),
         None,
     )
@@ -1245,7 +1245,7 @@ fn cross_session_pending_index_recovery() {
     // Session 2: reopen the same repo with a different session ID.
     let repo2 = Repo::open(
         Box::new(shared_storage),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         None,
         crate::repo::OpenOptions::new().with_index(),
     )
@@ -1358,7 +1358,7 @@ fn writes_reuse_the_live_table_without_a_cache_dir() {
         Box::new(Arc::clone(&mem)),
         EncryptionMode::Aes256Gcm,
         ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         None,
         None,
     )
@@ -1378,7 +1378,7 @@ fn writes_reuse_the_live_table_without_a_cache_dir() {
     );
     let mut repo = Repo::open(
         Box::new(storage),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         None,
         crate::repo::OpenOptions::new(),
     )
@@ -1499,7 +1499,7 @@ fn init_against_old_server(
         Box::new(std::sync::Arc::clone(&storage)),
         EncryptionMode::Aes256Gcm,
         ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         None,
         None,
     )

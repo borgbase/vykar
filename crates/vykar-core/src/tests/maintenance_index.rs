@@ -256,7 +256,7 @@ impl Env {
     fn open(&self, storage: Box<dyn StorageBackend>, opts: OpenOptions) -> Repo {
         Repo::open(
             storage,
-            Some(crate::testing::TEST_PASSPHRASE),
+            crate::testing::TEST_PASSPHRASE,
             Some(self.cache_dir.clone()),
             opts,
         )
@@ -269,7 +269,7 @@ impl Env {
         let cache = tempfile::tempdir_in(self.dir.path()).unwrap();
         Repo::open(
             self.local(),
-            Some(crate::testing::TEST_PASSPHRASE),
+            crate::testing::TEST_PASSPHRASE,
             Some(cache.path().to_path_buf()),
             OpenOptions::new().with_index(),
         )

@@ -183,7 +183,7 @@ fn create_or_verify(
 ) -> Result<(), String> {
     match probe_target(repo, &ctx.cancel_requested.current()) {
         SetupTarget::New if expect_existing => Err(NO_LONGER_THERE.into()),
-        SetupTarget::New => match init::run(&repo.config, Some(pass)) {
+        SetupTarget::New => match init::run(&repo.config, pass) {
             Ok(_) => {
                 send_log(&ctx.ui_tx, format!("[{label}] Repository initialized."));
                 Ok(())
@@ -200,7 +200,7 @@ fn create_or_verify(
 }
 
 fn verify(repo: &ResolvedRepo, pass: &str) -> Result<(), String> {
-    match info::run(&repo.config, Some(pass)) {
+    match info::run(&repo.config, pass) {
         Ok(_) => Ok(()),
         Err(e) if e.is_passphrase_failure() => Err(WRONG_PASSPHRASE.into()),
         Err(VykarError::RepoNotFound(_)) => Err(NO_LONGER_THERE.into()),
@@ -337,8 +337,7 @@ mod tests {
         )
         .unwrap();
         let repos = config::load_and_resolve(&path).unwrap();
-        with_cheap_kdf(|| init::run(&repos.first().unwrap().config, Some(TEST_PASSPHRASE)))
-            .unwrap();
+        with_cheap_kdf(|| init::run(&repos.first().unwrap().config, TEST_PASSPHRASE)).unwrap();
     }
 
     #[test]
@@ -372,7 +371,7 @@ mod tests {
             "{:?}",
             repo.sources
         );
-        with_cheap_kdf(|| info::run(&repo.config, Some(TEST_PASSPHRASE))).unwrap();
+        with_cheap_kdf(|| info::run(&repo.config, TEST_PASSPHRASE)).unwrap();
         assert!(fetch_queued(&h));
         assert!(no_tmp_file(&h));
         #[cfg(unix)]
@@ -429,7 +428,7 @@ mod tests {
              # trailing comment\n",
         );
         let nas = h.ctx.runtime.repos.first().unwrap().config.clone();
-        with_cheap_kdf(|| init::run(&nas, Some("gui-test"))).unwrap();
+        with_cheap_kdf(|| init::run(&nas, "gui-test")).unwrap();
         let original = String::from_utf8(read(&h)).unwrap();
         let two = path_in(&h, "two");
         let error = commit(

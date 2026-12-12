@@ -64,7 +64,7 @@ pub(crate) enum PassphraseRun<T> {
 pub(crate) fn run_with_passphrase<T>(
     service: &mut AppService,
     repo: &ResolvedRepo,
-    f: impl FnMut(Option<&str>) -> Result<T, VykarError>,
+    f: impl FnMut(&str) -> Result<T, VykarError>,
 ) -> Result<PassphraseRun<T>, VykarError> {
     run_with_prompt(service, repo, &mut DialogPrompt, f)
 }
@@ -75,7 +75,7 @@ pub(crate) fn run_with_passphrase<T>(
 pub(crate) fn run_with_passphrase_after_refusal<T>(
     service: &mut AppService,
     repo: &ResolvedRepo,
-    f: impl FnMut(Option<&str>) -> Result<T, VykarError>,
+    f: impl FnMut(&str) -> Result<T, VykarError>,
 ) -> Result<PassphraseRun<T>, VykarError> {
     struct AfterRefusal {
         first: bool,
@@ -98,7 +98,7 @@ fn run_with_prompt<T>(
     service: &mut AppService,
     repo: &ResolvedRepo,
     prompt: &mut dyn PassphrasePrompt,
-    mut f: impl FnMut(Option<&str>) -> Result<T, VykarError>,
+    mut f: impl FnMut(&str) -> Result<T, VykarError>,
 ) -> Result<PassphraseRun<T>, VykarError> {
     let mut pass = service.passphrase(&repo.config, repo.label.as_deref(), prompt);
     match pass.with(|p| f(p).map_err(OpsError::from)) {

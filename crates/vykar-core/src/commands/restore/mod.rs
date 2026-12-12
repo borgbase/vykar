@@ -259,7 +259,7 @@ pub struct RestoreRequest<'a> {
 /// bugs.
 pub fn run(
     config: &VykarConfig,
-    passphrase: Option<&str>,
+    passphrase: &str,
     req: &RestoreRequest<'_>,
     events: Option<&dyn EventSink<RestoreEvent>>,
     cancel: &CancelToken,
@@ -1338,7 +1338,7 @@ mod tests {
     #[allow(clippy::too_many_arguments)]
     fn restore_with_filter<F>(
         config: &VykarConfig,
-        passphrase: Option<&str>,
+        passphrase: &str,
         snapshot_name: &str,
         dest: &str,
         opts: RestoreOptions,

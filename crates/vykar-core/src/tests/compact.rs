@@ -543,7 +543,7 @@ fn repo_on_recording_backend(
         Box::new(backend),
         crate::repo::EncryptionMode::Aes256Gcm,
         crate::repo::ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         None,
         None,
         crate::repo::RepoFormat::CURRENT,
@@ -925,7 +925,7 @@ mod server_side {
             storage,
             EncryptionMode::Aes256Gcm,
             ChunkerParams::default(),
-            Some(crate::testing::TEST_PASSPHRASE),
+            crate::testing::TEST_PASSPHRASE,
             None,
             None,
             format,
@@ -1394,7 +1394,7 @@ mod server_side {
         let dir = tempfile::tempdir().unwrap();
         let cold = Repo::open(
             Box::new(Arc::clone(repo.storage())),
-            Some(crate::testing::TEST_PASSPHRASE),
+            crate::testing::TEST_PASSPHRASE,
             Some(dir.path().to_path_buf()),
             OpenOptions::new().with_index(),
         )
@@ -1841,7 +1841,7 @@ mod store_clock_ages {
             Box::new(shared),
             EncryptionMode::Aes256Gcm,
             ChunkerParams::default(),
-            Some(crate::testing::TEST_PASSPHRASE),
+            crate::testing::TEST_PASSPHRASE,
             None,
             None,
         )
@@ -1907,7 +1907,7 @@ mod store_clock_ages {
             Box::new(MemoryBackend::new()),
             EncryptionMode::Aes256Gcm,
             ChunkerParams::default(),
-            Some(crate::testing::TEST_PASSPHRASE),
+            crate::testing::TEST_PASSPHRASE,
             None,
             None,
         )
@@ -1948,7 +1948,7 @@ fn repo_with_mtimes() -> (
         Box::new(storage),
         crate::repo::EncryptionMode::Aes256Gcm,
         crate::repo::ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         None,
         None,
     )
@@ -2142,7 +2142,7 @@ fn a_pack_uploaded_during_the_mark_is_not_analysed() {
         Box::new(storage),
         crate::repo::EncryptionMode::Aes256Gcm,
         crate::repo::ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         None,
         None,
     )

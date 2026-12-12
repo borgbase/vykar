@@ -43,7 +43,7 @@ pub fn init_local_repo(dir: &Path) -> Repo {
             storage,
             EncryptionMode::Aes256Gcm,
             ChunkerParams::default(),
-            Some(TEST_PASSPHRASE),
+            TEST_PASSPHRASE,
             None,
             None,
         )
@@ -52,7 +52,7 @@ pub fn init_local_repo(dir: &Path) -> Repo {
 }
 
 /// Open the repository at `repo_dir` with the chunk index loaded.
-pub fn open_local_repo(repo_dir: &Path, passphrase: Option<&str>) -> Repo {
+pub fn open_local_repo(repo_dir: &Path, passphrase: &str) -> Repo {
     isolate_process_env();
     let storage = Box::new(LocalBackend::new(repo_dir.to_str().unwrap()).unwrap());
     Repo::open(storage, passphrase, None, OpenOptions::new().with_index()).unwrap()
@@ -60,7 +60,7 @@ pub fn open_local_repo(repo_dir: &Path, passphrase: Option<&str>) -> Repo {
 
 /// Like [`open_local_repo`], but also enables the local file cache. Tests that
 /// exercise snapshot-cache behaviour must use the uncached variant.
-pub fn open_local_repo_cached(repo_dir: &Path, passphrase: Option<&str>) -> Repo {
+pub fn open_local_repo_cached(repo_dir: &Path, passphrase: &str) -> Repo {
     isolate_process_env();
     let storage = Box::new(LocalBackend::new(repo_dir.to_str().unwrap()).unwrap());
     Repo::open(
@@ -78,7 +78,7 @@ pub fn backup_source(
     source_dir: &Path,
     source_label: &str,
     snapshot_name: &str,
-    passphrase: Option<&str>,
+    passphrase: &str,
     xattrs_enabled: bool,
 ) -> SnapshotStats {
     let source_paths = vec![source_dir.to_string_lossy().to_string()];
@@ -165,7 +165,7 @@ fn pseudo_random_bytes(seed: u64, len: usize) -> Vec<u8> {
 /// live, which forces a real repack rather than a whole-pack delete.
 pub fn exercise_pack_naming(
     config: &VykarConfig,
-    passphrase: Option<&str>,
+    passphrase: &str,
     source_dir: &Path,
     algo: HashAlgorithm,
 ) {

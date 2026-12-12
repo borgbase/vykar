@@ -380,7 +380,7 @@ pub(crate) fn open_observer(
 ) -> vykar_types::error::Result<Repo> {
     Repo::open(
         Box::new(store.observer()),
-        Some(crate::sim::SIM_PASSPHRASE),
+        crate::sim::SIM_PASSPHRASE,
         Some(cache.to_path_buf()),
         OpenOptions::new()
             .tolerate_broken_index()

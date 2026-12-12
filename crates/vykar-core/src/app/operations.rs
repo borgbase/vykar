@@ -237,7 +237,7 @@ fn generate_snapshot_name() -> String {
 fn run_backup_sources(
     config: &VykarConfig,
     sources: &[SourceEntry],
-    passphrase: Option<&str>,
+    passphrase: &str,
     repo_label: Option<&str>,
     cancel: &CancelToken,
     verbose: bool,
@@ -514,7 +514,7 @@ pub(crate) fn run_backup_selection_with(
 pub(crate) fn run_backup_selection(
     repo: &ResolvedRepo,
     sources: &[SourceEntry],
-    passphrase: Option<&str>,
+    passphrase: &str,
     cancel: &CancelToken,
     verbose: bool,
     events: Option<&dyn EventSink<BackupRunEvent>>,
@@ -595,7 +595,7 @@ where
 #[cfg(test)]
 pub(crate) fn run_full_cycle_for_repo(
     repo: &ResolvedRepo,
-    passphrase: Option<&str>,
+    passphrase: &str,
     cancel: &CancelToken,
     verbose: bool,
     source_filter: &[String],

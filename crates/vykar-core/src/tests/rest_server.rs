@@ -720,7 +720,7 @@ fn the_cycle_skips_compact_on_an_append_only_server() {
         let (result, opens) = crate::repo::count_repo_opens(|| {
             run_full_cycle_for_repo(
                 &repo,
-                Some(crate::testing::TEST_PASSPHRASE),
+                crate::testing::TEST_PASSPHRASE,
                 &CancelToken::new(),
                 false,
                 &[],

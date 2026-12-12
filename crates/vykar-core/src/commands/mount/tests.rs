@@ -595,7 +595,7 @@ fn uncached_reads_run_concurrently() {
         Box::new(backend),
         EncryptionMode::Aes256Gcm,
         crate::repo::ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         None,
         None,
     )
@@ -639,7 +639,7 @@ fn repo_with_chunks(datas: &[&[u8]]) -> (Arc<Repo>, Vec<ChunkId>) {
         Box::new(crate::testutil::MemoryBackend::new()),
         EncryptionMode::Aes256Gcm,
         crate::repo::ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         None,
         None,
     )

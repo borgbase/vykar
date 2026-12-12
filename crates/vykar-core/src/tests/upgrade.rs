@@ -50,7 +50,7 @@ fn fixture(legacy: RepoFormat) -> Fixture {
         Box::new(LocalBackend::new(repo_dir.to_str().unwrap()).unwrap()),
         EncryptionMode::Aes256Gcm,
         config.chunker.params(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         Some(&config.repository.init_options()),
         Some(cache),
         legacy.upgrade_target().unwrap(),
@@ -88,7 +88,7 @@ impl Fixture {
         };
         Repo::open(
             self.storage(),
-            Some(crate::testing::TEST_PASSPHRASE),
+            crate::testing::TEST_PASSPHRASE,
             Some(cache.to_path_buf()),
             opts,
         )
@@ -98,7 +98,7 @@ impl Fixture {
     fn open_legacy(&self, cache: &Path) -> Result<Repo> {
         Repo::open(
             self.storage(),
-            Some(crate::testing::TEST_PASSPHRASE),
+            crate::testing::TEST_PASSPHRASE,
             Some(cache.to_path_buf()),
             OpenOptions::new().legacy_format(),
         )
@@ -578,7 +578,7 @@ fn upgrade_through(
     });
     let mut repo = Repo::open(
         storage,
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         Some(fx.cache()),
         OpenOptions::new().legacy_format(),
     )
@@ -913,7 +913,7 @@ fn upgrade_probes_the_server_before_writing() {
         });
         let mut repo = Repo::open(
             storage,
-            Some(crate::testing::TEST_PASSPHRASE),
+            crate::testing::TEST_PASSPHRASE,
             Some(fx.cache()),
             OpenOptions::new().legacy_format(),
         )
@@ -1224,7 +1224,7 @@ fn legacy_open_rejects_load_index() {
     fx.downgrade();
     let err = Repo::open(
         fx.storage(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         Some(fx.cache()),
         OpenOptions::new().legacy_format().with_index(),
     )
@@ -1242,7 +1242,7 @@ fn init_refuses_legacy_formats() {
             Box::new(LocalBackend::new(tmp.path().to_str().unwrap()).unwrap()),
             EncryptionMode::Aes256Gcm,
             crate::repo::ChunkerParams::default(),
-            Some(crate::testing::TEST_PASSPHRASE),
+            crate::testing::TEST_PASSPHRASE,
             None,
             None,
             format,
@@ -1297,7 +1297,7 @@ fn upgrade_reads_the_index_with_a_plain_get() {
     let cache = fx.tmp.path().join("empty-cache");
     let mut repo = Repo::open(
         storage,
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         Some(cache),
         OpenOptions::new().legacy_format(),
     )
@@ -1575,7 +1575,7 @@ impl Fixture {
             Box::new(NoConditional {
                 inner: Arc::from(self.storage()),
             }),
-            Some(crate::testing::TEST_PASSPHRASE),
+            crate::testing::TEST_PASSPHRASE,
             Some(self.cache()),
             OpenOptions::new().legacy_format(),
         )

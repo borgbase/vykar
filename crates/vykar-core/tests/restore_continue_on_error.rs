@@ -44,7 +44,7 @@ struct Fixture {
     repo_dir: PathBuf,
     src_dir: PathBuf,
     dest: PathBuf,
-    passphrase: Option<&'static str>,
+    passphrase: &'static str,
 }
 
 impl Fixture {
@@ -63,7 +63,7 @@ impl Fixture {
 
         let mut config = make_test_config(&repo_dir);
         config.encryption.mode = EncryptionModeConfig::Aes256Gcm;
-        let passphrase = Some(PASS);
+        let passphrase = PASS;
         vykar_core::testing::with_cheap_kdf(|| commands::init::run(&config, passphrase)).unwrap();
         backup_source(&config, &src_dir, "src", "snap", passphrase, false);
         let dest = tmp.path().join("restore");

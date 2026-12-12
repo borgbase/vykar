@@ -8,7 +8,7 @@ use crate::passphrase::get_init_passphrase;
 pub(crate) fn run_init(config: &VykarConfig, label: Option<&str>) -> CliResult<()> {
     let passphrase = get_init_passphrase(config, label)?;
 
-    let repo = commands::init::run(config, passphrase.as_deref().map(|s| s.as_str()))?;
+    let repo = commands::init::run(config, &passphrase)?;
     println!("Repository initialized at: {}", config.repository.url);
     println!("Encryption mode: {}", repo.config().encryption.as_str());
     if let Some(reason) = repo.single_writer_reason() {

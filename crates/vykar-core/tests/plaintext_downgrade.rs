@@ -188,7 +188,7 @@ fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
 }
 
 fn open_err(config: &VykarConfig) -> VykarError {
-    match open_repo(config, Some(PASS), OpenOptions::new(), &CancelToken::new()) {
+    match open_repo(config, PASS, OpenOptions::new(), &CancelToken::new()) {
         Ok(_) => panic!("open unexpectedly succeeded"),
         Err(e) => e,
     }
@@ -199,7 +199,7 @@ fn try_backup(config: &VykarConfig, src: &Path) -> std::result::Result<(), Vykar
     commands::backup::run(
         config,
         commands::backup::BackupRequest {
-            passphrase: Some(PASS),
+            passphrase: PASS,
             ..common::backup_request("snap", &source_paths, "src")
         },
     )
@@ -222,9 +222,10 @@ fn none_fixtures_are_refused_and_nothing_is_written() {
             inner: LocalBackend::new(repo_dir.to_str().unwrap()).unwrap(),
             calls: calls.clone(),
         };
+        // Any passphrase: the unencrypted config is refused before a key is read.
         let err = Repo::open(
             Box::new(storage),
-            None,
+            PASS,
             Some(fx.cache_dir()),
             OpenOptions::new(),
         )
@@ -239,9 +240,9 @@ fn none_fixtures_are_refused_and_nothing_is_written() {
             "{prefix}: open reads only these, writes nothing"
         );
 
-        let err = commands::upgrade::run(&fx.config(), None).unwrap_err();
+        let err = commands::upgrade::run(&fx.config(), PASS).unwrap_err();
         assert_refused(&err, &format!("{prefix} upgrade"));
-        let err = commands::key::export(&fx.config(), None)
+        let err = commands::key::export(&fx.config(), PASS)
             .err()
             .expect("key export is refused");
         assert_refused(&err, &format!("{prefix} key export"));
@@ -294,10 +295,8 @@ fn encrypting_config_opens_encrypted_repo() {
     config.encryption.mode = EncryptionModeConfig::Auto;
     config.cache_dir = Some(tmp.path().join("cache").to_string_lossy().into_owned());
     vykar_core::testing::with_cheap_kdf(|| {
-        vykar_core::testing::with_quick_cipher_selection(|| {
-            commands::init::run(&config, Some(PASS))
-        })
+        vykar_core::testing::with_quick_cipher_selection(|| commands::init::run(&config, PASS))
     })
     .unwrap();
-    open_repo(&config, Some(PASS), OpenOptions::new(), &CancelToken::new()).unwrap();
+    open_repo(&config, PASS, OpenOptions::new(), &CancelToken::new()).unwrap();
 }

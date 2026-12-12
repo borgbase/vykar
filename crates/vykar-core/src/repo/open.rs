@@ -211,7 +211,7 @@ impl Repo {
         storage: Box<dyn StorageBackend>,
         encryption: EncryptionMode,
         chunker_params: ChunkerParams,
-        passphrase: Option<&str>,
+        passphrase: &str,
         init_opts: Option<&InitOptions>,
         cache_dir: Option<PathBuf>,
     ) -> Result<Self> {
@@ -237,7 +237,7 @@ impl Repo {
         storage: Box<dyn StorageBackend>,
         encryption: EncryptionMode,
         chunker_params: ChunkerParams,
-        passphrase: Option<&str>,
+        passphrase: &str,
         init_opts: Option<&InitOptions>,
         cache_dir: Option<PathBuf>,
         format: RepoFormat,
@@ -296,10 +296,7 @@ impl Repo {
 
         // Generate master key and crypto engine
         let master_key = MasterKey::generate()?;
-        let pass = passphrase.ok_or_else(|| {
-            VykarError::Config("passphrase required for encrypted repository".into())
-        })?;
-        let enc_key = wrap_master_key(&master_key, pass)?;
+        let enc_key = wrap_master_key(&master_key, passphrase)?;
         let crypto: Arc<dyn CryptoEngine> = key::build_engine(&encryption, format, &master_key)?;
 
         // Pre-flight: refuse to create a repository the server cannot serve.
@@ -472,7 +469,7 @@ impl Repo {
     /// opt in.
     pub fn open(
         storage: Box<dyn StorageBackend>,
-        passphrase: Option<&str>,
+        passphrase: &str,
         cache_dir: Option<PathBuf>,
         opts: OpenOptions,
     ) -> Result<Self> {
@@ -483,7 +480,7 @@ impl Repo {
     /// delete a session marker when the open fails.
     pub(crate) fn open_shared(
         storage: Arc<dyn StorageBackend>,
-        passphrase: Option<&str>,
+        passphrase: &str,
         cache_dir: Option<PathBuf>,
         opts: OpenOptions,
     ) -> Result<Self> {
@@ -541,7 +538,7 @@ impl Repo {
     #[allow(clippy::type_complexity)]
     fn open_inner(
         storage: Arc<dyn StorageBackend>,
-        passphrase: Option<&str>,
+        passphrase: &str,
         cache_dir: Option<PathBuf>,
         opts: &OpenOptions,
     ) -> Result<(Self, Option<FileCacheLoad>)> {
@@ -753,7 +750,7 @@ mod tests {
             Box::new(Arc::clone(&inner)),
             EncryptionMode::Aes256Gcm,
             ChunkerParams::default(),
-            Some(crate::testing::TEST_PASSPHRASE),
+            crate::testing::TEST_PASSPHRASE,
             None,
             Some(cache.to_path_buf()),
         )
@@ -814,7 +811,7 @@ mod tests {
             assert_eq!(storage.profile().request_width > 1, !serial);
             Repo::open(
                 storage,
-                Some(crate::testing::TEST_PASSPHRASE),
+                crate::testing::TEST_PASSPHRASE,
                 None,
                 OpenOptions::new(),
             )
@@ -826,7 +823,7 @@ mod tests {
                 Box::new(Arc::clone(&inner)),
                 EncryptionMode::Aes256Gcm,
                 ChunkerParams::default(),
-                Some(crate::testing::TEST_PASSPHRASE),
+                crate::testing::TEST_PASSPHRASE,
                 None,
                 None,
             )
@@ -878,7 +875,7 @@ mod tests {
         let open = || {
             Repo::open(
                 Box::new(Arc::clone(&inner)),
-                Some(crate::testing::TEST_PASSPHRASE),
+                crate::testing::TEST_PASSPHRASE,
                 Some(cache.path().to_path_buf()),
                 OpenOptions::new(),
             )
@@ -928,7 +925,7 @@ mod tests {
         let open = || {
             Repo::open(
                 Box::new(Arc::clone(&inner)),
-                Some(crate::testing::TEST_PASSPHRASE),
+                crate::testing::TEST_PASSPHRASE,
                 Some(cache.path().to_path_buf()),
                 OpenOptions::new(),
             )

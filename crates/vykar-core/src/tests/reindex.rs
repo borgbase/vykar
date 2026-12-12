@@ -67,7 +67,7 @@ impl Fixture {
         let cache = PathBuf::from(config.cache_dir.as_ref().unwrap());
         Repo::open(
             self.storage(),
-            Some(crate::testing::TEST_PASSPHRASE),
+            crate::testing::TEST_PASSPHRASE,
             Some(cache),
             OpenOptions::new(),
         )
@@ -478,7 +478,7 @@ fn a_failed_lookup_changes_nothing() {
         let cache = PathBuf::from(cold.cache_dir.as_ref().unwrap());
         let mut repo = Repo::open(
             Box::new(storage),
-            Some(crate::testing::TEST_PASSPHRASE),
+            crate::testing::TEST_PASSPHRASE,
             Some(cache),
             commands::check::repair_open_options(mode),
         )
@@ -579,7 +579,7 @@ fn a_failed_read_of_a_reindexed_tree_changes_nothing() {
         let cache = PathBuf::from(cold.cache_dir.as_ref().unwrap());
         let mut repo = Repo::open(
             Box::new(storage),
-            Some(crate::testing::TEST_PASSPHRASE),
+            crate::testing::TEST_PASSPHRASE,
             Some(cache),
             commands::check::repair_open_options(mode),
         )

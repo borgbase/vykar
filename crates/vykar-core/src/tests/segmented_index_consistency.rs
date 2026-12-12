@@ -68,7 +68,7 @@ fn open(repo_dir: &Path, cache: &Path, opts: OpenOptions) -> Repo {
     let storage = LocalBackend::new(repo_dir.to_str().unwrap()).unwrap();
     Repo::open(
         Box::new(storage),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         Some(cache.to_path_buf()),
         opts,
     )
@@ -87,7 +87,7 @@ fn fixture(hard_segments: usize) -> Fixture {
         Box::new(LocalBackend::new(repo_dir.to_str().unwrap()).unwrap()),
         EncryptionMode::Aes256Gcm,
         ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         None,
         Some(dir.path().join("cache")),
     )

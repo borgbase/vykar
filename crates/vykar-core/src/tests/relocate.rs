@@ -164,7 +164,7 @@ fn located(repo: &Repo, ids: &[ChunkId]) -> Vec<(ChunkId, PackId, u64, u32)> {
 
 /// Delete `name` and compact, the repository's objects aged past T_pack
 /// first so the sweep takes the deleted snapshot's entries.
-fn delete_and_compact(config: &crate::config::VykarConfig, pass: Option<&str>, name: &str) {
+fn delete_and_compact(config: &crate::config::VykarConfig, pass: &str, name: &str) {
     commands::delete::run(config, pass, &[name], false, &CancelToken::new()).unwrap();
     super::helpers::age_repo_objects(
         Path::new(&config.repository.url),
@@ -384,7 +384,7 @@ delegate_storage_backend! {
 }
 
 /// Publish a new head (a fold) without changing the index's contents.
-fn move_head(config: &crate::config::VykarConfig, pass: Option<&str>) {
+fn move_head(config: &crate::config::VykarConfig, pass: &str) {
     let mut repo =
         commands::util::open_repo(config, pass, OpenOptions::new(), &CancelToken::new()).unwrap();
     let before = repo.index_generation();
@@ -451,7 +451,7 @@ fn pack_of_a(fx: &Fx) -> PackId {
 
 /// Run a compact (threshold 0, nothing to repack): a new sweep generation,
 /// so a check that loaded the head before sees entries that may be gone.
-fn compact_moves_head(config: &crate::config::VykarConfig, pass: Option<&str>) {
+fn compact_moves_head(config: &crate::config::VykarConfig, pass: &str) {
     commands::compact::run(
         config,
         pass,

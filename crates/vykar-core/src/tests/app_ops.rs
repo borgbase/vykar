@@ -31,7 +31,7 @@ fn run_backup_selection_rejects_empty_sources() {
     let err = run_backup_selection(
         &repo,
         &[],
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         &CancelToken::new(),
         false,
         None,
@@ -59,7 +59,7 @@ fn run_backup_selection_returns_created_source_report() {
     let report = run_backup_selection(
         &repo,
         &sources,
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         &CancelToken::new(),
         false,
         None,
@@ -249,7 +249,7 @@ fn local_repo(tmp: &tempfile::TempDir, labels: &[&str]) -> ResolvedRepo {
 fn run_cycle(repo: &ResolvedRepo) -> FullCycleResult {
     run_full_cycle_for_repo(
         repo,
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         &CancelToken::new(),
         false,
         &[],
@@ -357,7 +357,7 @@ fn one_skipped_source_still_backs_up_the_other() {
     let report = run_backup_selection(
         &repo,
         &repo.sources,
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         &CancelToken::new(),
         false,
         None,
@@ -394,7 +394,7 @@ fn all_sources_skipped_is_a_repo_level_skip() {
     let err = run_backup_selection(
         &repo,
         &repo.sources,
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         &CancelToken::new(),
         false,
         None,
@@ -698,7 +698,7 @@ fn run_collecting(
     let result = run_backup_selection(
         repo,
         &repo.sources,
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         &CancelToken::new(),
         false,
         Some(&FnMutSink::new(|e: BackupRunEvent| events.push(e))),
@@ -866,7 +866,7 @@ fn wrong_passphrase_on_first_source_stays_typed() {
     std::fs::write(source_dir.join("a.txt"), b"x").unwrap();
     let mut config = super::helpers::make_test_config(&repo_dir);
     config.encryption.mode = crate::config::EncryptionModeConfig::Aes256Gcm;
-    crate::commands::init::run(&config, Some("right")).unwrap();
+    crate::commands::init::run(&config, "right").unwrap();
     let sources = vec![
         source_entry(&source_dir, "a"),
         source_entry(&source_dir, "b"),
@@ -876,7 +876,7 @@ fn wrong_passphrase_on_first_source_stays_typed() {
     let err = run_backup_selection(
         &repo,
         &repo.sources,
-        Some("wrong"),
+        "wrong",
         &CancelToken::new(),
         false,
         None,
@@ -896,7 +896,7 @@ fn shutdown_before_first_source_is_interrupted() {
     let err = run_backup_selection(
         &repo,
         &repo.sources,
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         &cancel,
         false,
         None,
@@ -922,7 +922,7 @@ fn partial_failure_fires_repo_failed_hook_naming_the_source() {
     let report = run_backup_selection(
         &repo,
         &repo.sources,
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         &CancelToken::new(),
         false,
         None,
@@ -963,7 +963,7 @@ fn cycle_with_failed_source_reports_failure_and_skips_maintenance() {
 
     let result = run_full_cycle_for_repo(
         &repo,
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         &CancelToken::new(),
         false,
         &[],
@@ -1242,7 +1242,7 @@ fn unknown_source_filter_is_a_config_failure() {
 
     let result = run_full_cycle_for_repo(
         &repo,
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         &CancelToken::new(),
         false,
         &["nope".to_string()],
@@ -1328,7 +1328,7 @@ fn multi_source_backup_derives_key_once() {
         run_backup_selection(
             &repo,
             &repo.sources,
-            Some(crate::testing::TEST_PASSPHRASE),
+            crate::testing::TEST_PASSPHRASE,
             &CancelToken::new(),
             false,
             None,

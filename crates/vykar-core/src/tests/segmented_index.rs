@@ -71,7 +71,7 @@ fn init(format: RepoFormat) -> Env {
         Box::new(Arc::clone(&inner)),
         EncryptionMode::Aes256Gcm,
         ChunkerParams::default(),
-        Some("pw"),
+        "pw",
         None,
         Some(cache.path().to_path_buf()),
         format,
@@ -87,13 +87,7 @@ impl Env {
             inner: Arc::clone(&self.inner),
             ops: Arc::clone(&ops),
         });
-        let repo = Repo::open(
-            storage,
-            Some("pw"),
-            Some(self.cache.path().to_path_buf()),
-            opts,
-        )
-        .unwrap();
+        let repo = Repo::open(storage, "pw", Some(self.cache.path().to_path_buf()), opts).unwrap();
         let ops = ops.lock().unwrap().clone();
         (repo, ops)
     }
@@ -353,7 +347,7 @@ fn encrypted_writes_round_trip() {
         let cold = tempfile::tempdir().unwrap();
         let repo = Repo::open(
             Box::new(Arc::clone(&env.inner)),
-            Some("pw"),
+            "pw",
             Some(cold.path().to_path_buf()),
             OpenOptions::new().with_index(),
         )

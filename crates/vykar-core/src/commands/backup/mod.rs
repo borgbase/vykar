@@ -119,7 +119,7 @@ pub(crate) fn stamp_item_metadata(item: &mut Item, meta: &fs::MetadataSummary) {
 /// Run `vykar backup` for one or more source directories.
 pub struct BackupRequest<'a> {
     pub snapshot_name: &'a str,
-    pub passphrase: Option<&'a str>,
+    pub passphrase: &'a str,
     pub source_paths: &'a [String],
     pub source_label: &'a str,
     pub exclude_patterns: &'a [String],

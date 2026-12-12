@@ -96,7 +96,7 @@ impl CliFixture {
                 config.cache_dir = Some(root.to_string_lossy().into_owned());
             }
             vykar_core::testing::with_cheap_kdf(|| {
-                vykar_core::commands::init::run(&config, Some(TEST_PASS))
+                vykar_core::commands::init::run(&config, TEST_PASS)
             })
             .unwrap();
         }

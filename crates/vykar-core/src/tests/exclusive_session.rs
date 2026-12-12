@@ -137,7 +137,7 @@ fn init_repo_with_backend(backend: MarkerBackend) -> Repo {
         Box::new(backend),
         EncryptionMode::Aes256Gcm,
         ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         None,
         None,
     )
@@ -154,7 +154,7 @@ fn small_pack_repo(backend: &MarkerBackend) -> Repo {
         Box::new(backend.clone()),
         EncryptionMode::Aes256Gcm,
         ChunkerParams::default(),
-        Some(crate::testing::TEST_PASSPHRASE),
+        crate::testing::TEST_PASSPHRASE,
         Some(&small_config),
         None,
     )

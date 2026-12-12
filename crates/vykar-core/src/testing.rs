@@ -28,7 +28,7 @@ pub fn backup_request<'a>(
 ) -> BackupRequest<'a> {
     BackupRequest {
         snapshot_name,
-        passphrase: Some(TEST_PASSPHRASE),
+        passphrase: TEST_PASSPHRASE,
         source_paths,
         source_label,
         exclude_patterns: &[],
@@ -158,9 +158,19 @@ pub fn make_test_config(repo_dir: &Path) -> VykarConfig {
     }
 }
 
-/// The passphrase the config's repository opens with.
-pub fn pass(config: &VykarConfig) -> Option<&str> {
-    config.encryption.passphrase.as_deref()
+/// The passphrase the config's repository opens with: its inline
+/// `encryption.passphrase`, which every test config built here carries.
+///
+/// # Panics
+///
+/// When the config has no inline passphrase (a test that cleared it to
+/// exercise prompting or a passcommand must not call this).
+pub fn pass(config: &VykarConfig) -> &str {
+    config
+        .encryption
+        .passphrase
+        .as_deref()
+        .expect("test config carries an inline encryption.passphrase")
 }
 
 /// Single-path source entry with default hooks and no excludes.
@@ -306,7 +316,7 @@ pub mod conformance {
             .find(|r| r.label.as_deref() == Some("present"))
             .expect("the fixture has a 'present' repository");
         std::fs::create_dir_all(&repo.config.repository.url).expect("create repository dir");
-        with_cheap_kdf(|| crate::commands::init::run(&repo.config, Some(TEST_PASSPHRASE)))
+        with_cheap_kdf(|| crate::commands::init::run(&repo.config, TEST_PASSPHRASE))
             .expect("init the present repository");
     }
 
@@ -400,7 +410,7 @@ mod tests {
         let paths = vec!["/src".to_string()];
         let req = super::backup_request("snap", &paths, "label");
         assert_eq!(req.snapshot_name, "snap");
-        assert_eq!(req.passphrase, Some(super::TEST_PASSPHRASE));
+        assert_eq!(req.passphrase, super::TEST_PASSPHRASE);
         assert_eq!(req.source_paths, paths.as_slice());
         assert_eq!(req.source_label, "label");
         assert!(req.exclude_patterns.is_empty());

@@ -121,10 +121,10 @@ undocumented_unsafe_blocks = "deny"
 cast_precision_loss = "deny"
 indexing_slicing = "warn"
 
-# Deferred audit lints. `make pre-commit` runs clippy with `-D warnings`, so a
-# workspace lint set to `warn` is commit-blocking. Keep these as explicit
-# allows until the current arithmetic/cast/expect sites are audited and fixed
-# or locally justified.
+# Not enforced. `make pre-commit` runs clippy with `-D warnings`, so a
+# workspace lint set to `warn` is commit-blocking, and these fire at many
+# existing arithmetic, cast and expect sites. Enabling one means auditing its
+# sites first.
 cast_possible_truncation = "allow"
 cast_possible_wrap = "allow"
 cast_sign_loss = "allow"
@@ -142,8 +142,8 @@ uninlined_format_args = "allow"
 items_after_statements = "allow"
 manual_let_else = "allow"
 cast_lossless = "allow"
-# Documentation-style pedantic lints — fire across most public APIs;
-# tracked as a follow-up doc sweep.
+# Documentation-style pedantic lints: not enforced, they fire across most
+# public APIs.
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 doc_markdown = "allow"

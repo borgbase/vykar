@@ -1537,15 +1537,8 @@ fn finish_run(
 /// open. A failing open is a harness failure.
 fn observe_store(store: &SimStore, cause: ObservationCause) -> Observation {
     let cache = tempfile::tempdir().expect("observer cache");
-    let repo = Repo::open(
-        Box::new(store.observer()),
-        SIM_PASSPHRASE,
-        Some(cache.path().to_path_buf()),
-        OpenOptions::new()
-            .tolerate_broken_index()
-            .skip_key_backfill(),
-    )
-    .unwrap_or_else(|e| panic!("observer open failed after {cause:?}: {e}"));
+    let repo = super::checker::open_observer(store, cache.path())
+        .unwrap_or_else(|e| panic!("observer open failed after {cause:?}: {e}"));
     let by_key: BTreeMap<String, String> = repo
         .manifest()
         .snapshots

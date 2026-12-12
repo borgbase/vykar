@@ -34,12 +34,9 @@ pub const MAX_BLOBS_PER_PACK: usize = 10_000;
 /// from sitting in memory indefinitely during long backups.
 pub const PACK_MAX_AGE_SECS: u64 = 300;
 
-/// One chunk's location in a sealed or flushed pack:
+/// One chunk's location in a closed or sealed pack:
 /// `(chunk_id, stored_size, offset)`.
 pub type PackedChunkEntry = (ChunkId, u32, u64);
-
-/// Result of flushing a pack to storage: (pack_id, chunk entries).
-pub type FlushedPackResult = (PackId, Vec<PackedChunkEntry>);
 
 /// Storage directory key that staged packs are written under (the final key
 /// is `packs/<shard>/<id>`, below it).
@@ -61,10 +58,10 @@ enum PackBuffer {
     Failed,
 }
 
-/// A sealed pack ready for upload: named, every byte final. Destructurable,
-/// so a caller can keep `pack_id` and `entries` and hand `data` to whatever
-/// uploads it. The backup instead closes its packs ([`PackWriter::close`])
-/// and lets the upload thread finish them ([`PackTail::finish`]).
+/// A sealed pack: named, every byte final, finished in one step. Only tests
+/// and the fuzz corpus build these; the backup and compact close their
+/// packs ([`PackWriter::close`]) and finish them ([`PackTail::finish`]).
+#[cfg(any(test, feature = "fuzzing"))]
 pub struct SealedPack {
     pub pack_id: PackId,
     pub entries: Vec<PackedChunkEntry>,
@@ -256,15 +253,16 @@ fn staged_write_error(e: VykarError) -> VykarError {
 /// Accumulates encrypted blobs and flushes them as pack files.
 ///
 /// Every sealed pack ends in a trailer listing its blobs, encrypted with the
-/// engine passed to [`Self::seal`] (`repo::pack_trailer`). The trailer is
+/// engine passed to [`PackTail::finish`] (`repo::pack_trailer`). The trailer is
 /// one more length-framed blob after the last chunk, so the entries, their
 /// offsets and every reader of indexed ranges are unchanged by it.
 ///
-/// A pack is finished in one step ([`Self::seal`]) or in two: the writer
-/// closes it ([`Self::close`]: entries, length and the plain trailer), and
-/// another thread encrypts and appends the trailer and computes the pack ID
-/// ([`PackTail::finish`]). The backup uses the second form, so the
-/// consumer does not hash whole heap packs.
+/// A pack is finished in one step (`seal`, for tests and the fuzz corpus
+/// only) or in two: the writer closes it ([`Self::close`]: entries, length
+/// and the plain trailer), and the caller, or another thread, encrypts and
+/// appends the trailer and computes the pack ID ([`PackTail::finish`]). The
+/// backup and compact use the second form; the backup hands the tail to its
+/// upload thread, so the consumer does not hash whole heap packs.
 ///
 /// By default the pack is assembled in a heap `Vec<u8>`. When the caller
 /// passes a backend to [`Self::add_blob_to`] that can stage writes (local
@@ -573,6 +571,10 @@ impl PackWriter {
     /// A failure to build the trailer leaves the writer and its blobs as
     /// they were; a failed staged append of it poisons the writer, as a
     /// failed blob append does.
+    ///
+    /// Tests and the fuzz corpus only: product code uses `close` and
+    /// `PackTail::finish`.
+    #[cfg(any(test, feature = "fuzzing"))]
     pub fn seal(&mut self, crypto: &dyn CryptoEngine) -> Result<SealedPack> {
         let (entries, trailer) = self.closing_parts()?;
         let frame = trailer_frame(&trailer, crypto)?;
@@ -598,28 +600,6 @@ impl PackWriter {
                 Err(e)
             }
         }
-    }
-
-    /// Flush the buffered blobs into a pack file (seal + upload), the
-    /// trailer encrypted with `crypto`.
-    /// Returns (pack_id, vec of (chunk_id, stored_size, offset)).
-    pub fn flush(
-        &mut self,
-        storage: &dyn StorageBackend,
-        crypto: &dyn CryptoEngine,
-    ) -> Result<FlushedPackResult> {
-        let SealedPack {
-            pack_id,
-            entries,
-            data,
-            len: _,
-        } = self.seal(crypto)?;
-        let key = pack_id.storage_key();
-        match data {
-            SealedData::Memory(v) => storage.put(&key, &v)?,
-            staged @ SealedData::Staged(_) => staged.put_to(storage, &key, || {})?,
-        }
-        Ok((pack_id, entries))
     }
 }
 

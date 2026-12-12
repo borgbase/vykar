@@ -264,6 +264,96 @@ fn client_repack_records_the_output_trailer_length() {
     assert!(seg.pack_trailers.contains(&(pack, 4 + blob_len)), "{seg:?}");
 }
 
+/// Counts pack uploads by call: `put` and `put_pack` on `packs/` keys.
+struct CountingPackPuts {
+    inner: std::sync::Arc<dyn vykar_storage::StorageBackend>,
+    puts: std::sync::atomic::AtomicUsize,
+    put_packs: std::sync::atomic::AtomicUsize,
+}
+
+impl vykar_storage::InnerBackend for CountingPackPuts {
+    fn inner_backend(&self) -> &dyn vykar_storage::StorageBackend {
+        &*self.inner
+    }
+}
+
+vykar_storage::delegate_storage_backend! {
+    for CountingPackPuts;
+    except [put, put_pack, begin_staged_put, conditional, profile];
+
+    // Test wrapper: keeps every write on `put`.
+    fn conditional(&self) -> Option<&dyn vykar_storage::ConditionalWrite> {
+        None
+    }
+
+    fn profile(&self) -> vykar_storage::BackendProfile {
+        self.inner.profile()
+    }
+
+    // Compact's repack writer never stages.
+    fn begin_staged_put(
+        &self,
+        prefix: &str,
+    ) -> vykar_types::error::Result<Option<Box<dyn vykar_storage::StagedPut>>> {
+        self.inner.begin_staged_put(prefix)
+    }
+
+    fn put(&self, key: &str, data: &[u8]) -> vykar_types::error::Result<()> {
+        if key.starts_with("packs/") {
+            self.puts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.inner.put(key, data)
+    }
+
+    fn put_pack(
+        &self,
+        key: &str,
+        data: vykar_storage::PackData,
+    ) -> vykar_types::error::Result<()> {
+        if key.starts_with("packs/") {
+            self.put_packs
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.inner.put_pack(key, data)
+    }
+}
+
+/// The client repack uploads its heap pack with `put`, not `put_pack`
+/// (which REST and S3 split into parts).
+#[test]
+fn client_repack_uploads_through_put() {
+    let mut repo = test_repo();
+    let (id_a, id_b) = store_two_chunks(&mut repo);
+    repo.unchecked_writer().chunk_index_mut().remove(&id_a);
+    repo.unchecked_writer().save_state().unwrap();
+    let counting = std::sync::Arc::new(CountingPackPuts {
+        inner: std::sync::Arc::clone(repo.storage()),
+        puts: std::sync::atomic::AtomicUsize::new(0),
+        put_packs: std::sync::atomic::AtomicUsize::new(0),
+    });
+    repo.set_storage_for_test(counting.clone());
+    // The subject is repack mechanics: a zero pack grace (and no live
+    // session) passes every source the age gate compact applies.
+    repo.set_pack_grace(std::time::Duration::ZERO);
+    let stats = compact_repo_without_mark(
+        &mut repo.unchecked_writer(),
+        1.0,
+        None,
+        false,
+        4,
+        &CancelToken::new(),
+    )
+    .unwrap();
+    assert_eq!(stats.packs_repacked, 1, "{stats:?}");
+    let load = |n: &std::sync::atomic::AtomicUsize| n.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(load(&counting.puts), 1);
+    assert_eq!(load(&counting.put_packs), 0);
+    assert_eq!(
+        repo.read_chunk(&id_b).unwrap(),
+        b"chunk-b-data-for-compact-test"
+    );
+}
+
 #[test]
 fn compact_after_delete_repacks() {
     let mut repo = test_repo();

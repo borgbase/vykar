@@ -7,8 +7,7 @@ use tracing::{debug, info, warn};
 
 use crate::repo::control::CancelToken;
 use crate::repo::index_write::MaintenanceWrite;
-use crate::repo::pack::PackWriter;
-use crate::repo::pack_trailer::trailer_frame_len;
+use crate::repo::pack::{ClosedPack, PackWriter, SealedData};
 use crate::repo::{HEAD_CREATE_ATTEMPTS, Repo, RepoWriter, WriterMode, retry_delay};
 use vykar_protocol::{BLOB_LEN_PREFIX_SIZE, PACK_HEADER_SIZE, validate_pack_header};
 use vykar_storage::StorageBackend;
@@ -291,10 +290,23 @@ pub(super) fn compact_packs(
             continue;
         }
 
-        let (new_pack_id, new_entries) =
-            writer.flush(repo.storage().as_ref(), repo.crypto().as_ref())?;
+        // The backup's two steps (`close`, then `PackTail::finish`), on this
+        // thread: the repack writer is always heap-buffered.
+        let ClosedPack {
+            entries: new_entries,
+            trailer_len,
+            tail,
+            ..
+        } = writer.close()?;
+        let (new_pack_id, data) = tail.finish(repo.crypto().as_ref())?;
+        let key = new_pack_id.storage_key();
+        match data {
+            SealedData::Memory(v) => repo.storage().put(&key, &v)?,
+            staged @ SealedData::Staged(_) => {
+                staged.put_to(repo.storage().as_ref(), &key, || {})?
+            }
+        }
         written.insert(new_pack_id);
-        let trailer_len = trailer_frame_len(new_entries.len());
         repo.chunk_index_mut()
             .set_pack_trailer(new_pack_id, trailer_len);
 

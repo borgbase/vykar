@@ -74,8 +74,9 @@ impl Repo {
         self.config.writer_mode()
     }
 
-    /// Why init recorded single-writer (the init-time check's verdict, or
-    /// that the storage offers no put-if-absent); `None` on a multi-writer
+    /// Why init recorded single-writer (the init-time check's verdict, an
+    /// undecided check's error, or that the storage offers no
+    /// put-if-absent); `None` on a multi-writer
     /// repository and on
     /// every handle `open` returned.
     pub fn single_writer_reason(&self) -> Option<&str> {

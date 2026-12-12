@@ -365,21 +365,22 @@ impl Repo {
         // The verdict is permanent (only `vykar upgrade --commit-mode`
         // changes it), so init runs the strict check: sequential plus the
         // concurrent race. It is the first put-if-absent on this backend
-        // instance. Undecided fails the init before `config` exists.
-        let check = init_time_check(storage.as_ref()).map_err(|e| {
-            VykarError::Other(format!(
-                "could not decide whether the storage honours put-if-absent ({e}); the \
-                 repository was not created (no config was written). Retry `vykar init`"
-            ))
-        })?;
-        let single_writer_reason = match check {
-            ModeCheck::Multi => {
+        // instance. Undecided falls back to single-writer, which needs no
+        // put-if-absent; a cancel still aborts before `config` exists.
+        let single_writer_reason = match init_time_check(storage.as_ref()) {
+            Ok(ModeCheck::Multi) => {
                 tracing::debug!("init: the storage passed the put-if-absent check; multi-writer");
                 repo_config.set_writer_mode(WriterMode::Multi);
                 None
             }
-            ModeCheck::Single { reason } => {
+            Ok(ModeCheck::Single { reason }) => {
                 tracing::info!("init: the repository is single-writer ({reason})");
+                Some(reason)
+            }
+            Err(VykarError::Interrupted) => return Err(VykarError::Interrupted),
+            Err(e) => {
+                let reason = format!("the put-if-absent check could not decide: {e}");
+                tracing::warn!("init: the repository is single-writer ({reason})");
                 Some(reason)
             }
         };

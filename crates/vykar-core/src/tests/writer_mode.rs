@@ -5,11 +5,14 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::sim_helpers::{records, tree};
+use crate::compress::Compression;
 use crate::config::RetentionConfig;
-use crate::repo::{Repo, WriterMode, WriterModeReport};
+use crate::repo::pack::PackType;
+use crate::repo::{Repo, WriteSessionOptions, WriterMode, WriterModeReport};
 use crate::sim::{ClientId, Invariant, OpKind, OpRecord, Sim, SimConfig, StoreKind};
 use crate::testutil::MemoryBackend;
 use vykar_storage::{
@@ -314,23 +317,31 @@ struct Scripted {
     verifier: Verifier,
     /// Creates per key so far.
     calls: Mutex<HashMap<String, usize>>,
-    /// `verify_at_init` fails undecided.
-    undecided_init: bool,
+    /// Every create of a race key fails with this error (the race is
+    /// undecided after the sequential check passed).
+    race_error: Option<fn() -> VykarError>,
+    /// Verified `put_if_absent` calls.
+    if_absent: Arc<AtomicUsize>,
 }
 
 impl Scripted {
-    fn new(inner: Arc<MemoryBackend>, undecided_init: bool) -> Self {
+    fn new(inner: Arc<MemoryBackend>, race_error: Option<fn() -> VykarError>) -> Self {
         Self {
             inner,
             verifier: Verifier::new(),
             calls: Mutex::new(HashMap::new()),
-            undecided_init,
+            race_error,
+            if_absent: Arc::default(),
         }
     }
 
     /// Honest, except that the first two creates of each race key both
-    /// win: the sequential check passes, the race fails.
+    /// win (the sequential check passes, the race fails), or fail with
+    /// `race_error`.
     fn raw(&self, key: &str, data: &[u8]) -> Result<Created> {
+        if let Some(e) = self.race_error.filter(|_| key.contains("-race")) {
+            return Err(e());
+        }
         let mut calls = self.calls.lock().unwrap();
         let n = calls.entry(key.to_string()).or_default();
         *n += 1;
@@ -363,6 +374,7 @@ delegate_storage_backend! {
 
 impl ConditionalWrite for Scripted {
     fn put_if_absent(&self, key: &str, data: &[u8]) -> Result<Created> {
+        self.if_absent.fetch_add(1, Ordering::Relaxed);
         self.verifier
             .put_if_absent("scripted", &*self.inner, &|k, d| self.raw(k, d), key, data)
     }
@@ -370,9 +382,6 @@ impl ConditionalWrite for Scripted {
         self.verifier.verify(&*self.inner, &|k, d| self.raw(k, d))
     }
     fn verify_at_init(&self) -> Result<ConditionalSupport> {
-        if self.undecided_init {
-            return Err(VykarError::Other("io".into()));
-        }
         self.verifier
             .verify_at_init(&*self.inner, &|k, d| self.raw(k, d))
     }
@@ -391,19 +400,50 @@ fn init(storage: Box<dyn StorageBackend>) -> Result<Repo> {
     })
 }
 
-/// Init's check is undecided: no repository (no `config`), and a second
-/// init over a working backend succeeds.
+/// Init's check is undecided (the sequential check passed, the race failed
+/// with an I/O error): init records single-writer with the error in the
+/// reason, and a commit on the returned handle writes its head without
+/// put-if-absent, though the sequential check's pass is cached.
 #[test]
-fn an_undecided_init_check_creates_no_repository() {
+fn an_undecided_init_check_records_single_writer() {
     let inner = Arc::new(MemoryBackend::new());
-    let err = init(Box::new(Scripted::new(Arc::clone(&inner), true)))
-        .err()
-        .expect("init failed");
-    assert!(err.to_string().contains("was not created"), "{err}");
+    let denied = || VykarError::Io(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+    let storage = Scripted::new(Arc::clone(&inner), Some(denied));
+    let if_absent = Arc::clone(&storage.if_absent);
+    let mut repo = init(Box::new(storage)).unwrap();
+    assert_eq!(repo.writer_mode(), WriterMode::Single);
+    let reason = repo.single_writer_reason().expect("a reason");
+    assert!(reason.contains("could not decide"), "{reason}");
+    assert!(reason.contains(&denied().to_string()), "{reason}");
+    let crate::repo::DecodedConfig::Map(config) =
+        crate::repo::RepoConfig::decode(&inner.get("config").unwrap().unwrap()).unwrap()
+    else {
+        panic!("a map config");
+    };
+    assert!(config.features.is_empty(), "{:?}", config.features);
+
+    let generation = repo.index_head().unwrap().generation;
+    let mut ws = repo.begin_write_session(&WriteSessionOptions::default());
+    ws.store_chunk(&repo, b"a chunk", Compression::None, PackType::Data)
+        .unwrap();
+    repo.unchecked_writer().save_session(ws).unwrap();
+    assert_eq!(repo.index_head().unwrap().generation, generation + 1);
+    assert_eq!(if_absent.load(Ordering::Relaxed), 0);
+}
+
+/// A cancel during init's check still aborts init, with no `config`
+/// written.
+#[test]
+fn an_interrupted_init_check_creates_no_repository() {
+    let inner = Arc::new(MemoryBackend::new());
+    let err = init(Box::new(Scripted::new(
+        Arc::clone(&inner),
+        Some(|| VykarError::Interrupted),
+    )))
+    .err()
+    .expect("init failed");
+    assert!(matches!(err, VykarError::Interrupted), "{err}");
     assert!(!inner.exists("config").unwrap());
-    let repo = init(Box::new(Scripted::new(Arc::clone(&inner), false))).unwrap();
-    assert!(inner.exists("config").unwrap());
-    drop(repo);
 }
 
 /// The sequential check passes and the concurrent race fails: init
@@ -411,7 +451,7 @@ fn an_undecided_init_check_creates_no_repository() {
 #[test]
 fn a_failed_init_race_records_single_writer() {
     let inner = Arc::new(MemoryBackend::new());
-    let repo = init(Box::new(Scripted::new(Arc::clone(&inner), false))).unwrap();
+    let repo = init(Box::new(Scripted::new(Arc::clone(&inner), None))).unwrap();
     assert_eq!(repo.writer_mode(), WriterMode::Single);
     let reason = repo.single_writer_reason().expect("a reason");
     assert!(

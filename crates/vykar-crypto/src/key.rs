@@ -403,23 +403,67 @@ fn derive_key_from_passphrase(
     passphrase: impl AsRef<[u8]>,
     kdf: &KdfParams,
 ) -> Result<Zeroizing<[u8; 32]>> {
+    derive_key_with_threads(passphrase, kdf, kdf_threads(kdf.parallelism))
+}
+
+/// Worker threads for an Argon2 derivation with `parallelism` lanes: one per
+/// lane, but no more than the CPUs this process may use.
+fn kdf_threads(parallelism: u32) -> usize {
+    let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    usize::try_from(parallelism)
+        .unwrap_or(usize::MAX)
+        .clamp(1, cpus)
+}
+
+/// [`derive_key_from_passphrase`] on a pool of `threads` workers. The
+/// derived bytes do not depend on `threads`.
+fn derive_key_with_threads(
+    passphrase: impl AsRef<[u8]>,
+    kdf: &KdfParams,
+    threads: usize,
+) -> Result<Zeroizing<[u8; 32]>> {
     let params = argon2::Params::new(kdf.memory_cost, kdf.time_cost, kdf.parallelism, Some(32))
         .map_err(|e| VykarError::KeyDerivation(format!("argon2 params: {e}")))?;
     let mut memory = KdfMemory::new(params.block_count()).map_err(|e| {
         VykarError::KeyDerivation(format!("argon2: out of memory for KDF buffer: {e}"))
     })?;
     let argon2 = Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
+    let pool = kdf_pool(threads)?;
 
+    let passphrase = passphrase.as_ref();
+    let blocks = memory.as_blocks_mut();
     let mut output = Zeroizing::new([0u8; 32]);
-    argon2
-        .hash_password_into_with_memory(
-            passphrase.as_ref(),
-            &kdf.salt,
-            output.as_mut(),
-            memory.as_blocks_mut(),
-        )
-        .map_err(|e| VykarError::KeyDerivation(format!("argon2 hash: {e}")))?;
+    pool.install(|| {
+        argon2.hash_password_into_with_memory(passphrase, &kdf.salt, output.as_mut(), blocks)
+    })
+    .map_err(|e| VykarError::KeyDerivation(format!("argon2 hash: {e}")))?;
     Ok(output)
+}
+
+/// A rayon pool for one Argon2 derivation, dropped (and its threads told to
+/// exit) when the derivation returns.
+///
+/// argon2's `parallel` feature hands each slice's lanes to rayon, which
+/// outside a pool means rayon's global pool: started on first use with one
+/// thread per CPU, kept for the life of the process (`vykar daemon`, the
+/// GUI), and a panic — an abort in release builds — when a thread cannot be
+/// spawned (`pids.max`, `TasksMax`, `RLIMIT_NPROC`). Every derivation runs
+/// inside this pool instead, so vykar never starts the global pool, and a
+/// spawn failure is an error.
+///
+/// That holds only while nothing else computes Argon2 outside a pool:
+/// `ssh-key` (through russh) shares this argon2 build and would use the
+/// global pool to decrypt a passphrase-protected PuTTY key, which vykar
+/// never asks for (the SFTP backend loads keys without a passphrase).
+///
+/// The threads are named `vykar-kdf-N` so they can be told apart in a
+/// debugger or `top -H`.
+fn kdf_pool(threads: usize) -> Result<rayon::ThreadPool> {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .thread_name(|i| format!("vykar-kdf-{i}"))
+        .build()
+        .map_err(|e| VykarError::KeyDerivation(format!("argon2: cannot start KDF threads: {e}")))
 }
 
 #[cfg(test)]
@@ -450,6 +494,58 @@ mod tests {
             "5f35887cb2c78be1ac24320a8c74bf8823c2a6958b4a3d6df0a61dd4a5fa4b61",
             "Argon2id derivation changed; existing keys/repokey blobs would not unwrap"
         );
+    }
+
+    /// The known answer above, on pools with fewer workers than lanes: what
+    /// a host with fewer CPUs computes.
+    #[test]
+    fn known_answer_does_not_depend_on_thread_count() {
+        let kdf = KdfParams {
+            algorithm: "argon2id".to_string(),
+            time_cost: 3,
+            memory_cost: 65536,
+            parallelism: 4,
+            salt: (0u8..32).collect(),
+        };
+        for threads in [1, 3] {
+            let key = derive_key_with_threads("test-passphrase-123", &kdf, threads).unwrap();
+            assert_eq!(
+                hex::encode(key.as_ref()),
+                "5f35887cb2c78be1ac24320a8c74bf8823c2a6958b4a3d6df0a61dd4a5fa4b61",
+                "{threads} threads"
+            );
+        }
+    }
+
+    /// A derivation never starts rayon's global pool (see `kdf_pool`).
+    /// `build_global` fails once anything has started that pool, so it
+    /// succeeding after a derivation shows none did, here or in any test of
+    /// this binary that ran before. Starting the pool here harms no other
+    /// test: nothing in this crate uses it. This must stay the only test
+    /// that calls `build_global`: a second call fails whatever ran before.
+    #[test]
+    fn derivation_leaves_global_rayon_pool_unstarted() {
+        let kdf = KdfParams {
+            algorithm: "argon2id".to_string(),
+            time_cost: 1,
+            memory_cost: 64,
+            parallelism: 4,
+            salt: vec![7; 16],
+        };
+        derive_key_from_passphrase("pw", &kdf).unwrap();
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build_global()
+            .expect("an Argon2 derivation started rayon's global pool");
+    }
+
+    #[test]
+    fn kdf_threads_is_capped_by_lanes() {
+        assert_eq!(kdf_threads(1), 1);
+        assert!((1..=4).contains(&kdf_threads(4)));
+        let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+        assert_eq!(kdf_threads(4), 4.min(cpus));
+        assert_eq!(kdf_threads(u32::MAX), cpus);
     }
 
     fn make_test_kdf() -> KdfParams {

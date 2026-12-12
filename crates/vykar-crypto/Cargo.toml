@@ -19,7 +19,12 @@ aes-gcm = { version = "0.11", features = ["zeroize"] }
 # about twice RustCrypto's speed. Already linked through rustls (ureq).
 ring = "0.17"
 chacha20poly1305 = "0.11"
-argon2 = "0.6"
+# `parallel`: the p lanes of each Argon2 slice run on rayon threads instead
+# of one after another; the derived bytes are identical. key.rs runs every
+# derivation inside a rayon pool of its own (`kdf_pool`), never rayon's global
+# pool, whose lazy start panics when a thread cannot be spawned.
+argon2 = { version = "0.6", features = ["parallel"] }
+rayon = "1.12"
 subtle.workspace = true
 rand.workspace = true
 zeroize.workspace = true

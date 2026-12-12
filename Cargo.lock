@@ -328,6 +328,7 @@ dependencies = [
  "blake2",
  "cpufeatures 0.3.1",
  "password-hash",
+ "rayon",
 ]
 
 [[package]]
@@ -7669,6 +7670,7 @@ dependencies = [
  "hex",
  "memmap2",
  "rand 0.10.4",
+ "rayon",
  "ring",
  "rmp-serde",
  "serde",

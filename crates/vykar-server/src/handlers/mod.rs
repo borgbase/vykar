@@ -29,6 +29,14 @@ pub(crate) const MAX_OBJECT_BODY_BYTES: usize = 512 * 1024 * 1024; // 512 MiB
 )]
 const MAX_ADMIN_BODY_BYTES: usize = vykar_protocol::MAX_ADMIN_BODY_BYTES as usize; // 64 MiB
 
+/// The request's `Content-Length`, or `None` when it is absent or not a number.
+pub(crate) fn content_length(headers: &axum::http::HeaderMap) -> Option<u64> {
+    headers
+        .get("Content-Length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+}
+
 pub fn router(state: AppState) -> Router {
     // Admin routes — small body limit for JSON payloads, plus a concurrency
     // cap. Admin operations (repack, verify-packs) are CPU/IO-heavy; bounding

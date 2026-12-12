@@ -186,13 +186,12 @@ impl PartUploads {
         })?;
         // Owner first: if the open fails, nothing is left to unlink and
         // dropping the owner of a missing path is a no-op.
-        let owner = tempfile::TempPath::try_from_path(temp).map_err(ServerError::from)?;
+        let owner = tempfile::TempPath::try_from_path(temp)?;
         std::fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
-            .open(&owner)
-            .map_err(ServerError::from)?;
+            .open(&owner)?;
         let upload = Arc::new(PartUpload {
             total,
             temp: owner,

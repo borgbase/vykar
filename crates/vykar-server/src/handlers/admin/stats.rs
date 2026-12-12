@@ -8,16 +8,12 @@ pub(super) async fn repo_stats(state: AppState) -> Result<Response, ServerError>
     let data_dir = state.inner.data_dir.clone();
 
     let (total_bytes, total_objects, total_packs) =
-        tokio::task::spawn_blocking(move || count_repo_stats(&data_dir))
-            .await
-            .map_err(|e| ServerError::Internal(e.to_string()))?;
+        tokio::task::spawn_blocking(move || count_repo_stats(&data_dir)).await?;
 
     // Refresh quota from filesystem before reporting.
     let qs = state.inner.quota_state.clone();
     let usage = state.quota_used();
-    tokio::task::spawn_blocking(move || qs.refresh(usage))
-        .await
-        .map_err(|e| ServerError::Internal(e.to_string()))?;
+    tokio::task::spawn_blocking(move || qs.refresh(usage)).await?;
 
     let last_backup = *read_unpoisoned(&state.inner.last_backup_at, "last_backup_at");
 

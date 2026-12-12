@@ -30,7 +30,7 @@ pub async fn delete_object(
     } else {
         state.file_path(&key)
     }
-    .ok_or_else(|| ServerError::BadRequest("invalid path".into()))?;
+    .ok_or_else(ServerError::invalid_path)?;
 
     let old_size = match tokio::fs::metadata(&file_path).await {
         Ok(meta) => meta.len(),

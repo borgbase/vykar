@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 
 use crate::cleanup::{TEMP_DEBRIS_MAX_AGE, scan_usage};
 use crate::config::ServerSection;
-use crate::error::StartupError;
+use crate::error::{ServerError, StartupError};
 use crate::index_etag::IndexValidator;
 use crate::quota::{self, QuotaState};
 use crate::uploads::PartUploads;
@@ -213,6 +213,11 @@ impl AppState {
             return None;
         }
         Some(path)
+    }
+
+    /// [`Self::file_path`], refusing an invalid key with a 400 "invalid path".
+    pub(crate) fn resolve(&self, key: &str) -> Result<PathBuf, ServerError> {
+        self.file_path(key).ok_or_else(ServerError::invalid_path)
     }
 
     /// Lenient path resolution for cleanup/deletion. Performs path-traversal safety

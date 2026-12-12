@@ -20,8 +20,7 @@ pub(super) async fn repo_list_all(
         keys.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(keys)
     })
-    .await
-    .map_err(|e| ServerError::Internal(e.to_string()))??;
+    .await??;
 
     Ok(list_response(keys, sized))
 }

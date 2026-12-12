@@ -8,9 +8,7 @@ use crate::state::AppState;
 pub(super) async fn verify_structure(state: AppState) -> Result<Response, ServerError> {
     let data_dir = state.inner.data_dir.clone();
 
-    let result = tokio::task::spawn_blocking(move || check_structure(&data_dir))
-        .await
-        .map_err(|e| ServerError::Internal(e.to_string()))?;
+    let result = tokio::task::spawn_blocking(move || check_structure(&data_dir)).await?;
 
     Ok(axum::Json(result).into_response())
 }

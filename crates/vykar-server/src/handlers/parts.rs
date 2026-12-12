@@ -48,11 +48,9 @@ fn resolve(state: &AppState, key: &str, token: &str) -> Result<(PathBuf, PathBuf
     if !vykar_protocol::is_valid_upload_token(token) {
         return Err(ServerError::BadRequest("invalid upload token".into()));
     }
-    let file_path = state
-        .file_path(key)
-        .ok_or_else(|| ServerError::BadRequest("invalid path".into()))?;
+    let file_path = state.resolve(key)?;
     let (Some(parent), Some(name)) = (file_path.parent(), file_path.file_name()) else {
-        return Err(ServerError::BadRequest("invalid path".into()));
+        return Err(ServerError::invalid_path());
     };
     let temp = parent.join(format!(
         "{}{}.{token}",
@@ -89,10 +87,7 @@ pub(crate) async fn put_part(
             "part upload requires offset and total".into(),
         ));
     };
-    let len = headers
-        .get("Content-Length")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u64>().ok())
+    let len = super::content_length(headers)
         .ok_or_else(|| ServerError::BadRequest("part upload requires Content-Length".into()))?;
     if total == 0 || total > super::MAX_OBJECT_BODY_BYTES as u64 {
         return Err(ServerError::BadRequest(format!(
@@ -111,9 +106,7 @@ pub(crate) async fn put_part(
             "append-only: cannot overwrite immutable object".into(),
         ));
     }
-    let parent = file_path
-        .parent()
-        .ok_or_else(|| ServerError::BadRequest("invalid path".into()))?;
+    let parent = file_path.parent().ok_or_else(ServerError::invalid_path)?;
     ensure_parent_dir(&state, parent).await?;
 
     let upload = state
@@ -162,9 +155,7 @@ async fn write_part(
             Ok((file, guard))
         },
     )
-    .await
-    .map_err(|e| ServerError::Internal(e.to_string()))?
-    .map_err(ServerError::from)?;
+    .await??;
     let (file, guard) = opened;
 
     let mut writer = BodyFileWriter::new(file, guard);
@@ -176,9 +167,9 @@ async fn write_part(
         .map_err(|e| ServerError::from(std::io::Error::other(e)))?
     {
         written += frame.len() as u64;
-        writer.push(frame).await.map_err(ServerError::from)?;
+        writer.push(frame).await?;
     }
-    drop(writer.finish().await.map_err(ServerError::from)?);
+    drop(writer.finish().await?);
     Ok(written)
 }
 
@@ -238,9 +229,7 @@ async fn finish(
     expected: &str,
 ) -> Result<Response, ServerError> {
     let total = completion.total();
-    let parent = file_path
-        .parent()
-        .ok_or_else(|| ServerError::BadRequest("invalid path".into()))?;
+    let parent = file_path.parent().ok_or_else(ServerError::invalid_path)?;
 
     // Seal first, before any await: move the file away from the name part
     // requests open. No part request holds a handle on it, nor does the
@@ -257,7 +246,7 @@ async fn finish(
         name.push(".sealed");
         PathBuf::from(name)
     };
-    completion.seal(&sealed).map_err(ServerError::from)?;
+    completion.seal(&sealed)?;
 
     let old_size = match tokio::fs::metadata(file_path).await {
         Ok(meta) => Some(meta.len()),
@@ -289,9 +278,7 @@ async fn finish(
         vykar_common::fs::fdatasync_file(&file)?;
         Ok((len, digest))
     })
-    .await
-    .map_err(|e| ServerError::Internal(e.to_string()))?
-    .map_err(ServerError::from)?;
+    .await??;
 
     if len != total {
         return Err(ServerError::BadRequest(format!(
@@ -304,13 +291,11 @@ async fn finish(
 
     // Same ordering and reasoning as `put_object`: commit right after the
     // rename, before the directory fsync.
-    completion.publish(file_path).map_err(ServerError::from)?;
+    completion.publish(file_path)?;
     if let Some(old) = old_size {
         state.sub_quota_usage(old);
     }
-    fsync_dir_async(parent.to_path_buf())
-        .await
-        .map_err(ServerError::from)?;
+    fsync_dir_async(parent.to_path_buf()).await?;
 
     let status = if old_size.is_some() {
         StatusCode::NO_CONTENT

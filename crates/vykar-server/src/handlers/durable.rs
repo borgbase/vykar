@@ -73,8 +73,7 @@ pub(crate) async fn ensure_parent_dir(
     let parent = parent.to_path_buf();
     let data_dir = state.inner.data_dir.clone();
     tokio::task::spawn_blocking(move || create_dir_durable(&parent, &data_dir))
-        .await
-        .map_err(|e| ServerError::Internal(e.to_string()))?
+        .await?
         .map_err(ServerError::from)
 }
 
@@ -122,12 +121,8 @@ pub(crate) async fn fsync_dir_async(dir: std::path::PathBuf) -> std::io::Result<
 /// done (it failed) or finished (it is still running). Sync it here, so no
 /// `204` is sent before the object is durable under its final name.
 pub(crate) async fn ack_committed(file_path: &std::path::Path) -> Result<Response, ServerError> {
-    let parent = file_path
-        .parent()
-        .ok_or_else(|| ServerError::BadRequest("invalid path".into()))?;
-    fsync_dir_async(parent.to_path_buf())
-        .await
-        .map_err(ServerError::from)?;
+    let parent = file_path.parent().ok_or_else(ServerError::invalid_path)?;
+    fsync_dir_async(parent.to_path_buf()).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -142,8 +137,7 @@ pub(crate) async fn digest_of(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     })
-    .await
-    .map_err(|e| ServerError::Internal(e.to_string()))?
+    .await?
     .map_err(ServerError::from)
 }
 

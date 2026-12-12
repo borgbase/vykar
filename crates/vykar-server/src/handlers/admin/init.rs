@@ -39,9 +39,7 @@ pub(super) async fn repo_init(state: AppState) -> Result<Response, ServerError> 
         }
         Ok::<_, std::io::Error>(())
     })
-    .await
-    .map_err(|e| ServerError::Internal(e.to_string()))?
-    .map_err(ServerError::from)?;
+    .await??;
 
     Ok(StatusCode::CREATED.into_response())
 }

@@ -20,9 +20,8 @@ pub(super) async fn verify_packs(
 
     let state_clone = state.clone();
 
-    let results = tokio::task::spawn_blocking(move || execute_verify_packs(&state_clone, &plan))
-        .await
-        .map_err(|e| ServerError::Internal(e.to_string()))?;
+    let results =
+        tokio::task::spawn_blocking(move || execute_verify_packs(&state_clone, &plan)).await?;
 
     Ok(axum::Json(results).into_response())
 }

@@ -39,9 +39,7 @@ pub async fn get_or_list(
         return list_keys(state, &key, query.sized.is_some(), query.mtime.is_some()).await;
     }
 
-    let file_path = state
-        .file_path(&key)
-        .ok_or_else(|| ServerError::BadRequest("invalid path".into()))?;
+    let file_path = state.resolve(&key)?;
 
     // Check for Range header
     if let Some(range_header) = headers.get("Range").and_then(|v| v.to_str().ok()) {
@@ -90,9 +88,7 @@ pub async fn head_object(
     State(state): State<AppState>,
     Path(key): Path<String>,
 ) -> Result<Response, ServerError> {
-    let file_path = state
-        .file_path(&key)
-        .ok_or_else(|| ServerError::BadRequest("invalid path".into()))?;
+    let file_path = state.resolve(&key)?;
 
     let meta = match tokio::fs::metadata(&file_path).await {
         Ok(m) => m,
@@ -119,7 +115,7 @@ async fn stream_full_read(file_path: &std::path::Path, key: &str) -> Result<Resp
         Err(e) => return Err(ServerError::from(e)),
     };
 
-    let file_len = file.metadata().await.map_err(ServerError::from)?.len();
+    let file_len = file.metadata().await?.len();
     let body = Body::from_stream(ReaderStream::with_capacity(file, stream_capacity(file_len)));
     Ok((
         StatusCode::OK,
@@ -143,7 +139,7 @@ async fn handle_range_read(
         }
         Err(e) => return Err(ServerError::from(e)),
     };
-    let file_len = file.metadata().await.map_err(ServerError::from)?.len();
+    let file_len = file.metadata().await?.len();
 
     if start >= file_len {
         // 416, not 500. We omit the `Content-Range: bytes */len` header: the
@@ -154,9 +150,7 @@ async fn handle_range_read(
         )));
     }
 
-    file.seek(SeekFrom::Start(start))
-        .await
-        .map_err(ServerError::from)?;
+    file.seek(SeekFrom::Start(start)).await?;
 
     let to_read_u64 = length.min(file_len - start);
     let actual_end = start + to_read_u64 - 1;

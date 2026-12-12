@@ -141,6 +141,20 @@ impl IntoResponse for ServerError {
     }
 }
 
+impl ServerError {
+    /// The 400 for a key or path that does not resolve inside the data directory.
+    pub(crate) fn invalid_path() -> Self {
+        Self::BadRequest("invalid path".into())
+    }
+}
+
+/// A `spawn_blocking` task that panicked or was cancelled.
+impl From<tokio::task::JoinError> for ServerError {
+    fn from(e: tokio::task::JoinError) -> Self {
+        Self::Internal(e.to_string())
+    }
+}
+
 impl From<std::io::Error> for ServerError {
     fn from(e: std::io::Error) -> Self {
         match e.kind() {

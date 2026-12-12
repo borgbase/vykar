@@ -40,10 +40,7 @@ pub(super) async fn read_sizes_body(
             "sizes request body is at least {len} bytes (limit {MAX_SIZES_BODY_BYTES})"
         ))
     };
-    let content_length = headers
-        .get("Content-Length")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u64>().ok());
+    let content_length = crate::handlers::content_length(headers);
     if let Some(len) = content_length
         && len > MAX_SIZES_BODY_BYTES as u64
     {
@@ -115,9 +112,7 @@ pub(super) async fn object_sizes(
             })
             .collect::<std::io::Result<Vec<Option<u64>>>>()
     })
-    .await
-    .map_err(|e| ServerError::Internal(e.to_string()))?
-    .map_err(ServerError::from)?;
+    .await??;
 
     Ok(axum::Json(sizes).into_response())
 }

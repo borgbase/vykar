@@ -55,9 +55,7 @@ pub async fn put_object(
         }
     };
 
-    let file_path = state
-        .file_path(&key)
-        .ok_or_else(|| ServerError::BadRequest("invalid path".into()))?;
+    let file_path = state.resolve(&key)?;
     let is_index = crate::index_etag::is_index_key(&key);
     let rule = vykar_protocol::put_rule(&key);
 
@@ -99,10 +97,7 @@ pub async fn put_object(
 
     // Parse Content-Length once (reused for the reservation and the
     // post-upload size check).
-    let content_length = headers
-        .get("Content-Length")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u64>().ok());
+    let content_length = crate::handlers::content_length(&headers);
 
     // Reserve quota headroom up-front. Net accounting: reserve only the growth
     // over the object being overwritten. A no-Content-Length streaming upload
@@ -124,16 +119,13 @@ pub async fn put_object(
     let rule_hasher = (rule != vykar_protocol::PutRule::Plain && !header_is_blake3)
         .then(|| Hasher256::new(HashAlgorithm::Blake3));
 
-    let parent = file_path
-        .parent()
-        .ok_or_else(|| ServerError::BadRequest("invalid path".into()))?;
+    let parent = file_path.parent().ok_or_else(ServerError::invalid_path)?;
     ensure_parent_dir(&state, parent).await?;
 
     // `temp_path` is the RAII owner. It stays here and is not passed to
     // `stream_body_to_temp`, so the file handle is closed before the path is
     // unlinked (Windows).
-    let (temp_file, temp_path) =
-        crate::cleanup::create_temp_in(parent).map_err(ServerError::from)?;
+    let (temp_file, temp_path) = crate::cleanup::create_temp_in(parent)?;
 
     // Stream body to temp file. Every handle to the temp file is closed when
     // `stream_body_to_temp` returns, before the rename below (required on
@@ -251,9 +243,7 @@ pub async fn put_object(
     // Fsync the parent directory so the rename survives power loss. The
     // snapshot blob is the client's commit point, so we must not ack until the
     // rename is durable — a 5xx here is correct; clients retry idempotent PUTs.
-    fsync_dir_async(parent.to_path_buf())
-        .await
-        .map_err(ServerError::from)?;
+    fsync_dir_async(parent.to_path_buf()).await?;
 
     // Detect backup completion: a new `snapshots/<id>`.
     if key.starts_with("snapshots/") && old_size == 0 {
@@ -292,9 +282,7 @@ async fn stream_body_to_temp(
     // Only where the kicks do something: elsewhere no extra handle to the
     // temp file is held (see `writeback::SUPPORTED`).
     let writeback_file = if crate::writeback::SUPPORTED {
-        Some(std::sync::Arc::new(
-            temp_file.try_clone().map_err(ServerError::from)?,
-        ))
+        Some(std::sync::Arc::new(temp_file.try_clone()?))
     } else {
         None
     };
@@ -337,7 +325,7 @@ async fn stream_body_to_temp(
                 h.update(&frame);
             }
 
-            writer.push(frame).await.map_err(ServerError::from)?;
+            writer.push(frame).await?;
 
             // Start writeback of what has been written so far, so the
             // final fdatasync does not have to flush the whole upload
@@ -357,7 +345,7 @@ async fn stream_body_to_temp(
                 }));
             }
         }
-        let synced = writer.finish().await.map_err(ServerError::from)?;
+        let synced = writer.finish().await?;
         // Wait for a still-running kick so no task outlives the upload
         // holding a handle to the temp file.
         if let Some(task) = writeback_task.take() {
@@ -366,9 +354,7 @@ async fn stream_body_to_temp(
         // fdatasync_file is blocking (and carries the Apple F_FULLFSYNC
         // fallback), so run it off the runtime the way fsync_dir_async does.
         tokio::task::spawn_blocking(move || vykar_common::fs::fdatasync_file(&synced))
-            .await
-            .map_err(|e| std::io::Error::other(e.to_string()))?
-            .map_err(ServerError::from)?;
+            .await??;
         Ok(())
     }
     .await;

@@ -10,14 +10,11 @@ pub(super) async fn list_keys(
     sized: bool,
     mtime: bool,
 ) -> Result<Response, ServerError> {
-    let dir_path = state
-        .file_path(prefix)
-        .ok_or_else(|| ServerError::BadRequest("invalid path".into()))?;
+    let dir_path = state.resolve(prefix)?;
 
     let prefix_owned = prefix.to_string();
     let keys = tokio::task::spawn_blocking(move || list_dir_keys(&dir_path, &prefix_owned, mtime))
-        .await
-        .map_err(|e| ServerError::Internal(e.to_string()))??;
+        .await??;
 
     Ok(list_response(keys, sized))
 }

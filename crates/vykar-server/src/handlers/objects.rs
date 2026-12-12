@@ -67,12 +67,8 @@ pub async fn post_object(
     }
 
     if query.mkdir.is_some() {
-        let dir_path = state
-            .file_path(&key)
-            .ok_or_else(|| ServerError::BadRequest("invalid path".into()))?;
-        tokio::fs::create_dir_all(&dir_path)
-            .await
-            .map_err(ServerError::from)?;
+        let dir_path = state.resolve(&key)?;
+        tokio::fs::create_dir_all(&dir_path).await?;
         return Ok(StatusCode::CREATED.into_response());
     }
 

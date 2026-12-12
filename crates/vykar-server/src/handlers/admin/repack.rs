@@ -60,8 +60,7 @@ pub(super) async fn repack(
         let _repack_guard = state_clone.lock_repack();
         execute_repack(&state_clone, &plan, &mut reservation)
     })
-    .await
-    .map_err(|e| ServerError::Internal(e.to_string()))?
+    .await?
     .map_err(ServerError::Internal)?;
 
     Ok(axum::Json(results).into_response())

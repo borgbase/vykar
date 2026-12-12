@@ -98,8 +98,8 @@ pub(crate) struct FinishedListing {
     pub(crate) item_ptrs: Vec<ChunkId>,
     /// The snapshot format the tree chunks are encoded in.
     pub(crate) format_version: u32,
-    /// `SnapshotMeta.ext`: the encoded key index. Always `Some`.
-    pub(crate) ext: Option<Vec<u8>>,
+    /// `SnapshotMeta.ext`: the encoded key index.
+    pub(crate) ext: Vec<u8>,
 }
 
 impl ListingWriter {
@@ -204,7 +204,7 @@ impl ListingWriter {
         Ok(FinishedListing {
             item_ptrs: std::mem::take(&mut self.item_ptrs),
             format_version: crate::snapshot::CURRENT_FORMAT_VERSION,
-            ext: Some(encode_ext(&index)?),
+            ext: encode_ext(&index)?,
         })
     }
 

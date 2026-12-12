@@ -324,7 +324,7 @@ fn prepare_rewrite(
     // Replace, never keep, the old key index: it names the old tree chunks.
     // Without segment starts the rewriter writes one implicit segment, so a
     // listing with dumps or several roots comes out as order 0 (scanned).
-    new_meta.ext = listing.ext;
+    new_meta.ext = Some(listing.ext);
     // deduplicated_size: preserved from the old meta (display-only; minor
     // inflation is acceptable per #123).
 

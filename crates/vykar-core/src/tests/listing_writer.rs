@@ -337,7 +337,7 @@ fn begin_segment_cuts_and_records_segments() {
     listing.push(&repo, &mut ws, &at("home/u/x")).unwrap();
     let finished = listing.finish(&repo, &mut ws).unwrap();
     assert_eq!(finished.item_ptrs.len(), 2);
-    let index = decode_ext(finished.ext.as_deref(), 2).unwrap();
+    let index = decode_ext(Some(&finished.ext), 2).unwrap();
     assert_eq!(index.order, ORDER_DFS_NAME);
     let segments: Vec<(&[u8], u32)> = index
         .segments
@@ -356,7 +356,7 @@ fn begin_segment_cuts_and_records_segments() {
         listing.push(&repo, &mut ws, &at(path)).unwrap();
     }
     let finished = listing.finish(&repo, &mut ws).unwrap();
-    let index = decode_ext(finished.ext.as_deref(), finished.item_ptrs.len()).unwrap();
+    let index = decode_ext(Some(&finished.ext), finished.item_ptrs.len()).unwrap();
     assert_eq!(index.segments.len(), 1);
     assert!(index.segments[0].root.is_empty());
 
@@ -369,7 +369,7 @@ fn begin_segment_cuts_and_records_segments() {
     }
     let finished = listing.finish(&repo, &mut ws).unwrap();
     assert_eq!(
-        decode_ext(finished.ext.as_deref(), finished.item_ptrs.len()),
+        decode_ext(Some(&finished.ext), finished.item_ptrs.len()),
         Err(NoIndex::Unordered)
     );
 }

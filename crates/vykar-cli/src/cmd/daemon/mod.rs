@@ -464,7 +464,7 @@ fn run_backup_cycle_report(
 
     status::record_cycle_end(status, elapsed, &report, all);
 
-    // All Repository instances are dropped. Ask glibc to return freed pages.
+    // All `Repo` instances are dropped. Ask glibc to return freed pages.
     if !SHUTDOWN.load(Ordering::SeqCst) {
         release_malloc_arenas();
     }

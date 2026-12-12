@@ -51,6 +51,22 @@ pub(super) fn chunks_fingerprint(chunks: &[ChunkRef]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
+/// Warn, once per restore, that the hard-link tracking limit was reached.
+fn warn_hardlink_cap(stats: &mut RestoreStats, warned: &mut bool) {
+    if *warned {
+        return;
+    }
+    *warned = true;
+    push_metadata_warning(
+        stats,
+        format!(
+            "hard-link tracking limit ({MAX_HARDLINK_TRACKED}) reached; \
+             further hard-linked files are restored as independent \
+             copies (sharing storage but not inodes)"
+        ),
+    );
+}
+
 /// A non-representative hard-link member queued for relinking after all
 /// representatives are materialized. `uid`/`gid` are carried for the copy
 /// fallback's root-restore chown (`finalize::create_hardlinks`).
@@ -352,16 +368,8 @@ where
                                         chunks_fp: chunks_fingerprint(&item.chunks),
                                     },
                                 );
-                            } else if !hardlink_cap_warned {
-                                hardlink_cap_warned = true;
-                                push_metadata_warning(
-                                    stats,
-                                    format!(
-                                        "hard-link tracking limit ({MAX_HARDLINK_TRACKED}) reached; \
-                                         further hard-linked files are restored as independent \
-                                         copies (sharing storage but not inodes)"
-                                    ),
-                                );
+                            } else {
+                                warn_hardlink_cap(stats, &mut hardlink_cap_warned);
                             }
                             // fall through → materialize as a normal file.
                         }
@@ -391,16 +399,8 @@ where
                                 // already carries the representative's).
                                 return Ok(());
                             }
-                            if identity_matches && !hardlink_cap_warned {
-                                hardlink_cap_warned = true;
-                                push_metadata_warning(
-                                    stats,
-                                    format!(
-                                        "hard-link tracking limit ({MAX_HARDLINK_TRACKED}) reached; \
-                                         further hard-linked files are restored as independent \
-                                         copies (sharing storage but not inodes)"
-                                    ),
-                                );
+                            if identity_matches {
+                                warn_hardlink_cap(stats, &mut hardlink_cap_warned);
                             }
                             // Divergent identity (inode reuse / mid-backup
                             // mutation) or over-cap → fall through to normal

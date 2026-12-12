@@ -182,27 +182,25 @@ impl ResolvedSource {
                 // basenames but already double-stored every file under
                 // /foo/bar — the new scheme produces real snapshot-path
                 // collisions, so reject explicitly.
-                if matches!(source.policy, RootEmission::EmitRoot { .. }) {
-                    for other in &resolved {
-                        if !matches!(other.policy, RootEmission::EmitRoot { .. }) {
-                            continue;
-                        }
-                        if source.abs_source.strip_prefix(&other.abs_source).is_ok()
-                            && source.abs_source != other.abs_source
-                        {
-                            return Err(VykarError::Config(format!(
-                                "source {cfg} is nested under source {} — backing up both would produce duplicate snapshot entries",
-                                other.configured
-                            )));
-                        }
-                        if other.abs_source.strip_prefix(&source.abs_source).is_ok()
-                            && other.abs_source != source.abs_source
-                        {
-                            return Err(VykarError::Config(format!(
-                                "source {} is nested under source {cfg} — backing up both would produce duplicate snapshot entries",
-                                other.configured
-                            )));
-                        }
+                for other in &resolved {
+                    if !matches!(other.policy, RootEmission::EmitRoot { .. }) {
+                        continue;
+                    }
+                    if source.abs_source.strip_prefix(&other.abs_source).is_ok()
+                        && source.abs_source != other.abs_source
+                    {
+                        return Err(VykarError::Config(format!(
+                            "source {cfg} is nested under source {} — backing up both would produce duplicate snapshot entries",
+                            other.configured
+                        )));
+                    }
+                    if other.abs_source.strip_prefix(&source.abs_source).is_ok()
+                        && other.abs_source != source.abs_source
+                    {
+                        return Err(VykarError::Config(format!(
+                            "source {} is nested under source {cfg} — backing up both would produce duplicate snapshot entries",
+                            other.configured
+                        )));
                     }
                 }
                 seen_prefixes.insert(prefix_key, cfg.clone());

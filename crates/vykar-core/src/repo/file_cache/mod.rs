@@ -32,8 +32,6 @@ use retained::{RetainedHits, merge_retained};
 ///
 /// Each canonicalized source path gets its own `CacheSection` so that
 /// adding or removing paths preserves cache for unchanged paths.
-/// Legacy joined-key sections from prior format will linger as orphans
-/// until their anchor snapshot is pruned by `invalidate_missing_snapshots`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FileCache {
     sections: BTreeMap<String, CacheSection>,

@@ -269,7 +269,7 @@ fn prepare_rewrite(
     item_indices: &[usize],
     action_idx: usize,
 ) -> Result<PreparedRewrite> {
-    use crate::commands::backup::ListingWriter;
+    use crate::snapshot::listing_writer::ListingWriter;
 
     let drop: HashSet<usize> = item_indices.iter().copied().collect();
 

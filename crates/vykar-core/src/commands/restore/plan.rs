@@ -409,35 +409,8 @@ where
                     }
                 }
 
-                let file_idx = planned_files.len();
-                let mut file_offset: u64 = 0;
-                for chunk_ref in &item.chunks {
-                    let entry = chunk_targets
-                        .entry(chunk_ref.id)
-                        .or_insert_with(|| ChunkTargets {
-                            expected_size: chunk_ref.size,
-                            targets: SmallVec::new(),
-                        });
-                    if entry.expected_size != chunk_ref.size {
-                        return Err(VykarError::InvalidFormat(format!(
-                            "chunk {} has inconsistent logical sizes in snapshot metadata: {} vs {}",
-                            chunk_ref.id, entry.expected_size, chunk_ref.size
-                        )));
-                    }
-                    entry.targets.push(WriteTarget {
-                        file_idx,
-                        file_offset,
-                    });
-                    file_offset =
-                        file_offset
-                            .checked_add(chunk_ref.size as u64)
-                            .ok_or_else(|| {
-                                VykarError::InvalidFormat(format!(
-                                    "file offset overflow building restore plan for {:?}",
-                                    item.path
-                                ))
-                            })?;
-                }
+                let file_offset =
+                    push_chunk_targets(&mut chunk_targets, planned_files.len(), &item)?;
                 // One exact-size copy of the scratch path, which keeps its
                 // allocation for the next item (handing the scratch buffer
                 // over instead would keep its push-growth slack per file).
@@ -467,6 +440,45 @@ where
         dirs: planned_dirs,
         symlinks: planned_symlinks,
     })
+}
+
+/// Record each chunk of regular file `item` as a write target of file
+/// `file_idx`, at its running offset, and return the file's total logical
+/// size. Rejects a chunk referenced with two different logical sizes and an
+/// offset that overflows `u64`.
+pub(super) fn push_chunk_targets(
+    chunk_targets: &mut HashMap<ChunkId, ChunkTargets>,
+    file_idx: usize,
+    item: &Item,
+) -> Result<u64> {
+    let mut file_offset: u64 = 0;
+    for chunk_ref in &item.chunks {
+        let entry = chunk_targets
+            .entry(chunk_ref.id)
+            .or_insert_with(|| ChunkTargets {
+                expected_size: chunk_ref.size,
+                targets: SmallVec::new(),
+            });
+        if entry.expected_size != chunk_ref.size {
+            return Err(VykarError::InvalidFormat(format!(
+                "chunk {} has inconsistent logical sizes in snapshot metadata: {} vs {}",
+                chunk_ref.id, entry.expected_size, chunk_ref.size
+            )));
+        }
+        entry.targets.push(WriteTarget {
+            file_idx,
+            file_offset,
+        });
+        file_offset = file_offset
+            .checked_add(chunk_ref.size as u64)
+            .ok_or_else(|| {
+                VykarError::InvalidFormat(format!(
+                    "file offset overflow building restore plan for {:?}",
+                    item.path
+                ))
+            })?;
+    }
+    Ok(file_offset)
 }
 
 /// Validate the restore destination: must be non-existing or empty (after

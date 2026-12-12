@@ -71,7 +71,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::restore::plan::PlannedFile;
+    use crate::commands::restore::plan::{PlannedFile, push_chunk_targets};
     use crate::commands::restore::test_support::{
         dummy_chunk_id, dummy_pack_id, index_lookup, make_file_item, make_file_item_with_size,
     };
@@ -89,51 +89,15 @@ mod tests {
         L: Fn(&ChunkId) -> Option<(PackId, u64, u32)>,
     {
         let mut files: Vec<PlannedFile> = Vec::with_capacity(file_items.len());
-
-        // Collect all (ChunkId → ChunkTargets) across all files.
         let mut chunk_targets: HashMap<ChunkId, ChunkTargets> = HashMap::new();
 
-        for (file_idx, (item, target_path)) in file_items.iter().enumerate() {
-            let mut file_offset: u64 = 0;
-            for chunk_ref in &item.chunks {
-                let entry = chunk_targets
-                    .entry(chunk_ref.id)
-                    .or_insert_with(|| ChunkTargets {
-                        expected_size: chunk_ref.size,
-                        targets: SmallVec::new(),
-                    });
-                if entry.expected_size != chunk_ref.size {
-                    return Err(VykarError::InvalidFormat(format!(
-                        "chunk {} has inconsistent logical sizes in snapshot metadata: {} vs {}",
-                        chunk_ref.id, entry.expected_size, chunk_ref.size
-                    )));
-                }
-                entry.targets.push(WriteTarget {
-                    file_idx,
-                    file_offset,
-                });
-                file_offset = file_offset
-                    .checked_add(chunk_ref.size as u64)
-                    .ok_or_else(|| {
-                        VykarError::InvalidFormat(format!(
-                            "file offset overflow building plan for {:?}",
-                            item.path
-                        ))
-                    })?;
-            }
-            if file_offset != item.size {
-                return Err(VykarError::InvalidFormat(format!(
-                    "regular file {:?} has size {} but chunk sizes sum to {} \
-                     (likely produced by a vykar version before the 2026-04 TOCTOU fix \
-                     when the file changed during backup; run `vykar check --repair` \
-                     to delete the affected snapshot — note repair removes the snapshot, \
-                     it does not rewrite the item)",
-                    item.path, item.size, file_offset
-                )));
-            }
+        // The same per-item steps as `plan::stream_and_plan` for a regular file.
+        for (item, target_path) in file_items {
+            item.validate()?;
+            let total_size = push_chunk_targets(&mut chunk_targets, files.len(), item)?;
             files.push(PlannedFile {
                 rel_path: target_path.as_path().into(),
-                total_size: file_offset,
+                total_size,
                 mode: item.mode,
                 mtime: item.mtime,
                 uid: item.uid,

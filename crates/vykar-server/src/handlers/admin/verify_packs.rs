@@ -85,25 +85,13 @@ fn execute_verify_packs(state: &AppState, plan: &VerifyPacksPlanRequest) -> Veri
     for entry in &plan.packs {
         // Stat before reading to enforce byte cap with actual file sizes.
         let Some(file_path) = state.file_path(&entry.pack_key) else {
-            results.push(VerifyPackResult {
-                pack_key: entry.pack_key.clone(),
-                hash_valid: false,
-                header_valid: false,
-                blobs_valid: false,
-                error: Some("invalid pack path".into()),
-            });
+            results.push(failed_result(&entry.pack_key, "invalid pack path".into()));
             continue;
         };
         let file_size = match std::fs::metadata(&file_path) {
             Ok(m) => m.len(),
             Err(e) => {
-                results.push(VerifyPackResult {
-                    pack_key: entry.pack_key.clone(),
-                    hash_valid: false,
-                    header_valid: false,
-                    blobs_valid: false,
-                    error: Some(format!("stat failed: {e}")),
-                });
+                results.push(failed_result(&entry.pack_key, format!("stat failed: {e}")));
                 continue;
             }
         };
@@ -118,6 +106,18 @@ fn execute_verify_packs(state: &AppState, plan: &VerifyPacksPlanRequest) -> Veri
     VerifyPacksResponse { results, truncated }
 }
 
+/// The result for a pack whose verification was stopped by a path or I/O
+/// error: every check failed, with `error` saying why.
+fn failed_result(pack_key: &str, error: String) -> VerifyPackResult {
+    VerifyPackResult {
+        pack_key: pack_key.to_owned(),
+        hash_valid: false,
+        header_valid: false,
+        blobs_valid: false,
+        error: Some(error),
+    }
+}
+
 fn verify_single_pack(
     file_path: &std::path::Path,
     entry: &VerifyPackRequest,
@@ -126,25 +126,13 @@ fn verify_single_pack(
     let file = match std::fs::File::open(file_path) {
         Ok(f) => f,
         Err(e) => {
-            return VerifyPackResult {
-                pack_key: entry.pack_key.clone(),
-                hash_valid: false,
-                header_valid: false,
-                blobs_valid: false,
-                error: Some(format!("read failed: {e}")),
-            };
+            return failed_result(&entry.pack_key, format!("read failed: {e}"));
         }
     };
     let file_len = match file.metadata() {
         Ok(m) => m.len(),
         Err(e) => {
-            return VerifyPackResult {
-                pack_key: entry.pack_key.clone(),
-                hash_valid: false,
-                header_valid: false,
-                blobs_valid: false,
-                error: Some(format!("stat failed: {e}")),
-            };
+            return failed_result(&entry.pack_key, format!("stat failed: {e}"));
         }
     };
     verify_pack_from_reader(file, file_len, entry, 256 * 1024, hash)
@@ -193,13 +181,7 @@ fn verify_pack_from_reader<R: std::io::Read>(
                     }
                     Ok(b) => b,
                     Err(e) => {
-                        return VerifyPackResult {
-                            pack_key: entry.pack_key.clone(),
-                            hash_valid: false,
-                            header_valid: false,
-                            blobs_valid: false,
-                            error: Some(format!("read error: {e}")),
-                        };
+                        return failed_result(&entry.pack_key, format!("read error: {e}"));
                     }
                 };
                 let n = std::cmp::min(avail.len(), total - filled);

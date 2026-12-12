@@ -379,8 +379,9 @@ async fn stream_body_to_temp(
 }
 
 /// Rename a finished upload into place: replacing, or for a create-only PUT
-/// with a no-clobber rename. On error the temp file is dropped (unlinked) and
-/// the caller's quota reservation released with it.
+/// with a no-clobber rename through [`publish_new`] (412 when the key exists).
+/// On error the temp file is dropped (unlinked) and the caller's quota
+/// reservation released with it.
 fn persist_temp(
     temp_path: tempfile::TempPath,
     file_path: &std::path::Path,
@@ -392,19 +393,9 @@ fn persist_temp(
             .map(drop)
             .map_err(|e| ServerError::from(e.error));
     }
-    match temp_path.persist_noclobber(file_path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
-            Err(ServerError::PreconditionFailed("object exists".into()))
-        }
-        Err(e) if vykar_common::fs::is_no_clobber_unsupported(&e.error) => {
-            Err(ServerError::NotImplemented(
-                "conditional PUT: the data directory's filesystem cannot create without \
-                 replacing"
-                    .into(),
-            ))
-        }
-        Err(e) => Err(ServerError::from(e.error)),
+    match publish_new(temp_path, file_path, true)? {
+        Published::Created => Ok(()),
+        Published::Exists => Err(ServerError::PreconditionFailed("object exists".into())),
     }
 }
 
@@ -416,8 +407,9 @@ enum Published {
     Exists,
 }
 
-/// Publish under a key that is never replaced (`PutRule::NamedByBlake3` or
-/// `PutRule::WriteOnce`) with a no-clobber rename. On a filesystem that cannot
+/// Publish with a no-clobber rename: under a key that is never replaced
+/// (`PutRule::NamedByBlake3` or `PutRule::WriteOnce`), or under any key for
+/// a create-only PUT ([`persist_temp`]). On a filesystem that cannot
 /// rename without replacing, a conditional PUT gets 501 as before; a plain PUT
 /// falls back to "exists -> Exists, else a replacing rename", which a
 /// concurrent creator of the same key can race: the later rename then replaces

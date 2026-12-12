@@ -1194,12 +1194,14 @@ mod tests {
     #[test]
     fn pipeline_walk_error_propagates_cleanly() {
         let budget = MemoryBudget::for_pipeline(1000);
+        let clocks = PipelineClocks::default();
+        let clocks = &clocks;
         let num_workers = 2;
         let work_cap = num_workers * 2;
         let result_cap = num_workers + 4;
 
         std::thread::scope(|s| {
-            let (work_tx, work_rx) = crossbeam_channel::bounded::<(usize, u8)>(work_cap);
+            let (work_tx, work_rx) = crossbeam_channel::bounded::<(usize, (), usize)>(work_cap);
             let (result_tx, result_rx) = crossbeam_channel::bounded::<PipelineResult>(result_cap);
             let (walk_tx, walk_rx) =
                 crossbeam_channel::bounded::<WalkResult>(WALK_BATCH_CHANNEL_CAP);
@@ -1208,7 +1210,7 @@ mod tests {
             // Walk thread: send 3 work items, then a walk error.
             s.spawn(move || {
                 for i in 0..3 {
-                    let _ = work_tx.send((i, 0));
+                    let _ = work_tx.send((i, (), 0));
                 }
                 let _ = walk_tx.send(WalkResult::WalkErr(VykarError::Other("walk failed".into())));
                 // Drop work_tx to let workers drain.
@@ -1219,38 +1221,41 @@ mod tests {
                 let rx = work_rx.clone();
                 let tx = result_tx.clone();
                 s.spawn(move || {
-                    for (idx, _) in rx {
-                        let entry = ProcessedEntry::NonFile {
+                    run_worker(rx, tx, clocks, |idx, (), _, _| {
+                        Ok(ProcessedEntry::NonFile {
                             item: test_item(&format!("item_{idx}")),
-                        };
-                        let _ = tx.send(PipelineResult::Ok(idx, Box::new(entry)));
-                    }
+                        })
+                    });
                 });
             }
             drop(work_rx);
             drop(result_tx);
 
-            // Consumer: collect results until the walk error.
+            // Consumer: hand out results until the walk error.
             let mut inbox = Inbox::new(result_rx, walk_rx, budget_ref);
             let mut reorder = ReorderBuffer::new();
-            let mut walk_err = None;
-            while let Some(msg) = inbox.recv(&reorder) {
-                if let Err(e) = reorder.accept(msg) {
-                    budget_ref.poison();
-                    walk_err = Some(e);
-                    break;
-                }
-                while reorder.pop_ready().is_some() {}
-            }
+            let mut recv_wait = Duration::ZERO;
+            let result = drive(
+                &mut inbox,
+                &mut reorder,
+                &CancelToken::new(),
+                budget_ref,
+                &mut recv_wait,
+                |_| ControlFlow::Continue(()),
+                |_, entry| entry.map(drop),
+            );
+            // As in production, the caller drops the inbox.
             drop(inbox);
 
             // Items before the walk error may or may not have been
             // consumed, depending on channel timing.
+            let walk_err = result.err();
             assert!(walk_err.is_some(), "walk error should have been received");
             assert!(
                 walk_err.unwrap().to_string().contains("walk failed"),
                 "should contain the walk error message"
             );
+            assert!(budget_ref.is_poisoned(), "drive poisons on the walk error");
         });
     }
 

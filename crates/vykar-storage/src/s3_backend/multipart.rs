@@ -60,10 +60,48 @@ impl S3Backend {
         let part_size = derive_part_size(data.len(), key)?;
         // Built once: part digests survive a whole-MPU restart.
         let parts = Parts::new(data, part_size);
+        self.restart_multipart(key, |mode| {
+            let failure = match self.try_one_multipart(full_key, key, &parts, mode) {
+                Ok(()) => return Ok(()),
+                Err(failure) => failure,
+            };
+            // An ambiguous failure means the completion outcome was lost —
+            // the object may already be stored. Reconcile is INCONCLUSIVE,
+            // never fatal: a HEAD/GET that itself errors must not mask the
+            // upload error or skip the remaining attempt, so log and fall
+            // through rather than propagating it.
+            if failure.ambiguous {
+                match self.reconcile(key, data) {
+                    Ok(true) => return Ok(()),
+                    Ok(false) => {}
+                    Err(e) => tracing::warn!(
+                        "S3 multipart {key}: reconcile inconclusive after \
+                         ambiguous completion: {e}"
+                    ),
+                }
+            }
+            Err(failure)
+        })
+    }
+
+    /// The whole-MPU restart loop shared by [`put_multipart`](Self::put_multipart)
+    /// and [`put_multipart_owned`](Self::put_multipart_owned). Each call of
+    /// `attempt` runs one upload in the mode read for it (create, parts and
+    /// completion of one upload must agree on the algorithm) and aborts its
+    /// own `upload_id` on failure; a failure it returns has already been
+    /// reconciled, if it needed that.
+    ///
+    /// Up to [`MULTIPART_MAX_ATTEMPTS`] attempts, plus one, once per call,
+    /// after a failure that demoted the backend to MD5: the MD5 retry must
+    /// not use up the restart budget. A permanent failure ends the loop at
+    /// once, and a cancel ends it before a restart.
+    fn restart_multipart<T>(
+        &self,
+        key: &str,
+        mut attempt: impl FnMut(PartChecksum) -> std::result::Result<T, MultipartFailure>,
+    ) -> Result<T> {
         let mut last_err: Option<VykarError> = None;
         let mut attempts_left = MULTIPART_MAX_ATTEMPTS;
-        // A failure that demoted the backend to MD5 gets one attempt on top,
-        // once per call: the MD5 retry must not use up the restart budget.
         let mut extra_granted = false;
         while attempts_left > 0 {
             // A fresh upload after a cancel would be a new attempt.
@@ -73,32 +111,11 @@ impl S3Backend {
                 tracing::warn!("S3 multipart {key}: cancelled, not restarting after: {e}");
                 return Err(VykarError::Interrupted);
             }
-            // Read once per attempt: create, parts and completion of one
-            // upload must agree on the algorithm.
-            let mode = self.part_checksum();
-            match self.try_one_multipart(full_key, key, &parts, mode) {
-                Ok(()) => return Ok(()),
+            match attempt(self.part_checksum()) {
+                Ok(value) => return Ok(value),
                 Err(MultipartFailure {
-                    kind,
-                    err,
-                    ambiguous,
-                    demoted,
+                    kind, err, demoted, ..
                 }) => {
-                    // An ambiguous failure means the completion outcome was lost —
-                    // the object may already be stored. Reconcile is INCONCLUSIVE,
-                    // never fatal: a HEAD/GET that itself errors must not mask the
-                    // upload error or skip the remaining attempt, so log and fall
-                    // through rather than propagating it.
-                    if ambiguous {
-                        match self.reconcile(key, data) {
-                            Ok(true) => return Ok(()),
-                            Ok(false) => {}
-                            Err(e) => tracing::warn!(
-                                "S3 multipart {key}: reconcile inconclusive after \
-                                 ambiguous completion: {e}"
-                            ),
-                        }
-                    }
                     // A clean permanent failure (403, AccessDenied, missing ETag)
                     // cannot be fixed by a fresh upload; don't waste an attempt.
                     if kind == MultipartFailureKind::Permanent {
@@ -172,30 +189,13 @@ impl S3Backend {
         let (upload_id, completed, mode) = {
             // Built once: part digests survive a whole-MPU restart.
             let parts = Parts::new(data.as_slice(), part_size);
-            let mut attempt = 0;
-            loop {
-                attempt += 1;
-                let mode = self.part_checksum();
-                match self.send_multipart(full_key, key, &parts, mode) {
-                    Ok((upload_id, completed)) => break (upload_id, completed, mode),
-                    // Create and part failures are never ambiguous: complete
-                    // has not run, so there is nothing to reconcile.
-                    Err(MultipartFailure { kind, err, .. }) => {
-                        if kind == MultipartFailureKind::Permanent
-                            || attempt >= MULTIPART_MAX_ATTEMPTS
-                        {
-                            return Err(err);
-                        }
-                        // A fresh upload after a cancel would be a new attempt.
-                        if self.cancel.is_cancelled() {
-                            tracing::warn!(
-                                "S3 multipart {key}: cancelled, not restarting after: {err}"
-                            );
-                            return Err(VykarError::Interrupted);
-                        }
-                    }
-                }
-            }
+            self.restart_multipart(key, |mode| {
+                // Create and part failures are never ambiguous: complete
+                // has not run, so there is nothing to reconcile. Nor do they
+                // demote: only a completion can, and none runs here.
+                let (upload_id, completed) = self.send_multipart(full_key, key, &parts, mode)?;
+                Ok((upload_id, completed, mode))
+            })?
         };
         drop(data);
         // Reached only once multipart_proven is set, which in CRC32 mode
@@ -2122,6 +2122,105 @@ mod tests {
             .unwrap();
         assert_eq!(mp_creates(&captured.lock().unwrap()), 2);
         handle.join().unwrap();
+    }
+
+    /// Without a demotion the pack path keeps its attempt count: a part
+    /// failure on each of the two attempts fails the pack, with no third.
+    #[test]
+    fn pack_proven_part_failures_exhaust_the_attempts() {
+        let failing = |upload_id| {
+            [
+                mp_create_ok(upload_id),
+                mp_part_ok("\"e1\""),
+                mp_status("503 Service Unavailable"), // part 2
+                mp_status("204 No Content"),          // abort
+            ]
+        };
+        let script: Vec<MpReply> = failing("u1").into_iter().chain(failing("u2")).collect();
+        let (port, captured, handle) = mock_server_script(script);
+        let backend = s3_backend(port, no_retry(), false);
+        backend.multipart_proven.store(true, Ordering::Relaxed);
+        let err = backend
+            .put_pack(
+                "packs/ab/obj",
+                crate::PackData::new(vec![0u8; MULTIPART_DATA_LEN]),
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("503"), "got: {err}");
+        let cap = captured.lock().unwrap();
+        assert_eq!(mp_creates(&cap), MULTIPART_MAX_ATTEMPTS);
+        assert_eq!(cap.len(), 8, "no third attempt");
+        drop(cap);
+        handle.join().unwrap();
+    }
+
+    fn retryable_failure(demoted: bool) -> MultipartFailure {
+        MultipartFailure {
+            kind: MultipartFailureKind::Retryable,
+            err: VykarError::Other("attempt failed".into()),
+            ambiguous: false,
+            demoted,
+        }
+    }
+
+    /// The restart loop both multipart paths share. A demoting failure
+    /// cannot reach the pack path end to end (its restarts follow create
+    /// and part failures, which never demote, and its completion runs only
+    /// on a backend that can no longer demote), so the grant is pinned here.
+    #[test]
+    fn restart_loop_grants_one_extra_attempt_after_a_demotion() {
+        let backend = s3_backend(1, no_retry(), false);
+        let key = "packs/ab/obj";
+
+        let mut calls = 0;
+        let result = backend.restart_multipart(key, |_| {
+            calls += 1;
+            Err::<(), _>(retryable_failure(false))
+        });
+        assert!(result.is_err());
+        assert_eq!(
+            calls, MULTIPART_MAX_ATTEMPTS,
+            "no demotion: no extra attempt"
+        );
+
+        // A demotion on the last regular attempt: one more, which succeeds.
+        let mut calls = 0;
+        backend
+            .restart_multipart(key, |_| {
+                calls += 1;
+                if calls > MULTIPART_MAX_ATTEMPTS {
+                    return Ok(());
+                }
+                Err(retryable_failure(calls == MULTIPART_MAX_ATTEMPTS))
+            })
+            .unwrap();
+        assert_eq!(calls, MULTIPART_MAX_ATTEMPTS + 1);
+
+        // Granted once per call, however many attempts demote.
+        let mut calls = 0;
+        let result = backend.restart_multipart(key, |_| {
+            calls += 1;
+            Err::<(), _>(retryable_failure(true))
+        });
+        assert!(result.is_err());
+        assert_eq!(calls, MULTIPART_MAX_ATTEMPTS + 1);
+    }
+
+    /// A cancel during a failed attempt ends the shared loop before a
+    /// restart: one call, and the result is `Interrupted`.
+    #[test]
+    fn restart_loop_does_not_restart_after_a_cancel() {
+        let token = vykar_types::cancel::CancelToken::new();
+        let backend = s3_backend(1, no_retry(), false).with_cancel(token.clone());
+        let mut calls = 0;
+        let result = backend.restart_multipart("packs/ab/obj", |_| {
+            calls += 1;
+            token.cancel();
+            Err::<(), _>(retryable_failure(false))
+        });
+        assert!(matches!(result, Err(VykarError::Interrupted)), "{result:?}");
+        assert_eq!(calls, 1);
     }
 
     /// Once proven, the buffer is released after the parts and before the

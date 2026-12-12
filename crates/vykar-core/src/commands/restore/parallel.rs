@@ -1,5 +1,5 @@
-//! Phase 4: parallel execution — partition read groups across worker threads,
-//! download ranges, decrypt, decompress, and write to target files with
+//! Phase 4: parallel execution — worker threads take read groups from one
+//! shared queue, download ranges, decrypt, decompress, and write to target files with
 //! syscall-coalesced batching and an LRU file-handle cache.
 
 use std::collections::HashMap;
@@ -300,61 +300,12 @@ impl LruHandles {
 // Parallel restore execution
 // ---------------------------------------------------------------------------
 
-/// Partition `groups` (already sorted by pack_id, offset) into `num_threads`
-/// buckets with pack-affinity: groups sharing a pack_id are assigned to the
-/// same bucket when possible, falling back to the lightest bucket when the
-/// affinity bucket would become a straggler.
-//
-// `bucket_bytes`/`buckets` are sized to `num_threads` and never resized; every
-// index used here (`aff`, `dest`) comes from `lightest_bucket(&bucket_bytes)`
-// or a prior `pack_affinity.insert(_, dest)`, both bounded by `num_threads`.
-#[allow(clippy::indexing_slicing)]
-fn partition_groups(groups: Vec<ReadGroup>, num_threads: usize) -> Vec<Vec<ReadGroup>> {
-    let total_bytes: u64 = groups.iter().map(|g| g.read_end - g.read_start).sum();
-    let cap = total_bytes / num_threads as u64 * 13 / 10; // 1.3x fair share
-
-    let mut buckets: Vec<Vec<ReadGroup>> = (0..num_threads).map(|_| Vec::new()).collect();
-    let mut bucket_bytes: Vec<u64> = vec![0; num_threads];
-
-    // Track which bucket last saw each pack_id.
-    let mut pack_affinity: HashMap<PackId, usize> = HashMap::new();
-
-    for group in groups {
-        let group_bytes = group.read_end - group.read_start;
-
-        // Try affinity bucket first.
-        let dest = if let Some(&aff) = pack_affinity.get(&group.pack_id) {
-            if bucket_bytes[aff] + group_bytes <= cap {
-                aff
-            } else {
-                // Affinity bucket would exceed cap — assign to lightest.
-                lightest_bucket(&bucket_bytes)
-            }
-        } else {
-            lightest_bucket(&bucket_bytes)
-        };
-
-        pack_affinity.insert(group.pack_id, dest);
-        bucket_bytes[dest] += group_bytes;
-        buckets[dest].push(group);
-    }
-
-    // Drop empty buckets.
-    buckets.retain(|b| !b.is_empty());
-    buckets
-}
-
-/// Return the index of the bucket with the fewest total bytes.
-fn lightest_bucket(bucket_bytes: &[u64]) -> usize {
-    bucket_bytes
-        .iter()
-        .enumerate()
-        .min_by_key(|&(_, &b)| b)
-        .map_or(0, |(i, _)| i)
-}
-
 /// Run every read group across a scoped pool of `readers` workers (at most
-/// one per group).
+/// one per group). Workers take the next group from one shared queue, in
+/// the order `groups` arrives (pack, offset), so a worker that drew cheap
+/// groups is never left idle while another works through a long list: a
+/// range request costs a round trip as well as its bytes, so a split
+/// balanced by bytes alone leaves one worker running a pass's tail alone.
 ///
 /// With `failures` set, source-side failures are recorded in it (against the
 /// files they affect) and the pass carries on; without it the first one stops the pass as
@@ -382,7 +333,7 @@ pub(super) fn execute_parallel_restore(
     }
 
     let num_threads = readers.min(groups.len());
-    let buckets = partition_groups(groups, num_threads);
+    let queue = Mutex::new(groups.into_iter());
 
     let counters = if progress.is_some() {
         WriteCounters::tracking(files)
@@ -392,17 +343,19 @@ pub(super) fn execute_parallel_restore(
     let cancelled = AtomicBool::new(false);
 
     std::thread::scope(|s| {
-        let mut handles = Vec::with_capacity(buckets.len());
+        let mut handles = Vec::with_capacity(num_threads);
         // Disconnected once every worker has returned or unwound; nobody
         // sends on it.
         let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
 
-        // Each worker owns its bucket and drops every group (and its blob
-        // list) as soon as it is processed, instead of the whole batch's plan
-        // staying alive until the slowest worker finishes.
-        for bucket in buckets {
+        // A worker holds the queue's lock only to take a group, and drops
+        // every group (and its blob list) as soon as it is processed, instead
+        // of the whole batch's plan staying alive until the slowest worker
+        // finishes.
+        for _ in 0..num_threads {
             let counters = &counters;
             let cancelled = &cancelled;
+            let queue = &queue;
             let done = done_tx.clone();
 
             handles.push(s.spawn(move || -> std::result::Result<(), ReadError> {
@@ -415,7 +368,12 @@ pub(super) fn execute_parallel_restore(
                 // allocation per group.
                 let mut pw = PendingWrite::new();
 
-                for group in bucket {
+                loop {
+                    let next = queue
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .next();
+                    let Some(group) = next else { break };
                     if cancelled.load(Ordering::Acquire) {
                         return Ok(());
                     }

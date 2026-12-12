@@ -725,7 +725,7 @@ open repository without index (`open_without_index`)
     → create the batch's files exclusively
     → parallel coalesced range reads by pack/offset
       (merge when gap <= 256 KiB and merged range <= 16 MiB)
-      → reader workers fetch groups (REST/S3: `max(connections, min(3 × connections, 8))`, about 17-18 MiB of peak memory each; local and SFTP: `connections`), decrypt + decompress-with-size-hint chunks
+      → reader workers take groups from one shared queue (REST/S3: `max(connections, min(3 × connections, 8))`, about 17-18 MiB of peak memory each; local and SFTP: `connections`), decrypt + decompress-with-size-hint chunks
       → validate plaintext size and write to all targets (max 16 open files per worker)
     → apply file metadata (mode, mtime, optional xattrs), then drop the batch
   → apply symlink metadata and relink hard-link groups, still in staging

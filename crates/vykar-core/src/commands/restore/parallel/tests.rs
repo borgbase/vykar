@@ -1039,7 +1039,7 @@ fn simulated_worker_panic() -> ! {
 }
 
 /// A source failure and a fatal failure in concurrent workers must surface
-/// as the fatal one, in either join order. With a progress sink the
+/// as the fatal one, whichever worker takes which group. With a progress sink the
 /// coordinating thread waits for the panicking worker to unwind before it
 /// joins; the call must still return.
 #[test]
@@ -1071,23 +1071,8 @@ fn concurrent_source_and_fatal_failure_reports_fatal() {
         if swap {
             groups.reverse();
         }
-        // The barrier needs both groups in separate workers; fail rather
-        // than hang if partitioning ever puts them together.
-        let sizes: Vec<u64> = groups.iter().map(|g| g.read_end - g.read_start).collect();
-        let probe = sizes
-            .iter()
-            .map(|&n| ReadGroup {
-                pack_id: dummy_pack_id(0),
-                read_start: 0,
-                read_end: n,
-                blobs: Vec::new(),
-            })
-            .collect();
-        assert_eq!(
-            partition_groups(probe, 2).len(),
-            2,
-            "groups must not share a worker"
-        );
+        // The barrier holds the first worker inside its read until the
+        // second worker has taken the other group from the queue.
         let err = execute_parallel_restore(
             &files,
             groups,

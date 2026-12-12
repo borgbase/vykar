@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime};
 use rand::RngExt;
 
 use crate::app::service::RepoSelection;
-use crate::config::ScheduleConfig;
+use crate::config::{DEFAULT_SCHEDULE_EVERY, ScheduleConfig};
 use vykar_types::error::{Result, VykarError};
 
 /// Process-wide scheduler lock: an OS file lock (`flock(2)` on Unix,
@@ -125,7 +125,10 @@ pub fn schedule_brief(schedule: &ScheduleConfig, paused: bool) -> String {
     if let Some(ref cron) = schedule.cron {
         return cron.clone();
     }
-    schedule.every.clone().unwrap_or_else(|| "24h".to_string())
+    schedule
+        .every
+        .clone()
+        .unwrap_or_else(|| DEFAULT_SCHEDULE_EVERY.to_string())
 }
 
 /// Identity used to decide whether all repos share one cadence. Compares the

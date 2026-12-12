@@ -17,7 +17,9 @@ use vykar_core::app::AppService;
 use vykar_core::app::passphrase::{NoPrompt, has_configured_source};
 use vykar_core::app::scheduler::{Scheduler, SchedulerLock};
 use vykar_core::app::service::{AppEvent, CycleReport, CycleRequest, RepoSelection};
-use vykar_core::config::{self, ConfigSource, ResolvedRepo, ScheduleConfig};
+use vykar_core::config::{
+    self, ConfigSource, DEFAULT_SCHEDULE_EVERY, ResolvedRepo, ScheduleConfig,
+};
 use vykar_core::repo::control::FnMutSink;
 use vykar_types::error::VykarError;
 use zeroize::Zeroizing;
@@ -285,7 +287,11 @@ fn log_registered_repos(repos: &[ResolvedRepo]) {
         tracing::info!(
             repo = repo.label_or_url(),
             enabled = s.enabled,
-            cadence = s.cron.as_deref().or(s.every.as_deref()).unwrap_or("24h"),
+            cadence = s
+                .cron
+                .as_deref()
+                .or(s.every.as_deref())
+                .unwrap_or(DEFAULT_SCHEDULE_EVERY),
             on_startup = s.on_startup,
             jitter_seconds = s.jitter_seconds,
             "repository registered"

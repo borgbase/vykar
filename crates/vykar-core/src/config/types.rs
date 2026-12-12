@@ -150,6 +150,9 @@ pub struct ScheduleConfig {
     pub passphrase_prompt_timeout_seconds: u64,
 }
 
+/// Interval a schedule runs at when it sets neither `every` nor `cron`.
+pub const DEFAULT_SCHEDULE_EVERY: &str = "24h";
+
 impl Default for ScheduleConfig {
     fn default() -> Self {
         Self {
@@ -165,7 +168,7 @@ impl Default for ScheduleConfig {
 
 impl ScheduleConfig {
     pub fn every_duration(&self) -> vykar_types::error::Result<Duration> {
-        let raw = self.every.as_deref().unwrap_or("24h");
+        let raw = self.every.as_deref().unwrap_or(DEFAULT_SCHEDULE_EVERY);
         super::defaults::parse_interval(raw)
     }
 

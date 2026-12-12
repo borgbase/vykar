@@ -375,24 +375,15 @@ async fn create_temp(
     }
 }
 
-/// One attempt of an atomic upload: write `data` to the fresh temp file `tmp`,
-/// then `posix-rename` it over `path`. `path` is never removed, so a failure
-/// leaves either the old object or the new one in place.
-///
-/// Returns `Ok(false)`, with the temp removed and `path` untouched, when the
-/// server does not advertise posix-rename@openssh.com. Atomic uploads need
-/// an overwriting rename: plain SSH_FXP_RENAME does not replace an existing
-/// target on OpenSSH, and a delete-then-rename fallback would open a window
-/// with no object at all. russh-sftp exposes the advertisement only through
-/// this result, so an unsupported server is found after the temp is written.
-pub(super) async fn atomic_put(
+/// Create the fresh temp file `tmp` (see `create_temp`), write `data` to it
+/// and close it. On any failure the temp is removed before the error returns.
+async fn write_temp(
     sftp: &SftpSession,
-    path: &str,
     tmp: &str,
     ensure_parent: Option<&str>,
     data: &[u8],
     timeout_secs: u64,
-) -> RetryResult<bool> {
+) -> RetryResult<()> {
     let written: RetryResult<()> = async {
         let mut file = create_temp(sftp, tmp, ensure_parent).await?;
         // Pipelined WRITEs queue behind each other; give them a scaled deadline,
@@ -411,10 +402,31 @@ pub(super) async fn atomic_put(
         Ok(())
     }
     .await;
-    if let Err(e) = written {
+    if written.is_err() {
         remove_temp_best_effort(sftp, tmp).await;
-        return Err(e);
     }
+    written
+}
+
+/// One attempt of an atomic upload: write `data` to the fresh temp file `tmp`,
+/// then `posix-rename` it over `path`. `path` is never removed, so a failure
+/// leaves either the old object or the new one in place.
+///
+/// Returns `Ok(false)`, with the temp removed and `path` untouched, when the
+/// server does not advertise posix-rename@openssh.com. Atomic uploads need
+/// an overwriting rename: plain SSH_FXP_RENAME does not replace an existing
+/// target on OpenSSH, and a delete-then-rename fallback would open a window
+/// with no object at all. russh-sftp exposes the advertisement only through
+/// this result, so an unsupported server is found after the temp is written.
+pub(super) async fn atomic_put(
+    sftp: &SftpSession,
+    path: &str,
+    tmp: &str,
+    ensure_parent: Option<&str>,
+    data: &[u8],
+    timeout_secs: u64,
+) -> RetryResult<bool> {
+    write_temp(sftp, tmp, ensure_parent, data, timeout_secs).await?;
 
     match sftp.posix_rename(tmp, path).await {
         Ok(true) => Ok(true),
@@ -509,25 +521,7 @@ pub(super) async fn put_if_absent_once(
     timeout_secs: u64,
     server: &str,
 ) -> RetryResult<Created> {
-    let written: RetryResult<()> = async {
-        let mut file = create_temp(sftp, tmp, ensure_parent).await?;
-        sftp.set_timeout(timeout_secs.saturating_mul(SFTP_WRITE_TIMEOUT_FACTOR));
-        let wrote = file.write_all(data).await;
-        sftp.set_timeout(timeout_secs);
-        wrote.map_err(|e| io_retry_error("write", tmp, e))?;
-        file.flush()
-            .await
-            .map_err(|e| io_retry_error("flush", tmp, e))?;
-        file.shutdown()
-            .await
-            .map_err(|e| io_retry_error("close", tmp, e))?;
-        Ok(())
-    }
-    .await;
-    if let Err(e) = written {
-        remove_temp_best_effort(sftp, tmp).await;
-        return Err(e);
-    }
+    write_temp(sftp, tmp, ensure_parent, data, timeout_secs).await?;
 
     match hardlink_no_clobber(sftp, tmp, path).await {
         HardlinkOutcome::Created => {

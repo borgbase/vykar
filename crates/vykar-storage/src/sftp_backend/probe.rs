@@ -194,7 +194,7 @@ fn outcome_of(what: &str, e: &SftpError) -> Outcome {
     }
 }
 
-/// Write `data` to the new file `path`, as `atomic_put` writes its temp.
+/// Write `data` to the new file `path`, as `write_temp` writes a temp.
 async fn write_new(s: &SftpSession, path: &str, data: &[u8]) -> std::result::Result<(), Outcome> {
     let io = |what: &str, e: std::io::Error| Outcome::Transport {
         detail: format!("temp {what}: {e}"),

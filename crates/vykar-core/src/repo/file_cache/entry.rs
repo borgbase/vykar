@@ -9,6 +9,10 @@ use crate::snapshot::item::ChunkRef;
 use vykar_types::chunk_id::ChunkId;
 
 /// 16-byte BLAKE3 hash of a file path, the key of a file-cache entry.
+/// It decodes from 16 raw bytes (a msgpack bin, the encoding every writer of
+/// the current format byte used); a path string as key (what
+/// pre-format-byte caches held) fails the decode, so the whole cache falls
+/// back to empty.
 /// `Ord` (lexicographic over the bytes) is the order of a loaded section's
 /// [`DenseTable`](super::dense::DenseTable), of the saved file and of the sorted retained-hit list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -47,13 +51,9 @@ impl<'de> serde::Deserialize<'de> for PathHash {
                 arr.copy_from_slice(v);
                 Ok(PathHash(arr))
             }
-
-            fn visit_str<E: serde::de::Error>(self, v: &str) -> std::result::Result<PathHash, E> {
-                Ok(hash_path(v))
-            }
         }
 
-        deserializer.deserialize_any(PathHashVisitor)
+        deserializer.deserialize_bytes(PathHashVisitor)
     }
 }
 

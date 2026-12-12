@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use super::super::dense;
-use super::super::entry::cached_chunks_serde;
+use super::super::entry::{cached_chunks_serde, hash_path};
 use super::super::parent_reuse::ParentEntry;
 use super::*;
 
@@ -289,6 +289,64 @@ fn forged_chunk_ref_length_yields_empty_cache() {
         CacheDecode::Malformed { .. }
     ));
     assert!(FileCache::decode_from_plaintext(&blob).unwrap().is_empty());
+}
+
+#[test]
+fn string_path_key_yields_empty_cache() {
+    // Only pre-format-byte caches keyed entries by path strings; no writer
+    // of FORMAT_VERSION_BYTE did. A string key after a valid one fails the
+    // whole decode: no panic, no partial cache.
+    let blob = |string_key: bool| {
+        let mut msgpack = Vec::new();
+        // FileCache [ {"/a": CacheSection [anchor, {entries}]} ]
+        rmp::encode::write_array_len(&mut msgpack, 1).unwrap();
+        rmp::encode::write_map_len(&mut msgpack, 1).unwrap();
+        rmp::encode::write_str(&mut msgpack, "/a").unwrap();
+        rmp::encode::write_array_len(&mut msgpack, 2).unwrap();
+        msgpack.extend(rmp_serde::to_vec(&SnapshotId::from_bytes([1; 32])).unwrap());
+        rmp::encode::write_map_len(&mut msgpack, 2).unwrap();
+        for (i, path) in ["/a/x", "/a/y"].into_iter().enumerate() {
+            if string_key && i == 1 {
+                rmp::encode::write_str(&mut msgpack, path).unwrap();
+            } else {
+                msgpack.extend(rmp_serde::to_vec(&hash_path(path)).unwrap());
+            }
+            let entry = FileCacheEntry {
+                device: 1,
+                inode: i as u64,
+                mtime_ns: 1,
+                ctime_ns: 1,
+                size: 1024,
+                chunk_refs: sample_chunk_refs(),
+            };
+            msgpack.extend(rmp_serde::to_vec(&entry).unwrap());
+        }
+        let mut blob = vec![FORMAT_VERSION_BYTE];
+        crate::compress::compress_stream_zstd(&mut blob, 3, |enc| {
+            std::io::Write::write_all(enc, &msgpack)?;
+            Ok(())
+        })
+        .unwrap();
+        blob
+    };
+    // With both keys hashed the same layout loads, so the failure below is
+    // the string key.
+    assert_eq!(
+        FileCache::decode_from_plaintext(&blob(false))
+            .unwrap()
+            .len(),
+        2
+    );
+    let forged = blob(true);
+    assert!(matches!(
+        FileCache::decode_from_plaintext_outcome(&forged),
+        CacheDecode::Malformed { .. }
+    ));
+    assert!(
+        FileCache::decode_from_plaintext(&forged)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]

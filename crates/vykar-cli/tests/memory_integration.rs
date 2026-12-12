@@ -2,6 +2,8 @@
 #![allow(clippy::pedantic)]
 #![allow(clippy::panic, clippy::indexing_slicing, clippy::print_stderr)]
 
+mod common;
+
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::Write;
@@ -10,6 +12,7 @@ use std::process::{Command, Output};
 use std::thread;
 use std::time::Duration;
 
+use common::{TEST_PASS, parse_snapshot_name, stderr, stdout, vykar_binary_path, yaml_quote_path};
 use tempfile::TempDir;
 use vykar_core::testing::isolate_process_env;
 
@@ -60,20 +63,9 @@ impl CliFixture {
         }
     }
 
-    /// See `cli_integration`: Windows resolves home and cache through
-    /// `USERPROFILE`/`LOCALAPPDATA`, not `HOME`/`XDG_CACHE_HOME`, so both sets
-    /// are set to keep the run out of the developer's real profile.
+    /// [`common::test_env`] for this fixture's dirs.
     fn test_env(&self) -> [(&str, &OsStr); 7] {
-        [
-            ("HOME", self.home_dir.as_os_str()),
-            ("USERPROFILE", self.home_dir.as_os_str()),
-            ("XDG_CACHE_HOME", self.cache_dir.as_os_str()),
-            ("LOCALAPPDATA", self.cache_dir.as_os_str()),
-            // The installation ID lives in the config directory.
-            ("XDG_CONFIG_HOME", self.config_home.as_os_str()),
-            ("APPDATA", self.config_home.as_os_str()),
-            ("NO_COLOR", OsStr::new("1")),
-        ]
+        common::test_env(&self.home_dir, &self.cache_dir, &self.config_home)
     }
 
     /// Create the repository `cfg` names, as `vykar init` would, through
@@ -88,11 +80,7 @@ impl CliFixture {
         for repo in vykar_core::config::load_and_resolve(Path::new(cfg)).unwrap() {
             let mut config = repo.config;
             if config.cache_dir.is_none() {
-                let root = if cfg!(target_os = "macos") {
-                    self.home_dir.join("Library").join("Caches").join("vykar")
-                } else {
-                    self.cache_dir.join("vykar")
-                };
+                let root = common::child_cache_root(&self.home_dir, &self.cache_dir);
                 config.cache_dir = Some(root.to_string_lossy().into_owned());
             }
             vykar_core::testing::with_cheap_kdf(|| {
@@ -173,60 +161,12 @@ impl CliFixture {
     }
 }
 
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).to_string()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).to_string()
-}
-
-fn vykar_binary_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("CARGO_BIN_EXE_vykar") {
-        return PathBuf::from(path);
-    }
-
-    let current_exe = std::env::current_exe().expect("failed to resolve current test binary path");
-    let debug_dir = current_exe
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("unexpected test binary path layout");
-
-    #[cfg(windows)]
-    let candidate = debug_dir.join("vykar.exe");
-    #[cfg(not(windows))]
-    let candidate = debug_dir.join("vykar");
-
-    assert!(
-        candidate.exists(),
-        "unable to locate vykar binary at {:?}",
-        candidate
-    );
-    candidate
-}
-
-fn yaml_quote_path(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    format!("\"{}\"", raw.replace('\\', "\\\\").replace('"', "\\\""))
-}
-
-/// The passphrase of the repositories these tests create.
-const TEST_PASS: &str = vykar_core::testing::TEST_PASSPHRASE;
-
 fn write_test_config(config_path: &Path, repo_dir: &Path) {
     let config = format!(
         "repositories:\n  - url: {}\nencryption:\n  mode: aes256gcm\n  passphrase: \"{TEST_PASS}\"\ncompression:\n  algorithm: none\nsources: []\n",
         yaml_quote_path(repo_dir)
     );
     std::fs::write(config_path, config).unwrap();
-}
-
-fn parse_snapshot_name(output: &str) -> String {
-    output
-        .lines()
-        .find_map(|line| line.strip_prefix("Snapshot created: "))
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|| panic!("missing snapshot name in output:\n{output}"))
 }
 
 fn read_vm_rss_bytes(pid: u32) -> Option<u64> {

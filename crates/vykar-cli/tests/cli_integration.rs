@@ -2,11 +2,14 @@
 #![allow(clippy::pedantic)]
 #![allow(clippy::panic, clippy::indexing_slicing)]
 
+mod common;
+
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::Duration;
 
+use common::{TEST_PASS, parse_snapshot_name, stderr, stdout, vykar_binary_path, yaml_quote_path};
 use tempfile::TempDir;
 use vykar_core::repo::{OpenOptions, Repo};
 use vykar_core::testing::isolate_process_env;
@@ -56,21 +59,9 @@ impl CliFixture {
         }
     }
 
-    /// Environment that keeps a run inside this fixture's temp dirs. `HOME`
-    /// and the XDG vars cover Linux and macOS; Windows resolves the same
-    /// lookups through `USERPROFILE`/`LOCALAPPDATA`/`APPDATA` (see
-    /// `vykar_common::paths`), so both sets are always set — without them a
-    /// Windows run reads and writes the developer's real profile.
+    /// [`common::test_env`] for this fixture's dirs.
     fn test_env(&self) -> [(&str, &OsStr); 7] {
-        [
-            ("HOME", self.home_dir.as_os_str()),
-            ("USERPROFILE", self.home_dir.as_os_str()),
-            ("XDG_CACHE_HOME", self.cache_dir.as_os_str()),
-            ("LOCALAPPDATA", self.cache_dir.as_os_str()),
-            ("XDG_CONFIG_HOME", self.config_home.as_os_str()),
-            ("APPDATA", self.config_home.as_os_str()),
-            ("NO_COLOR", OsStr::new("1")),
-        ]
+        common::test_env(&self.home_dir, &self.cache_dir, &self.config_home)
     }
 
     /// Create every repository `cfg` names, as `vykar init` would, through
@@ -142,15 +133,9 @@ impl CliFixture {
         std::fs::write(&path, pack).unwrap();
     }
 
-    /// The vykar cache root of this fixture's children: `paths::cache_dir()`
-    /// (`XDG_CACHE_HOME` and `LOCALAPPDATA` are `cache_dir`; macOS uses
-    /// `$HOME/Library/Caches`) joined with `vykar`.
+    /// [`common::child_cache_root`] for this fixture's dirs.
     fn child_cache_root(&self) -> PathBuf {
-        if cfg!(target_os = "macos") {
-            self.home_dir.join("Library").join("Caches").join("vykar")
-        } else {
-            self.cache_dir.join("vykar")
-        }
+        common::child_cache_root(&self.home_dir, &self.cache_dir)
     }
 
     fn run(&self, args: &[&str]) -> Output {
@@ -230,46 +215,6 @@ impl CliFixture {
     }
 }
 
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).to_string()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).to_string()
-}
-
-fn vykar_binary_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("CARGO_BIN_EXE_vykar") {
-        return PathBuf::from(path);
-    }
-
-    let current_exe = std::env::current_exe().expect("failed to resolve current test binary path");
-    let debug_dir = current_exe
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("unexpected test binary path layout");
-
-    #[cfg(windows)]
-    let candidate = debug_dir.join("vykar.exe");
-    #[cfg(not(windows))]
-    let candidate = debug_dir.join("vykar");
-
-    assert!(
-        candidate.exists(),
-        "unable to locate vykar binary at {:?}",
-        candidate
-    );
-    candidate
-}
-
-fn yaml_quote_path(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    format!("\"{}\"", raw.replace('\\', "\\\\").replace('"', "\\\""))
-}
-
-/// The passphrase of every repository these tests create through the library.
-const TEST_PASS: &str = vykar_core::testing::TEST_PASSPHRASE;
-
 /// The `encryption:` section of a test config: AES-256-GCM with
 /// [`TEST_PASS`].
 fn enc_yaml() -> String {
@@ -300,14 +245,6 @@ fn write_sources_config(
         yaml_quote_path(source_b)
     );
     std::fs::write(config_path, config).unwrap();
-}
-
-fn parse_snapshot_name(output: &str) -> String {
-    output
-        .lines()
-        .find_map(|line| line.strip_prefix("Snapshot created: "))
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|| panic!("missing snapshot name in output:\n{output}"))
 }
 
 fn delete_pack_for_first_chunk(repo_dir: &Path) {

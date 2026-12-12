@@ -886,3 +886,55 @@ fn prefilter_miss_over_an_edited_index_reuses_by_key() {
 
     drop(ws);
 }
+
+/// A new chunk prepared twice under a prefilter is packed once; the second
+/// copy's wasted compression and encryption is counted.
+#[test]
+fn prefilter_miss_on_a_session_chunk_counts_the_duplicate() {
+    use crate::compress::Compression;
+    use crate::repo::pack::PackType;
+    use crate::repo::{ChunkInput, PreparedChunk, WorkerChunk, pack_chunk_data};
+    use vykar_types::chunk_id::ChunkId;
+
+    let (mut repo, mut ws) = test_repo_with_session();
+    ws.store_chunk(&repo, b"earlier chunk", Compression::None, PackType::Data)
+        .unwrap();
+    repo.unchecked_writer().save_session(ws).unwrap();
+    ws = repo.begin_write_session(&WriteSessionOptions::default());
+    let prefilter = ws
+        .dedup_prefilter()
+        .expect("prefilter over an unedited index");
+    let data = b"new chunk occurring twice in one backup";
+    let chunk_id = ChunkId::compute(repo.crypto.chunk_hasher(), data);
+    let input = || ChunkInput::Worker {
+        chunk: WorkerChunk::Prepared(PreparedChunk {
+            chunk_id,
+            uncompressed_size: data.len() as u32,
+            packed: pack_chunk_data(&chunk_id, data, Compression::None, repo.crypto.as_ref())
+                .unwrap(),
+        }),
+        prefilter: Some(&prefilter),
+    };
+
+    assert!(ws.store(&repo, input(), PackType::Data).unwrap().new);
+    assert_eq!(ws.write_metrics().dup_prepared_chunks, 0);
+    assert!(!ws.store(&repo, input(), PackType::Data).unwrap().new);
+    let m = ws.write_metrics();
+    assert_eq!(m.dup_prepared_chunks, 1);
+    assert_eq!(m.dup_prepared_bytes, data.len() as u64);
+
+    // Without a prefilter the worker did not classify, so nothing is counted.
+    let unfiltered = ChunkInput::Worker {
+        chunk: WorkerChunk::Prepared(PreparedChunk {
+            chunk_id,
+            uncompressed_size: data.len() as u32,
+            packed: pack_chunk_data(&chunk_id, data, Compression::None, repo.crypto.as_ref())
+                .unwrap(),
+        }),
+        prefilter: None,
+    };
+    assert!(!ws.store(&repo, unfiltered, PackType::Data).unwrap().new);
+    assert_eq!(ws.write_metrics().dup_prepared_chunks, 1);
+
+    drop(ws);
+}

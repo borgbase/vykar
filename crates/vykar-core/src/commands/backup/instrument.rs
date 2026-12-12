@@ -226,6 +226,8 @@ impl BackupInstrumentation {
             final_upload_wait_ms = ms(w.final_upload_wait),
             upload_put_ms = ms(w.upload_put),
             upload_seal_ms = ms(w.upload_seal),
+            dup_prepared_chunks = w.dup_prepared_chunks,
+            dup_prepared_bytes = w.dup_prepared_bytes,
             memory_ceiling = self.memory.ceiling,
             memory_pipeline_cap = self.memory.pipeline_cap,
             memory_pack_target = self.memory.pack_target,

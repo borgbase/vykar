@@ -67,6 +67,12 @@ pub(crate) struct WriteMetricsSnapshot {
     pub(crate) upload_put: Duration,
     /// Filled from `upload_seal_nanos` by `snapshot()`.
     pub(crate) upload_seal: Duration,
+    /// Worker-prepared chunks (compressed and encrypted) that the prefilter
+    /// sent past the pre-session index but that the session then found
+    /// stored (new in this session, recovered, or in an edited index), so
+    /// the work was dropped; and their uncompressed bytes.
+    pub(crate) dup_prepared_chunks: u64,
+    pub(crate) dup_prepared_bytes: u64,
 }
 
 impl WriteMetrics {

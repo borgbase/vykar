@@ -135,7 +135,14 @@ impl WriteSession {
                     self.reuse_if_exists(repo, &p.chunk_id)
                 };
                 let (csize, new) = match existing {
-                    Some(csize) => (csize, false),
+                    Some(csize) => {
+                        if prefilter.is_some() {
+                            let counters = &mut self.metrics.counters;
+                            counters.dup_prepared_chunks += 1;
+                            counters.dup_prepared_bytes += u64::from(p.uncompressed_size);
+                        }
+                        (csize, false)
+                    }
                     None => (self.add_new(repo, p.chunk_id, p.packed, pack_type)?, true),
                 };
                 Ok(StoredChunk {

@@ -683,11 +683,12 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
 
-    /// Spawn `acquire_pipeline(n)` and give it time to block.
+    /// Spawn `acquire_pipeline(n)` and return once it waits in the budget
+    /// (it must be the only waiter).
     fn blocked(b: &Arc<MemoryBudget>, n: usize) -> std::thread::JoinHandle<usize> {
         let b2 = Arc::clone(b);
         let h = std::thread::spawn(move || b2.acquire_pipeline(n).unwrap());
-        std::thread::sleep(Duration::from_millis(50));
+        wait_for_waiters(b, 1);
         h
     }
 
@@ -851,7 +852,7 @@ mod tests {
             budget2.release_pipeline(50);
         });
 
-        std::thread::sleep(Duration::from_millis(50));
+        wait_for_waiters(&budget, 1);
         assert!(!acquired.load(Ordering::SeqCst), "should be blocked");
         budget.release_pipeline(100);
         handle.join().unwrap();
@@ -877,7 +878,7 @@ mod tests {
         let handle = std::thread::spawn(move || {
             assert!(budget2.acquire_pipeline(50).is_err(), "fails after poison");
         });
-        std::thread::sleep(Duration::from_millis(50));
+        wait_for_waiters(&budget, 1);
         budget.poison();
         handle.join().unwrap();
 

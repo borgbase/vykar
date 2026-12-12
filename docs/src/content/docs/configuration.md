@@ -591,6 +591,12 @@ limits:
 
 `limits.connections` also controls SFTP connection pool size, backup in-flight uploads, and restore readers. A restore from REST or S3 runs three readers per connection, at most 8 but never fewer than `connections` (6 at the default, `connections` itself above 8); local and SFTP repositories run one reader per connection. Each reader holds one coalesced read of up to 16 MiB and up to 16 open output files. On REST and S3 every reader adds about 17-18 MiB to a restore's peak memory (measured), so the default six readers use about 70 MiB more than two would. Each reader must also receive its read of up to 16 MiB within the 5-minute body timeout, about 0.45 Mbit/s per reader: a restore from REST or S3 needs roughly 2.7 Mbit/s of downlink at the default and 1.3 Mbit/s at `connections: 1`. Internal pipeline knobs are now derived automatically from `connections` and `threads`.
 
+When a different value helps (measured at 40 ms round-trip time on an 8-core host):
+
+- **Large first backup to REST or S3:** `connections: 4` was 5–8% faster for about 90 MiB more peak memory, and `connections: 8` 7–11% faster for 110–130 MiB more. Incremental backups do not change.
+- **Restore from SFTP over a slow link:** an SFTP restore runs one reader per connection, so the default of 2 is much slower than REST or S3. `connections: 6` cut restore time by 60% for about 60 MiB more peak memory. It opens up to six SSH connections, which some hosted SFTP services limit.
+- **Local `threads`:** more than the automatic value buys little. Six threads instead of four made a local full backup 5% faster for 25% more CPU time; eight were slower than six.
+
 `limits.nice` is a one-way ratchet. Lowering the nice value again needs
 `CAP_SYS_NICE` or a raised `RLIMIT_NICE` on Linux and root on macOS, which an
 unprivileged process does not have, so the value is applied to every thread and

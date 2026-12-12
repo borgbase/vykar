@@ -25,8 +25,8 @@ use crate::repo::{
     WriteSessionOptions,
 };
 use crate::sim::env::{SimTime, TimeMode};
+use crate::testing::isolate_process_env;
 use crate::tests::helpers::FailGet;
-use crate::testutil::init_test_environment;
 use vykar_types::snapshot_id::SnapshotId;
 
 struct Env {
@@ -38,7 +38,7 @@ struct Env {
 impl Env {
     /// A repository holding `n` chunks in a base (S0), and an empty cache dir.
     fn new(n: u8) -> (Self, Vec<ChunkId>) {
-        init_test_environment();
+        isolate_process_env();
         let tmp = tempfile::tempdir().unwrap();
         let repo_dir = tmp.path().join("repo");
         let cache = tmp.path().join("cache");

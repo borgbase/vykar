@@ -1,9 +1,5 @@
-// Test-only env mutation; SAFETY documented per block.
-#![allow(unsafe_code)]
-
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::Once;
 use std::sync::atomic::{AtomicU64, Ordering};
 use vykar_types::chunk_id::ChunkHasher;
 use vykar_types::hash::HashAlgorithm;
@@ -13,101 +9,9 @@ use crate::repo::{EncryptionMode, Repo, WriteSession, WriteSessionOptions};
 use vykar_storage::{InnerBackend, StorageBackend, delegate_storage_backend};
 use vykar_types::error::{Result, VykarError};
 
-static TEST_ENV_INIT: Once = Once::new();
-
-/// Hook command that creates (or touches) `path`.
-pub fn cmd_touch(path: &std::path::Path) -> String {
-    #[cfg(windows)]
-    {
-        let escaped = path.display().to_string().replace('\'', "''");
-        format!("New-Item -Path '{escaped}' -ItemType File -Force | Out-Null")
-    }
-
-    #[cfg(not(windows))]
-    {
-        format!("touch '{}'", path.display())
-    }
-}
-
-/// A shell word that expands to `prefix`, the value of environment variable
-/// `var`, then `suffix`.
-pub fn env_word(prefix: &str, var: &str, suffix: &str) -> String {
-    #[cfg(windows)]
-    {
-        format!("\"{prefix}$($env:{var}){suffix}\"")
-    }
-
-    #[cfg(not(windows))]
-    {
-        format!("{prefix}\"${var}\"{suffix}")
-    }
-}
-
-/// Hook command that appends `value` (a raw shell word, see [`env_word`]) as a
-/// line to `path`.
-pub fn cmd_append(path: &std::path::Path, value: &str) -> String {
-    #[cfg(windows)]
-    {
-        let escaped = path.display().to_string().replace('\'', "''");
-        format!("Add-Content -Path '{escaped}' -Value {value}")
-    }
-
-    #[cfg(not(windows))]
-    {
-        format!("echo {value} >> '{}'", path.display())
-    }
-}
-
-/// Hook command that renames `from` to `to`, as a mount would make a
-/// repository appear.
-pub fn cmd_rename(from: &std::path::Path, to: &std::path::Path) -> String {
-    #[cfg(windows)]
-    {
-        let q = |p: &std::path::Path| p.display().to_string().replace('\'', "''");
-        format!(
-            "Move-Item -LiteralPath '{}' -Destination '{}'",
-            q(from),
-            q(to)
-        )
-    }
-
-    #[cfg(not(windows))]
-    {
-        format!("mv '{}' '{}'", from.display(), to.display())
-    }
-}
-
 /// Tests that mutate process-global state (CWD, env vars) must hold this lock.
 /// Shared across all test modules (inode_walk, resolve, etc.).
 pub static CWD_LOCK: Mutex<()> = Mutex::new(());
-
-pub fn init_test_environment() {
-    TEST_ENV_INIT.call_once(|| {
-        let base = std::env::temp_dir().join(format!("vykar-tests-{}", std::process::id()));
-        let home = base.join("home");
-        let cache = base.join("cache");
-        let config = base.join("config");
-        let _ = std::fs::create_dir_all(&home);
-        let _ = std::fs::create_dir_all(&cache);
-        let _ = std::fs::create_dir_all(&config);
-
-        // SAFETY: Rust 2024 marks env mutation as unsafe due to process-global
-        // races. This runs once via `Once::call_once` at test-process startup
-        // before any threads are spawned, so the race window is empty.
-        unsafe {
-            std::env::set_var("HOME", &home);
-            std::env::set_var("XDG_CACHE_HOME", &cache);
-            // Windows reads these instead; without them the cache lands in the
-            // real user profile.
-            std::env::set_var("USERPROFILE", &home);
-            std::env::set_var("LOCALAPPDATA", &cache);
-            // The config directory (installation ID) wins over HOME when
-            // set in the developer's shell.
-            std::env::set_var("XDG_CONFIG_HOME", &config);
-            std::env::set_var("APPDATA", &config);
-        }
-    });
-}
 
 /// In-memory storage backend for testing. Thread-safe via Mutex.
 pub struct MemoryBackend {
@@ -286,7 +190,7 @@ impl StorageBackend for MemoryBackend {
 
 /// An AES-256-GCM repository (cheap KDF, TEST_PASSPHRASE) backed by MemoryBackend.
 pub fn test_repo() -> Repo {
-    init_test_environment();
+    crate::testing::isolate_process_env();
     let storage = Box::new(MemoryBackend::new());
     Repo::init(
         storage,

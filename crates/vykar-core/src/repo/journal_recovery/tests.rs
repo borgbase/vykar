@@ -7,7 +7,8 @@ use crate::repo::pack_recovery::journal_pack;
 use crate::repo::sessions::{session_marker_key, session_marker_key_at};
 use crate::repo::write_session::WriteSession;
 use crate::repo::write_session::tests::{fake_pack, test_crypto};
-use crate::testutil::{MemoryBackend, init_test_environment};
+use crate::testing::isolate_process_env;
+use crate::testutil::MemoryBackend;
 use vykar_types::chunk_id::ChunkId;
 use vykar_types::hash::HashAlgorithm;
 use vykar_types::pack_id::PackId;
@@ -146,7 +147,7 @@ fn fresh_timestamp() -> String {
 
 #[test]
 fn recover_orphan_index_from_different_session() {
-    init_test_environment();
+    isolate_process_env();
     let storage = MemoryBackend::with_mtimes();
     own_marker(&storage, "new");
     let crypto = test_crypto();
@@ -181,7 +182,7 @@ fn recover_orphan_index_from_different_session() {
 
 #[test]
 fn recover_stale_index() {
-    init_test_environment();
+    isolate_process_env();
     let storage = MemoryBackend::with_mtimes();
     let crypto = test_crypto();
     let chunk_index = LiveIndex::empty();
@@ -227,7 +228,7 @@ fn recover_stale_index() {
 
 #[test]
 fn skip_active_session_index() {
-    init_test_environment();
+    isolate_process_env();
     let storage = MemoryBackend::new();
     let crypto = test_crypto();
     let chunk_index = LiveIndex::empty();
@@ -260,7 +261,7 @@ fn skip_active_session_index() {
 
 #[test]
 fn skip_unknown_marker_session_index() {
-    init_test_environment();
+    isolate_process_env();
     let storage = MemoryBackend::new();
     let crypto = test_crypto();
     let chunk_index = LiveIndex::empty();
@@ -296,7 +297,7 @@ fn skip_unknown_marker_session_index() {
 /// Recovery of the journal of `id` with these marker generations and
 /// timestamps written: whether it was recovered.
 fn recovered_with_markers(markers: &[(u64, String)]) -> bool {
-    init_test_environment();
+    isolate_process_env();
     let storage = MemoryBackend::new();
     let crypto = test_crypto();
     for (generation, ts) in markers {
@@ -372,7 +373,7 @@ vykar_storage::delegate_storage_backend! {
 /// and the stale / active classification of the others is unchanged.
 #[test]
 fn recovery_fetches_only_markers_with_foreign_journals() {
-    init_test_environment();
+    isolate_process_env();
     let storage = GetLoggingBackend {
         inner: MemoryBackend::new(),
         gets: Default::default(),
@@ -401,7 +402,7 @@ fn recovery_fetches_only_markers_with_foreign_journals() {
 
 #[test]
 fn mixed_valid_and_corrupt_journals() {
-    init_test_environment();
+    isolate_process_env();
     let storage = MemoryBackend::with_mtimes();
     own_marker(&storage, "current");
     let crypto = test_crypto();
@@ -447,7 +448,7 @@ fn mixed_valid_and_corrupt_journals() {
 
 #[test]
 fn corrupt_stale_journal_deletes_index_preserves_json() {
-    init_test_environment();
+    isolate_process_env();
     let storage = MemoryBackend::new();
     let crypto = test_crypto();
     let chunk_index = LiveIndex::empty();
@@ -486,7 +487,7 @@ fn corrupt_stale_journal_deletes_index_preserves_json() {
 
 #[test]
 fn zero_recovery_journals_tracked_for_cleanup() {
-    init_test_environment();
+    isolate_process_env();
     let storage = MemoryBackend::new();
     let crypto = test_crypto();
 
@@ -523,7 +524,7 @@ fn zero_recovery_journals_tracked_for_cleanup() {
 
 #[test]
 fn cleanup_deletes_index_files_only() {
-    init_test_environment();
+    isolate_process_env();
     let storage = MemoryBackend::new();
 
     // Simulate an orphan entry (index only, no json).
@@ -561,7 +562,7 @@ fn cleanup_deletes_index_files_only() {
 
 #[test]
 fn v2_journal_with_exact_length_is_recovered() {
-    init_test_environment();
+    isolate_process_env();
     let storage = MemoryBackend::with_mtimes();
     let crypto = test_crypto();
     let (pack_id, chunk_id) = write_journal(&storage, &crypto, &session_index_key("old"), Wire::V2);
@@ -583,7 +584,7 @@ fn v2_journal_with_exact_length_is_recovered() {
 fn recovered_trailer_pack_is_reseeded() {
     use crate::index::PendingChunkEntry;
     use crate::repo::pack::{PackType, PackWriter};
-    init_test_environment();
+    isolate_process_env();
     let storage = MemoryBackend::with_mtimes();
     let crypto = test_crypto();
     let chunk_id = ChunkId::from_bytes([0x42; 32]);
@@ -629,7 +630,7 @@ fn recovered_trailer_pack_is_reseeded() {
 
 #[test]
 fn v2_journal_with_short_pack_is_skipped_and_not_reseeded() {
-    init_test_environment();
+    isolate_process_env();
     let storage = MemoryBackend::new();
     let crypto = test_crypto();
     let (pack_id, data, entry) = fake_pack(0x11);
@@ -658,7 +659,7 @@ fn v2_journal_with_short_pack_is_skipped_and_not_reseeded() {
 #[test]
 fn v2_journal_trusts_length_without_reading_content() {
     // Same-length but different bytes: v2 skips the content check.
-    init_test_environment();
+    isolate_process_env();
     let storage = MemoryBackend::with_mtimes();
     let crypto = test_crypto();
     let (pack_id, mut data, entry) = fake_pack(0x11);
@@ -678,7 +679,7 @@ fn v2_journal_trusts_length_without_reading_content() {
 
 #[test]
 fn legacy_journal_is_discarded_even_with_intact_pack() {
-    init_test_environment();
+    isolate_process_env();
     let storage = MemoryBackend::new();
     let crypto = test_crypto();
     let key = session_index_key("old");
@@ -694,7 +695,7 @@ fn legacy_journal_is_discarded_even_with_intact_pack() {
 
 #[test]
 fn overflowing_pack_offset_is_skipped_without_panic() {
-    init_test_environment();
+    isolate_process_env();
     let storage = MemoryBackend::new();
     let crypto = test_crypto();
     let (pack_id, data, mut entry) = fake_pack(0x11);
@@ -786,7 +787,7 @@ vykar_storage::delegate_storage_backend! {
 /// per-pack lookups over a shard listing (one round either way).
 #[test]
 fn single_pack_is_sized_with_one_size_call() {
-    init_test_environment();
+    isolate_process_env();
     let storage = LookupCountingBackend::new();
     let crypto = test_crypto();
     write_journal(&storage, &crypto, &session_index_key("old"), Wire::V2);
@@ -802,7 +803,7 @@ fn single_pack_is_sized_with_one_size_call() {
 /// `3` case fails if the count is swapped with the width (1 here).
 #[test]
 fn persisted_pack_count_steers_journal_pack_lookups() {
-    init_test_environment();
+    isolate_process_env();
     for (persisted, expected) in [(0, (1, 3)), (3, (1, 3)), (1_000_000, (0, 3))] {
         let storage = LookupCountingBackend::new();
         let crypto = test_crypto();
@@ -851,7 +852,7 @@ fn persisted_pack_count_steers_journal_pack_lookups() {
 
 #[test]
 fn unknown_journal_version_is_left_in_place() {
-    init_test_environment();
+    isolate_process_env();
     let storage = MemoryBackend::new();
     let crypto = test_crypto();
     let (pack_id, data, entry) = fake_pack(0x11);
@@ -1012,7 +1013,7 @@ fn recovered_state(
 /// ends up in the same state, with or without a chunk already indexed.
 #[test]
 fn v3_recovery_equals_v2_recovery() {
-    init_test_environment();
+    isolate_process_env();
     let layout = [
         (PackType::Data, 0x31, 5),
         (PackType::Tree, 0x32, 3),
@@ -1088,7 +1089,7 @@ vykar_storage::delegate_storage_backend! {
 /// nothing fails.
 #[test]
 fn v3_rejects_bad_packs_and_keeps_going() {
-    init_test_environment();
+    isolate_process_env();
     let storage = MemoryBackend::with_mtimes();
     let crypto = test_crypto();
     let id = |b: u8| PackId::from_bytes([b; 32]);
@@ -1237,7 +1238,7 @@ vykar_storage::delegate_storage_backend! {
 /// anywhere in the session, and the intact pack is adopted.
 #[test]
 fn v3_failed_or_short_trailer_read_skips_only_that_pack() {
-    init_test_environment();
+    isolate_process_env();
     let (failed, failed_data) = sealed(PackType::Data, 0x51, 3);
     let (short, short_data) = sealed(PackType::Data, 0x52, 4);
     let (good, good_data) = sealed(PackType::Data, 0x53, 5);
@@ -1298,7 +1299,7 @@ fn v3_failed_or_short_trailer_read_skips_only_that_pack() {
 /// it is not adopted at all.
 #[test]
 fn v3_duplicate_pack_follows_its_first_entry() {
-    init_test_environment();
+    isolate_process_env();
     for true_count_first in [true, false] {
         let storage = MemoryBackend::with_mtimes();
         let crypto = test_crypto();
@@ -1331,7 +1332,7 @@ fn v3_duplicate_pack_follows_its_first_entry() {
 /// one is adopted with exactly one.
 #[test]
 fn v3_old_pack_is_not_read() {
-    init_test_environment();
+    isolate_process_env();
     let storage = RangeCountingBackend::new();
     let crypto = test_crypto();
     let entries = store_sealed(
@@ -1360,7 +1361,7 @@ fn v3_old_pack_is_not_read() {
 
 #[test]
 fn v3_reads_one_range_per_adopted_pack() {
-    init_test_environment();
+    isolate_process_env();
     let storage = RangeCountingBackend::new();
     let crypto = test_crypto();
     let layout: Vec<(PackType, u8, usize)> =
@@ -1390,7 +1391,7 @@ fn v3_reads_one_range_per_adopted_pack() {
 /// A cancelled session adopts nothing it did not read, and reads nothing.
 #[test]
 fn v3_recovery_stops_on_cancel() {
-    init_test_environment();
+    isolate_process_env();
     let storage = RangeCountingBackend::new();
     let crypto = test_crypto();
     let entries = store_sealed(&storage, &[(PackType::Data, 0x71, 3)]);
@@ -1411,7 +1412,7 @@ fn v3_recovery_stops_on_cancel() {
 
 #[test]
 fn malformed_v3_body_is_corrupt_and_deleted() {
-    init_test_environment();
+    isolate_process_env();
     let storage = MemoryBackend::with_mtimes();
     let crypto = test_crypto();
     let key = session_index_key("old");
@@ -1449,7 +1450,7 @@ fn v3_journal_is_unknown_to_a_v2_reader() {
 /// rejects it by length: lossy, never a failure.
 #[test]
 fn trailerless_pack_from_v2_is_rejected_after_a_v3_round() {
-    init_test_environment();
+    isolate_process_env();
     let storage = MemoryBackend::with_mtimes();
     let crypto = test_crypto();
     let first = session_index_key("old");
@@ -1554,7 +1555,7 @@ fn marker_state_ages_by_mtime_against_the_own_marker() {
 /// its age is reported for the pull-back.
 #[test]
 fn packs_older_than_half_t_pack_are_not_recovered() {
-    init_test_environment();
+    isolate_process_env();
     for (age_secs, adopted) in [(6 * 3600 + 60, false), (5 * 3600, true)] {
         let storage = MemoryBackend::with_mtimes();
         let crypto = test_crypto();
@@ -1600,7 +1601,7 @@ fn packs_older_than_half_t_pack_are_not_recovered() {
 /// unknown age, nothing adopted.
 #[test]
 fn unknown_age_is_not_recovered() {
-    init_test_environment();
+    isolate_process_env();
     let crypto = test_crypto();
     // Mtimes, but no own marker.
     let storage = MemoryBackend::with_mtimes();

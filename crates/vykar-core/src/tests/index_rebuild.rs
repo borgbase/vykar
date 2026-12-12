@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use super::helpers::{backup_single_source_with, make_test_config};
+use super::helpers::{backup_single_source_with, make_test_config, pass};
 use crate::commands;
 use crate::commands::check::{
     IndexLoss, IndexRecovery, RebuildCounts, RepairAction, RepairMode, RepairPlan, RepairResult,
@@ -249,11 +249,6 @@ fn data(seed: u8, len: usize) -> Vec<u8> {
             x as u8
         })
         .collect()
-}
-
-/// The passphrase of an encrypted test repository, carried in its config.
-fn pass(config: &VykarConfig) -> Option<&str> {
-    config.encryption.passphrase.as_deref()
 }
 
 fn repair(config: &VykarConfig, verify_data: bool, mode: RepairMode) -> Result<RepairResult> {

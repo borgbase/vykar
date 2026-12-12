@@ -1,11 +1,192 @@
-//! Test support for crates/vykar-core/tests/, vykar-cli and vykar-gui tests.
-//! Not API; never enable the testing feature in a product build.
+//! Test support for vykar-core's unit tests and crates/vykar-core/tests/, and
+//! for vykar-cli and vykar-gui tests. Not API; never enable the testing feature
+//! in a product build.
+
+use std::path::Path;
+use std::time::Duration;
 
 pub use crate::commands::init::with_quick_cipher_selection;
+use crate::config::{
+    EncryptionConfig, EncryptionModeConfig, RepositoryConfig, SourceEntry, SourceHooksConfig,
+    VykarConfig,
+};
 pub use crate::repo::{count_repo_opens, with_cheap_kdf};
 
 /// The passphrase of every repository the test helpers create.
 pub const TEST_PASSPHRASE: &str = "vykar-test-passphrase";
+
+/// Point the per-user home, config and cache directories (`HOME`,
+/// `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` and the Windows `USERPROFILE`,
+/// `APPDATA`, `LOCALAPPDATA`) at a per-process temp directory, so tests never
+/// touch the developer's real profile (installation ID, identity pins,
+/// caches). Idempotent; call before the test's first repository open. Child
+/// processes a test spawns inherit these values unless it sets its own.
+#[allow(unsafe_code)]
+pub fn isolate_process_env() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        let base = std::env::temp_dir().join(format!("vykar-tests-{}", std::process::id()));
+        let (home, config, cache) = (base.join("home"), base.join("config"), base.join("cache"));
+        for dir in [&home, &config, &cache] {
+            std::fs::create_dir_all(dir).expect("create the per-process test profile");
+        }
+        // SAFETY: Rust 2024 marks env mutation as unsafe due to
+        // process-global races. This runs once behind Once, before the
+        // first repository open of whichever test calls it first. Other
+        // tests may run concurrently and read the environment, but only
+        // through std::env and crates built on it, which take the same
+        // lock as set_var: they see the old value or the new one.
+        unsafe {
+            std::env::set_var("HOME", &home);
+            std::env::set_var("USERPROFILE", &home);
+            std::env::set_var("XDG_CONFIG_HOME", &config);
+            std::env::set_var("APPDATA", &config);
+            std::env::set_var("XDG_CACHE_HOME", &cache);
+            std::env::set_var("LOCALAPPDATA", &cache);
+        }
+    });
+}
+
+/// Hook command that creates (or touches) `path`.
+pub fn cmd_touch(path: &Path) -> String {
+    #[cfg(windows)]
+    {
+        let escaped = path.display().to_string().replace('\'', "''");
+        format!("New-Item -Path '{escaped}' -ItemType File -Force | Out-Null")
+    }
+
+    #[cfg(not(windows))]
+    {
+        format!("touch '{}'", path.display())
+    }
+}
+
+/// A shell word that expands to `prefix`, the value of environment variable
+/// `var`, then `suffix`.
+pub fn env_word(prefix: &str, var: &str, suffix: &str) -> String {
+    #[cfg(windows)]
+    {
+        format!("\"{prefix}$($env:{var}){suffix}\"")
+    }
+
+    #[cfg(not(windows))]
+    {
+        format!("{prefix}\"${var}\"{suffix}")
+    }
+}
+
+/// Hook command that appends `value` (a raw shell word, see `env_word`) as a
+/// line to `path`.
+pub fn cmd_append(path: &Path, value: &str) -> String {
+    #[cfg(windows)]
+    {
+        let escaped = path.display().to_string().replace('\'', "''");
+        format!("Add-Content -Path '{escaped}' -Value {value}")
+    }
+
+    #[cfg(not(windows))]
+    {
+        format!("echo {value} >> '{}'", path.display())
+    }
+}
+
+/// Hook command that renames `from` to `to`, as a mount would make a
+/// repository appear.
+pub fn cmd_rename(from: &Path, to: &Path) -> String {
+    #[cfg(windows)]
+    {
+        let q = |p: &Path| p.display().to_string().replace('\'', "''");
+        format!(
+            "Move-Item -LiteralPath '{}' -Destination '{}'",
+            q(from),
+            q(to)
+        )
+    }
+
+    #[cfg(not(windows))]
+    {
+        format!("mv '{}' '{}'", from.display(), to.display())
+    }
+}
+
+/// AES-256-GCM, local-backend config rooted at `repo_dir`, with the
+/// passphrase `TEST_PASSPHRASE`. Calls `isolate_process_env`.
+pub fn make_test_config(repo_dir: &Path) -> VykarConfig {
+    isolate_process_env();
+
+    VykarConfig {
+        repository: RepositoryConfig {
+            url: repo_dir.to_string_lossy().to_string(),
+            min_pack_size: 32 * 1024 * 1024,
+            max_pack_size: 512 * 1024 * 1024,
+            ..Default::default()
+        },
+        encryption: EncryptionConfig {
+            mode: EncryptionModeConfig::Aes256Gcm,
+            passphrase: Some(TEST_PASSPHRASE.into()),
+            passcommand: None,
+        },
+        one_file_system: true,
+        ..Default::default()
+    }
+}
+
+/// The passphrase the config's repository opens with.
+pub fn pass(config: &VykarConfig) -> Option<&str> {
+    config.encryption.passphrase.as_deref()
+}
+
+/// Single-path source entry with default hooks and no excludes.
+pub fn source_entry(path: &Path, label: &str) -> SourceEntry {
+    SourceEntry {
+        paths: vec![path.to_string_lossy().to_string()],
+        label: label.to_string(),
+        exclude: Vec::new(),
+        exclude_if_present: Vec::new(),
+        one_file_system: true,
+        git_ignore: false,
+        xattrs_enabled: false,
+        hooks: SourceHooksConfig::default(),
+        retention: None,
+        repos: Vec::new(),
+        command_dumps: Vec::new(),
+    }
+}
+
+/// 13 h: past T_pack (12 h), the age below which compact keeps a backup
+/// segment's entries and orphan packs.
+pub const PAST_T_PACK: Duration = Duration::from_secs(13 * 3600);
+
+/// Move the mtime of every file under `<repo_dir>/<prefix>` back by `by`, so
+/// ages on the store's clock see those objects as that much older: a backup
+/// segment T_pack old is foldable and its additions sweepable, a pack T_pack
+/// old a deletable orphan. For a LocalBackend repository or a vykar-server's
+/// data dir. A missing prefix directory is skipped.
+pub fn age_repo_objects(repo_dir: &Path, prefixes: &[&str], by: Duration) {
+    fn walk(dir: &Path, by: Duration) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries {
+            let path = entry.expect("read a repository directory entry").path();
+            if path.is_dir() {
+                walk(&path, by);
+            } else {
+                let mtime = std::fs::metadata(&path)
+                    .and_then(|m| m.modified())
+                    .expect("read a repository object's mtime");
+                std::fs::File::options()
+                    .write(true)
+                    .open(&path)
+                    .and_then(|f| f.set_modified(mtime - by))
+                    .expect("move a repository object's mtime back");
+            }
+        }
+    }
+    for prefix in prefixes {
+        walk(&repo_dir.join(prefix), by);
+    }
+}
 
 /// One configuration that every frontend's backup cycle runs, with the
 /// outcome they must all report (the storage conformance suite's check):
@@ -20,7 +201,7 @@ pub mod conformance {
     use crate::app::service::CycleReport;
     use crate::config::ResolvedRepo;
 
-    use super::{TEST_PASSPHRASE, with_cheap_kdf};
+    use super::{TEST_PASSPHRASE, cmd_append, with_cheap_kdf};
 
     const HOOKS: [&str; 4] = [
         "before_backup",
@@ -54,20 +235,6 @@ pub mod conformance {
     /// YAML single-quoted scalar.
     fn quoted(value: &str) -> String {
         format!("'{}'", value.replace('\'', "''"))
-    }
-
-    /// Hook command that appends `value` as a line to `path`.
-    fn cmd_append(path: &Path, value: &str) -> String {
-        #[cfg(windows)]
-        {
-            let escaped = path.display().to_string().replace('\'', "''");
-            format!("Add-Content -Path '{escaped}' -Value {value}")
-        }
-
-        #[cfg(not(windows))]
-        {
-            format!("echo {value} >> '{}'", path.display())
-        }
     }
 
     /// The fixture's configuration, its files under `tmp` (the source with
@@ -167,5 +334,36 @@ pub mod conformance {
                     .collect::<Vec<_>>()
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The shared guard points all six profile variables into one
+    /// per-process directory, and the directories exist.
+    #[test]
+    fn isolate_process_env_covers_every_profile_variable() {
+        // config/resolve/discovery.rs tests set XDG_CONFIG_HOME for a while
+        // through tests::helpers::EnvGuard while holding CWD_LOCK.
+        let _cwd = crate::testutil::CWD_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        super::isolate_process_env();
+        let base = std::env::temp_dir().join(format!("vykar-tests-{}", std::process::id()));
+        for (var, dir) in [
+            ("HOME", "home"),
+            ("USERPROFILE", "home"),
+            ("XDG_CONFIG_HOME", "config"),
+            ("APPDATA", "config"),
+            ("XDG_CACHE_HOME", "cache"),
+            ("LOCALAPPDATA", "cache"),
+        ] {
+            assert_eq!(
+                std::env::var_os(var),
+                Some(base.join(dir).into_os_string()),
+                "{var}"
+            );
+            assert!(base.join(dir).is_dir(), "{dir}");
+        }
     }
 }

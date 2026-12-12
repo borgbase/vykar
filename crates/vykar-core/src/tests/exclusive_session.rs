@@ -201,7 +201,7 @@ fn success_is_kept_when_deregistration_fails() {
 
 #[test]
 fn the_action_flushes_its_session_before_deregistration() {
-    crate::testutil::init_test_environment();
+    crate::testing::isolate_process_env();
 
     let backend = MarkerBackend::new(false);
     let mut repo = small_pack_repo(&backend);
@@ -233,7 +233,7 @@ fn the_action_flushes_its_session_before_deregistration() {
 /// `sessions/x-<hex>.index`).
 #[test]
 fn a_failed_save_session_writes_the_journal() {
-    crate::testutil::init_test_environment();
+    crate::testing::isolate_process_env();
 
     let backend = MarkerBackend::new(false);
     let mut repo = small_pack_repo(&backend);

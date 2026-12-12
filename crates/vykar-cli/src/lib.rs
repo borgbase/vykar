@@ -134,35 +134,6 @@ pub(crate) fn run_cli(cli: Cli) -> ExitCode {
     run_all_repos(&cli, &repos, &mut service, json_command)
 }
 
-/// Point the per-user config and cache directories at a per-process temp
-/// directory, so tests that open repositories in-process never write into
-/// the developer's real home (installation ID, identity pins). Idempotent;
-/// call before the test's first repository open.
-#[cfg(test)]
-#[allow(unsafe_code)]
-pub(crate) fn init_test_environment() {
-    static INIT: std::sync::Once = std::sync::Once::new();
-    INIT.call_once(|| {
-        let base = std::env::temp_dir().join(format!("vykar-cli-unit-{}", std::process::id()));
-        let (home, config, cache) = (base.join("home"), base.join("config"), base.join("cache"));
-        for dir in [&home, &config, &cache] {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        // SAFETY: Rust 2024 marks env mutation as unsafe due to process-global
-        // races. This runs once behind `Once`, before the first repository
-        // open of whichever test calls it first; other tests read the
-        // environment only through `std::env`, which takes the same lock.
-        unsafe {
-            std::env::set_var("HOME", &home);
-            std::env::set_var("USERPROFILE", &home);
-            std::env::set_var("XDG_CONFIG_HOME", &config);
-            std::env::set_var("APPDATA", &config);
-            std::env::set_var("XDG_CACHE_HOME", &cache);
-            std::env::set_var("LOCALAPPDATA", &cache);
-        }
-    });
-}
-
 /// Effective `--repo` selector: the subcommand's flag wins over the top-level one.
 fn effective_repo_selector(cli: &Cli) -> Option<&str> {
     cli.command

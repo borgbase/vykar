@@ -475,7 +475,8 @@ pub(super) mod tests {
     use crate::repo::session_journal::{JOURNAL_WRITE_INTERVAL, PENDING_INDEX_OBJECT_CONTEXT};
     use crate::repo::sessions::session_index_key;
     use crate::repo::upload_queue::UPLOAD_QUEUE_HEADROOM;
-    use crate::testutil::{MemoryBackend, PackUploadBackend, init_test_environment};
+    use crate::testing::isolate_process_env;
+    use crate::testutil::{MemoryBackend, PackUploadBackend};
     use vykar_crypto::testing::DeterministicEngine;
     use vykar_types::error::VykarError;
 
@@ -566,7 +567,7 @@ pub(super) mod tests {
     }
 
     fn journal_session() -> WriteSession {
-        init_test_environment();
+        isolate_process_env();
         let mut ws = WriteSession::new(1 << 20, 1 << 20, 2, HashAlgorithm::Blake2b);
         ws.session_id = "s1".to_string();
         ws

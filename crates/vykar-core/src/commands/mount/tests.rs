@@ -585,7 +585,7 @@ fn uncached_reads_run_concurrently() {
     use crate::repo::pack::PackType;
     use crate::repo::{EncryptionMode, WriteSessionOptions};
 
-    crate::testutil::init_test_environment();
+    crate::testing::isolate_process_env();
     let rv = Arc::new(Rendezvous::default());
     let backend = RendezvousBackend {
         inner: crate::testutil::MemoryBackend::new(),
@@ -634,7 +634,7 @@ fn repo_with_chunks(datas: &[&[u8]]) -> (Arc<Repo>, Vec<ChunkId>) {
     use crate::repo::pack::PackType;
     use crate::repo::{EncryptionMode, WriteSessionOptions};
 
-    crate::testutil::init_test_environment();
+    crate::testing::isolate_process_env();
     let mut repo = Repo::init(
         Box::new(crate::testutil::MemoryBackend::new()),
         EncryptionMode::Aes256Gcm,

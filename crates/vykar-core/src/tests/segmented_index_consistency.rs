@@ -16,7 +16,7 @@ use crate::repo::ChunkerParams;
 use crate::repo::index_write::FoldPolicy;
 use crate::repo::pack::PackType;
 use crate::repo::{EncryptionMode, OpenOptions, Repo, WriteSessionOptions};
-use crate::testutil::init_test_environment;
+use crate::testing::isolate_process_env;
 
 #[derive(Debug, Clone)]
 enum Op {
@@ -77,7 +77,7 @@ fn open(repo_dir: &Path, cache: &Path, opts: OpenOptions) -> Repo {
 
 /// A v6 repository with the hard fold limit at `hard_segments` segments.
 fn fixture(hard_segments: usize) -> Fixture {
-    init_test_environment();
+    isolate_process_env();
     let dir = tempfile::tempdir().unwrap();
     let repo_dir = dir.path().join("repo");
     let scratch = dir.path().join("scratch");

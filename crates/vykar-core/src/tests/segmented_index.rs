@@ -64,7 +64,7 @@ struct Env {
 }
 
 fn init(format: RepoFormat) -> Env {
-    crate::testutil::init_test_environment();
+    crate::testing::isolate_process_env();
     let inner: Arc<dyn StorageBackend> = Arc::new(MemoryBackend::new());
     let cache = tempfile::tempdir().unwrap();
     let repo = Repo::init_at_format(

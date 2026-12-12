@@ -307,7 +307,7 @@ fn log_hook_errors(result: OpsResult<()>, ctx: &mut HookContext) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{cmd_append, cmd_touch, env_word};
+    use crate::testing::{cmd_append, cmd_touch, env_word};
     use vykar_types::error::VykarError;
 
     fn make_ctx(command: &str) -> HookContext {

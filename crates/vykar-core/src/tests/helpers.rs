@@ -2,10 +2,7 @@ use std::path::{Path, PathBuf};
 
 use crate::commands;
 use crate::compress::Compression;
-use crate::config::{
-    EncryptionConfig, EncryptionModeConfig, HooksConfig, RepositoryConfig, ResolvedRepo,
-    SourceEntry, SourceHooksConfig, VykarConfig,
-};
+use crate::config::{HooksConfig, RepositoryConfig, ResolvedRepo, SourceEntry, VykarConfig};
 use crate::index::{IndexBlob, LegacyChunkIndex};
 use crate::repo::format::{ObjectType, pack_object_streaming_with_context};
 use crate::repo::{OpenOptions, Repo, RepoConfig, RepoFormat};
@@ -13,29 +10,11 @@ use crate::snapshot::SnapshotStats;
 use crate::testing::TEST_PASSPHRASE;
 use vykar_crypto::CryptoEngine;
 
-// Re-exported so `helpers::init_test_environment()` call sites keep working
-// while a single `Once` governs the whole unit-test binary.
-pub use crate::testutil::init_test_environment;
-
-pub fn make_test_config(repo_dir: &Path) -> VykarConfig {
-    init_test_environment();
-
-    VykarConfig {
-        repository: RepositoryConfig {
-            url: repo_dir.to_string_lossy().to_string(),
-            min_pack_size: 32 * 1024 * 1024,
-            max_pack_size: 512 * 1024 * 1024,
-            ..Default::default()
-        },
-        encryption: EncryptionConfig {
-            mode: EncryptionModeConfig::Aes256Gcm,
-            passphrase: Some(TEST_PASSPHRASE.into()),
-            passcommand: None,
-        },
-        one_file_system: true,
-        ..Default::default()
-    }
-}
+// Shared with crates/vykar-core/tests/common and the frontends' tests;
+// re-exported so super::helpers::{...} imports keep working.
+pub use crate::testing::{
+    PAST_T_PACK, age_repo_objects, isolate_process_env, make_test_config, pass, source_entry,
+};
 
 pub fn init_repo(repo_dir: &Path) -> VykarConfig {
     let config = make_test_config(repo_dir);
@@ -57,11 +36,6 @@ pub(crate) fn make_single_writer(repo_dir: &Path) {
     };
     config.set_writer_mode(crate::repo::WriterMode::Single);
     std::fs::write(path, config.encode().unwrap()).unwrap();
-}
-
-/// The passphrase the config's repository opens with.
-pub fn pass(config: &VykarConfig) -> Option<&str> {
-    config.encryption.passphrase.as_deref()
 }
 
 /// The `IndexBlob` a v2/v3 binary writes at `index`: zstd-compressed msgpack,
@@ -148,22 +122,6 @@ pub(crate) fn downgrade_to_legacy(
     legacy
 }
 
-pub fn source_entry(path: &Path, label: &str) -> SourceEntry {
-    SourceEntry {
-        paths: vec![path.to_string_lossy().to_string()],
-        label: label.to_string(),
-        exclude: Vec::new(),
-        exclude_if_present: Vec::new(),
-        one_file_system: true,
-        git_ignore: false,
-        xattrs_enabled: false,
-        hooks: SourceHooksConfig::default(),
-        retention: None,
-        repos: Vec::new(),
-        command_dumps: Vec::new(),
-    }
-}
-
 pub fn resolved_repo(config: VykarConfig, sources: Vec<SourceEntry>) -> ResolvedRepo {
     ResolvedRepo {
         label: None,
@@ -175,7 +133,7 @@ pub fn resolved_repo(config: VykarConfig, sources: Vec<SourceEntry>) -> Resolved
 }
 
 pub fn open_local_repo(repo_dir: &Path) -> Repo {
-    init_test_environment();
+    isolate_process_env();
     let storage = Box::new(
         vykar_storage::local_backend::LocalBackend::new(repo_dir.to_str().unwrap()).unwrap(),
     );
@@ -239,7 +197,7 @@ pub fn load_snapshot_cache_from_disk(
 ) -> crate::repo::snapshot_cache::SnapshotListCache {
     use vykar_types::chunk_id::ChunkHasher;
 
-    init_test_environment();
+    isolate_process_env();
     let config_data = std::fs::read(repo_dir.join("config")).unwrap();
     let decoded = crate::repo::RepoConfig::decode(&config_data).unwrap();
     let format = decoded.validate().unwrap();
@@ -648,39 +606,6 @@ vykar_storage::delegate_storage_backend! {
         self.inner.delete(key)
     }
 }
-
-/// Move the mtime of every file under `<repo_dir>/<prefix>` back by `by`,
-/// so ages on the store's clock see those objects as that much older: a
-/// backup segment T_pack old is foldable and its additions sweepable, a
-/// pack T_pack old a deletable orphan. For a LocalBackend repository or a
-/// vykar-server's data dir.
-pub(crate) fn age_repo_objects(repo_dir: &Path, prefixes: &[&str], by: std::time::Duration) {
-    fn walk(dir: &Path, by: std::time::Duration) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                walk(&path, by);
-            } else {
-                let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
-                std::fs::File::options()
-                    .write(true)
-                    .open(&path)
-                    .unwrap()
-                    .set_modified(mtime - by)
-                    .unwrap();
-            }
-        }
-    }
-    for prefix in prefixes {
-        walk(&repo_dir.join(prefix), by);
-    }
-}
-
-/// 13 h: past T_pack (12 h) with room to spare.
-pub(crate) const PAST_T_PACK: std::time::Duration = std::time::Duration::from_secs(13 * 3600);
 
 /// "Now" on the store's clock for a handle in no session (tests that
 /// call compact or a fold directly): the local clock, which is a

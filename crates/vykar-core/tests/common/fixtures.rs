@@ -14,7 +14,7 @@ use vykar_core::config::{EncryptionModeConfig, VykarConfig};
 use vykar_core::repo::{EncryptionMode, OpenOptions, Repo};
 use vykar_storage::local_backend::LocalBackend;
 
-use super::{init_test_environment, make_test_config};
+use super::{isolate_process_env, make_test_config};
 
 /// One extracted fixture archive.
 pub struct Fixture {
@@ -119,7 +119,7 @@ pub fn archive_path(prefix: &str, mode: &str) -> PathBuf {
 /// Extract `tests/fixtures/{prefix}-{mode}.tar.gz`, asserting
 /// `meta.format_version == format_version`.
 pub fn extract(prefix: &str, mode: &str, format_version: u64) -> Fixture {
-    init_test_environment();
+    isolate_process_env();
 
     let archive = archive_path(prefix, mode);
     let tmp = tempfile::tempdir().unwrap();

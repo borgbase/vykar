@@ -218,7 +218,7 @@ mod tests {
     /// core cycle does. No prompt is reached: the passphrase is configured.
     #[test]
     fn conformance_bare_cycle() {
-        crate::init_test_environment();
+        vykar_core::testing::isolate_process_env();
         let tmp = tempfile::tempdir().unwrap();
         let repos = conformance::fixture(tmp.path());
 

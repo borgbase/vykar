@@ -11,6 +11,7 @@ use std::thread;
 use std::time::Duration;
 
 use tempfile::TempDir;
+use vykar_core::testing::isolate_process_env;
 
 const MIB: u64 = 1024 * 1024;
 const BACKUP_RSS_CAP_MIB: u64 = 512;
@@ -81,6 +82,8 @@ impl CliFixture {
     /// then run a 64 MiB Argon2id. Its identity pin and caches go where this
     /// fixture's vykar children look for them.
     fn init_repo(&self, cfg: &str) {
+        // This process opens the repository in-process; children get the
+        // fixture's own dirs through `test_env`.
         isolate_process_env();
         for repo in vykar_core::config::load_and_resolve(Path::new(cfg)).unwrap() {
             let mut config = repo.config;
@@ -216,30 +219,6 @@ fn write_test_config(config_path: &Path, repo_dir: &Path) {
         yaml_quote_path(repo_dir)
     );
     std::fs::write(config_path, config).unwrap();
-}
-
-/// Point this test process's own per-user directories at a per-process temp
-/// directory before it opens a repository in-process (see `cli_integration`).
-#[allow(unsafe_code)]
-fn isolate_process_env() {
-    static INIT: std::sync::Once = std::sync::Once::new();
-    INIT.call_once(|| {
-        let base = std::env::temp_dir().join(format!("vykar-mem-tests-{}", std::process::id()));
-        let (home, config, cache) = (base.join("home"), base.join("config"), base.join("cache"));
-        for dir in [&home, &config, &cache] {
-            std::fs::create_dir_all(dir).unwrap();
-        }
-        // SAFETY: Rust 2024 marks env mutation as unsafe due to process-global
-        // races. This runs once, before this process opens a repository.
-        unsafe {
-            std::env::set_var("HOME", &home);
-            std::env::set_var("USERPROFILE", &home);
-            std::env::set_var("XDG_CONFIG_HOME", &config);
-            std::env::set_var("APPDATA", &config);
-            std::env::set_var("XDG_CACHE_HOME", &cache);
-            std::env::set_var("LOCALAPPDATA", &cache);
-        }
-    });
 }
 
 fn parse_snapshot_name(output: &str) -> String {

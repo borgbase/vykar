@@ -6,8 +6,7 @@ use crate::app::service::{AppEvent, AppService, CycleRequest, HookedCommand, Rep
 use crate::app::{OpsError, StepErrorKind};
 use crate::config::{HooksConfig, ResolvedRepo};
 use crate::repo::control::{CancelToken, FnMutSink};
-use crate::testing::{TEST_PASSPHRASE, conformance};
-use crate::testutil::{cmd_append, cmd_touch};
+use crate::testing::{TEST_PASSPHRASE, cmd_append, cmd_touch, conformance};
 use vykar_types::error::VykarError;
 
 use super::helpers::{
@@ -395,7 +394,7 @@ fn accepted_passphrase_follows_the_source() {
 #[test]
 fn conformance_core_cycle() {
     let tmp = tempfile::tempdir().unwrap();
-    super::helpers::init_test_environment();
+    super::helpers::isolate_process_env();
     let repos = conformance::fixture(tmp.path());
     let report = AppService::new().run_cycle(
         &repos,

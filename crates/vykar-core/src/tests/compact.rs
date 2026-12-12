@@ -441,7 +441,7 @@ fn repo_on_recording_backend(
     crate::testutil::PutLog,
 ) {
     use crate::testutil::RecordingBackend;
-    crate::testutil::init_test_environment();
+    crate::testing::isolate_process_env();
     let (backend, log) = match listing {
         Listing::Plain => RecordingBackend::new(),
         Listing::Sized => RecordingBackend::with_sized_listing(),
@@ -598,7 +598,8 @@ mod server_side {
         TrailerPackType, framed_offsets, read_trailer_from_pack_bytes,
     };
     use crate::repo::{EncryptionMode, OpenOptions, Repo, RepoFormat};
-    use crate::testutil::{MemoryBackend, init_test_environment};
+    use crate::testing::isolate_process_env;
+    use crate::testutil::MemoryBackend;
     use vykar_protocol::{RepackOperationResult, RepackPlanRequest, RepackResultResponse};
     use vykar_storage::{
         BatchDelete, InnerBackend, ServerOp, ServerOps, StorageBackend, delegate_storage_backend,
@@ -822,7 +823,7 @@ mod server_side {
     }
 
     fn server_repo(mode: Mode, batch: bool, format: RepoFormat) -> (Repo, Log) {
-        init_test_environment();
+        isolate_process_env();
         let log = Log::default();
         let storage = Box::new(ServerRepackBackend {
             inner: MemoryBackend::new(),
@@ -1624,7 +1625,8 @@ mod store_clock_ages {
     use crate::repo::control::CancelToken;
     use crate::repo::pack::PackType;
     use crate::repo::{ChunkerParams, EncryptionMode, Repo, WriteSessionOptions};
-    use crate::testutil::{MemoryBackend, init_test_environment};
+    use crate::testing::isolate_process_env;
+    use crate::testutil::MemoryBackend;
     use vykar_storage::{InnerBackend, StorageBackend, StoreNow, delegate_storage_backend};
     use vykar_types::error::Result;
 
@@ -1742,7 +1744,7 @@ mod store_clock_ages {
     }
 
     fn young_orphans_kept_old_deleted(tree: bool) {
-        init_test_environment();
+        isolate_process_env();
         let backend = Arc::new(MtimeBackend::new(tree));
         let shared: Arc<dyn StorageBackend> = backend.clone();
         let mut repo = Repo::init(
@@ -1810,7 +1812,7 @@ mod store_clock_ages {
     /// No mtimes (and no reading of "now"): every orphan is kept.
     #[test]
     fn orphans_of_unknown_age_are_kept() {
-        init_test_environment();
+        isolate_process_env();
         let mut repo = Repo::init(
             Box::new(MemoryBackend::new()),
             EncryptionMode::Aes256Gcm,
@@ -1849,7 +1851,7 @@ fn repo_with_mtimes() -> (
     crate::repo::WriteSession,
     std::sync::Arc<crate::testutil::MemoryBackend>,
 ) {
-    crate::testutil::init_test_environment();
+    crate::testing::isolate_process_env();
     let mem = std::sync::Arc::new(crate::testutil::MemoryBackend::with_mtimes());
     let storage: std::sync::Arc<dyn vykar_storage::StorageBackend> = mem.clone();
     let repo = crate::repo::Repo::init(
@@ -2034,7 +2036,7 @@ fn a_pack_uploaded_during_the_mark_is_not_analysed() {
         }
     }
 
-    crate::testutil::init_test_environment();
+    crate::testing::isolate_process_env();
     let mem = Arc::new(crate::testutil::MemoryBackend::with_mtimes());
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(13 * 3600);
     let early = PackId::from_bytes([0x11; 32]).storage_key();

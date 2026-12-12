@@ -326,7 +326,7 @@ fn setup() -> (
     crate::config::VykarConfig,
     std::path::PathBuf,
 ) {
-    crate::testutil::init_test_environment();
+    crate::testing::isolate_process_env();
     let dir = tempfile::tempdir().unwrap();
     let repo_dir = dir.path().join("repo");
     let src_dir = dir.path().join("src");
@@ -570,7 +570,7 @@ fn pack_deleted_before_commit_fails_backup_batch_sizes() {
 /// Many session packs (one chunk per pack): verified by shard listings.
 #[test]
 fn pack_deleted_before_commit_fails_backup_many_packs() {
-    crate::testutil::init_test_environment();
+    crate::testing::isolate_process_env();
     let dir = tempfile::tempdir().unwrap();
     let repo_dir = dir.path().join("repo");
     let src = dir.path().join("src");
@@ -598,7 +598,7 @@ fn pack_deleted_before_commit_fails_backup_many_packs() {
 /// session pack it verified is present.
 #[test]
 fn many_pack_backup_commits() {
-    crate::testutil::init_test_environment();
+    crate::testing::isolate_process_env();
     let dir = tempfile::tempdir().unwrap();
     let repo_dir = dir.path().join("repo");
     let src = dir.path().join("src");

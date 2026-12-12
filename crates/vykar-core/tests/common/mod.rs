@@ -6,86 +6,27 @@
 #![allow(dead_code)]
 #![allow(clippy::unwrap_used)]
 #![allow(clippy::pedantic)]
-// Test-only env mutation; SAFETY per block.
-#![allow(unsafe_code)]
 
 use std::path::Path;
-use std::sync::Once;
 
 use vykar_core::commands;
 use vykar_core::commands::restore::{RestoreOptions, RestoreRequest, RestoreSelection};
 use vykar_core::compress::Compression;
-use vykar_core::config::{
-    EncryptionConfig, EncryptionModeConfig, RepositoryConfig, SourceEntry, SourceHooksConfig,
-    VykarConfig,
-};
+use vykar_core::config::VykarConfig;
 use vykar_core::repo::control::CancelToken;
 use vykar_core::repo::{ChunkerParams, EncryptionMode, OpenOptions, Repo};
 use vykar_core::snapshot::SnapshotStats;
 pub use vykar_core::testing::TEST_PASSPHRASE;
+// Not every binary uses every item (`dead_code` does not cover imports).
+#[allow(unused_imports)]
+pub use vykar_core::testing::{
+    PAST_T_PACK, age_repo_objects, isolate_process_env, make_test_config, pass, source_entry,
+};
 use vykar_storage::local_backend::LocalBackend;
 use vykar_types::hash::HashAlgorithm;
 use vykar_types::pack_id::PackId;
 
 pub mod fixtures;
-
-static TEST_ENV_INIT: Once = Once::new();
-
-/// Point `HOME`/`XDG_CACHE_HOME`/`XDG_CONFIG_HOME` at a per-process temp
-/// directory so tests never touch the developer's real cache or config
-/// directory (the installation ID). Idempotent.
-pub fn init_test_environment() {
-    TEST_ENV_INIT.call_once(|| {
-        let base = std::env::temp_dir().join(format!("vykar-tests-{}", std::process::id()));
-        let home = base.join("home");
-        let cache = base.join("cache");
-        let config = base.join("config");
-        let _ = std::fs::create_dir_all(&home);
-        let _ = std::fs::create_dir_all(&cache);
-        let _ = std::fs::create_dir_all(&config);
-        // SAFETY: Once::call_once runs this single-threaded at test-process
-        // startup before any threads are spawned.
-        unsafe {
-            std::env::set_var("HOME", &home);
-            std::env::set_var("XDG_CACHE_HOME", &cache);
-            // Windows reads these instead; without them the cache lands in the
-            // real user profile.
-            std::env::set_var("USERPROFILE", &home);
-            std::env::set_var("LOCALAPPDATA", &cache);
-            // The config directory (installation ID) wins over HOME when
-            // set in the developer's shell.
-            std::env::set_var("XDG_CONFIG_HOME", &config);
-            std::env::set_var("APPDATA", &config);
-        }
-    });
-}
-
-/// AES-256-GCM, local-backend config rooted at `repo_dir`, with the
-/// passphrase [`TEST_PASSPHRASE`].
-pub fn make_test_config(repo_dir: &Path) -> VykarConfig {
-    init_test_environment();
-
-    VykarConfig {
-        repository: RepositoryConfig {
-            url: repo_dir.to_string_lossy().to_string(),
-            min_pack_size: 32 * 1024 * 1024,
-            max_pack_size: 512 * 1024 * 1024,
-            ..Default::default()
-        },
-        encryption: EncryptionConfig {
-            mode: EncryptionModeConfig::Aes256Gcm,
-            passphrase: Some(TEST_PASSPHRASE.into()),
-            passcommand: None,
-        },
-        one_file_system: true,
-        ..Default::default()
-    }
-}
-
-/// The passphrase the config's repository opens with.
-pub fn pass(config: &VykarConfig) -> Option<&str> {
-    config.encryption.passphrase.as_deref()
-}
 
 /// commands::init::run with the cheap test KDF and the config's passphrase.
 pub fn init_repo(config: &VykarConfig) -> Repo {
@@ -95,7 +36,7 @@ pub fn init_repo(config: &VykarConfig) -> Repo {
 /// Repo::init on a local backend: AES-256-GCM, [`TEST_PASSPHRASE`], cheap
 /// KDF.
 pub fn init_local_repo(dir: &Path) -> Repo {
-    init_test_environment();
+    isolate_process_env();
     let storage = Box::new(LocalBackend::new(dir.to_str().unwrap()).unwrap());
     vykar_core::testing::with_cheap_kdf(|| {
         Repo::init(
@@ -112,7 +53,7 @@ pub fn init_local_repo(dir: &Path) -> Repo {
 
 /// Open the repository at `repo_dir` with the chunk index loaded.
 pub fn open_local_repo(repo_dir: &Path, passphrase: Option<&str>) -> Repo {
-    init_test_environment();
+    isolate_process_env();
     let storage = Box::new(LocalBackend::new(repo_dir.to_str().unwrap()).unwrap());
     Repo::open(storage, passphrase, None, OpenOptions::new().with_index()).unwrap()
 }
@@ -120,7 +61,7 @@ pub fn open_local_repo(repo_dir: &Path, passphrase: Option<&str>) -> Repo {
 /// Like [`open_local_repo`], but also enables the local file cache. Tests that
 /// exercise snapshot-cache behaviour must use the uncached variant.
 pub fn open_local_repo_cached(repo_dir: &Path, passphrase: Option<&str>) -> Repo {
-    init_test_environment();
+    isolate_process_env();
     let storage = Box::new(LocalBackend::new(repo_dir.to_str().unwrap()).unwrap());
     Repo::open(
         storage,
@@ -163,23 +104,6 @@ pub fn backup_source(
     )
     .unwrap()
     .stats
-}
-
-/// Single-path source entry with default hooks and no excludes.
-pub fn source_entry(path: &Path, label: &str) -> SourceEntry {
-    SourceEntry {
-        paths: vec![path.to_string_lossy().to_string()],
-        label: label.to_string(),
-        exclude: Vec::new(),
-        exclude_if_present: Vec::new(),
-        one_file_system: true,
-        git_ignore: false,
-        xattrs_enabled: false,
-        hooks: SourceHooksConfig::default(),
-        retention: None,
-        repos: Vec::new(),
-        command_dumps: Vec::new(),
-    }
 }
 
 /// Assert every `packs/<xx>/<id>` file in `repo_dir` is named by the `algo`
@@ -333,36 +257,4 @@ pub fn exercise_pack_naming(
     .unwrap();
     assert_eq!(std::fs::read(dest.join("pn-keep.bin")).unwrap(), keep);
     assert!(!dest.join("pn-drop.bin").exists());
-}
-
-/// 13 h: past T_pack (12 h), the age below which compact keeps a backup
-/// segment's entries and orphan packs.
-pub const PAST_T_PACK: std::time::Duration = std::time::Duration::from_secs(13 * 3600);
-
-/// Move the mtime of every file under `<repo_dir>/<prefix>` back by `by`:
-/// on the storage's clock those objects are that much older, so a compact
-/// sweeps a deleted snapshot's entries and deletes the packs it emptied.
-pub fn age_repo_objects(repo_dir: &Path, prefixes: &[&str], by: std::time::Duration) {
-    fn walk(dir: &Path, by: std::time::Duration) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                walk(&path, by);
-            } else {
-                let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
-                std::fs::File::options()
-                    .write(true)
-                    .open(&path)
-                    .unwrap()
-                    .set_modified(mtime - by)
-                    .unwrap();
-            }
-        }
-    }
-    for prefix in prefixes {
-        walk(&repo_dir.join(prefix), by);
-    }
 }

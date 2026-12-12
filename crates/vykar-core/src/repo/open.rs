@@ -747,7 +747,7 @@ mod tests {
     /// A repository whose index was persisted as a base, with its table
     /// file in `cache`.
     fn repo_with_caches(cache: &std::path::Path) -> (Arc<dyn StorageBackend>, Repo) {
-        crate::testutil::init_test_environment();
+        crate::testing::isolate_process_env();
         let inner: Arc<dyn StorageBackend> = Arc::new(MemoryBackend::new());
         let mut repo = Repo::init(
             Box::new(Arc::clone(&inner)),
@@ -804,7 +804,7 @@ mod tests {
     /// are the missing-key error. The same on a width-1 backend.
     #[test]
     fn open_error_precedence_of_config_and_keys() {
-        crate::testutil::init_test_environment();
+        crate::testing::isolate_process_env();
         let open = |inner: &Arc<dyn StorageBackend>, serial: bool| {
             let storage: Box<dyn StorageBackend> = if serial {
                 Box::new(SerialBackend(Arc::clone(inner)))

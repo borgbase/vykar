@@ -483,7 +483,7 @@ mod tests {
     /// cycle does.
     #[test]
     fn conformance_daemon_cycle() {
-        crate::init_test_environment();
+        vykar_core::testing::isolate_process_env();
         let tmp = tempfile::tempdir().unwrap();
         let repos = conformance::fixture(tmp.path());
         let mut service = AppService::new();

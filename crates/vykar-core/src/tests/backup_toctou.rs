@@ -25,7 +25,7 @@ use super::helpers::pass;
 use crate::commands::backup;
 
 fn init() {
-    crate::testutil::init_test_environment();
+    crate::testing::isolate_process_env();
 }
 
 fn write_file(path: &Path, bytes: &[u8]) {

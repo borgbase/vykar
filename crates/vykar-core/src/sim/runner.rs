@@ -375,7 +375,7 @@ impl Sim {
     /// history; time starts at the store clock.
     fn from_store(store: SimStore) -> Self {
         #[cfg(test)]
-        crate::testutil::init_test_environment();
+        crate::testing::isolate_process_env();
 
         let root = tempfile::tempdir().expect("sim root");
         // Never read or written: backup builds a LocalBackend for it and the

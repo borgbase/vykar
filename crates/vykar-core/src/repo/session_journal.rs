@@ -237,7 +237,8 @@ pub(super) mod tests {
     use super::*;
     use crate::index::PendingChunkEntry;
     use crate::repo::write_session::tests::test_crypto;
-    use crate::testutil::{MemoryBackend, init_test_environment};
+    use crate::testing::isolate_process_env;
+    use crate::testutil::MemoryBackend;
     use vykar_types::chunk_id::ChunkId;
     use vykar_types::pack_id::PackId;
 
@@ -310,7 +311,7 @@ pub(super) mod tests {
 
     #[test]
     fn dropping_journal_joins_background_write() {
-        init_test_environment();
+        isolate_process_env();
         let backend = Arc::new(SlowPutBackend::new());
         let storage: Arc<dyn StorageBackend> = backend.clone();
         let crypto: Arc<dyn CryptoEngine> = Arc::new(test_crypto());
@@ -330,7 +331,7 @@ pub(super) mod tests {
     /// outcome, instead of overwriting the slot.
     #[test]
     fn start_write_joins_a_running_write() {
-        init_test_environment();
+        isolate_process_env();
         let storage: Arc<dyn StorageBackend> = Arc::new(MemoryBackend::new());
         let crypto: Arc<dyn CryptoEngine> = Arc::new(test_crypto());
         let mut journal = SessionJournal::new();
@@ -359,7 +360,7 @@ pub(super) mod tests {
         use crate::index::{DecodedJournal, decode_pending_journal};
         use crate::repo::format::unpack_object_expect_with_context;
 
-        init_test_environment();
+        isolate_process_env();
         let crypto = test_crypto();
         for (packs, chunks) in [(1u8, 1u32), (2, 1000), (8, 5000)] {
             let storage = MemoryBackend::new();
@@ -422,7 +423,7 @@ pub(super) mod tests {
 
     #[test]
     fn write_best_effort_uses_session_key_and_marks_written() {
-        init_test_environment();
+        isolate_process_env();
         let storage = MemoryBackend::new();
         let crypto = test_crypto();
         let mut journal = SessionJournal::new();

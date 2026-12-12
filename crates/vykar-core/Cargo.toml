@@ -89,7 +89,7 @@ mount = ["dav-server", "tokio/rt-multi-thread", "tokio/macros", "tokio/net", "hy
 fuzzing = []
 # Test support for crates/vykar-core/tests/, vykar-cli and vykar-gui tests
 # (src/testing.rs: the cheap KDF, the quick auto-cipher selection, the test
-# passphrase) and the deterministic
+# passphrase, the process-env guard and shared test helpers) and the deterministic
 # engine of vykar-crypto, and the storage conformance suite
 # (vykar-storage/testing, src/tests/rest_server.rs). Not API; never enable in a
 # product build.

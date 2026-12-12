@@ -227,7 +227,7 @@ fn read_chunk_at_roundtrip() {
 // ---------------------------------------------------------------------------
 
 fn repo_on_recording_backend() -> (Repo, WriteSession, PutLog) {
-    crate::testutil::init_test_environment();
+    crate::testing::isolate_process_env();
     let (backend, log) = RecordingBackend::new();
     let repo = Repo::init(
         Box::new(backend),
@@ -520,7 +520,7 @@ fn file_cache_save_error_leaves_the_index_in_place() {
 fn init_rejects_oversized_max_pack_size() {
     use crate::repo::InitOptions;
 
-    crate::testutil::init_test_environment();
+    crate::testing::isolate_process_env();
 
     let min_pack = 32 * 1024 * 1024; // 32 MiB
 
@@ -573,7 +573,7 @@ fn flush_on_abort_writes_pending_index() {
     use crate::repo::InitOptions;
     use crate::repo::format::{ObjectType, unpack_object_expect_with_context};
 
-    crate::testutil::init_test_environment();
+    crate::testing::isolate_process_env();
 
     // Use tiny pack sizes so a single chunk triggers a flush.
     let small_config = InitOptions {
@@ -717,7 +717,7 @@ impl vykar_storage::StorageBackend for FailPackUploadsBackend {
 fn flush_on_abort_survives_pack_upload_failure() {
     use crate::repo::InitOptions;
 
-    crate::testutil::init_test_environment();
+    crate::testing::isolate_process_env();
 
     let small_config = InitOptions {
         min_pack_size: 256,
@@ -762,7 +762,7 @@ fn init_refuses_a_v3_repository_against_a_pre_blake3_server() {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
 
-    crate::testutil::init_test_environment();
+    crate::testing::isolate_process_env();
 
     // A pre-BLAKE3 /health body: no `protocol_version`, no `hashes`.
     let body = r#"{"status":"ok","version":"0.19.1"}"#;
@@ -878,7 +878,7 @@ fn init_refuses_a_v3_repository_against_a_pre_blake3_server() {
 
 #[test]
 fn init_creates_the_current_repository_format() {
-    crate::testutil::init_test_environment();
+    crate::testing::isolate_process_env();
 
     let repo = Repo::init(
         Box::new(MemoryBackend::new()),
@@ -906,7 +906,7 @@ fn init_creates_the_current_repository_format() {
 /// gate, not decoded with known semantics.
 #[test]
 fn open_rejects_an_unknown_repository_version() {
-    crate::testutil::init_test_environment();
+    crate::testing::isolate_process_env();
 
     let repo = Repo::init(
         Box::new(MemoryBackend::new()),
@@ -942,7 +942,7 @@ fn open_rejects_an_unknown_repository_version() {
 /// by its version, not with a parse error.
 #[test]
 fn open_rejects_a_newer_config_that_does_not_decode() {
-    crate::testutil::init_test_environment();
+    crate::testing::isolate_process_env();
 
     let repo = Repo::init(
         Box::new(MemoryBackend::new()),
@@ -986,7 +986,7 @@ fn open_rejects_a_newer_config_that_does_not_decode() {
 
 #[test]
 fn open_rejects_oversized_max_pack_size() {
-    crate::testutil::init_test_environment();
+    crate::testing::isolate_process_env();
 
     // Init a valid repo first.
     let storage = Box::new(MemoryBackend::new());
@@ -1029,7 +1029,7 @@ fn open_rejects_oversized_max_pack_size() {
 fn repo_with_small_packs(min_pack: u32, max_pack: u32) -> (Repo, WriteSession) {
     use crate::repo::InitOptions;
 
-    crate::testutil::init_test_environment();
+    crate::testing::isolate_process_env();
 
     let small_config = InitOptions {
         min_pack_size: min_pack,
@@ -1193,7 +1193,7 @@ fn save_state_rebases_pack_counters() {
 fn cross_session_pending_index_recovery() {
     use crate::repo::InitOptions;
 
-    crate::testutil::init_test_environment();
+    crate::testing::isolate_process_env();
 
     // Use tiny pack sizes so chunks trigger pack flushes.
     let small_config = InitOptions {
@@ -1352,7 +1352,7 @@ fn writes_reuse_the_live_table_without_a_cache_dir() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    crate::testutil::init_test_environment();
+    crate::testing::isolate_process_env();
     let mem: Arc<dyn vykar_storage::StorageBackend> = Arc::new(MemoryBackend::new());
     let mut repo = Repo::init(
         Box::new(Arc::clone(&mem)),
@@ -1489,7 +1489,7 @@ fn init_against_old_server(
     vykar_types::error::VykarError,
     std::sync::Arc<dyn vykar_storage::StorageBackend>,
 ) {
-    crate::testutil::init_test_environment();
+    crate::testing::isolate_process_env();
     let storage: std::sync::Arc<dyn vykar_storage::StorageBackend> =
         std::sync::Arc::new(ServerWithoutV6Dirs {
             inner: MemoryBackend::new(),

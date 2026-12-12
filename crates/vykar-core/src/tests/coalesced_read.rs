@@ -11,10 +11,11 @@ use crate::compress::Compression;
 use crate::repo::control::CancelToken;
 use crate::repo::pack::PackType;
 use crate::repo::{EncryptionMode, Repo, TreeChunkSource, WriteSession, WriteSessionOptions};
-use crate::testutil::{MemoryBackend, PutLog, RecordingBackend, init_test_environment};
+use crate::testing::isolate_process_env;
+use crate::testutil::{MemoryBackend, PutLog, RecordingBackend};
 
 fn repo_on_counting_backend() -> (Repo, WriteSession, PutLog) {
-    init_test_environment();
+    isolate_process_env();
     let (backend, log) = RecordingBackend::new();
     let repo = Repo::init(
         Box::new(backend),
@@ -437,7 +438,7 @@ fn repo_with_cancelling_backend(
     Arc<AtomicUsize>,
     Vec<vykar_types::chunk_id::ChunkId>,
 ) {
-    init_test_environment();
+    isolate_process_env();
     let flag = CancelToken::new();
     let reads = Arc::new(AtomicUsize::new(0));
     let backend = CancelOnFirstReadBackend {
@@ -643,7 +644,7 @@ delegate_storage_backend! {
 }
 
 fn repo_on_tuned_backend() -> (Repo, WriteSession, Arc<Probe>) {
-    init_test_environment();
+    isolate_process_env();
     let probe = Arc::new(Probe::default());
     probe.width.store(2, Ordering::SeqCst);
     let backend = TunedBackend {
@@ -946,7 +947,7 @@ delegate_storage_backend! {
 /// packs and with a repeated chunk, at both widths.
 #[test]
 fn coalesced_read_on_local_backend() {
-    init_test_environment();
+    isolate_process_env();
     let dir = tempfile::tempdir().unwrap();
     let width = Arc::new(AtomicUsize::new(1));
     let backend = LocalWidthBackend {

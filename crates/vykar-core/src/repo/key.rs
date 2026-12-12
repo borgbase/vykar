@@ -706,7 +706,7 @@ mod tests {
     use vykar_crypto::key::EncryptedKey;
 
     fn new_repo() -> Arc<dyn StorageBackend> {
-        crate::testutil::init_test_environment();
+        crate::testing::isolate_process_env();
         let inner: Arc<dyn StorageBackend> = Arc::new(MemoryBackend::new());
         Repo::init(
             Box::new(Arc::clone(&inner)),

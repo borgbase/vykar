@@ -26,7 +26,8 @@ use crate::repo::{
     ChunkInput, ChunkerParams, EncryptionMode, OpenOptions, Repo, TreeChunkSource,
     WriteSessionOptions,
 };
-use crate::testutil::{PutLog, RecordingBackend, init_test_environment};
+use crate::testing::isolate_process_env;
+use crate::testutil::{PutLog, RecordingBackend};
 
 use super::helpers::{backup_single_source_with, make_test_config, pass, source_entry};
 
@@ -63,7 +64,7 @@ fn cache_of(repo: &Repo) -> &TreeChunkCache {
 // ---------------------------------------------------------------------------
 
 fn memory_repo() -> (Repo, crate::repo::WriteSession, PutLog) {
-    init_test_environment();
+    isolate_process_env();
     let (backend, log) = RecordingBackend::new();
     let repo = Repo::init(
         Box::new(backend),

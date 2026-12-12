@@ -13,12 +13,13 @@ use crate::repo::control::CancelToken;
 use crate::repo::pack::PackType;
 use crate::repo::{Repo, WriteSessionOptions};
 use crate::snapshot::item::{Item, ItemType};
-use crate::testutil::{PutLog, RecordingBackend, init_test_environment};
+use crate::testing::isolate_process_env;
+use crate::testutil::{PutLog, RecordingBackend};
 
 type Loc = (ChunkId, PackId, u64, u32);
 
 fn repo_on_counting_backend() -> (Repo, crate::repo::WriteSession, PutLog) {
-    init_test_environment();
+    isolate_process_env();
     let (backend, log) = RecordingBackend::new();
     let repo = Repo::init(
         Box::new(backend),
@@ -34,7 +35,7 @@ fn repo_on_counting_backend() -> (Repo, crate::repo::WriteSession, PutLog) {
 }
 
 fn aes_repo_on_counting_backend() -> (Repo, crate::repo::WriteSession, PutLog) {
-    init_test_environment();
+    isolate_process_env();
     let (backend, log) = RecordingBackend::new();
     let repo = Repo::init(
         Box::new(backend),
@@ -279,7 +280,7 @@ fn move_pack(w: &mut Repo, dir: &std::path::Path, from: PackId, to: PackId) {
 /// and the stream completes.
 #[test]
 fn lazy_stream_follows_two_packs_moved_at_two_heads() {
-    init_test_environment();
+    isolate_process_env();
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("repo");
     std::fs::create_dir_all(&dir).unwrap();

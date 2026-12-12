@@ -162,6 +162,9 @@ mod tests {
 
     #[test]
     fn test_resolve_nothing_found() {
+        // Isolate first, so the XDG_CONFIG_HOME guard below restores the
+        // isolated value rather than the developer's.
+        crate::testing::isolate_process_env();
         let _lock = CWD_LOCK.lock().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let original = std::env::current_dir().unwrap();

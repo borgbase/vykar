@@ -20,9 +20,7 @@ use vykar_core::snapshot::item::ItemType;
 use vykar_storage::local_backend::LocalBackend;
 use vykar_types::error::VykarError;
 
-use crate::common::{
-    backup_source, init_test_environment, make_test_config, open_local_repo_cached,
-};
+use crate::common::{backup_source, isolate_process_env, make_test_config, open_local_repo_cached};
 
 /// [`common::init_local_repo`] with a write session begun over it.
 fn init_local_repo_with_session(dir: &std::path::Path) -> (Repo, WriteSession) {
@@ -3170,7 +3168,7 @@ fn maintenance_refuses_beside_a_live_session_guard() {
     use vykar_core::commands::util::with_exclusive_session;
     use vykar_core::repo::sessions;
 
-    init_test_environment();
+    isolate_process_env();
     let tmp = tempfile::tempdir().unwrap();
     let repo_dir = tmp.path().join("repo");
     std::fs::create_dir_all(&repo_dir).unwrap();
@@ -3226,7 +3224,7 @@ fn maintenance_reaps_session_older_than_45_minutes() {
     use vykar_core::commands::util::with_exclusive_session;
     use vykar_core::repo::sessions;
 
-    init_test_environment();
+    isolate_process_env();
     let tmp = tempfile::tempdir().unwrap();
     let repo_dir = tmp.path().join("repo");
     std::fs::create_dir_all(&repo_dir).unwrap();

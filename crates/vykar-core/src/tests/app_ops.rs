@@ -12,7 +12,7 @@ use crate::app::preflight::UnavailableRepo;
 use crate::app::{HookError, OpsError, OpsResult, SkipKind, SkipReason, StepError, StepErrorKind};
 use crate::config::{HooksConfig, ResolvedRepo, SourceHooksConfig};
 use crate::repo::control::{CancelToken, FnMutSink};
-use crate::testutil::{cmd_append, cmd_rename, env_word};
+use crate::testing::{cmd_append, cmd_rename, cmd_touch, env_word};
 use vykar_types::error::VykarError;
 
 use super::helpers::{
@@ -454,7 +454,7 @@ fn resolver_runs_once_after_before_hooks() {
     let marker = tmp.path().join("before_ran");
     let mut repo = local_repo(&tmp, &["src"]);
     let _env = prompt_only(&mut repo.config);
-    let before_cmd = crate::testutil::cmd_touch(&marker);
+    let before_cmd = cmd_touch(&marker);
     repo.repo_hooks = hooks(&[("before_backup", before_cmd.as_str())]);
     let mut prompt = ScriptedPrompt::new(&[Reply::Value(crate::testing::TEST_PASSPHRASE)]);
     let seen = marker.clone();

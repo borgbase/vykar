@@ -19,7 +19,7 @@ use crate::testutil::MemoryBackend;
 use super::helpers::{backup_single_source, make_test_config, pass};
 
 fn init(mem: &Arc<dyn StorageBackend>) -> Repo {
-    crate::testutil::init_test_environment();
+    crate::testing::isolate_process_env();
     Repo::init(
         Box::new(Arc::clone(mem)),
         EncryptionMode::Aes256Gcm,

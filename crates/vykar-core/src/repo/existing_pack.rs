@@ -156,7 +156,8 @@ fn stored_meta(
 mod tests {
     use super::*;
     use crate::repo::sessions::{self, MarkerReport, register_session};
-    use crate::testutil::{MemoryBackend, init_test_environment};
+    use crate::testing::isolate_process_env;
+    use crate::testutil::MemoryBackend;
     use vykar_storage::{InnerBackend, delegate_storage_backend};
 
     const HOUR: Duration = Duration::from_secs(3600);
@@ -224,7 +225,7 @@ mod tests {
     }
 
     fn with_marker(storage: &dyn StorageBackend) -> (ExistingPacks, Arc<SessionMarker>) {
-        init_test_environment();
+        isolate_process_env();
         let env = HostEnv::system();
         let registration = register_session(storage, "existing", &env).unwrap();
         let marker = Arc::new(SessionMarker::new(&registration));

@@ -17,7 +17,7 @@ use vykar_types::error::{Result, VykarError};
 use vykar_types::pack_id::PackId;
 
 use super::helpers::{
-    backup_single_source, init_repo, init_test_environment, make_test_config, open_local_repo, pass,
+    backup_single_source, init_repo, isolate_process_env, make_test_config, open_local_repo, pass,
 };
 
 /// Mock storage backend whose server returns a transient error from verify-packs.
@@ -474,7 +474,7 @@ fn test_server_fallback_no_stale_errors() {
 
 #[test]
 fn test_verify_pack_full_overflow_offset() {
-    init_test_environment();
+    isolate_process_env();
     let storage =
         LocalBackend::new(&tempfile::tempdir().unwrap().path().to_string_lossy()).unwrap();
     let crypto = vykar_crypto::testing::DeterministicEngine::new(
@@ -514,7 +514,7 @@ fn test_verify_pack_full_overflow_offset() {
 
 #[test]
 fn test_verify_pack_full_overflow_add() {
-    init_test_environment();
+    isolate_process_env();
     let storage =
         LocalBackend::new(&tempfile::tempdir().unwrap().path().to_string_lossy()).unwrap();
     let crypto = vykar_crypto::testing::DeterministicEngine::new(
@@ -2044,7 +2044,7 @@ fn sorted_dir_listing(dir: &std::path::Path) -> Vec<String> {
 /// copy, so an in-place AEAD decrypt of one does not corrupt the next.
 #[test]
 fn verify_pack_full_decodes_a_repeated_entry_under_aead() {
-    init_test_environment();
+    isolate_process_env();
     let mut repo = crate::repo::Repo::init(
         Box::new(crate::testutil::MemoryBackend::new()),
         crate::repo::EncryptionMode::Aes256Gcm,

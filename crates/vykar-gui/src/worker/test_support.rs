@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use vykar_core::config;
+pub(super) use vykar_core::testing::cmd_append;
 
 use crate::messages::{AppCommand, SnapshotRefresh, UiEvent};
 
@@ -23,7 +24,7 @@ pub(super) struct Harness {
 /// `<tmp>/config.yaml`. `build_yaml` gets the temp dir, so the config can point
 /// the repo, sources and `cache_dir` inside it.
 pub(super) fn harness(build_yaml: impl FnOnce(&Path) -> String) -> Harness {
-    crate::init_test_environment();
+    vykar_core::testing::isolate_process_env();
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("config.yaml");
     let yaml = build_yaml(tmp.path());
@@ -133,19 +134,4 @@ pub(super) fn drain_models(
         }
     }
     (logs, errors, models)
-}
-
-/// Hook command appending `line` (a literal word) to `path`, mirroring
-/// `vykar_core::testutil::cmd_append`, which is not visible outside core.
-pub(super) fn cmd_append(path: &Path, line: &str) -> String {
-    #[cfg(windows)]
-    {
-        let escaped = path.display().to_string().replace('\'', "''");
-        format!("Add-Content -Path '{escaped}' -Value {line}")
-    }
-
-    #[cfg(not(windows))]
-    {
-        format!("echo {line} >> '{}'", path.display())
-    }
 }

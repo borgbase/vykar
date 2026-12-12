@@ -158,7 +158,7 @@ fn large_file_shares_a_pack_with_the_files_before_it() {
 fn drift_in_a_later_segment_skips_the_file_and_keeps_its_chunks() {
     use std::io::Write;
 
-    crate::testutil::init_test_environment();
+    crate::testing::isolate_process_env();
     let _guard = crate::testutil::CWD_LOCK.lock().unwrap();
 
     let dir = tempfile::tempdir().unwrap();
@@ -348,7 +348,7 @@ fn many_walk_entries_behind_a_streamed_file_keep_walk_order() {
 fn drift_in_a_streamed_file_skips_it_and_keeps_its_chunks() {
     use std::io::Write;
 
-    crate::testutil::init_test_environment();
+    crate::testing::isolate_process_env();
     let _guard = crate::testutil::CWD_LOCK.lock().unwrap();
 
     let dir = tempfile::tempdir().unwrap();

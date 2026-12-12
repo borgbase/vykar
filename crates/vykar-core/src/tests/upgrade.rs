@@ -1515,7 +1515,7 @@ fn a_trailer_recorded_as_absent_is_repacked_once() {
 #[test]
 fn legacy_none_fixtures_are_refused_without_a_write() {
     for (prefix, version) in [("v2", 2u64), ("v3", 3)] {
-        crate::testutil::init_test_environment();
+        crate::testing::isolate_process_env();
         let archive = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures")
             .join(format!("{prefix}-none.tar.gz"));

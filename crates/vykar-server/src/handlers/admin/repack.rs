@@ -9,6 +9,7 @@ use vykar_protocol::{
 };
 
 use crate::error::ServerError;
+use crate::handlers::durable::create_dir_durable;
 use crate::state::{AppState, QuotaReservation};
 
 /// Maximum total output bytes a single repack plan may produce. Shared with the
@@ -301,20 +302,8 @@ fn execute_repack(
             }
 
             if let Some(parent) = new_pack_path.parent() {
-                let parent_existed = parent.exists();
-                std::fs::create_dir_all(parent).map_err(|e| format!("mkdir: {e}"))?;
-                // Fsync the newly-created ancestor chain up to data_dir (rare path).
-                if !parent_existed {
-                    let data_dir = state.inner.data_dir.as_path();
-                    let mut cursor = Some(parent);
-                    while let Some(dir) = cursor {
-                        vykar_common::fs::fsync_dir(dir).map_err(|e| format!("fsync dir: {e}"))?;
-                        if dir == data_dir {
-                            break;
-                        }
-                        cursor = dir.parent();
-                    }
-                }
+                create_dir_durable(parent, &state.inner.data_dir)
+                    .map_err(|e| format!("create pack dir: {e}"))?;
             }
 
             // `persist` consumes the owner; on failure the temp is dropped

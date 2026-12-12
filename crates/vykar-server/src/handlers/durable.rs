@@ -65,28 +65,45 @@ pub(crate) fn digest_mismatch(algo: HashAlgorithm, expected: &str, actual: &str)
     ))
 }
 
-/// Ensure `parent` exists. When it had to be created, fsync the new ancestor
-/// chain up to `data_dir` so the directory entries survive power loss (rare
-/// path — only when missing).
+/// Ensure `parent` exists off the async runtime; see [`create_dir_durable`].
 pub(crate) async fn ensure_parent_dir(
     state: &AppState,
     parent: &std::path::Path,
 ) -> Result<(), ServerError> {
-    let parent_existed = tokio::fs::try_exists(parent).await.unwrap_or(false);
-    tokio::fs::create_dir_all(parent)
+    let parent = parent.to_path_buf();
+    let data_dir = state.inner.data_dir.clone();
+    tokio::task::spawn_blocking(move || create_dir_durable(&parent, &data_dir))
         .await
-        .map_err(ServerError::from)?;
-    if !parent_existed {
-        let data_dir = state.inner.data_dir.as_path();
-        let mut cursor = Some(parent);
-        while let Some(dir) = cursor {
-            fsync_dir_async(dir.to_path_buf())
-                .await
-                .map_err(ServerError::from)?;
-            if dir == data_dir {
+        .map_err(|e| ServerError::Internal(e.to_string()))?
+        .map_err(ServerError::from)
+}
+
+/// Ensure `dir` exists. When it had to be created, fsync it and each ancestor
+/// in turn, innermost first, up to and including `data_dir`, so the new
+/// directory entries survive power loss (rare path — only when missing).
+/// Blocking.
+pub(crate) fn create_dir_durable(
+    dir: &std::path::Path,
+    data_dir: &std::path::Path,
+) -> std::io::Result<()> {
+    create_dir_durable_with(dir, data_dir, vykar_common::fs::fsync_dir)
+}
+
+fn create_dir_durable_with(
+    dir: &std::path::Path,
+    data_dir: &std::path::Path,
+    mut fsync_dir: impl FnMut(&std::path::Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let existed = dir.exists();
+    std::fs::create_dir_all(dir)?;
+    if !existed {
+        let mut cursor = Some(dir);
+        while let Some(d) = cursor {
+            fsync_dir(d)?;
+            if d == data_dir {
                 break;
             }
-            cursor = dir.parent();
+            cursor = d.parent();
         }
     }
     Ok(())
@@ -148,4 +165,50 @@ pub(crate) fn hash_reader(
         len += n as u64;
     }
     Ok((len, hasher.finalize_hex()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    fn record(dir: &Path, data_dir: &Path) -> Vec<PathBuf> {
+        let mut synced = Vec::new();
+        create_dir_durable_with(dir, data_dir, |d| {
+            synced.push(d.to_path_buf());
+            Ok(())
+        })
+        .unwrap();
+        synced
+    }
+
+    #[test]
+    fn new_chain_is_synced_innermost_first_up_to_data_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("repo");
+        std::fs::create_dir(&data_dir).unwrap();
+        let dir = data_dir.join("packs").join("ab");
+
+        let synced = record(&dir, &data_dir);
+
+        assert!(dir.is_dir());
+        assert_eq!(synced, vec![dir.clone(), data_dir.join("packs"), data_dir]);
+    }
+
+    #[test]
+    fn existing_dir_is_not_synced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("packs");
+        std::fs::create_dir(&dir).unwrap();
+
+        assert!(record(&dir, tmp.path()).is_empty());
+    }
+
+    #[test]
+    fn real_fsync_creates_the_chain() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("a").join("b");
+        create_dir_durable(&dir, tmp.path()).unwrap();
+        assert!(dir.is_dir());
+    }
 }

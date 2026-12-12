@@ -10,8 +10,7 @@ use super::case::{
     TraceEntry, backup_tree, free_actions, is_maintenance_step,
 };
 use super::signature::{Signature, classify};
-use crate::commands::backup::{self, BackupRequest, CommitInProgress, PendingCommit};
-use crate::compress::Compression;
+use crate::commands::backup::{self, CommitInProgress, PendingCommit};
 use crate::repo::control::{CancelToken, CommitEvent};
 use crate::repo::machine::StepKind;
 use crate::repo::{Committed, WriterMode};
@@ -23,8 +22,9 @@ use crate::sim::fault::{
 use crate::sim::gate::{GateId, GateRule};
 use crate::sim::history::ClientOp;
 use crate::sim::log::{OpRecord, key_class};
-use crate::sim::runner::{Call, GATE_TIMEOUT, RunResult, Sim, Spawned};
-use vykar_storage::StorageBackend;
+use crate::sim::runner::{
+    Call, GATE_TIMEOUT, RunResult, Sim, Spawned, backup_request, wrap_with_handle,
+};
 use vykar_types::error::VykarError;
 
 /// Real time to wait for the heartbeats to settle after a step.
@@ -591,24 +591,9 @@ impl<'c> Driver<'c> {
                 let mut cfg = started.cfg;
                 cfg.limits.threads = 1;
                 let handle = self.sim.store().handle(c);
-                let wrap = move |_: Box<dyn StorageBackend>| -> Box<dyn StorageBackend> {
-                    Box::new(handle.clone())
-                };
+                let wrap = wrap_with_handle(handle);
                 let source_paths = vec![src.to_string_lossy().into_owned()];
-                let req = BackupRequest {
-                    snapshot_name: &snapshot,
-                    passphrase: cfg.encryption.passphrase.as_deref(),
-                    source_paths: &source_paths,
-                    source_label: "sim",
-                    exclude_patterns: &[],
-                    exclude_if_present: &[],
-                    one_file_system: true,
-                    git_ignore: false,
-                    xattrs_enabled: false,
-                    compression: Compression::None,
-                    command_dumps: &[],
-                    verbose: false,
-                };
+                let req = backup_request(&cfg, &snapshot, &source_paths);
                 match backup::upload(
                     &cfg,
                     &req,

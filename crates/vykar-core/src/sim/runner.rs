@@ -20,7 +20,7 @@ use super::gate::{GateId, GateRule, Paused};
 use super::history::{
     ClientOp, ErrorRecord, History, Observation, ObservationCause, RunOutcome, RunRecord, classify,
 };
-use super::store::{SIM_PASSPHRASE, SimConfig, SimStore, StoreKind};
+use super::store::{SIM_PASSPHRASE, SimClient, SimConfig, SimStore, StoreKind};
 
 thread_local! {
     /// The store kind `Sim::new` uses on this thread (`with_store_kind`).
@@ -49,7 +49,6 @@ pub fn with_store_kind<T>(kind: StoreKind, f: impl FnOnce() -> T) -> T {
 use crate::commands::check::{self, RepairAction, RepairMode};
 use crate::commands::restore::{self, RestoreOptions, RestoreRequest, RestoreSelection};
 use crate::commands::{backup, compact, delete, prune, session_run, util};
-use crate::compress::Compression;
 use crate::config::{
     EncryptionConfig, EncryptionModeConfig, RepositoryConfig, RetentionConfig, VykarConfig,
 };
@@ -1120,24 +1119,9 @@ impl Sim {
                 let body: Body = Box::new(
                     move |store: &SimStore, cfg: VykarConfig, _: &Path, _: usize, env: HostEnv| {
                         let handle = store.handle(c);
-                        let wrap = move |_: Box<dyn StorageBackend>| -> Box<dyn StorageBackend> {
-                            Box::new(handle.clone())
-                        };
+                        let wrap = wrap_with_handle(handle);
                         let source_paths = vec![src.to_string_lossy().into_owned()];
-                        let req = backup::BackupRequest {
-                            snapshot_name: &snapshot,
-                            passphrase: cfg.encryption.passphrase.as_deref(),
-                            source_paths: &source_paths,
-                            source_label: "sim",
-                            exclude_patterns: &[],
-                            exclude_if_present: &[],
-                            one_file_system: true,
-                            git_ignore: false,
-                            xattrs_enabled: false,
-                            compression: Compression::None,
-                            command_dumps: &[],
-                            verbose: false,
-                        };
+                        let req = backup_request(&cfg, &snapshot, &source_paths);
                         let cancel = CancelToken::new();
                         let mut pending =
                             backup::upload(&cfg, &req, None, &cancel, Some(&wrap), env)
@@ -1281,26 +1265,11 @@ impl Sim {
         let body: Body = Box::new(
             move |store: &SimStore, cfg: VykarConfig, _: &Path, _: usize, env: HostEnv| {
                 let handle = store.handle(c);
-                let wrap = move |_: Box<dyn StorageBackend>| -> Box<dyn StorageBackend> {
-                    Box::new(handle.clone())
-                };
+                let wrap = wrap_with_handle(handle);
                 let source_paths = vec![src.to_string_lossy().into_owned()];
                 let outcome = backup::run_impl(
                     &cfg,
-                    backup::BackupRequest {
-                        snapshot_name: &snapshot,
-                        passphrase: cfg.encryption.passphrase.as_deref(),
-                        source_paths: &source_paths,
-                        source_label: "sim",
-                        exclude_patterns: &[],
-                        exclude_if_present: &[],
-                        one_file_system: true,
-                        git_ignore: false,
-                        xattrs_enabled: false,
-                        compression: Compression::None,
-                        command_dumps: &[],
-                        verbose: false,
-                    },
+                    backup_request(&cfg, &snapshot, &source_paths),
                     None,
                     &cancel,
                     Some(&wrap),
@@ -1479,6 +1448,30 @@ impl Sim {
         let obs = observe_store(&self.store, cause);
         self.insert_observation(obs);
     }
+}
+
+/// The request of every sim backup: [`testing::backup_request`] with the
+/// passphrase `cfg` carries ([`SIM_PASSPHRASE`]) and the source label
+/// `sim`.
+///
+/// [`testing::backup_request`]: crate::testing::backup_request
+pub(super) fn backup_request<'a>(
+    cfg: &'a VykarConfig,
+    snapshot: &'a str,
+    source_paths: &'a [String],
+) -> backup::BackupRequest<'a> {
+    backup::BackupRequest {
+        passphrase: cfg.encryption.passphrase.as_deref(),
+        ..crate::testing::backup_request(snapshot, source_paths, "sim")
+    }
+}
+
+/// The backend wrapper of a sim backup: it drops the backend the backup
+/// opened and uses `handle`, the client's handle on the sim store, instead.
+pub(super) fn wrap_with_handle(
+    handle: SimClient,
+) -> impl Fn(Box<dyn StorageBackend>) -> Box<dyn StorageBackend> {
+    move |_: Box<dyn StorageBackend>| -> Box<dyn StorageBackend> { Box::new(handle.clone()) }
 }
 
 /// Open the repository as delete, prune and compact do.

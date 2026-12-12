@@ -268,6 +268,32 @@ pub(crate) enum InitTarget {
 /// OS-generated files that don't make a directory "non-empty" for init.
 const IGNORED_DIR_ENTRIES: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini"];
 
+/// What an init that failed before writing `config` leaves behind: the
+/// probe directory, empty or holding only put-if-absent probe or temp-file
+/// debris. `Repo::init` refuses only an existing `config`, so it reuses it.
+fn is_failed_init_debris(entry: &std::fs::DirEntry) -> bool {
+    use vykar_core::storage::{PROBE_DIR, PUT_IF_ABSENT_PROBE_KEY_PREFIX, is_temp_file};
+
+    if entry.file_name() != PROBE_DIR.trim_end_matches('/')
+        || !entry.file_type().is_ok_and(|t| t.is_dir())
+    {
+        return false;
+    }
+    let Ok(children) = std::fs::read_dir(entry.path()) else {
+        return false;
+    };
+    children.into_iter().all(|child| {
+        let Ok(child) = child else { return false };
+        let name = child.file_name();
+        let Some(name) = name.to_str() else {
+            return false;
+        };
+        child.file_type().is_ok_and(|t| t.is_file())
+            && (format!("{PROBE_DIR}{name}").starts_with(PUT_IF_ABSENT_PROBE_KEY_PREFIX)
+                || is_temp_file(name))
+    })
+}
+
 pub(crate) fn classify_init_target(url: &str) -> InitTarget {
     let path = match vykar_core::storage::parse_repo_url(url) {
         Ok(vykar_core::storage::ParsedUrl::Local { path }) => path,
@@ -282,6 +308,7 @@ pub(crate) fn classify_init_target(url: &str) -> InitTarget {
                     !IGNORED_DIR_ENTRIES
                         .iter()
                         .any(|ignored| e.file_name() == *ignored)
+                        && !is_failed_init_debris(&e)
                 });
                 if has_content {
                     InitTarget::NotEmpty
@@ -351,6 +378,47 @@ mod tests {
         fn dir_with_unrelated_file_is_not_empty() {
             let tmp = tempfile::tempdir().unwrap();
             std::fs::write(tmp.path().join("notes.txt"), b"x").unwrap();
+            assert_eq!(classify(tmp.path()), InitTarget::NotEmpty);
+        }
+
+        #[test]
+        fn dir_with_only_failed_init_debris_is_offerable() {
+            let tmp = tempfile::tempdir().unwrap();
+            let sessions = tmp.path().join("sessions");
+            std::fs::create_dir(&sessions).unwrap();
+            assert_eq!(classify(tmp.path()), InitTarget::Offerable);
+
+            std::fs::write(sessions.join("vykar-probe-1-00ff"), b"x").unwrap();
+            std::fs::write(sessions.join(".tmp.abc123"), b"x").unwrap();
+            std::fs::write(tmp.path().join(".DS_Store"), b"x").unwrap();
+            assert_eq!(classify(tmp.path()), InitTarget::Offerable);
+        }
+
+        #[test]
+        fn sessions_dir_with_other_content_is_not_empty() {
+            let tmp = tempfile::tempdir().unwrap();
+            let sessions = tmp.path().join("sessions");
+            std::fs::create_dir(&sessions).unwrap();
+            std::fs::write(sessions.join("abc.json"), b"x").unwrap();
+            assert_eq!(classify(tmp.path()), InitTarget::NotEmpty);
+        }
+
+        #[test]
+        fn sessions_dir_with_probe_named_subdir_is_not_empty() {
+            let tmp = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(tmp.path().join("sessions").join("vykar-probe-x")).unwrap();
+            assert_eq!(classify(tmp.path()), InitTarget::NotEmpty);
+        }
+
+        #[test]
+        fn sessions_file_or_extra_dir_is_not_empty() {
+            let tmp = tempfile::tempdir().unwrap();
+            std::fs::write(tmp.path().join("sessions"), b"x").unwrap();
+            assert_eq!(classify(tmp.path()), InitTarget::NotEmpty);
+
+            let tmp = tempfile::tempdir().unwrap();
+            std::fs::create_dir(tmp.path().join("sessions")).unwrap();
+            std::fs::create_dir(tmp.path().join("keys")).unwrap();
             assert_eq!(classify(tmp.path()), InitTarget::NotEmpty);
         }
 

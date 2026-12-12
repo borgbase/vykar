@@ -50,7 +50,7 @@ The passphrase is requested interactively at init time. You can also supply it v
 vykar init
 ```
 
-This creates the repository structure at the configured URL and prompts for a passphrase. When the storage does not pass vykar's put-if-absent check, `init` also prints `Commit mode: single-writer (<reason>)`: backups on that repository commit one at a time (see [Commit mode](/maintenance#commit-mode)).
+This creates the repository structure at the configured URL and prompts for a passphrase. When the storage does not pass vykar's put-if-absent check, or the check cannot decide, `init` also prints `Commit mode: single-writer (<reason>)`: backups on that repository commit one at a time (see [Commit mode](/maintenance#commit-mode)).
 
 If your config has multiple repositories, use `--repo` / `-R` to initialize one entry at a time:
 

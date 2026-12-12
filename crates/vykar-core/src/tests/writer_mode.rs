@@ -7,28 +7,16 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
+use super::sim_helpers::{records, tree};
 use crate::config::RetentionConfig;
 use crate::repo::{Repo, WriterMode, WriterModeReport};
-use crate::sim::{ClientId, Invariant, OpKind, OpRecord, Sim, SimConfig, SourceTree, StoreKind};
+use crate::sim::{ClientId, Invariant, OpKind, OpRecord, Sim, SimConfig, StoreKind};
 use crate::testutil::MemoryBackend;
 use vykar_storage::{
     ConditionalSupport, ConditionalWrite, Created, InnerBackend, StorageBackend, Verifier,
     delegate_storage_backend,
 };
 use vykar_types::error::{Result, VykarError};
-
-fn tree(name: &str) -> SourceTree {
-    SourceTree::seeded(name, 2, 16 * 1024)
-}
-
-/// The records of `client`'s run `run`.
-fn records(sim: &Sim, client: ClientId, run: usize) -> Vec<OpRecord> {
-    sim.store()
-        .log()
-        .into_iter()
-        .filter(|r| r.client == client && r.run == Some(run))
-        .collect()
-}
 
 /// Every stored object outside `sessions/`, key → bytes.
 fn objects_outside_sessions(sim: &Sim) -> BTreeMap<String, Vec<u8>> {

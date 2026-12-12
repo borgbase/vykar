@@ -7,6 +7,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use super::sim_helpers::{head_creates, records, tree};
 use crate::compress::Compression;
 use crate::index::head::IndexHead;
 use crate::repo::ages::PUT_IF_ABSENT_PROBE_PREFIX;
@@ -20,21 +21,15 @@ use crate::sim::checker::open_observer;
 use crate::sim::history::{AllowedError, ErrorClass};
 use crate::sim::{
     Call, ClientId, ClientOp, FaultAction, FaultRule, GateRule, Invariant, KeyMatch, OpKind,
-    OpMatch, OpOutcome, OpRecord, Sim, SimConfig, SourceTree, StoreKind, ViolationKind,
+    OpMatch, OpOutcome, OpRecord, Sim, SimConfig, StoreKind, ViolationKind,
 };
 use vykar_types::error::VykarError;
-
-const FILE_SIZE: usize = 16 * 1024;
 
 fn sim_of(kind: StoreKind) -> Sim {
     Sim::with_config(SimConfig {
         kind,
         ..SimConfig::default()
     })
-}
-
-fn tree(name: &str) -> SourceTree {
-    SourceTree::seeded(name, 2, FILE_SIZE)
 }
 
 /// Invariants 1 to 4 and 12 (and 8): the data a conditional store keeps
@@ -48,22 +43,6 @@ const DATA_INVARIANTS: &[Invariant] = &[
     Invariant::AllowedErrors,
     Invariant::HeadsImmutable,
 ];
-
-/// The records of `client`'s run `run`.
-fn records(sim: &Sim, client: ClientId, run: usize) -> Vec<OpRecord> {
-    sim.store()
-        .log()
-        .into_iter()
-        .filter(|r| r.client == client && r.run == Some(run))
-        .collect()
-}
-
-fn head_creates(records: &[OpRecord]) -> Vec<&OpRecord> {
-    records
-        .iter()
-        .filter(|r| r.op == OpKind::PutIfAbsent && r.key.starts_with("index.h/"))
-        .collect()
-}
 
 /// The latest head, decoded through the observer.
 fn latest_head(sim: &Sim) -> IndexHead {

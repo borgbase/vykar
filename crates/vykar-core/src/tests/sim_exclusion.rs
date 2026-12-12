@@ -11,11 +11,12 @@
 //! lock these tests covered before exclusive sessions are the lock's own,
 //! deleted with it.
 
+use super::sim_helpers::{backup_call, records, tree};
 use crate::config::RetentionConfig;
 use crate::sim::history::{AllowedError, ErrorClass};
 use crate::sim::{
     Call, ClientId, FaultAction, FaultRule, GateId, GateRule, Invariant, KeyMatch, OpKind, OpMatch,
-    OpRecord, RunRecord, Sim, SimConfig, SourceTree, Spawned, StoreKind,
+    OpRecord, RunRecord, Sim, SimConfig, Spawned, StoreKind,
 };
 
 const BOTH_KINDS: [StoreKind; 2] = [StoreKind::Plain, StoreKind::Conditional];
@@ -25,17 +26,6 @@ fn sim_on(kind: StoreKind) -> Sim {
         kind,
         ..SimConfig::default()
     })
-}
-
-fn tree(seed: &str) -> SourceTree {
-    SourceTree::seeded(seed, 2, 16 * 1024)
-}
-
-fn backup_call(name: &str) -> Call {
-    Call::Backup {
-        snapshot: name.into(),
-        tree: tree(name),
-    }
 }
 
 /// The key `Call::Custom`'s held body probes: a gate on its EXISTS holds
@@ -78,14 +68,6 @@ fn exclusive_keys(sim: &Sim) -> Vec<String> {
         .keys("sessions/x-")
         .into_iter()
         .filter(|k| k.ends_with(".json"))
-        .collect()
-}
-
-fn records(sim: &Sim, c: ClientId, run: usize) -> Vec<OpRecord> {
-    sim.store()
-        .log()
-        .into_iter()
-        .filter(|r| r.client == c && r.run == Some(run))
         .collect()
 }
 

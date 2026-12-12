@@ -15,54 +15,17 @@
 //! judges a shared run's deletes (invariant 13 judges one only under an
 //! exclusive hold) flags a wrong delete (V3).
 
+use super::sim_helpers::{FILE_SIZE, backup_call, encrypted, head_creates, records, tree};
 use crate::repo::sessions::MarkerFlags;
 use crate::sim::history::{AllowedError, ErrorClass};
 use crate::sim::{
     Call, ClientId, FaultAction, FaultRule, GateRule, Invariant, KeyMatch, OpKind, OpMatch,
-    OpOutcome, OpRecord, Sim, SimConfig, SourceTree, StoreKind, ViolationKind,
+    OpOutcome, OpRecord, Sim, SourceTree, StoreKind, ViolationKind,
 };
-
-const FILE_SIZE: usize = 16 * 1024;
 
 /// T_pack and a minute: backup segments and orphan packs this old are
 /// no longer young.
 const PAST_T_PACK: std::time::Duration = std::time::Duration::from_secs(12 * 3600 + 60);
-
-fn tree(name: &str) -> SourceTree {
-    SourceTree::seeded(name, 2, FILE_SIZE)
-}
-
-fn backup_call(name: &str) -> Call {
-    Call::Backup {
-        snapshot: name.into(),
-        tree: tree(name),
-    }
-}
-
-/// An encrypted repository on a store of `kind`: multi-writer where the
-/// client's handle offers put-if-absent.
-fn encrypted(kind: StoreKind) -> Sim {
-    Sim::with_config(SimConfig {
-        kind,
-        ..SimConfig::default()
-    })
-}
-
-/// The records of `client`'s run `run`.
-fn records(sim: &Sim, client: ClientId, run: usize) -> Vec<OpRecord> {
-    sim.store()
-        .log()
-        .into_iter()
-        .filter(|r| r.client == client && r.run == Some(run))
-        .collect()
-}
-
-/// Head creates (put-if-absent of `index.h/`) among `recs`.
-fn head_creates(recs: &[OpRecord]) -> Vec<&OpRecord> {
-    recs.iter()
-        .filter(|r| r.op == OpKind::PutIfAbsent && r.key.starts_with("index.h/"))
-        .collect()
-}
 
 /// Writes under the legacy lock directory (`sessions::LEGACY_LOCKS_PREFIX`)
 /// among `recs`, which no v6 client makes.

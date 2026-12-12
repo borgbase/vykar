@@ -60,6 +60,7 @@ mod sim_driver;
 mod sim_exclusion;
 mod sim_exhaustive;
 mod sim_explore;
+mod sim_helpers;
 mod sim_regressions;
 mod single_writer;
 pub(crate) mod tree_cache;

@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use super::sim_helpers::{backup_call, records, tree};
 use crate::compress::Compression;
 use crate::repo::ages::T_PACK;
 use crate::repo::control::CommitEvent;
@@ -24,11 +25,9 @@ use crate::repo::{BackupCommit, Fence, OpenOptions, Repo, WriteSessionOptions, W
 use crate::sim::history::{AllowedError, ErrorClass};
 use crate::sim::{
     Call, ClientId, GateId, GateRule, Invariant, KeyMatch, OpKind, OpMatch, OpRecord, RunRecord,
-    Sim, SimConfig, SourceTree, Spawned, StoreKind,
+    Sim, SimConfig, Spawned, StoreKind,
 };
 use vykar_types::error::VykarError;
-
-const FILE_SIZE: usize = 16 * 1024;
 
 /// Past the session staleness (45 min): a marker unwritten this long is
 /// reaped.
@@ -39,26 +38,6 @@ fn sim_of(kind: StoreKind) -> Sim {
         kind,
         ..SimConfig::default()
     })
-}
-
-fn tree(name: &str) -> SourceTree {
-    SourceTree::seeded(name, 2, FILE_SIZE)
-}
-
-fn backup_call(name: &str) -> Call {
-    Call::Backup {
-        snapshot: name.into(),
-        tree: tree(name),
-    }
-}
-
-/// The records of `client`'s run `run`.
-fn records(sim: &Sim, client: ClientId, run: usize) -> Vec<OpRecord> {
-    sim.store()
-        .log()
-        .into_iter()
-        .filter(|r| r.client == client && r.run == Some(run))
-        .collect()
 }
 
 fn expect_class(run: &RunRecord, class: AllowedError) {

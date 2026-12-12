@@ -15,42 +15,13 @@
 //! `a_crashed_committing_marker_stops_blocking_after_45_minutes` (a
 //! single-writer store) moved to `tests::single_writer`.
 
+use super::sim_helpers::{backup_call, encrypted, records, tree};
 use crate::repo::control::CancelToken;
 use crate::sim::history::{AllowedError, ErrorClass};
 use crate::sim::{
     Call, ClientId, FaultAction, FaultRule, GateId, GateRule, Invariant, KeyMatch, OpKind, OpMatch,
-    OpRecord, Sim, SimConfig, SourceTree, Spawned, StoreKind, TimeMode,
+    OpRecord, Sim, Spawned, StoreKind, TimeMode,
 };
-
-const FILE_SIZE: usize = 16 * 1024;
-
-fn tree(name: &str) -> SourceTree {
-    SourceTree::seeded(name, 2, FILE_SIZE)
-}
-
-fn backup_call(name: &str) -> Call {
-    Call::Backup {
-        snapshot: name.into(),
-        tree: tree(name),
-    }
-}
-
-/// An encrypted repository on a store of `kind`.
-fn encrypted(kind: StoreKind) -> Sim {
-    Sim::with_config(SimConfig {
-        kind,
-        ..SimConfig::default()
-    })
-}
-
-/// The records of `client`'s run `run`.
-fn records(sim: &Sim, client: ClientId, run: usize) -> Vec<OpRecord> {
-    sim.store()
-        .log()
-        .into_iter()
-        .filter(|r| r.client == client && r.run == Some(run))
-        .collect()
-}
 
 /// Writes under the legacy lock directory (`sessions::LEGACY_LOCKS_PREFIX`),
 /// which no v6 client makes.

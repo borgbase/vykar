@@ -27,20 +27,18 @@ pub(super) struct BackupSession {
 
 impl BackupSession {
     /// Adopt the already-registered session into a heartbeat guard. On
-    /// failure the marker is deregistered before the error is returned.
+    /// failure [`sessions::SessionGuard::adopt`] has deleted the marker.
     pub(super) fn adopt(
         storage: &Arc<dyn StorageBackend>,
         registration: sessions::Registration,
         env: HostEnv,
     ) -> Result<Self> {
         let id = registration.session_id().to_string();
-        match sessions::SessionGuard::adopt(Arc::clone(storage), registration, env.clone()) {
-            Ok(g) => Ok(Self { id, guard: Some(g) }),
-            Err(e) => {
-                sessions::deregister_session(storage.as_ref(), &id, &env);
-                Err(e)
-            }
-        }
+        let guard = sessions::SessionGuard::adopt(Arc::clone(storage), registration, env)?;
+        Ok(Self {
+            id,
+            guard: Some(guard),
+        })
     }
 
     /// The session's marker record; `None` once the guard was handed off.

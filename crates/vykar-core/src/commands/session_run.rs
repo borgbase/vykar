@@ -240,8 +240,8 @@ pub(crate) fn with_exclusive_session_as<T>(
     {
         Ok(g) => g,
         Err(e) => {
+            // adopt deleted the marker on its failure.
             repo.clear_session_state();
-            sessions::deregister_session(raw.as_ref(), &id, &env);
             return Err(e);
         }
     };
@@ -302,17 +302,9 @@ pub(crate) fn with_maintenance_session<T>(
     let env = repo.host_env().clone();
     let id = format!("{:032x}", rand::random::<u128>());
     let registration = sessions::register_session_with(repo.storage().as_ref(), &id, &env, flags)?;
-    let guard = match sessions::SessionGuard::adopt(
-        Arc::clone(repo.storage()),
-        registration,
-        env.clone(),
-    ) {
-        Ok(g) => g,
-        Err(e) => {
-            sessions::deregister_session(repo.storage().as_ref(), &id, &env);
-            return Err(e);
-        }
-    };
+    // On failure adopt deletes the marker itself.
+    let guard =
+        sessions::SessionGuard::adopt(Arc::clone(repo.storage()), registration, env.clone())?;
     tracing::debug!(session_id = id, ?flags, "maintenance session registered");
     let session = MaintenanceSession { guard };
     if let Err(e) = repo.reread_writer_mode().and_then(|_| repo.commit_mode()) {

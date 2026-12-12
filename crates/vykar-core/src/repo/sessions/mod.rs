@@ -46,7 +46,7 @@ pub(crate) use register::{exclusive_listing, register_exclusive, register_sessio
 pub(crate) use contention::HeadWriter;
 #[cfg(test)]
 pub(crate) use heartbeat::{
-    HEARTBEAT_POLL, HEARTBEAT_THREAD_NAME, HeartbeatAction, HeartbeatSchedule,
+    FAIL_HEARTBEAT_SPAWN, HEARTBEAT_POLL, HEARTBEAT_THREAD_NAME, HeartbeatAction, HeartbeatSchedule,
 };
 #[cfg(test)]
 pub(crate) use marker::RefreshOutcome;

@@ -9,7 +9,7 @@ use vykar_storage::StorageBackend;
 use vykar_types::error::{Result, VykarError};
 
 use super::marker::{RefreshOutcome, SessionMarker};
-use super::register::{Registration, deregister_keys};
+use super::register::{Registration, deregister_keys, deregister_session};
 use super::{MARKER_GAP_LIMIT, REFRESH_INTERVAL};
 use crate::repo::host_env::{HostEnv, StopSignal};
 
@@ -17,6 +17,13 @@ use crate::repo::host_env::{HostEnv, StopSignal};
 pub(crate) const HEARTBEAT_POLL: std::time::Duration = std::time::Duration::from_secs(30);
 /// The longest wait before a failed marker PUT is tried again.
 pub(crate) const PUT_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(2 * 60);
+
+#[cfg(test)]
+thread_local! {
+    /// Set to make the heartbeat spawn on this thread fail (tests).
+    pub(crate) static FAIL_HEARTBEAT_SPAWN: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
 
 /// What the heartbeat does at one poll.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,6 +121,11 @@ impl SessionGuard {
     /// Adopt an already-registered session. Starts the refresh thread but
     /// does NOT call `register_session()` — the caller must have done that
     /// before opening the repo (mirrors backup's ordering).
+    ///
+    /// On failure (the heartbeat thread could not be spawned) the session's
+    /// registration marker is deleted ([`deregister_session`], best effort)
+    /// before the error is returned, so a caller never deregisters after a
+    /// failed adopt.
     pub fn adopt(
         storage: Arc<dyn StorageBackend>,
         registration: Registration,
@@ -121,12 +133,18 @@ impl SessionGuard {
     ) -> Result<Self> {
         let marker = Arc::new(SessionMarker::new(&registration));
         let stop = Arc::new(StopSignal::new());
-        let handle = Self::spawn_refresher(
+        let handle = match Self::spawn_refresher(
             Arc::clone(&storage),
             Arc::clone(&marker),
             Arc::clone(&stop),
             env.clone(),
-        )?;
+        ) {
+            Ok(h) => h,
+            Err(e) => {
+                deregister_session(storage.as_ref(), marker.session_id(), &env);
+                return Err(e);
+            }
+        };
         Ok(Self {
             storage,
             marker,
@@ -153,6 +171,12 @@ impl SessionGuard {
         stop: Arc<StopSignal>,
         env: HostEnv,
     ) -> Result<JoinHandle<()>> {
+        #[cfg(test)]
+        if FAIL_HEARTBEAT_SPAWN.with(std::cell::Cell::get) {
+            return Err(VykarError::Other(
+                "failed to spawn session refresh thread: injected".into(),
+            ));
+        }
         std::thread::Builder::new()
             .name(HEARTBEAT_THREAD_NAME.into())
             .spawn(move || {

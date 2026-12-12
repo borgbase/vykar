@@ -1595,6 +1595,24 @@ fn cleanup_keeps_the_journal_of_a_vanished_marker() {
     assert!(storage.exists("sessions/vanish.index").unwrap());
 }
 
+/// A failed adopt (the heartbeat thread did not spawn) deletes the marker
+/// itself and returns the error.
+#[test]
+fn failed_adopt_deregisters_the_session() {
+    let storage = Arc::new(FaultyBackend::default());
+    let (_time, env) = sim_env();
+    let registration = register_session(storage.as_ref(), "nospawn", &env).unwrap();
+    assert!(storage.exists(&session_marker_key("nospawn")).unwrap());
+
+    sessions::FAIL_HEARTBEAT_SPAWN.with(|f| f.set(true));
+    let result = SessionGuard::adopt(storage.clone(), registration, env.clone());
+    sessions::FAIL_HEARTBEAT_SPAWN.with(|f| f.set(false));
+
+    let err = result.err().expect("adopt failed");
+    assert!(err.to_string().contains("refresh thread"), "{err}");
+    assert!(session_keys(storage.as_ref()).is_empty());
+}
+
 #[test]
 fn deregistration_deletes_every_owned_key() {
     let storage = Arc::new(FaultyBackend::default());

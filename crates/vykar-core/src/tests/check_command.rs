@@ -4,7 +4,7 @@ use std::sync::Arc;
 use crate::commands;
 use crate::commands::check::{
     CheckError, IntegrityIssue, RepairAction, RepairMode, ServerVerifyOutcome,
-    process_verify_response, try_server_verify, verify_pack_full,
+    orphan_scan_for_test, process_verify_response, try_server_verify, verify_pack_full,
 };
 use crate::commands::restore::{RestoreOptions, RestoreRequest, RestoreSelection};
 use crate::index::ChunkIndexEntry;
@@ -1137,6 +1137,133 @@ fn bump_snapshot_version_on_disk(repo_dir: &std::path::Path, snapshot_name: &str
     repo.storage()
         .put(&entry.id.storage_key(), &packed)
         .unwrap();
+}
+
+/// Back up one snapshot "snap-a" and open the repository: its manifest
+/// holds snap-a only, so any other snapshot object is an orphan to the scan.
+fn repo_for_orphan_scan(tmp: &std::path::Path) -> (crate::config::VykarConfig, crate::repo::Repo) {
+    let repo_dir = tmp.join("repo");
+    let source_dir = tmp.join("source");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    std::fs::create_dir_all(&source_dir).unwrap();
+    std::fs::write(source_dir.join("file.txt"), b"orphan-scan").unwrap();
+
+    let config = init_repo(&repo_dir);
+    backup_single_source(&config, &source_dir, "src-a", "snap-a");
+    let repo = open_local_repo(&repo_dir);
+    (config, repo)
+}
+
+/// Pack `meta_bytes` as snapshot metadata under a fresh ID and store it
+/// outside the manifest.
+fn put_orphan_meta(
+    repo: &crate::repo::Repo,
+    meta_bytes: &[u8],
+) -> vykar_types::snapshot_id::SnapshotId {
+    use crate::repo::format::{ObjectType, pack_object_with_context};
+
+    let orphan = vykar_types::snapshot_id::SnapshotId::generate();
+    let packed = pack_object_with_context(
+        ObjectType::SnapshotMeta,
+        orphan.as_bytes(),
+        meta_bytes,
+        repo.crypto().as_ref(),
+    )
+    .unwrap();
+    repo.storage().put(&orphan.storage_key(), &packed).unwrap();
+    orphan
+}
+
+/// The issues naming `orphan`, by ID or in a `SnapshotReadFailed` label.
+fn orphan_issues(
+    issues: Vec<IntegrityIssue>,
+    orphan: vykar_types::snapshot_id::SnapshotId,
+) -> Vec<IntegrityIssue> {
+    issues
+        .into_iter()
+        .filter(|i| match i {
+            IntegrityIssue::CorruptSnapshot { snapshot_id, .. }
+            | IntegrityIssue::UnsupportedSnapshotVersion { snapshot_id, .. }
+            | IntegrityIssue::IncompatibleSnapshotEnvelope { snapshot_id, .. } => {
+                *snapshot_id == orphan
+            }
+            IntegrityIssue::SnapshotReadFailed { snapshot_name, .. } => {
+                snapshot_name.contains(&orphan.to_string())
+            }
+            _ => false,
+        })
+        .collect()
+}
+
+/// A too-new orphan (not in the manifest) is classified unsupported by the
+/// Phase 0 orphan scan, never corrupt: repair must not delete it.
+#[test]
+fn check_orphan_scan_classifies_too_new_orphan_as_unsupported() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (config, mut repo) = repo_for_orphan_scan(tmp.path());
+    let mut meta = crate::commands::list::load_snapshot_meta(&repo, "snap-a").unwrap();
+    meta.format_version = 999;
+    let orphan = put_orphan_meta(&repo, &rmp_serde::to_vec(&meta).unwrap());
+
+    let issues = orphan_issues(orphan_scan_for_test(&mut repo, &config).unwrap(), orphan);
+    assert_eq!(issues.len(), 1, "got: {issues:?}");
+    assert!(
+        matches!(
+            &issues[0],
+            IntegrityIssue::UnsupportedSnapshotVersion {
+                snapshot_id,
+                snapshot_name: None,
+                version: 999,
+            } if *snapshot_id == orphan
+        ),
+        "got: {issues:?}"
+    );
+}
+
+/// An orphan whose envelope is one field longer than this build's is
+/// classified as an incompatible envelope by the Phase 0 orphan scan.
+#[test]
+fn check_orphan_scan_classifies_longer_envelope_as_incompatible() {
+    use crate::snapshot::SNAPSHOT_META_FIELD_COUNT;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (config, mut repo) = repo_for_orphan_scan(tmp.path());
+    let meta = crate::commands::list::load_snapshot_meta(&repo, "snap-a").unwrap();
+    let mut bytes = rmp_serde::to_vec(&meta).unwrap();
+    assert_eq!(
+        bytes.first().copied(),
+        Some(0x90 | u8::try_from(SNAPSHOT_META_FIELD_COUNT).unwrap()),
+        "fixture assumes a {SNAPSHOT_META_FIELD_COUNT}-element fixarray"
+    );
+    bytes[0] = 0x90 | u8::try_from(SNAPSHOT_META_FIELD_COUNT + 1).unwrap();
+    bytes.push(0xC0); // nil — the hypothetical new field
+    let orphan = put_orphan_meta(&repo, &bytes);
+
+    let issues = orphan_issues(orphan_scan_for_test(&mut repo, &config).unwrap(), orphan);
+    assert_eq!(issues.len(), 1, "got: {issues:?}");
+    assert!(
+        matches!(
+            &issues[0],
+            IntegrityIssue::IncompatibleSnapshotEnvelope {
+                snapshot_id,
+                snapshot_name: None,
+                detail,
+            } if *snapshot_id == orphan && !detail.is_empty()
+        ),
+        "got: {issues:?}"
+    );
+}
+
+/// A healthy orphan raises no issue in the Phase 0 orphan scan.
+#[test]
+fn check_orphan_scan_ignores_healthy_orphan() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (config, mut repo) = repo_for_orphan_scan(tmp.path());
+    let meta = crate::commands::list::load_snapshot_meta(&repo, "snap-a").unwrap();
+    put_orphan_meta(&repo, &rmp_serde::to_vec(&meta).unwrap());
+
+    let issues = orphan_scan_for_test(&mut repo, &config).unwrap();
+    assert!(issues.is_empty(), "got: {issues:?}");
 }
 
 /// A snapshot written by a newer format version is classified as *unsupported*

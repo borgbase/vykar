@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use super::types::{CheckProgressEvent, IntegrityIssue, ItemImpact, emit_progress};
 use crate::commands::list::{
-    LISTING_BATCH_CHUNKS, LISTING_BATCH_STORED_BYTES, for_each_decoded_item,
+    LISTING_BATCH_CHUNKS, LISTING_BATCH_STORED_BYTES, decode_snapshot_meta, for_each_decoded_item,
     for_each_item_by_chunk, load_snapshot_meta_of,
 };
 use crate::commands::mark::{
@@ -14,10 +14,7 @@ use crate::compress::ChunkKind;
 use crate::config::VykarConfig;
 use crate::index::{ChunkIndexEntry, LiveIndex};
 use crate::repo::control::{CancelToken, EventSink};
-use crate::repo::format::{
-    BlobLocation, ChunkDecodeStage, ObjectType, decode_chunk_into,
-    unpack_object_expect_with_context,
-};
+use crate::repo::format::{BlobLocation, ChunkDecodeStage, decode_chunk_into};
 use crate::repo::manifest::SnapshotEntry;
 use crate::repo::pack::read_blob_from_pack;
 use crate::repo::pack_trailer::{
@@ -236,28 +233,37 @@ fn scan_key_copies(repo: &Repo) -> KeyScan {
     scan
 }
 
-/// Map a `SnapshotMeta` decode failure to an integrity issue.
+/// The integrity issue for a snapshot whose metadata
+/// [`decode_snapshot_meta`] refused, other than a transient I/O
+/// failure (the caller reports that as
+/// [`IntegrityIssue::SnapshotReadFailed`]).
 ///
-/// Only call this once the AEAD decrypt has succeeded. Authenticated
-/// decryption proves the bytes are intact and the key is right, so a
-/// positional-array length mismatch can only mean the writer used a different
-/// envelope — a newer vykar. Classifying that as
-/// [`IntegrityIssue::IncompatibleSnapshotEnvelope`] rather than
-/// `CorruptSnapshot` is what keeps `check --repair` from deleting another
-/// host's snapshot.
-fn classify_meta_decode_issue(
-    err: &rmp_serde::decode::Error,
-    meta_bytes: &[u8],
+/// [`VykarError::UnsupportedSnapshotVersion`] and
+/// [`VykarError::IncompatibleSnapshotEnvelope`] are raised only after
+/// the AEAD decrypt succeeded, which proves the blob is intact and the key is
+/// right: the writer was a newer vykar. Reporting them as their own issues
+/// rather than [`IntegrityIssue::CorruptSnapshot`] is what keeps
+/// `check --repair` from deleting another host's snapshot. Every other
+/// error (a failed decrypt, a wrong object type, an undecodable body) is
+/// corruption.
+fn meta_issue(
+    err: VykarError,
     snapshot_id: SnapshotId,
     snapshot_name: Option<String>,
 ) -> IntegrityIssue {
-    use crate::repo::snapshot_cache::{SkipReason, classify_decode_error};
-    match classify_decode_error(err, meta_bytes) {
-        reason @ SkipReason::IncompatibleEnvelope { .. } => {
+    match err {
+        VykarError::UnsupportedSnapshotVersion { version } => {
+            IntegrityIssue::UnsupportedSnapshotVersion {
+                snapshot_id,
+                snapshot_name,
+                version,
+            }
+        }
+        VykarError::IncompatibleSnapshotEnvelope { detail } => {
             IntegrityIssue::IncompatibleSnapshotEnvelope {
                 snapshot_id,
                 snapshot_name,
-                detail: reason.to_string(),
+                detail,
             }
         }
         _ => IntegrityIssue::CorruptSnapshot {
@@ -442,6 +448,23 @@ pub(crate) fn scan_for_test(
     })
 }
 
+/// Run [`integrity_scan`] with orphan detection on the manifest the
+/// repository holds now (no refresh), returning its issues.
+#[cfg(test)]
+pub(crate) fn orphan_scan_for_test(
+    repo: &mut Repo,
+    config: &VykarConfig,
+) -> Result<Vec<IntegrityIssue>> {
+    let opts = ScanOptions {
+        collect_chunk_refs: false,
+        detect_orphans: true,
+        verify_data: false,
+        skip_packs: None,
+        snapshot_sample: None,
+    };
+    Ok(integrity_scan(repo, config, &opts, None, &CancelToken::new())?.issues)
+}
+
 /// An [`IntegrityIssue::DuplicateSnapshotName`] for each name more than one
 /// of `entries` carries, by name; the IDs in the order of `entries`.
 pub(super) fn duplicate_names(entries: &[SnapshotEntry]) -> Vec<IntegrityIssue> {
@@ -514,47 +537,13 @@ pub(super) fn integrity_scan(
                 }
                 Ok(snapshot_id) => match repo.storage().get(key) {
                     Ok(Some(blob)) => {
-                        // Keep decrypt and decode failures separate: a decode
-                        // failure *after* a successful decrypt is a version
-                        // skew, not corruption, and repair must not delete it.
-                        match unpack_object_expect_with_context(
-                            &blob,
-                            ObjectType::SnapshotMeta,
-                            snapshot_id.as_bytes(),
-                            repo.crypto().as_ref(),
-                        ) {
-                            Err(_) => {
-                                issues.push(IntegrityIssue::CorruptSnapshot {
-                                    snapshot_id,
-                                    snapshot_name: None,
-                                });
-                            }
-                            Ok(meta_bytes) => {
-                                match rmp_serde::from_slice::<crate::snapshot::SnapshotMeta>(
-                                    &meta_bytes,
-                                ) {
-                                    // A too-new blob whose envelope still
-                                    // matches deserializes fine: classify
-                                    // unsupported, never corrupt.
-                                    Ok(meta)
-                                        if meta.format_version
-                                            > crate::snapshot::CURRENT_FORMAT_VERSION =>
-                                    {
-                                        issues.push(IntegrityIssue::UnsupportedSnapshotVersion {
-                                            snapshot_id,
-                                            snapshot_name: None,
-                                            version: meta.format_version,
-                                        });
-                                    }
-                                    Ok(_) => {}
-                                    Err(e) => issues.push(classify_meta_decode_issue(
-                                        &e,
-                                        &meta_bytes,
-                                        snapshot_id,
-                                        None,
-                                    )),
-                                }
-                            }
+                        // Shared with Phase 1: a too-new version or a foreign
+                        // envelope after a successful decrypt is a newer
+                        // writer, not corruption (see meta_issue).
+                        if let Err(e) =
+                            decode_snapshot_meta(&snapshot_id, &blob, repo.crypto().as_ref())
+                        {
+                            issues.push(meta_issue(e, snapshot_id, None));
                         }
                     }
                     Ok(None) => {
@@ -610,32 +599,6 @@ pub(super) fn integrity_scan(
         // By the entry's own object: several objects can carry one name.
         let meta = match load_snapshot_meta_of(repo, entry) {
             Ok(m) => m,
-            Err(VykarError::UnsupportedSnapshotVersion { version }) => {
-                // The envelope decoded — the blob is intact, just too new.
-                // Classify as unsupported (never corrupt) and skip walking
-                // item_ptrs, since we can't trust a future item layout.
-                pass.issues
-                    .push(IntegrityIssue::UnsupportedSnapshotVersion {
-                        snapshot_id: entry.id,
-                        snapshot_name: Some(entry.name.clone()),
-                        version,
-                    });
-                passes.push(pass);
-                continue;
-            }
-            Err(VykarError::IncompatibleSnapshotEnvelope { detail }) => {
-                // Decrypt succeeded and only the positional layout differs, so
-                // the blob is intact and was written by a newer vykar. Same
-                // treatment as a too-new format version: report, never repair.
-                pass.issues
-                    .push(IntegrityIssue::IncompatibleSnapshotEnvelope {
-                        snapshot_id: entry.id,
-                        snapshot_name: Some(entry.name.clone()),
-                        detail,
-                    });
-                passes.push(pass);
-                continue;
-            }
             // A cancelled storage read is not corruption (see below).
             Err(e @ VykarError::Interrupted) => return Err(e),
             // Listed when the repository was opened, its object gone now:
@@ -656,10 +619,11 @@ pub(super) fn integrity_scan(
                         detail: format!("load metadata: {e}"),
                     });
                 } else {
-                    pass.issues.push(IntegrityIssue::CorruptSnapshot {
-                        snapshot_id: entry.id,
-                        snapshot_name: Some(entry.name.clone()),
-                    });
+                    // Too new or a foreign envelope: reported, never
+                    // repaired, and item_ptrs is not walked since a future
+                    // item layout can't be trusted. Anything else is corrupt.
+                    pass.issues
+                        .push(meta_issue(e, entry.id, Some(entry.name.clone())));
                 }
                 passes.push(pass);
                 continue;
@@ -1674,7 +1638,7 @@ mod tests {
     /// even where libzstd's streaming decoder would accept it.
     #[test]
     fn verify_single_chunk_rejects_frame_restore_rejects() {
-        use crate::repo::format::pack_object_with_context;
+        use crate::repo::format::{ObjectType, pack_object_with_context};
         use vykar_crypto::testing::DeterministicEngine;
         use vykar_types::chunk_id::ChunkHasher;
         use vykar_types::hash::HashAlgorithm;

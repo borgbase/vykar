@@ -57,9 +57,6 @@ pub fn ensure_snapshot_view_index(repo: &mut Repo) -> Result<()> {
     repo.load_chunk_index_for_snapshot_view()
 }
 
-/// `(chunk_id, pack_id, pack_offset, stored_size)` of one item-stream chunk.
-pub(crate) type ChunkLoc = (ChunkId, PackId, u64, u32);
-
 /// Upper bound on one range read of [`LazyItemStream`]. Smaller than the
 /// coalesced tree-chunk reads' 16 MiB cap because the raw window stays resident
 /// while its chunks are decoded; item-stream chunks average about 32 KiB
@@ -73,11 +70,11 @@ const LAZY_WINDOW_GAP: u64 = 256 * 1024;
 pub(crate) fn resolve_from_index(
     index: &crate::index::LiveIndex,
     ids: &[ChunkId],
-) -> Result<Vec<ChunkLoc>> {
+) -> Result<Vec<BlobLocation>> {
     ids.iter()
         .map(|id| {
             let e = index.get(id).ok_or(VykarError::ChunkNotInIndex(*id))?;
-            Ok((*id, e.pack_id, e.pack_offset, e.stored_size))
+            Ok(e.blob_location(*id))
         })
         .collect()
 }
@@ -109,7 +106,7 @@ pub struct LazyItemStream<'a> {
     storage: Arc<dyn StorageBackend>,
     crypto: Arc<dyn CryptoEngine>,
     cancel: &'a CancelToken,
-    chunks: Vec<ChunkLoc>,
+    chunks: Vec<BlobLocation>,
     /// Re-resolves the chunks of a pack that answered 404.
     relocation: RelocationSource,
     /// The last error came from the 404 path, which re-resolved already.
@@ -187,7 +184,7 @@ impl<'a> LazyItemStream<'a> {
     /// `retry: false` disables the re-resolve on a failed read.
     pub(crate) fn for_test(
         repo: &Repo,
-        chunks: Vec<ChunkLoc>,
+        chunks: Vec<BlobLocation>,
         retry: bool,
         window_max: u64,
         cancel: &'a CancelToken,
@@ -219,7 +216,7 @@ impl<'a> LazyItemStream<'a> {
     #[cfg(test)]
     pub(crate) fn for_test_with_cache(
         repo: &Repo,
-        chunks: Vec<ChunkLoc>,
+        chunks: Vec<BlobLocation>,
         retry: bool,
         window_max: u64,
         cancel: &'a CancelToken,
@@ -251,26 +248,32 @@ impl<'a> LazyItemStream<'a> {
         let overflow = |pack: &PackId| {
             VykarError::InvalidFormat(format!("pack offset overflow in item stream (pack {pack})"))
         };
-        let &(_, pack, start, size) = self
+        let first_at = *self
             .chunks
             .get(first)
             .ok_or_else(|| VykarError::Other("item stream window out of range".into()))?;
+        let (pack, start) = (first_at.pack_id, first_at.pack_offset);
         let mut end = start
-            .checked_add(u64::from(size))
+            .checked_add(u64::from(first_at.stored_size))
             .ok_or_else(|| overflow(&pack))?;
         let mut next = first + 1;
-        while let Some(&(id, p, offset, size)) = self.chunks.get(next) {
-            if p != pack || offset < end {
+        while let Some(at) = self.chunks.get(next) {
+            if at.pack_id != pack || at.pack_offset < end {
                 break;
             }
             // A cached chunk is decoded from the cache, not downloaded.
-            if self.cache.as_ref().is_some_and(|c| c.contains(&id)) {
+            if self
+                .cache
+                .as_ref()
+                .is_some_and(|c| c.contains(&at.chunk_id))
+            {
                 break;
             }
-            let blob_end = offset
-                .checked_add(u64::from(size))
+            let blob_end = at
+                .pack_offset
+                .checked_add(u64::from(at.stored_size))
                 .ok_or_else(|| overflow(&pack))?;
-            if offset - end > LAZY_WINDOW_GAP || blob_end - start > self.window_max {
+            if at.pack_offset - end > LAZY_WINDOW_GAP || blob_end - start > self.window_max {
                 break;
             }
             end = blob_end;
@@ -315,19 +318,20 @@ impl<'a> LazyItemStream<'a> {
             self.window_end = end_chunk;
             self.reads += 1;
         }
-        let &(chunk_id, pack_id, offset, stored_size) = self
+        let at = *self
             .chunks
             .get(idx)
             .ok_or_else(|| VykarError::Other("item stream chunk out of range".into()))?;
-        let blob = usize::try_from(offset - self.window_start)
+        let blob = usize::try_from(at.pack_offset - self.window_start)
             .ok()
             .and_then(|local| {
                 self.window
-                    .get(local..local.checked_add(stored_size as usize)?)
+                    .get(local..local.checked_add(at.stored_size as usize)?)
             })
             .ok_or_else(|| {
                 VykarError::Other(format!(
-                    "blob extends beyond downloaded range in pack {pack_id}"
+                    "blob extends beyond downloaded range in pack {}",
+                    at.pack_id
                 ))
             })?;
         // Decode a copy: after a failed decode the window is kept and the
@@ -336,12 +340,7 @@ impl<'a> LazyItemStream<'a> {
         let mut plaintext = Vec::new();
         decode_chunk_into(
             &mut raw,
-            BlobLocation {
-                chunk_id,
-                pack_id,
-                pack_offset: offset,
-                stored_size,
-            },
+            at,
             self.crypto.as_ref(),
             None,
             ChunkKind::Tree,
@@ -349,7 +348,7 @@ impl<'a> LazyItemStream<'a> {
             &mut plaintext,
         )?;
         if let Some(cache) = &self.cache {
-            cache.insert(&chunk_id, blob);
+            cache.insert(&at.chunk_id, blob);
         }
         self.cur = plaintext;
         self.pos = 0;
@@ -362,11 +361,11 @@ impl<'a> LazyItemStream<'a> {
     /// longer has is [`VykarError::ChunkRemovedDuringRead`].
     fn relocate_rest(&mut self, pack: &PackId) -> Result<()> {
         let at: Vec<usize> = (self.next..self.chunks.len())
-            .filter(|&i| self.chunks.get(i).is_some_and(|c| c.1 == *pack))
+            .filter(|&i| self.chunks.get(i).is_some_and(|c| c.pack_id == *pack))
             .collect();
         let ids: Vec<ChunkId> = at
             .iter()
-            .filter_map(|&i| self.chunks.get(i).map(|c| c.0))
+            .filter_map(|&i| self.chunks.get(i).map(|c| c.chunk_id))
             .collect();
         let located = self.relocation.relocator().relocate(pack, &ids)?;
         for (i, loc) in at.into_iter().zip(located) {
@@ -375,13 +374,19 @@ impl<'a> LazyItemStream<'a> {
             };
             match loc {
                 relocate::Located::Gone => {
-                    return Err(VykarError::ChunkRemovedDuringRead { chunk_id: chunk.0 });
+                    return Err(VykarError::ChunkRemovedDuringRead {
+                        chunk_id: chunk.chunk_id,
+                    });
                 }
                 relocate::Located::At {
                     pack_id,
                     pack_offset,
                     stored_size,
-                } => *chunk = (chunk.0, pack_id, pack_offset, stored_size),
+                } => {
+                    chunk.pack_id = pack_id;
+                    chunk.pack_offset = pack_offset;
+                    chunk.stored_size = stored_size;
+                }
             }
         }
         Ok(())
@@ -394,19 +399,13 @@ impl<'a> LazyItemStream<'a> {
         let Some(cache) = &self.cache else {
             return false;
         };
-        let Some(&(chunk_id, pack_id, pack_offset, stored_size)) = self.chunks.get(idx) else {
+        let Some(&at) = self.chunks.get(idx) else {
             return false;
         };
-        let Some(mut stored) = cache.get(&chunk_id) else {
+        let Some(mut stored) = cache.get(&at.chunk_id) else {
             return false;
         };
         let mut plaintext = Vec::new();
-        let at = BlobLocation {
-            chunk_id,
-            pack_id,
-            pack_offset,
-            stored_size,
-        };
         if let Err(e) = decode_chunk_into(
             &mut stored,
             at,
@@ -416,8 +415,11 @@ impl<'a> LazyItemStream<'a> {
             false,
             &mut plaintext,
         ) {
-            tracing::debug!("tree-chunk cache: entry {chunk_id} does not decode: {e:?}");
-            cache.remove(&chunk_id);
+            tracing::debug!(
+                "tree-chunk cache: entry {} does not decode: {e:?}",
+                at.chunk_id
+            );
+            cache.remove(&at.chunk_id);
             return false;
         }
         self.cur = plaintext;
@@ -445,7 +447,7 @@ impl<'a> LazyItemStream<'a> {
                 // When the retry cannot be set up, the read error is the one
                 // to report, not the retry's.
                 let rest = self.chunks.get(self.next..).unwrap_or_default();
-                let ids: Vec<ChunkId> = rest.iter().map(|c| c.0).collect();
+                let ids: Vec<ChunkId> = rest.iter().map(|c| c.chunk_id).collect();
                 let resolved = Repo::fetch_full_index(self.storage.as_ref(), self.crypto.as_ref())
                     .and_then(|index| resolve_from_index(&index, &ids));
                 let resolved = match resolved {

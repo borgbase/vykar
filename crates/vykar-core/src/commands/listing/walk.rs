@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use crate::index::hasher::ChunkIdHashMap;
 use crate::repo::control::CancelToken;
+use crate::repo::format::BlobLocation;
 use crate::repo::{Repo, TreeChunkSource};
 use crate::snapshot::item::Item;
 use vykar_types::chunk_id::ChunkId;
@@ -146,7 +147,7 @@ pub(crate) struct WalkStats {
 }
 
 /// A resolved tree chunk: (slot or stream position, chunk location).
-pub(crate) type Located = (usize, (ChunkId, PackId, u64, u32));
+pub(crate) type Located = (usize, BlobLocation);
 
 /// Cut `located` into consecutive batches of at most `max_chunks` chunks
 /// and `max_stored` stored bytes, in the order given; a batch holds at
@@ -160,7 +161,7 @@ pub(crate) fn cut_batches_with(
     let mut start = 0;
     let mut bytes = 0u64;
     for (i, (_, loc)) in located.iter().enumerate() {
-        let size = u64::from(loc.3);
+        let size = u64::from(loc.stored_size);
         if i > start && (i - start >= max_chunks || bytes + size > max_stored) {
             batches.push(&located[start..i]);
             start = i;
@@ -273,11 +274,11 @@ fn reread_failed_batch(
     let mut ends = Vec::new();
     let mut start = 0;
     while start < batch.len() {
-        let pack = batch[start].1.1;
+        let pack = batch[start].1.pack_id;
         let end = start
             + batch[start..]
                 .iter()
-                .take_while(|(_, loc)| loc.1 == pack)
+                .take_while(|(_, loc)| loc.pack_id == pack)
                 .count();
         let run = &batch[start..end];
         let locs: Vec<_> = run.iter().map(|(_, loc)| *loc).collect();
@@ -322,7 +323,7 @@ fn reread_failed_batch(
     }
     if failed.is_empty() {
         // The batch is sorted by pack.
-        let mut packs: Vec<PackId> = batch.iter().map(|(_, loc)| loc.1).collect();
+        let mut packs: Vec<PackId> = batch.iter().map(|(_, loc)| loc.pack_id).collect();
         packs.dedup();
         let packs: Vec<String> = packs.iter().map(PackId::to_string).collect();
         tracing::warn!(
@@ -433,7 +434,7 @@ where
     for k in 0..set.len() {
         let id = set.id(k);
         match index.get(id) {
-            Some(e) => located.push((k, (*id, e.pack_id, e.pack_offset, e.stored_size))),
+            Some(e) => located.push((k, e.blob_location(*id))),
             None => match on_error {
                 OnChunkError::Abort => return Err(VykarError::ChunkNotInIndex(*id)),
                 OnChunkError::Record => collect(k, ChunkOutcome::NotInIndex)?,
@@ -441,10 +442,10 @@ where
         }
     }
     located.sort_unstable_by(|a, b| {
-        a.1.1
+        a.1.pack_id
             .as_bytes()
-            .cmp(b.1.1.as_bytes())
-            .then(a.1.2.cmp(&b.1.2))
+            .cmp(b.1.pack_id.as_bytes())
+            .then(a.1.pack_offset.cmp(&b.1.pack_offset))
     });
 
     let mut buf: Vec<u8> = Vec::new();
@@ -479,7 +480,10 @@ where
         stats.read_time += read_started.elapsed();
         stats.batches += 1;
         stats.chunks += batch.len();
-        stats.stored_bytes += batch.iter().map(|(_, loc)| u64::from(loc.3)).sum::<u64>();
+        stats.stored_bytes += batch
+            .iter()
+            .map(|(_, loc)| u64::from(loc.stored_size))
+            .sum::<u64>();
         stats.plaintext_bytes += buf.len() as u64;
 
         let decode_started = Instant::now();
@@ -562,12 +566,12 @@ mod tests {
     fn loc(slot: usize, pack: u8, offset: u64, size: u32) -> Located {
         (
             slot,
-            (
-                ChunkId::from_bytes([slot as u8; 32]),
-                PackId::from_bytes([pack; 32]),
-                offset,
-                size,
-            ),
+            BlobLocation {
+                chunk_id: ChunkId::from_bytes([slot as u8; 32]),
+                pack_id: PackId::from_bytes([pack; 32]),
+                pack_offset: offset,
+                stored_size: size,
+            },
         )
     }
 

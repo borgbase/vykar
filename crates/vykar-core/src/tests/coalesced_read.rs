@@ -9,6 +9,7 @@ use vykar_types::error::{Result, VykarError};
 
 use crate::compress::Compression;
 use crate::repo::control::CancelToken;
+use crate::repo::format::BlobLocation;
 use crate::repo::pack::PackType;
 use crate::repo::{EncryptionMode, Repo, TreeChunkSource, WriteSession, WriteSessionOptions};
 use crate::testing::isolate_process_env;
@@ -48,20 +49,12 @@ fn store_chunks(
     ids
 }
 
-/// Resolve chunk IDs to (ChunkId, PackId, offset, stored_size) tuples via the index.
-fn resolve_chunks(
-    repo: &Repo,
-    ids: &[vykar_types::chunk_id::ChunkId],
-) -> Vec<(
-    vykar_types::chunk_id::ChunkId,
-    vykar_types::pack_id::PackId,
-    u64,
-    u32,
-)> {
+/// Resolve chunk IDs to their locations via the index.
+fn resolve_chunks(repo: &Repo, ids: &[vykar_types::chunk_id::ChunkId]) -> Vec<BlobLocation> {
     ids.iter()
         .map(|id| {
             let entry = repo.chunk_index().get(id).unwrap();
-            (*id, entry.pack_id, entry.pack_offset, entry.stored_size)
+            entry.blob_location(*id)
         })
         .collect()
 }
@@ -76,7 +69,7 @@ fn adjacent_blobs_coalesce_into_single_read() {
     assert_eq!(
         chunks
             .iter()
-            .map(|c| c.1)
+            .map(|c| c.pack_id)
             .collect::<std::collections::HashSet<_>>()
             .len(),
         1,
@@ -148,7 +141,7 @@ fn cross_pack_grouping() {
 
     // Verify they're in different packs.
     assert_ne!(
-        chunks[0].1, chunks[1].1,
+        chunks[0].pack_id, chunks[1].pack_id,
         "expected chunks in different packs"
     );
 
@@ -282,7 +275,7 @@ fn large_gap_splits_into_separate_reads() {
     assert_eq!(
         all_chunks
             .iter()
-            .map(|c| c.1)
+            .map(|c| c.pack_id)
             .collect::<std::collections::HashSet<_>>()
             .len(),
         1,
@@ -292,7 +285,8 @@ fn large_gap_splits_into_separate_reads() {
     // Request only A and B, skipping the gap chunk.
     // The gap between A's end and B's start is > 256 KiB (the gap chunk sits between them).
     let chunks = resolve_chunks(&repo, &[id_a, id_b]);
-    let gap_between = chunks[1].2 - (chunks[0].2 + chunks[0].3 as u64);
+    let gap_between =
+        chunks[1].pack_offset - (chunks[0].pack_offset + chunks[0].stored_size as u64);
     assert!(
         gap_between > 256 * 1024,
         "gap {gap_between} should exceed MAX_COALESCE_GAP (256 KiB) to force a split"
@@ -483,7 +477,7 @@ fn coalesced_read_cancels_between_range_reads() {
     assert_eq!(
         chunks
             .iter()
-            .map(|c| c.1)
+            .map(|c| c.pack_id)
             .collect::<std::collections::HashSet<_>>()
             .len(),
         3,
@@ -760,7 +754,7 @@ fn parallel_read_returns_the_earliest_failing_group() {
     let packs = store_packs(&mut repo, &mut ws, &[1; 6]);
     let ids: Vec<ChunkId> = packs.iter().map(|p| p[0].0).collect();
     let chunks = resolve_chunks(&repo, &ids);
-    let missing_pack = chunks[1].1;
+    let missing_pack = chunks[1].pack_id;
 
     repo.storage().delete(&missing_pack.storage_key()).unwrap();
     flip_byte_in_stored_blob(&repo, &ids[4]);
@@ -875,7 +869,7 @@ fn duplicate_sorting_after_its_first_slot_fills_every_slot() {
     let input = [ids[2], ids[0], ids[2], ids[1], ids[0]];
     let chunks = resolve_chunks(&repo, &input);
     assert!(
-        chunks[0].2 > chunks[1].2,
+        chunks[0].pack_offset > chunks[1].pack_offset,
         "the repeated chunk must be stored after the next one"
     );
     let parts: Vec<Vec<u8>> = input
@@ -907,8 +901,10 @@ fn two_ids_at_one_location_is_an_error() {
     let packs = store_packs(&mut repo, &mut ws, &[2, 1]);
     let ids = [packs[0][0].0, packs[0][1].0, packs[1][0].0];
     let mut chunks = resolve_chunks(&repo, &ids);
-    let (_, pack, offset, size) = chunks[0];
-    chunks[1] = (chunks[1].0, pack, offset, size);
+    chunks[1] = BlobLocation {
+        chunk_id: chunks[1].chunk_id,
+        ..chunks[0]
+    };
 
     for width in [1, 4] {
         probe.width.store(width, Ordering::SeqCst);

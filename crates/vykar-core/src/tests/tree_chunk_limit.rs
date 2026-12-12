@@ -5,7 +5,6 @@
 
 use vykar_types::chunk_id::ChunkId;
 use vykar_types::error::VykarError;
-use vykar_types::pack_id::PackId;
 
 use crate::commands;
 use crate::commands::backup::ListingWriter;
@@ -13,14 +12,13 @@ use crate::commands::check::{CheckRequest, IntegrityIssue};
 use crate::commands::list::{LazyItemStream, for_each_decoded_item, load_snapshot_items};
 use crate::compress::Compression;
 use crate::repo::control::CancelToken;
+use crate::repo::format::BlobLocation;
 use crate::repo::{TreeChunkSource, WriteSessionOptions};
 use crate::snapshot::item::{ChunkRef, Item, ItemType};
 use crate::snapshot::listing_writer::override_max_tree_chunk_len;
 
 use super::helpers::{make_test_config, open_local_repo, pass, try_backup_single_source};
 use super::mark::{Fx, decode_items, encode_items, replace_tree_chunk_with};
-
-type Loc = (ChunkId, PackId, u64, u32);
 
 /// The file-data chunk limit, which tree chunks used to be decoded with.
 const DATA_LIMIT: usize = 32 << 20;
@@ -103,15 +101,19 @@ fn zstd_tree_chunk_above_data_limit_round_trips() {
     let ptrs = listing.finish(&repo, &mut ws).unwrap().item_ptrs;
     assert_eq!(ptrs.len(), 1);
     crate::testutil::save_and_resume(&mut repo, &mut ws);
-    let locs: Vec<Loc> = ptrs
+    let locs: Vec<BlobLocation> = ptrs
         .iter()
         .map(|id| {
             let e = repo.chunk_index().get(id).unwrap();
-            (*id, e.pack_id, e.pack_offset, e.stored_size)
+            e.blob_location(*id)
         })
         .collect();
     // Stored compressed (random IDs still leave the sizes and framing).
-    assert!((locs[0].3 as usize) < encoded.len(), "{}", locs[0].3);
+    assert!(
+        (locs[0].stored_size as usize) < encoded.len(),
+        "{}",
+        locs[0].stored_size
+    );
 
     let read = |source| {
         let mut out = Vec::new();
@@ -265,11 +267,11 @@ fn listing_writer_refuses_an_oversized_tree_chunk() {
     let ptrs = listing.finish(&repo, &mut ws).unwrap().item_ptrs;
     crate::testutil::save_and_resume(&mut repo, &mut ws);
     let mut out = Vec::new();
-    let locs: Vec<Loc> = ptrs
+    let locs: Vec<BlobLocation> = ptrs
         .iter()
         .map(|id| {
             let e = repo.chunk_index().get(id).unwrap();
-            (*id, e.pack_id, e.pack_offset, e.stored_size)
+            e.blob_location(*id)
         })
         .collect();
     repo.read_tree_chunks_split(

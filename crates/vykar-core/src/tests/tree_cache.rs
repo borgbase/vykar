@@ -20,6 +20,7 @@ use crate::commands::restore::{RestoreOptions, RestoreRequest, RestoreSelection}
 use crate::compress::Compression;
 use crate::config::{RetentionConfig, VykarConfig};
 use crate::repo::control::CancelToken;
+use crate::repo::format::BlobLocation;
 use crate::repo::pack::PackType;
 use crate::repo::tree_cache::TreeChunkCache;
 use crate::repo::{
@@ -32,8 +33,6 @@ use crate::testutil::{PutLog, RecordingBackend};
 use super::helpers::{backup_single_source_with, make_test_config, pass, source_entry};
 
 use crate::testing::TEST_PASSPHRASE;
-
-type Loc = (ChunkId, PackId, u64, u32);
 
 /// The chunk IDs of the entries under `root`.
 fn cached_ids(root: &Path) -> HashSet<ChunkId> {
@@ -85,7 +84,7 @@ fn store_tree_chunks(
     repo: &mut Repo,
     ws: &mut crate::repo::WriteSession,
     n: usize,
-) -> (Vec<u8>, Vec<Loc>) {
+) -> (Vec<u8>, Vec<BlobLocation>) {
     let mut stream = Vec::new();
     let mut ids = Vec::new();
     for i in 0..n {
@@ -102,13 +101,13 @@ fn store_tree_chunks(
         .iter()
         .map(|id| {
             let e = repo.chunk_index().get(id).unwrap();
-            (*id, e.pack_id, e.pack_offset, e.stored_size)
+            e.blob_location(*id)
         })
         .collect();
     (stream, locs)
 }
 
-fn read(repo: &Repo, locs: &[Loc], source: TreeChunkSource) -> Vec<u8> {
+fn read(repo: &Repo, locs: &[BlobLocation], source: TreeChunkSource) -> Vec<u8> {
     let mut out = Vec::new();
     repo.read_tree_chunks_split(locs, &mut out, &mut Vec::new(), &CancelToken::new(), source)
         .unwrap();
@@ -116,9 +115,13 @@ fn read(repo: &Repo, locs: &[Loc], source: TreeChunkSource) -> Vec<u8> {
 }
 
 /// The stored bytes of `loc` in its pack (one range read).
-fn pack_bytes(repo: &Repo, loc: &Loc) -> Vec<u8> {
+fn pack_bytes(repo: &Repo, loc: &BlobLocation) -> Vec<u8> {
     repo.storage()
-        .get_range(&loc.1.storage_key(), loc.2, u64::from(loc.3))
+        .get_range(
+            &loc.pack_id.storage_key(),
+            loc.pack_offset,
+            u64::from(loc.stored_size),
+        )
         .unwrap()
         .unwrap()
 }
@@ -138,7 +141,7 @@ fn store_caches_new_tree_chunks_as_stored_bytes_only() {
     let cache = cache_of(&repo);
     for loc in &locs {
         assert_eq!(
-            cache.get(&loc.0).unwrap(),
+            cache.get(&loc.chunk_id).unwrap(),
             pack_bytes(&repo, loc),
             "entry differs from the pack"
         );
@@ -227,7 +230,7 @@ fn a_miss_downloads_and_fills() {
     assert_eq!(read(&repo, &locs, TreeChunkSource::CacheFirst), stream);
     assert!(log.get_range_count() > 0);
     for loc in &locs {
-        assert!(cache_of(&repo).contains(&loc.0), "not filled");
+        assert!(cache_of(&repo).contains(&loc.chunk_id), "not filled");
     }
     log.reset_get_range_count();
     assert_eq!(read(&repo, &locs, TreeChunkSource::CacheFirst), stream);
@@ -238,7 +241,7 @@ fn a_miss_downloads_and_fills() {
 fn a_corrupt_entry_is_replaced_from_storage() {
     let (mut repo, mut ws, log) = memory_repo();
     let (stream, locs) = store_tree_chunks(&mut repo, &mut ws, 5);
-    let path = cache_of(&repo).entry_path(&locs[2].0);
+    let path = cache_of(&repo).entry_path(&locs[2].chunk_id);
     let mut bytes = std::fs::read(&path).unwrap();
     *bytes.last_mut().unwrap() ^= 0x01;
     std::fs::write(&path, bytes).unwrap();
@@ -247,14 +250,14 @@ fn a_corrupt_entry_is_replaced_from_storage() {
     assert_eq!(read(&repo, &locs, TreeChunkSource::CacheFirst), stream);
     assert_eq!(log.get_range_count(), 1, "one read for the one miss");
     let stored = pack_bytes(&repo, &locs[2]);
-    assert_eq!(cache_of(&repo).get(&locs[2].0).unwrap(), stored);
+    assert_eq!(cache_of(&repo).get(&locs[2].chunk_id).unwrap(), stored);
 
     // An empty file is what a write without fsync leaves after power loss.
     std::fs::write(&path, b"").unwrap();
     log.reset_get_range_count();
     assert_eq!(read(&repo, &locs, TreeChunkSource::CacheFirst), stream);
     assert_eq!(log.get_range_count(), 1, "empty entry is a miss");
-    assert_eq!(cache_of(&repo).get(&locs[2].0).unwrap(), stored);
+    assert_eq!(cache_of(&repo).get(&locs[2].chunk_id).unwrap(), stored);
 }
 
 #[test]
@@ -262,7 +265,11 @@ fn an_entry_under_the_wrong_name_is_rejected() {
     let (mut repo, mut ws, log) = memory_repo();
     let (stream, locs) = store_tree_chunks(&mut repo, &mut ws, 3);
     let cache = cache_of(&repo);
-    std::fs::copy(cache.entry_path(&locs[0].0), cache.entry_path(&locs[1].0)).unwrap();
+    std::fs::copy(
+        cache.entry_path(&locs[0].chunk_id),
+        cache.entry_path(&locs[1].chunk_id),
+    )
+    .unwrap();
 
     log.reset_get_range_count();
     assert_eq!(read(&repo, &locs, TreeChunkSource::CacheFirst), stream);
@@ -273,7 +280,7 @@ fn an_entry_under_the_wrong_name_is_rejected() {
 fn a_pointer_missing_from_the_index_fails_even_when_cached() {
     let (mut repo, mut ws, _log) = memory_repo();
     let (_, locs) = store_tree_chunks(&mut repo, &mut ws, 3);
-    let ids: Vec<ChunkId> = locs.iter().map(|l| l.0).collect();
+    let ids: Vec<ChunkId> = locs.iter().map(|l| l.chunk_id).collect();
     repo.unchecked_writer().chunk_index_mut().remove(&ids[1]);
     assert!(cache_of(&repo).contains(&ids[1]));
     let err = commands::list::for_each_item_by_chunk(
@@ -296,7 +303,7 @@ fn a_pointer_missing_from_the_index_fails_even_when_cached() {
 fn read_tree_chunks_split_bounds_match_per_chunk_reads() {
     let (mut repo, mut ws, _log) = memory_repo();
     // 20 tree chunks in 3 packs.
-    let mut locs: Vec<Loc> = Vec::new();
+    let mut locs: Vec<BlobLocation> = Vec::new();
     for pack in 0..3 {
         for i in 0..7 {
             if locs.len() == 20 {
@@ -307,31 +314,39 @@ fn read_tree_chunks_split_bounds_match_per_chunk_reads() {
                 .store_chunk(&repo, &data, Compression::None, PackType::Tree)
                 .unwrap()
                 .0;
-            locs.push((id, PackId::from_bytes([0; 32]), 0, 0));
+            locs.push(BlobLocation {
+                chunk_id: id,
+                pack_id: PackId::from_bytes([0; 32]),
+                pack_offset: 0,
+                stored_size: 0,
+            });
         }
         crate::testutil::save_and_resume(&mut repo, &mut ws);
     }
     for loc in &mut locs {
-        let e = repo.chunk_index().get(&loc.0).unwrap();
-        *loc = (loc.0, e.pack_id, e.pack_offset, e.stored_size);
+        let e = repo.chunk_index().get(&loc.chunk_id).unwrap();
+        *loc = e.blob_location(loc.chunk_id);
     }
-    let packs: HashSet<PackId> = locs.iter().map(|l| l.1).collect();
+    let packs: HashSet<PackId> = locs.iter().map(|l| l.pack_id).collect();
     assert_eq!(packs.len(), 3);
     // Interleave the packs and repeat one chunk.
-    let mut order: Vec<Loc> = (0..7)
+    let mut order: Vec<BlobLocation> = (0..7)
         .flat_map(|i| [i, 7 + i, 14 + i])
         .filter_map(|i| locs.get(i).copied())
         .collect();
     order.insert(5, locs[3]);
     let expected: Vec<Vec<u8>> = order
         .iter()
-        .map(|l| repo.read_chunk_at(&l.0, &l.1, l.2, l.3).unwrap())
+        .map(|l| {
+            repo.read_chunk_at(&l.chunk_id, &l.pack_id, l.pack_offset, l.stored_size)
+                .unwrap()
+        })
         .collect();
 
     let cache = cache_of(&repo);
     for (i, loc) in locs.iter().enumerate() {
         if i % 2 == 0 {
-            cache.remove(&loc.0);
+            cache.remove(&loc.chunk_id);
         }
     }
     for source in [TreeChunkSource::CacheFirst, TreeChunkSource::Storage] {
@@ -353,7 +368,7 @@ fn read_tree_chunks_split_bounds_match_per_chunk_reads() {
 // Lazy stream (restore)
 // ---------------------------------------------------------------------------
 
-fn read_lazy(repo: &Repo, locs: &[Loc], log: &PutLog) -> (Vec<u8>, u64) {
+fn read_lazy(repo: &Repo, locs: &[BlobLocation], log: &PutLog) -> (Vec<u8>, u64) {
     let cancel = CancelToken::new();
     let mut stream =
         LazyItemStream::for_test_with_cache(repo, locs.to_vec(), false, 1 << 20, &cancel);
@@ -381,7 +396,7 @@ fn lazy_stream_mixes_cached_and_uncached_chunks() {
     // stream order, so each maximal uncached run is one range read.
     let uncached: Vec<usize> = (0..locs.len()).filter(|i| i % 3 == 0 || *i == 10).collect();
     for &i in &uncached {
-        cache.remove(&locs[i].0);
+        cache.remove(&locs[i].chunk_id);
     }
     let runs = uncached
         .iter()
@@ -402,7 +417,7 @@ fn lazy_stream_fills_the_cache_on_miss() {
     let (out, reads) = read_lazy(&repo, &locs, &log);
     assert_eq!(out, stream);
     assert_eq!(reads, 1);
-    let expected: HashSet<ChunkId> = locs.iter().map(|l| l.0).collect();
+    let expected: HashSet<ChunkId> = locs.iter().map(|l| l.chunk_id).collect();
     assert_eq!(cached_ids(cache_of(&repo).root()), expected);
     let (out, reads) = read_lazy(&repo, &locs, &log);
     assert_eq!(out, stream);

@@ -10,13 +10,12 @@ use vykar_types::pack_id::PackId;
 use crate::commands::list::{LazyItemStream, for_each_decoded_item};
 use crate::compress::Compression;
 use crate::repo::control::CancelToken;
+use crate::repo::format::BlobLocation;
 use crate::repo::pack::PackType;
 use crate::repo::{Repo, WriteSessionOptions};
 use crate::snapshot::item::{Item, ItemType};
 use crate::testing::isolate_process_env;
 use crate::testutil::{PutLog, RecordingBackend};
-
-type Loc = (ChunkId, PackId, u64, u32);
 
 fn repo_on_counting_backend() -> (Repo, crate::repo::WriteSession, PutLog) {
     isolate_process_env();
@@ -79,7 +78,7 @@ fn stored_stream(
     ws: &mut crate::repo::WriteSession,
     n: usize,
     cut: usize,
-) -> (Vec<u8>, Vec<Loc>) {
+) -> (Vec<u8>, Vec<BlobLocation>) {
     let mut stream = Vec::new();
     for i in 0..n {
         stream.extend_from_slice(&rmp_serde::to_vec(&item(i)).unwrap());
@@ -98,7 +97,7 @@ fn stored_stream(
         .iter()
         .map(|id| {
             let e = repo.chunk_index().get(id).unwrap();
-            (*id, e.pack_id, e.pack_offset, e.stored_size)
+            e.blob_location(*id)
         })
         .collect();
     (stream, locs)
@@ -136,7 +135,10 @@ fn lazy_stream_matches_eager_decode_across_windows() {
     // the same pack (dedup'd pieces point back to earlier blobs).
     let pack_runs = 1 + locs
         .windows(2)
-        .filter(|w| w[0].1 != w[1].1 || w[1].2 < w[0].2 + u64::from(w[0].3))
+        .filter(|w| {
+            w[0].pack_id != w[1].pack_id
+                || w[1].pack_offset < w[0].pack_offset + u64::from(w[0].stored_size)
+        })
         .count();
     log.reset_get_range_count();
     let never = CancelToken::new();
@@ -145,7 +147,7 @@ fn lazy_stream_matches_eager_decode_across_windows() {
     assert_eq!(log.get_range_count() as usize, pack_runs);
 
     // A window cap of ~4 chunks: many range reads, same items.
-    let cap = u64::from(locs[0].3) * 4;
+    let cap = u64::from(locs[0].stored_size) * 4;
     log.reset_get_range_count();
     let mut lazy = LazyItemStream::for_test(&repo, locs.clone(), false, cap, &never);
     assert_eq!(paths_of(&mut lazy).unwrap(), expected);
@@ -174,8 +176,10 @@ fn lazy_stream_surfaces_a_misplaced_chunk_as_decryption_failed() {
     let (mut repo, mut ws, _log) = repo_on_counting_backend();
     let (_stream, mut locs) = stored_stream(&mut repo, &mut ws, 200, 64);
     // Point chunk 3's location at chunk 4's bytes.
-    let (_, p, o, s) = locs[4];
-    locs[3] = (locs[3].0, p, o, s);
+    locs[3] = BlobLocation {
+        chunk_id: locs[3].chunk_id,
+        ..locs[4]
+    };
     let never = CancelToken::new();
     let mut lazy = LazyItemStream::for_test(&repo, locs, false, u64::MAX, &never);
     let err = paths_of(&mut lazy).unwrap_err();
@@ -189,7 +193,7 @@ fn lazy_stream_surfaces_a_misplaced_chunk_as_decryption_failed() {
 fn lazy_stream_polls_shutdown_between_range_reads() {
     let (mut repo, mut ws, log) = repo_on_counting_backend();
     let (_stream, locs) = stored_stream(&mut repo, &mut ws, 300, 64);
-    let cap = u64::from(locs[0].3) * 2;
+    let cap = u64::from(locs[0].stored_size) * 2;
     let cancel = CancelToken::new();
     let mut lazy = LazyItemStream::for_test(&repo, locs, false, cap, &cancel);
     log.reset_get_range_count();
@@ -218,8 +222,10 @@ fn lazy_stream_retries_a_bad_location_against_a_fresh_index() {
     let (mut repo, mut ws, _log) = repo_on_counting_backend();
     let (stream, mut locs) = stored_stream(&mut repo, &mut ws, 200, 64);
     // A location that decodes to the wrong chunk.
-    let (_, p, o, s) = locs[2];
-    locs[5] = (locs[5].0, p, o, s);
+    locs[5] = BlobLocation {
+        chunk_id: locs[5].chunk_id,
+        ..locs[2]
+    };
 
     let never = CancelToken::new();
     let mut lazy = LazyItemStream::for_test(&repo, locs.clone(), true, u64::MAX, &never);
@@ -241,7 +247,7 @@ fn lazy_stream_reads_an_aead_repo() {
     locs.insert(4, locs[3]);
     pieces.insert(4, pieces[3]);
 
-    let cap = u64::from(locs[0].3) * 4;
+    let cap = u64::from(locs[0].stored_size) * 4;
     let never = CancelToken::new();
     let mut lazy = LazyItemStream::for_test(&repo, locs, false, cap, &never);
     let mut bytes = Vec::new();
@@ -299,7 +305,7 @@ fn lazy_stream_follows_two_packs_moved_at_two_heads() {
     let mut ws = w.begin_write_session(&WriteSessionOptions::default());
     let (first, mut locs) = stored_stream(&mut w, &mut ws, 200, 33);
     let (second, more) = stored_stream(&mut w, &mut ws, 300, 64);
-    let (p1, p2) = (locs[0].1, more[0].1);
+    let (p1, p2) = (locs[0].pack_id, more[0].pack_id);
     assert_ne!(p1, p2, "two saves, two packs");
     locs.extend(more);
     let mut expected = eager_paths(&first);

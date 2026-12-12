@@ -7,7 +7,7 @@ use crate::error::VykarError;
 use crate::pack_id::PackId;
 
 /// Where a stored chunk blob sits, and the ID it is stored under.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BlobLocation {
     pub chunk_id: ChunkId,
     pub pack_id: PackId,

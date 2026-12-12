@@ -2,12 +2,13 @@
 //! tree chunk decoded on its own ([`for_each_item_by_chunk`]).
 
 use crate::repo::control::CancelToken;
+use crate::repo::format::BlobLocation;
 use crate::repo::{Repo, TreeChunkSource};
 use crate::snapshot::item::Item;
 use vykar_types::chunk_id::ChunkId;
 use vykar_types::error::{Result, VykarError};
 
-use super::stream::{ChunkLoc, for_each_decoded_item, resolve_from_index};
+use super::stream::{for_each_decoded_item, resolve_from_index};
 use super::walk::{Located, cut_batches_with, push_spans};
 
 /// Upper bound on tree chunks per read batch of [`for_each_item_by_chunk`].
@@ -64,16 +65,19 @@ pub(crate) fn for_each_item_by_chunk(
         cancel.check()?;
         buf.clear();
         spans.clear();
-        let locs: Vec<ChunkLoc> = batch.iter().map(|(_, loc)| *loc).collect();
+        let locs: Vec<BlobLocation> = batch.iter().map(|(_, loc)| *loc).collect();
         repo.read_tree_chunks_split(&locs, &mut buf, &mut ends, cancel, source)?;
         push_spans(&mut spans, 0, 0, &ends, batch.len(), buf.len())?;
         stats.batches += 1;
         stats.chunks += batch.len();
-        stats.stored_bytes += locs.iter().map(|loc| u64::from(loc.3)).sum::<u64>();
+        stats.stored_bytes += locs
+            .iter()
+            .map(|loc| u64::from(loc.stored_size))
+            .sum::<u64>();
         stats.plaintext_bytes += buf.len() as u64;
 
         for (pos, range) in &spans {
-            let id = locs.get(*pos).map(|loc| loc.0).ok_or_else(|| {
+            let id = locs.get(*pos).map(|loc| loc.chunk_id).ok_or_else(|| {
                 VykarError::Other("internal error: tree chunk span outside its batch".into())
             })?;
             let plain = buf.get(range.clone()).ok_or_else(|| {

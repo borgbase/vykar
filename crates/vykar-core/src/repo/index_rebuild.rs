@@ -515,6 +515,7 @@ pub(crate) fn recover_unindexed_entries(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::repo::format::BlobLocation;
     use crate::repo::pack::{PackType, PackWriter};
     use crate::repo::pack_map::{PackMap, PackMapEntry, pack_map_key};
     use crate::repo::pack_trailer::{parse_footer, trailer_frame_start};
@@ -533,12 +534,9 @@ mod tests {
         ChunkId::from_bytes(b)
     }
 
-    /// (chunk ID, pack ID, offset, stored size)
-    type Loc = (ChunkId, PackId, u64, u32);
-
     /// Seal a pack of `chunks` (blob `i` is 20 + i bytes), store it, and
     /// return its ID and the locations of its blobs.
-    fn put_pack(storage: &dyn StorageBackend, chunks: &[usize]) -> (PackId, Vec<Loc>) {
+    fn put_pack(storage: &dyn StorageBackend, chunks: &[usize]) -> (PackId, Vec<BlobLocation>) {
         put_pack_with(storage, chunks, &det())
     }
 
@@ -547,7 +545,7 @@ mod tests {
         storage: &dyn StorageBackend,
         chunks: &[usize],
         crypto: &dyn CryptoEngine,
-    ) -> (PackId, Vec<Loc>) {
+    ) -> (PackId, Vec<BlobLocation>) {
         let mut w = PackWriter::new(PackType::Data, usize::MAX, HashAlgorithm::Blake2b);
         for &c in chunks {
             w.add_blob(chunk(c), vec![c as u8; 20 + c % 7]).unwrap();
@@ -557,7 +555,16 @@ mod tests {
         storage
             .put(&id.storage_key(), sealed.data.as_bytes().unwrap())
             .unwrap();
-        let locs = sealed.entries.iter().map(|e| (e.0, id, e.2, e.1)).collect();
+        let locs = sealed
+            .entries
+            .iter()
+            .map(|e| BlobLocation {
+                chunk_id: e.0,
+                pack_id: id,
+                pack_offset: e.2,
+                stored_size: e.1,
+            })
+            .collect();
         (id, locs)
     }
 
@@ -594,7 +601,7 @@ mod tests {
     fn rebuild_with(
         storage: &dyn StorageBackend,
         tables: Vec<Arc<ChunkTable>>,
-    ) -> Result<(Summary, Vec<Loc>)> {
+    ) -> Result<(Summary, Vec<BlobLocation>)> {
         rebuild_by(storage, tables, &det())
     }
 
@@ -603,7 +610,7 @@ mod tests {
         storage: &dyn StorageBackend,
         tables: Vec<Arc<ChunkTable>>,
         crypto: &dyn CryptoEngine,
-    ) -> Result<(Summary, Vec<Loc>)> {
+    ) -> Result<(Summary, Vec<BlobLocation>)> {
         let dir = tempfile::tempdir().unwrap();
         rebuild_index_from_packs(
             storage,
@@ -617,7 +624,7 @@ mod tests {
     }
 
     /// The report of `rebuilt` and its entries.
-    fn summarize(rebuilt: Rebuilt) -> (Summary, Vec<Loc>) {
+    fn summarize(rebuilt: Rebuilt) -> (Summary, Vec<BlobLocation>) {
         let Rebuilt {
             body,
             counts,
@@ -625,13 +632,18 @@ mod tests {
             from_local_tables,
         } = rebuilt;
         let table = ChunkTable::install(body, None, None).unwrap();
-        let mut locs: Vec<Loc> = (0..table.len() as u32)
+        let mut locs: Vec<BlobLocation> = (0..table.len() as u32)
             .map(|p| {
                 let e = table.entry_at(p);
-                (e.chunk_id, e.pack_id, e.pack_offset, e.stored_size)
+                BlobLocation {
+                    chunk_id: e.chunk_id,
+                    pack_id: e.pack_id,
+                    pack_offset: e.pack_offset,
+                    stored_size: e.stored_size,
+                }
             })
             .collect();
-        locs.sort_by_key(|l| *l.0.as_bytes());
+        locs.sort_by_key(|l| *l.chunk_id.as_bytes());
         let summary = Summary {
             counts,
             uncovered,
@@ -640,12 +652,12 @@ mod tests {
         (summary, locs)
     }
 
-    fn rebuild(storage: &dyn StorageBackend) -> (Summary, Vec<Loc>) {
+    fn rebuild(storage: &dyn StorageBackend) -> (Summary, Vec<BlobLocation>) {
         rebuild_with(storage, Vec::new()).unwrap()
     }
 
-    fn sorted(mut locs: Vec<Loc>) -> Vec<Loc> {
-        locs.sort_by_key(|l| *l.0.as_bytes());
+    fn sorted(mut locs: Vec<BlobLocation>) -> Vec<BlobLocation> {
+        locs.sort_by_key(|l| *l.chunk_id.as_bytes());
         locs
     }
 
@@ -666,16 +678,22 @@ mod tests {
         assert!(rebuilt.uncovered.is_empty() && rebuilt.from_local_tables.is_empty());
     }
 
-    fn map_of(locs: &[Loc]) -> PackMap {
+    fn map_of(locs: &[BlobLocation]) -> PackMap {
         let mut by_pack: std::collections::BTreeMap<[u8; 32], Vec<PackMapEntry>> =
             std::collections::BTreeMap::new();
-        for &(chunk_id, pack_id, offset, stored_size) in locs {
+        for &BlobLocation {
+            chunk_id,
+            pack_id,
+            pack_offset,
+            stored_size,
+        } in locs
+        {
             by_pack
                 .entry(*pack_id.as_bytes())
                 .or_default()
                 .push(PackMapEntry {
                     chunk_id,
-                    offset: offset as u32,
+                    offset: pack_offset as u32,
                     stored_size,
                 });
         }
@@ -716,7 +734,7 @@ mod tests {
         let storage = MemoryBackend::new();
         let (_, expected) = put_pack(&storage, &[1, 2]);
         let mut bad = expected.clone();
-        bad[1].2 = 1 << 20;
+        bad[1].pack_offset = 1 << 20;
         put_map(&storage, &map_of(&bad));
         let (rebuilt, locs) = rebuild(&storage);
         assert_eq!(locs, sorted(expected));
@@ -737,16 +755,22 @@ mod tests {
         } else {
             (lb, la)
         };
-        let one = locs.iter().find(|l| l.0 == chunk(1)).unwrap();
-        assert_eq!(*one, *low.iter().find(|l| l.0 == chunk(1)).unwrap());
-        assert_ne!(one.1, high[0].1);
+        let one = locs.iter().find(|l| l.chunk_id == chunk(1)).unwrap();
+        assert_eq!(*one, *low.iter().find(|l| l.chunk_id == chunk(1)).unwrap());
+        assert_ne!(one.pack_id, high[0].pack_id);
         assert_eq!(locs.len(), 3);
     }
 
     /// A verified table of `locs` (sorted by chunk ID), as a scratch file.
-    fn table_of(locs: &[Loc], _dir: &Path) -> Arc<ChunkTable> {
+    fn table_of(locs: &[BlobLocation], _dir: &Path) -> Arc<ChunkTable> {
         let mut index = crate::index::ChunkIndex::new();
-        for &(chunk_id, pack_id, pack_offset, stored_size) in locs {
+        for &BlobLocation {
+            chunk_id,
+            pack_id,
+            pack_offset,
+            stored_size,
+        } in locs
+        {
             index.add(chunk_id, stored_size, pack_id, pack_offset);
         }
         crate::testutil::base_table_of(&index)
@@ -802,7 +826,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut table_locs = old_locs.clone();
         // An entry for a pack that is not listed is ignored.
-        table_locs.push((chunk(9), PackId::from_bytes([0xEE; 32]), 13, 5));
+        table_locs.push(BlobLocation {
+            chunk_id: chunk(9),
+            pack_id: PackId::from_bytes([0xEE; 32]),
+            pack_offset: 13,
+            stored_size: 5,
+        });
         let table = table_of(&table_locs, dir.path());
         let (rebuilt, locs) = rebuild_with(&storage, vec![table]).unwrap();
         let mut expected = old_locs;
@@ -941,8 +970,8 @@ mod tests {
         )
     }
 
-    fn entry_of(l: &Loc) -> (ChunkId, (PackId, u64, u32)) {
-        (l.0, (l.1, l.2, l.3))
+    fn entry_of(l: &BlobLocation) -> (ChunkId, (PackId, u64, u32)) {
+        (l.chunk_id, (l.pack_id, l.pack_offset, l.stored_size))
     }
 
     #[test]
@@ -951,7 +980,7 @@ mod tests {
         let (p1, _) = put_pack(&storage, &[1, 2]);
         let (_, l2) = put_pack(&storage, &[3, 4]);
         let r = recover(&storage, &[p1], |c| *c != chunk(4)).unwrap();
-        let three = l2.iter().find(|l| l.0 == chunk(3)).unwrap();
+        let three = l2.iter().find(|l| l.chunk_id == chunk(3)).unwrap();
         assert_eq!(r.entries, HashMap::from([entry_of(three)]));
         assert_eq!((r.counts.packs, r.counts.entries), (1, 1));
         assert!(r.uncovered.is_empty());
@@ -981,7 +1010,7 @@ mod tests {
         } else {
             &lb
         };
-        let one = low.iter().find(|l| l.0 == chunk(1)).unwrap();
+        let one = low.iter().find(|l| l.chunk_id == chunk(1)).unwrap();
         assert_eq!(r.entries[&chunk(1)], entry_of(one).1);
         assert_eq!(r.entries.len(), 3);
     }

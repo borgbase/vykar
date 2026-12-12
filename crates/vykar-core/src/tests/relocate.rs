@@ -19,6 +19,7 @@ use super::mark::Fx;
 use crate::commands;
 use crate::commands::restore::{RestoreOptions, RestoreRequest, RestoreSelection};
 use crate::repo::control::CancelToken;
+use crate::repo::format::BlobLocation;
 use crate::repo::{OpenOptions, Repo};
 
 /// A hook run once, before the first range read of a pack.
@@ -153,11 +154,11 @@ fn file_chunks(fx: &Fx, name: &str, path: &str) -> Vec<ChunkId> {
 }
 
 /// Their locations in `repo`'s index.
-fn located(repo: &Repo, ids: &[ChunkId]) -> Vec<(ChunkId, PackId, u64, u32)> {
+fn located(repo: &Repo, ids: &[ChunkId]) -> Vec<BlobLocation> {
     ids.iter()
         .map(|id| {
             let e = repo.chunk_index().get(id).expect("indexed");
-            (*id, e.pack_id, e.pack_offset, e.stored_size)
+            e.blob_location(*id)
         })
         .collect()
 }
@@ -196,7 +197,7 @@ fn coalesced_read_follows_a_repack() {
     let planned = located(&h, &a);
     delete_and_compact(&fx.config, fx.pass, "s1");
     assert!(
-        planned.iter().any(|(_, p, _, _)| !pack_exists(&fx, p)),
+        planned.iter().any(|at| !pack_exists(&fx, &at.pack_id)),
         "the compact did not remove a.bin's pack"
     );
 
@@ -245,7 +246,7 @@ fn a_lost_pack_under_an_unmoved_head_keeps_the_old_error() {
     let a = file_chunks(&fx, "s2", "a.bin");
     let (h, lists, gets) = open_counting(&fx, None);
     let planned = located(&h, &a);
-    let pack = planned[0].1;
+    let pack = planned[0].pack_id;
     std::fs::remove_file(fx.repo_dir.join(pack.storage_key())).unwrap();
 
     let before = head_reads(&lists, &gets);

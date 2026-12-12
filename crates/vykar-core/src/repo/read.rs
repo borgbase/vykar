@@ -44,26 +44,20 @@ const CACHE_PASS_MAX_WIDTH: usize = 8;
 fn probe_cache(
     cache: &TreeChunkCache,
     crypto: &dyn CryptoEngine,
-    chunks: &[(ChunkId, PackId, u64, u32)],
+    chunks: &[BlobLocation],
     batch: &[usize],
 ) -> (Vec<DecodedBlob>, Vec<usize>) {
     let mut decoded = Vec::with_capacity(batch.len());
     let mut misses = Vec::new();
     for &i in batch {
-        let Some(&(chunk_id, pack_id, pack_offset, stored_size)) = chunks.get(i) else {
+        let Some(&at) = chunks.get(i) else {
             continue;
         };
-        let Some(mut bytes) = cache.get(&chunk_id) else {
+        let Some(mut bytes) = cache.get(&at.chunk_id) else {
             misses.push(i);
             continue;
         };
         let mut plain = Vec::new();
-        let at = BlobLocation {
-            chunk_id,
-            pack_id,
-            pack_offset,
-            stored_size,
-        };
         match decode_chunk_into(
             &mut bytes,
             at,
@@ -78,8 +72,11 @@ fn probe_cache(
                 plaintext: plain,
             }),
             Err(e) => {
-                tracing::debug!("tree-chunk cache: entry {chunk_id} does not decode: {e:?}");
-                cache.remove(&chunk_id);
+                tracing::debug!(
+                    "tree-chunk cache: entry {} does not decode: {e:?}",
+                    at.chunk_id
+                );
+                cache.remove(&at.chunk_id);
                 misses.push(i);
             }
         }
@@ -399,7 +396,7 @@ impl Repo {
 
     /// Read multiple chunks via coalesced range reads and append plaintext to `out`.
     ///
-    /// Each entry in `chunks` is `(ChunkId, PackId, pack_offset, stored_size)`.
+    /// Each entry in `chunks` is a [`BlobLocation`].
     /// Output is appended to `out` in the same order as `chunks`.
     /// Chunks are grouped by pack and coalesced into large range reads to
     /// minimise HTTP round-trips. A pack that answers 404 is re-resolved
@@ -423,7 +420,7 @@ impl Repo {
     /// have finished; the contents of `out` are then unspecified.
     pub fn read_chunks_coalesced_into(
         &self,
-        chunks: &[(ChunkId, PackId, u64, u32)],
+        chunks: &[BlobLocation],
         out: &mut Vec<u8>,
         cancel: &CancelToken,
     ) -> Result<()> {
@@ -455,7 +452,7 @@ impl Repo {
     /// A cache failure is never an error.
     pub(crate) fn read_tree_chunks_split(
         &self,
-        chunks: &[(ChunkId, PackId, u64, u32)],
+        chunks: &[BlobLocation],
         out: &mut Vec<u8>,
         ends: &mut Vec<usize>,
         cancel: &CancelToken,
@@ -535,7 +532,7 @@ impl Repo {
     /// decompressed size limit. Returns (range reads, bytes).
     fn read_coalesced_slots(
         &self,
-        chunks: &[(ChunkId, PackId, u64, u32)],
+        chunks: &[BlobLocation],
         todo: &[usize],
         asm: &mut Assembler<'_>,
         sink: Option<RawSink<'_>>,
@@ -549,14 +546,13 @@ impl Repo {
         // the whole location, so two IDs claiming one location (corrupt index)
         // stay two blobs, and the second fails as an overlapping read.
         let mut pack_blobs: HashMap<PackId, Vec<CoalescedBlob>> = HashMap::new();
-        let mut seen: HashMap<(ChunkId, PackId, u64, u32), usize> = HashMap::new();
+        let mut seen: HashMap<BlobLocation, usize> = HashMap::new();
         for &idx in todo {
-            let &(chunk_id, pack_id, pack_offset, stored_size) =
-                chunks.get(idx).ok_or_else(|| {
-                    VykarError::Other(format!("internal error: read slot {idx} out of range"))
-                })?;
-            let blobs = pack_blobs.entry(pack_id).or_default();
-            match seen.entry((chunk_id, pack_id, pack_offset, stored_size)) {
+            let &at = chunks.get(idx).ok_or_else(|| {
+                VykarError::Other(format!("internal error: read slot {idx} out of range"))
+            })?;
+            let blobs = pack_blobs.entry(at.pack_id).or_default();
+            match seen.entry(at) {
                 std::collections::hash_map::Entry::Occupied(e) => {
                     // The stored position always exists; losing it would
                     // leave a slot unfilled and cut the stream short.
@@ -574,9 +570,9 @@ impl Repo {
                     e.insert(blobs.len());
                     blobs.push(CoalescedBlob {
                         result_idxs: smallvec::smallvec![idx],
-                        chunk_id,
-                        pack_offset,
-                        stored_size,
+                        chunk_id: at.chunk_id,
+                        pack_offset: at.pack_offset,
+                        stored_size: at.stored_size,
                     });
                 }
             }

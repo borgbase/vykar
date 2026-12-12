@@ -267,7 +267,7 @@ impl SpanReader for RepoSpans<'_> {
             self.cancel,
             TreeChunkSource::CacheFirst,
         )?;
-        Ok(locs.iter().map(|l| u64::from(l.3)).sum())
+        Ok(locs.iter().map(|l| u64::from(l.stored_size)).sum())
     }
 }
 

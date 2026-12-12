@@ -24,6 +24,7 @@ use segment_v2::Location;
 
 use serde::{Deserialize, Serialize};
 
+use vykar_types::chunk_decode::BlobLocation;
 use vykar_types::chunk_id::ChunkId;
 use vykar_types::pack_id::PackId;
 
@@ -43,6 +44,18 @@ pub struct ChunkIndexEntry {
     pub stored_size: u32,
     pub pack_id: PackId,
     pub pack_offset: u64,
+}
+
+impl ChunkIndexEntry {
+    /// This entry as the location of the blob stored under `chunk_id`.
+    pub(crate) fn blob_location(&self, chunk_id: ChunkId) -> BlobLocation {
+        BlobLocation {
+            chunk_id,
+            pack_id: self.pack_id,
+            pack_offset: self.pack_offset,
+            stored_size: self.stored_size,
+        }
+    }
 }
 
 #[cfg(any(test, feature = "testing", feature = "fuzzing"))]

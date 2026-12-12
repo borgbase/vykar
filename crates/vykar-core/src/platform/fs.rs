@@ -2,6 +2,7 @@
 // SAFETY documented per block.
 #![allow(unsafe_code)]
 
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, FileType, Metadata, OpenOptions};
 use std::io;
@@ -646,7 +647,7 @@ pub(crate) fn device_ids_supported() -> bool {
 // ---- Extended attributes (the `xattr` crate; none exist off Unix) --------
 
 /// Names of `path`'s extended attributes (`xattr::list`). Off Unix: none.
-pub(crate) fn xattr_list(path: &Path) -> io::Result<impl Iterator<Item = OsString>> {
+fn xattr_list(path: &Path) -> io::Result<impl Iterator<Item = OsString>> {
     #[cfg(unix)]
     {
         ::xattr::list(path)
@@ -659,7 +660,7 @@ pub(crate) fn xattr_list(path: &Path) -> io::Result<impl Iterator<Item = OsStrin
 }
 
 /// One attribute's value (`xattr::get`). Off Unix: `Ok(None)`.
-pub(crate) fn xattr_get(path: &Path, name: &OsStr) -> io::Result<Option<Vec<u8>>> {
+fn xattr_get(path: &Path, name: &OsStr) -> io::Result<Option<Vec<u8>>> {
     #[cfg(unix)]
     {
         ::xattr::get(path, name)
@@ -669,6 +670,51 @@ pub(crate) fn xattr_get(path: &Path, name: &OsStr) -> io::Result<Option<Vec<u8>>
         let _ = (path, name);
         Ok(None)
     }
+}
+
+/// A problem [`read_xattrs`] hit and stepped over; each caller reports it in
+/// its own way.
+pub(crate) enum XattrIssue<'a> {
+    /// Listing the names failed; the read gives up and returns `None`.
+    List(io::Error),
+    /// A name that is not UTF-8; that attribute is skipped.
+    NonUtf8Name(&'a OsStr),
+    /// Reading one attribute's value failed; that attribute is skipped.
+    Get { name: &'a str, error: io::Error },
+}
+
+/// All of `path`'s extended attributes whose names are UTF-8, as the map
+/// `Item::xattrs` stores. Every failure goes to `on_issue` and is stepped
+/// over: a list error ends the read, a non-UTF8 name or a failed value read
+/// skips that attribute, and an attribute gone between list and get
+/// (`Ok(None)`) is skipped silently. `None` when nothing was read, including
+/// off Unix.
+pub(crate) fn read_xattrs(
+    path: &Path,
+    mut on_issue: impl FnMut(XattrIssue<'_>),
+) -> Option<HashMap<String, Vec<u8>>> {
+    let names = match xattr_list(path) {
+        Ok(names) => names,
+        Err(e) => {
+            on_issue(XattrIssue::List(e));
+            return None;
+        }
+    };
+    let mut attrs = HashMap::new();
+    for name in names {
+        let Some(key) = name.to_str() else {
+            on_issue(XattrIssue::NonUtf8Name(&name));
+            continue;
+        };
+        match xattr_get(path, &name) {
+            Ok(Some(value)) => {
+                attrs.insert(key.to_string(), value);
+            }
+            Ok(None) => {}
+            Err(error) => on_issue(XattrIssue::Get { name: key, error }),
+        }
+    }
+    (!attrs.is_empty()).then_some(attrs)
 }
 
 /// Set one attribute (`xattr::set`). Off Unix: a no-op `Ok(())`.

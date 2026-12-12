@@ -452,50 +452,27 @@ fn rep_mode_on_disk(rep_abs: &Path) -> u32 {
 
 /// Read the representative's extended attributes into the map shape
 /// [`apply_item_xattrs`] consumes, so a copy-fallback sibling carries them too.
-/// Failures (list error, per-name get error, non-UTF8 name) emit restore
-/// warnings rather than silently dropping attributes, matching the backup-side
-/// xattr reader. Returns `None` when there are no xattrs or no platform support.
+/// Failures (list error, per-name get error, non-UTF8 name) from the shared
+/// [`fs::read_xattrs`] emit restore warnings rather than silently dropping
+/// attributes. Returns `None` when there are no xattrs or no platform support.
 fn read_xattrs_map(rep_abs: &Path, stats: &mut RestoreStats) -> Option<HashMap<String, Vec<u8>>> {
-    let names = match fs::xattr_list(rep_abs) {
-        Ok(names) => names,
-        Err(e) => {
-            push_metadata_warning(
-                stats,
-                format!(
-                    "failed to list xattrs of '{}' for hard-link copy: {e}",
-                    rep_abs.display()
-                ),
-            );
-            return None;
-        }
-    };
-    let mut map = HashMap::new();
-    for name in names {
-        let Some(name_str) = name.to_str() else {
-            push_metadata_warning(
-                stats,
-                format!(
-                    "skipping non-UTF8 xattr name on '{}' for hard-link copy",
-                    rep_abs.display()
-                ),
-            );
-            continue;
-        };
-        match fs::xattr_get(rep_abs, &name) {
-            Ok(Some(value)) => {
-                map.insert(name_str.to_string(), value);
-            }
-            Ok(None) => {}
-            Err(e) => push_metadata_warning(
-                stats,
-                format!(
-                    "failed to read xattr {name_str} of '{}' for hard-link copy: {e}",
-                    rep_abs.display()
-                ),
+    fs::read_xattrs(rep_abs, |issue| {
+        let msg = match issue {
+            fs::XattrIssue::List(e) => format!(
+                "failed to list xattrs of '{}' for hard-link copy: {e}",
+                rep_abs.display()
             ),
-        }
-    }
-    (!map.is_empty()).then_some(map)
+            fs::XattrIssue::NonUtf8Name(_) => format!(
+                "skipping non-UTF8 xattr name on '{}' for hard-link copy",
+                rep_abs.display()
+            ),
+            fs::XattrIssue::Get { name, error } => format!(
+                "failed to read xattr {name} of '{}' for hard-link copy: {error}",
+                rep_abs.display()
+            ),
+        };
+        push_metadata_warning(stats, msg);
+    })
 }
 
 /// Open `path` writable for the finalize metadata pass, self-healing on a

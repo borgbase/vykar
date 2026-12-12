@@ -76,49 +76,24 @@ pub(crate) fn classify_dir_skip(is_provider_deadlock: bool, dir_is_dataless: boo
 }
 
 pub(super) fn read_item_xattrs(path: &Path) -> Option<HashMap<String, Vec<u8>>> {
-    let names = match fs::xattr_list(path) {
-        Ok(names) => names,
-        Err(e) => {
-            warn!(
-                path = %path.display(),
-                error = %e,
-                "failed to list extended attributes"
-            );
-            return None;
-        }
-    };
-
-    let mut attrs = HashMap::new();
-    for name in names {
-        let key = match name.to_str() {
-            Some(name) => name.to_string(),
-            None => {
-                warn!(
-                    path = %path.display(),
-                    attr = ?name,
-                    "skipping extended attribute with non-UTF8 name"
-                );
-                continue;
-            }
-        };
-
-        match fs::xattr_get(path, &name) {
-            Ok(Some(value)) => {
-                attrs.insert(key, value);
-            }
-            Ok(None) => {}
-            Err(e) => {
-                warn!(
-                    path = %path.display(),
-                    attr = %key,
-                    error = %e,
-                    "failed to read extended attribute"
-                );
-            }
-        }
-    }
-
-    if attrs.is_empty() { None } else { Some(attrs) }
+    fs::read_xattrs(path, |issue| match issue {
+        fs::XattrIssue::List(e) => warn!(
+            path = %path.display(),
+            error = %e,
+            "failed to list extended attributes"
+        ),
+        fs::XattrIssue::NonUtf8Name(name) => warn!(
+            path = %path.display(),
+            attr = ?name,
+            "skipping extended attribute with non-UTF8 name"
+        ),
+        fs::XattrIssue::Get { name, error } => warn!(
+            path = %path.display(),
+            attr = %name,
+            error = %error,
+            "failed to read extended attribute"
+        ),
+    })
 }
 
 // ---------------------------------------------------------------------------

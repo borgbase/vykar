@@ -89,7 +89,7 @@ pub use crate::chunker::ChunkerParams;
 use crate::index::LiveIndex;
 use vykar_crypto::CryptoEngine;
 use vykar_storage::StorageBackend;
-use vykar_types::error::Result;
+use vykar_types::error::{Result, VykarError};
 use vykar_types::hash::HashAlgorithm;
 
 use self::file_cache::FileCache;
@@ -114,6 +114,21 @@ pub const KEY_PRIMARY: &str = "keys/repokey";
 /// The redundant copy of [`KEY_PRIMARY`]. Absent on repositories created
 /// before redundancy existed, until an open backfills it.
 pub const KEY_SECONDARY: &str = "keys/repokey.2";
+
+/// GET the stored `config` ([`vykar_protocol::CONFIG_KEY`]).
+///
+/// # Errors
+///
+/// A failed GET; `RepoNotFound("config not found")` when it is missing.
+pub(crate) fn read_stored_config(storage: &dyn StorageBackend) -> Result<Vec<u8>> {
+    found_config(storage.get(vykar_protocol::CONFIG_KEY))
+}
+
+/// The result of a GET of `config`, a missing one refused as
+/// `RepoNotFound("config not found")`.
+fn found_config(get: Result<Option<Vec<u8>>>) -> Result<Vec<u8>> {
+    get?.ok_or_else(|| VykarError::RepoNotFound("config not found".into()))
+}
 
 /// What the two key copies looked like when the repository was opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -418,7 +433,7 @@ impl Repo {
             .iter()
             .map(|s| (s.session_id.clone(), s.entry.clone()))
             .collect();
-        Err(vykar_types::error::VykarError::ActiveSessions(
+        Err(VykarError::ActiveSessions(
             sessions::build_active_session_list(entries, &self.host_env.now_utc()),
         ))
     }

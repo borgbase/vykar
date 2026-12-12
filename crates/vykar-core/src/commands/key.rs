@@ -85,7 +85,7 @@ fn open_raw(config: &VykarConfig) -> Result<(Box<dyn StorageBackend>, RepoConfig
         storage::backend_from_config(&config.repository.storage_config(config.limits.connections))?;
     let backend = limits::wrap_storage_backend(backend, &config.limits);
     let data = backend
-        .get("config")?
+        .get(vykar_protocol::CONFIG_KEY)?
         .ok_or_else(|| VykarError::RepoNotFound(config.repository.url.clone()))?;
     let decoded = RepoConfig::decode(&data)?;
     let format = decoded.validate()?;

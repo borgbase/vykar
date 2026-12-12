@@ -164,10 +164,7 @@ impl Repo {
     /// changed …")` for another identity, format or encryption;
     /// `validate`'s refusal of an unknown feature.
     pub(crate) fn reread_writer_mode(&mut self) -> Result<WriterMode> {
-        let stored = self
-            .storage
-            .get("config")?
-            .ok_or_else(|| VykarError::RepoNotFound("config not found".into()))?;
+        let stored = super::read_stored_config(self.storage.as_ref())?;
         let decoded = super::RepoConfig::decode(&stored)?;
         let format = decoded.validate()?;
         let changed = |what: &str| {

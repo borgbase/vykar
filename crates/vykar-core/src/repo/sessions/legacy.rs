@@ -51,7 +51,7 @@ pub enum LegacyLocks {
 /// [`LegacyLocks::Dead`]. Never fails: a failed GET, a missing or an
 /// undecodable `config` is [`LegacyLocks::Unknown`].
 pub fn legacy_locks(storage: &dyn StorageBackend) -> LegacyLocks {
-    let bytes = match storage.get("config") {
+    let bytes = match storage.get(vykar_protocol::CONFIG_KEY) {
         Ok(Some(bytes)) => bytes,
         Ok(None) => return LegacyLocks::Unknown("no config".into()),
         Err(e) => return LegacyLocks::Unknown(e.to_string()),

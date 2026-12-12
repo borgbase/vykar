@@ -1,8 +1,11 @@
 // ── Repository layout ─────────────────────────────────────────────────────
 
+/// Key of the repository `config` object: unencrypted, at the root.
+pub const CONFIG_KEY: &str = "config";
+
 /// Top-level files that are keys of a vykar repository: the server serves
 /// them and [`is_valid_storage_key`] accepts them.
-pub const KNOWN_ROOT_FILES: &[&str] = &["config", "index", "index.gen"];
+pub const KNOWN_ROOT_FILES: &[&str] = &[CONFIG_KEY, "index", "index.gen"];
 
 /// Top-level files that older vykar versions left in a repository root
 /// and no supported version reads or writes: `manifest` (vykar 0.11 and

@@ -257,7 +257,7 @@ impl Repo {
         let storage: Arc<dyn StorageBackend> = Arc::from(storage);
 
         // Check that the repo doesn't already exist
-        if storage.exists("config")? {
+        if storage.exists(vykar_protocol::CONFIG_KEY)? {
             return Err(VykarError::RepoAlreadyExists("repository".into()));
         }
 
@@ -386,7 +386,7 @@ impl Repo {
 
         // Store config (unencrypted)
         let config_data = repo_config.encode()?;
-        storage.put("config", &config_data)?;
+        storage.put(vykar_protocol::CONFIG_KEY, &config_data)?;
 
         // Store the encrypted key, in two copies.
         //
@@ -552,10 +552,9 @@ impl Repo {
             let (config_get, copies) = fetch_config_and_keys(storage.as_ref());
             (config_get, Some(copies))
         } else {
-            (storage.get("config"), None)
+            (storage.get(vykar_protocol::CONFIG_KEY), None)
         };
-        let config_data =
-            config_get?.ok_or_else(|| VykarError::RepoNotFound("config not found".into()))?;
+        let config_data = super::found_config(config_get)?;
         let decoded = RepoConfig::decode(&config_data)?;
         let format = decoded.validate()?;
         if format.is_upgrade_only() {
@@ -724,7 +723,7 @@ fn fetch_config_and_keys(
         };
         let primary = spawn("key-fetch-1", KEY_PRIMARY);
         let secondary = spawn("key-fetch-2", KEY_SECONDARY);
-        let config = storage.get("config");
+        let config = storage.get(vykar_protocol::CONFIG_KEY);
         let join = |handle: Option<std::thread::ScopedJoinHandle<'_, _>>, key: &str| {
             handle.map_or_else(|| storage.get(key), super::machine::join_scoped)
         };

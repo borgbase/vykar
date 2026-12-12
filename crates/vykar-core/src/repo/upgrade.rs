@@ -198,10 +198,7 @@ impl Repo {
                 )));
             }
         }
-        let config_bytes = self
-            .storage
-            .get("config")?
-            .ok_or_else(|| VykarError::RepoNotFound("config not found".into()))?;
+        let config_bytes = super::read_stored_config(self.storage.as_ref())?;
         let unchanged = matches!(
             RepoConfig::decode(&config_bytes),
             Ok(DecodedConfig::Positional(c)) if c.version == from.version() && c.id == self.config.id
@@ -214,7 +211,7 @@ impl Repo {
         // A lost exclusion (the write check: the legacy lock key, the
         // exclusive session's marker) is reported as itself.
         self.storage
-            .put("config", &config_bytes)
+            .put(vykar_protocol::CONFIG_KEY, &config_bytes)
             .map_err(|e| match e {
                 e @ (VykarError::LockExpired(_) | VykarError::MarkerLostDuringCommit) => e,
                 e => VykarError::Other(format!(
@@ -393,10 +390,7 @@ impl Repo {
                 Err(e) => return Err(undecided(e, "the switch")),
             }
         }
-        let stored = self
-            .storage
-            .get("config")?
-            .ok_or_else(|| VykarError::RepoNotFound("config not found".into()))?;
+        let stored = super::read_stored_config(self.storage.as_ref())?;
         let unchanged = matches!(
             RepoConfig::decode(&stored),
             Ok(DecodedConfig::Map(c)) if c.id == self.config.id
@@ -411,20 +405,22 @@ impl Repo {
         config.set_writer_mode(want);
         let bytes = config.encode()?;
         fence.check()?;
-        self.storage.put("config", &bytes).map_err(|e| {
-            if matches!(
-                e,
-                VykarError::LockExpired(_) | VykarError::MarkerLostDuringCommit
-            ) {
-                // A lost exclusion (the write check) is reported as itself.
-                return e;
-            }
-            VykarError::Other(format!(
-                "the repository config cannot be rewritten ({e}). Switching the commit mode \
-                 rewrites config; on an append-only server, disable append-only for the \
-                 switch. Nothing was changed"
-            ))
-        })?;
+        self.storage
+            .put(vykar_protocol::CONFIG_KEY, &bytes)
+            .map_err(|e| {
+                if matches!(
+                    e,
+                    VykarError::LockExpired(_) | VykarError::MarkerLostDuringCommit
+                ) {
+                    // A lost exclusion (the write check) is reported as itself.
+                    return e;
+                }
+                VykarError::Other(format!(
+                    "the repository config cannot be rewritten ({e}). Switching the commit mode \
+                     rewrites config; on an append-only server, disable append-only for the \
+                     switch. Nothing was changed"
+                ))
+            })?;
         info!(
             mode = want.as_str(),
             "switched the repository's commit mode"
@@ -473,7 +469,7 @@ impl Repo {
         config.set_writer_mode(mode);
         let bytes = config.encode()?;
         fence.check()?;
-        self.storage.put("config", &bytes)?;
+        self.storage.put(vykar_protocol::CONFIG_KEY, &bytes)?;
         self.config = config;
         self.format = target;
         Ok(())

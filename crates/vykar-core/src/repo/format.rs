@@ -65,6 +65,13 @@ fn contextual_aad(tag: u8, context: &[u8]) -> Vec<u8> {
     aad
 }
 
+/// The error for an object whose type tag is not the one the reader expects.
+fn type_mismatch(expected: ObjectType, got: ObjectType) -> VykarError {
+    VykarError::InvalidFormat(format!(
+        "unexpected object type: expected {expected:?}, got {got:?}"
+    ))
+}
+
 fn parse_object_envelope(data: &[u8]) -> Result<(u8, ObjectType, &[u8])> {
     let (tag, payload) = data
         .split_first()
@@ -173,10 +180,7 @@ pub fn unpack_object_expect_with_context(
 ) -> Result<Vec<u8>> {
     let (obj_type, plaintext) = unpack_object_with_context(data, context, crypto)?;
     if obj_type != expected_type {
-        return Err(VykarError::InvalidFormat(format!(
-            "unexpected object type: expected {:?}, got {:?}",
-            expected_type, obj_type
-        )));
+        return Err(type_mismatch(expected_type, obj_type));
     }
     Ok(plaintext)
 }
@@ -197,10 +201,7 @@ pub fn unpack_object_expect_with_context_into(
     crypto.decrypt_into(encrypted, &aad, output)?;
     if obj_type != expected_type {
         output.clear();
-        return Err(VykarError::InvalidFormat(format!(
-            "unexpected object type: expected {:?}, got {:?}",
-            expected_type, obj_type
-        )));
+        return Err(type_mismatch(expected_type, obj_type));
     }
     Ok(())
 }
@@ -221,10 +222,7 @@ pub fn unpack_object_expect_with_context_in_place<'a>(
     // Always run AEAD before checking type (must decrypt to authenticate).
     let plaintext = crypto.decrypt_in_place(payload, &aad)?;
     if obj_type != expected_type {
-        return Err(VykarError::InvalidFormat(format!(
-            "unexpected object type: expected {:?}, got {:?}",
-            expected_type, obj_type
-        )));
+        return Err(type_mismatch(expected_type, obj_type));
     }
     Ok(plaintext)
 }

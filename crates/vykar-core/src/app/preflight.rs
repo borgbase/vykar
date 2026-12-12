@@ -44,7 +44,10 @@ pub fn availability(repo: &ResolvedRepo) -> Availability {
     let Ok(ParsedUrl::Local { path }) = parse_repo_url(&repo.config.repository.url) else {
         return Availability::Unknown;
     };
-    match std::path::Path::new(&path).join("config").try_exists() {
+    match std::path::Path::new(&path)
+        .join(vykar_protocol::CONFIG_KEY)
+        .try_exists()
+    {
         Ok(true) => Availability::Available,
         Ok(false) => Availability::LocalMissing(path),
         Err(_) => Availability::Unknown,

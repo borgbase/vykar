@@ -19,11 +19,11 @@ pub use capabilities::{
     is_valid_upload_token,
 };
 pub use keys::{
-    HEAD_DIR, INDEX_OBJECT_DIR, KNOWN_ROOT_DIRS, KNOWN_ROOT_FILES, KeyClass, LEGACY_ROOT_FILES,
-    PACK_MAP_DIR, PutRule, TEMP_FILE_PREFIX, V6_KEY_DIRS, Verb, append_only_allows,
-    head_generation, head_key, index_object_name, is_index_object_key, is_known_repo_key,
-    is_pack_map_key, is_repo_temp_file, is_safe_relative_path, is_temp_file, is_valid_pack_key,
-    is_valid_storage_key, key_class, put_rule,
+    CONFIG_KEY, HEAD_DIR, INDEX_OBJECT_DIR, KNOWN_ROOT_DIRS, KNOWN_ROOT_FILES, KeyClass,
+    LEGACY_ROOT_FILES, PACK_MAP_DIR, PutRule, TEMP_FILE_PREFIX, V6_KEY_DIRS, Verb,
+    append_only_allows, head_generation, head_key, index_object_name, is_index_object_key,
+    is_known_repo_key, is_pack_map_key, is_repo_temp_file, is_safe_relative_path, is_temp_file,
+    is_valid_pack_key, is_valid_storage_key, key_class, put_rule,
 };
 pub use pack::{
     BLOB_LEN_PREFIX_SIZE, FIRST_BLOB_OFFSET, PACK_HEADER_SIZE, PACK_MAGIC, PACK_VERSION_CURRENT,

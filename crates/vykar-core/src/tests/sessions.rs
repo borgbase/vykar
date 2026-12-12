@@ -1,11 +1,11 @@
+use super::vendored_v0_24_lock as v024;
 use crate::repo::host_env::{Clock, StopSignal};
 use crate::repo::sessions;
 use crate::repo::sessions::{
-    HEARTBEAT_POLL, HeartbeatAction, HeartbeatSchedule, MarkerReport, RefreshOutcome,
-    SESSION_STALE_SECS, SessionEntry, SessionGuard, SessionMarker, cleanup_stale_sessions,
-    clear_all_sessions, commit_marker_check, default_stale_session_duration, format_age,
-    format_age_since, parse_session_marker_key, register_session, session_marker_key,
-    session_marker_key_at,
+    HEARTBEAT_POLL, HeartbeatAction, HeartbeatSchedule, MarkerReport, RefreshOutcome, SessionEntry,
+    SessionGuard, SessionMarker, cleanup_stale_sessions, clear_all_sessions, commit_marker_check,
+    default_stale_session_duration, format_age, format_age_since, parse_session_marker_key,
+    register_session, session_marker_key, session_marker_key_at,
 };
 use crate::repo::sessions::{HeadWriter, head_landing_check, single_writer_listing};
 use crate::repo::{HostEnv, HostIdentity, LegacyUpgradeLock, SystemClock};
@@ -419,8 +419,8 @@ fn clear_all_sessions_returns_zero_when_empty() {
 
 #[test]
 fn session_stale_threshold_is_45_minutes() {
-    // Load-bearing for both maintenance cleanup and recovery classification.
-    assert_eq!(SESSION_STALE_SECS, 45 * 60);
+    // `SESSION_STALE_SECS` itself is pinned in `protocol_v6.rs`; this checks
+    // the duration maintenance cleanup and recovery classification use.
     assert_eq!(default_stale_session_duration().num_seconds(), 45 * 60);
 }
 
@@ -1318,14 +1318,6 @@ fn horizon_is_mtime_minus_elapsed_minus_margin() {
 /// reads as `None`; a new body still parses as 0.24's four-field marker.
 #[test]
 fn old_and_new_marker_bodies_parse_both_ways() {
-    #[derive(serde::Deserialize)]
-    #[allow(dead_code, reason = "parsed only")]
-    struct SessionEntryV024 {
-        hostname: String,
-        pid: u32,
-        registered_at: String,
-        last_refresh: String,
-    }
     let old = br#"{"hostname":"h","pid":7,"registered_at":"2026-01-01T00:00:00+00:00","last_refresh":"2026-01-01T00:00:00+00:00"}"#;
     let parsed: SessionEntry = serde_json::from_slice(old).unwrap();
     assert_eq!(parsed.elapsed_secs, None);
@@ -1334,8 +1326,8 @@ fn old_and_new_marker_bodies_parse_both_ways() {
         ..session_entry(&me(), &Utc::now().to_rfc3339())
     };
     let bytes = serde_json::to_vec(&new).unwrap();
-    let v024: SessionEntryV024 = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(v024.pid, new.pid);
+    let old_view: v024::SessionEntry = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(old_view.pid, new.pid);
 }
 
 /// F1 (A1): a superseded key whose check fails at the refresh and again at
@@ -1915,26 +1907,6 @@ fn future_entry_with_other_boot_is_kept() {
 
 // --- Entry formats (D1) ---
 
-/// The fields of a 0.24 lock entry, as 0.24 declared them.
-#[derive(serde::Deserialize)]
-struct LockEntryV024 {
-    hostname: String,
-    pid: u32,
-    time: String,
-    #[serde(default)]
-    #[allow(dead_code)]
-    boot_id: Option<String>,
-}
-
-/// The fields of a 0.24 session entry, as 0.24 declared them.
-#[derive(serde::Deserialize)]
-struct SessionEntryV024 {
-    hostname: String,
-    pid: u32,
-    registered_at: String,
-    last_refresh: String,
-}
-
 /// A lock (the v2/v3 upgrade's legacy key) and a marker written by `me()`:
 /// (lock bytes, marker bytes).
 fn written_entries() -> (Vec<u8>, Vec<u8>) {
@@ -2002,11 +1974,11 @@ fn entries_without_identity_parse() {
 #[test]
 fn new_entries_parse_as_0_24() {
     let (lock, marker) = written_entries();
-    let lock: LockEntryV024 = serde_json::from_slice(&lock).unwrap();
+    let lock: v024::LockEntry = serde_json::from_slice(&lock).unwrap();
     assert_eq!(lock.hostname, "myhost");
     assert_eq!(lock.pid, 1);
     assert!(chrono::DateTime::parse_from_rfc3339(&lock.time).is_ok());
-    let marker: SessionEntryV024 = serde_json::from_slice(&marker).unwrap();
+    let marker: v024::SessionEntry = serde_json::from_slice(&marker).unwrap();
     assert_eq!(marker.hostname, "myhost");
     assert_eq!(marker.pid, 1);
     assert!(chrono::DateTime::parse_from_rfc3339(&marker.registered_at).is_ok());

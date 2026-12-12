@@ -7,7 +7,7 @@ name: sim
 # themselves, and local long runs cover the random cases.
 on:
   push:
-    branches: [main]
+    branches: [main, "v[0-9]*"]
     paths:
       - "crates/vykar-core/**"
       - "crates/vykar-storage/**"

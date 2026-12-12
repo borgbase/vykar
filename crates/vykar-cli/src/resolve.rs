@@ -62,9 +62,9 @@ pub(crate) fn classify_snapshot_target(
     for (i, repo) in repos.iter().enumerate() {
         let mut prompt = TtyPrompt;
         let mut pass = service.passphrase(&repo.config, repo.label.as_deref(), &mut prompt);
-        match probe_snapshot(&mut pass, &repo.config, snap) {
-            Ok(true) => matches.push(i),
-            Ok(false) => {}
+        match probe_snapshots(&mut pass, &repo.config, [snap]) {
+            Ok([true]) => matches.push(i),
+            Ok([false]) => {}
             Err(e) => errors.push((i, e.to_string())),
         }
     }
@@ -80,12 +80,13 @@ pub(crate) fn classify_snapshot_target(
     }
 }
 
-/// Probe whether a repo's manifest contains a snapshot (lightweight open).
-fn probe_snapshot(
+/// Probe whether a repo's manifest contains each of `snapshot_names`, with
+/// one lightweight open for all of them.
+fn probe_snapshots<const N: usize>(
     passphrase: &mut RepoPassphrase<'_>,
     config: &vykar_core::config::VykarConfig,
-    snapshot_name: &str,
-) -> CliResult<bool> {
+    snapshot_names: [&str; N],
+) -> CliResult<[bool; N]> {
     passphrase.with(|passphrase| -> CliResult<_> {
         let repo = vykar_core::commands::util::open_repo(
             config,
@@ -93,7 +94,8 @@ fn probe_snapshot(
             vykar_core::OpenOptions::new(),
             crate::signal::shutdown_token(),
         )?;
-        Ok(repo.manifest().find_snapshot(snapshot_name).is_some())
+        let manifest = repo.manifest();
+        Ok(snapshot_names.map(|name| manifest.find_snapshot(name).is_some()))
     })
 }
 
@@ -129,13 +131,11 @@ pub(crate) fn classify_diff_target(
     let mut errors: Vec<(usize, String)> = Vec::new();
 
     for (i, repo) in repos.iter().enumerate() {
-        // One scope for both probes: one prompt per repository.
+        // One open probes both names: one prompt per repository.
         let mut prompt = TtyPrompt;
         let mut pass = service.passphrase(&repo.config, repo.label.as_deref(), &mut prompt);
-        let a = probe_snapshot(&mut pass, &repo.config, snap_a);
-        let b = probe_snapshot(&mut pass, &repo.config, snap_b);
-        match (a, b) {
-            (Ok(found_a), Ok(found_b)) => {
+        match probe_snapshots(&mut pass, &repo.config, [snap_a, snap_b]) {
+            Ok([found_a, found_b]) => {
                 if found_a {
                     matches_a.push(i);
                 }
@@ -143,7 +143,7 @@ pub(crate) fn classify_diff_target(
                     matches_b.push(i);
                 }
             }
-            (Err(e), _) | (_, Err(e)) => errors.push((i, e.to_string())),
+            Err(e) => errors.push((i, e.to_string())),
         }
     }
 
@@ -181,17 +181,17 @@ pub(crate) fn classify_diff_target(
             DiffDispatch::DifferentRepos { a_repo, b_repo }
         }
         _ => {
-            // Both snapshot names collide in multiple repos. Report the
-            // narrower of the two name's match sets so the user can see
-            // exactly where the ambiguity is.
-            let (snapshot, ambiguous_in) = if matches_a.len() <= matches_b.len() {
-                (snap_a, intersection)
+            // Several repos hold both snapshots. List exactly those (the
+            // intersection) and name the snapshot with the smaller match
+            // set, the one closer to pinning a single repository.
+            let snapshot = if matches_a.len() <= matches_b.len() {
+                snap_a
             } else {
-                (snap_b, intersection)
+                snap_b
             };
             DiffDispatch::Ambiguous {
                 snapshot: snapshot.to_string(),
-                repos: ambiguous_in,
+                repos: intersection,
             }
         }
     }

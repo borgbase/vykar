@@ -129,11 +129,7 @@ pub fn is_valid_pack_key(key: &str) -> bool {
     else {
         return false;
     };
-    prefix == "packs"
-        && shard.len() == 2
-        && shard.chars().all(|c| c.is_ascii_hexdigit())
-        && id.len() == 64
-        && id.chars().all(|c| c.is_ascii_hexdigit())
+    prefix == "packs" && is_pack_shard(shard) && is_pack_id(id)
 }
 
 /// Path-traversal safety check without schema enforcement, for deleting
@@ -372,6 +368,67 @@ mod tests {
     fn pack_key_non_hex_rejected() {
         let key = format!("packs/ab/{}", "zz".repeat(32));
         assert!(!is_valid_pack_key(&key));
+    }
+
+    /// `is_valid_pack_key` before it called `is_pack_shard`/`is_pack_id`.
+    fn legacy_is_valid_pack_key(key: &str) -> bool {
+        let mut iter = key.trim_matches('/').split('/');
+        let (Some(prefix), Some(shard), Some(id), None) =
+            (iter.next(), iter.next(), iter.next(), iter.next())
+        else {
+            return false;
+        };
+        prefix == "packs"
+            && shard.len() == 2
+            && shard.chars().all(|c| c.is_ascii_hexdigit())
+            && id.len() == 64
+            && id.chars().all(|c| c.is_ascii_hexdigit())
+    }
+
+    #[test]
+    fn pack_key_edge_cases() {
+        let id = "0123456789abcdef".repeat(4);
+        let upper = id.to_uppercase();
+        // `é` is two bytes, so these have the right byte lengths.
+        let id_non_ascii = format!("é{}", &id[2..]);
+        let id63 = &id[1..];
+        let id65 = format!("{id}0");
+        let table: &[(String, bool)] = &[
+            (format!("packs/ab/{id}"), true),
+            (format!("packs/AB/{upper}"), true),
+            (format!("packs/aB/{id}"), true),
+            (format!("/packs/ab/{id}"), true),
+            (format!("packs/ab/{id}/"), true),
+            (format!("//packs/ab/{id}//"), true),
+            (format!("packs/ab/{id63}"), false),
+            (format!("packs/ab/{id65}"), false),
+            (format!("packs/a/{id}"), false),
+            (format!("packs/abc/{id}"), false),
+            (format!("packs//{id}"), false),
+            (format!("packs/ab//{id}"), false),
+            (format!("packs/ab/{id}/x"), false),
+            (format!("x/packs/ab/{id}"), false),
+            (format!("Packs/ab/{id}"), false),
+            (format!("packs/gz/{id}"), false),
+            (format!("packs/é/{id}"), false),
+            (format!("packs/ab/{id_non_ascii}"), false),
+            (format!("packs/ab/{}", "g".repeat(64)), false),
+            (format!("packs/ab/.tmp.{}", &id[5..]), false),
+            ("packs/ab/".to_string(), false),
+            ("packs/ab".to_string(), false),
+            ("packs".to_string(), false),
+            (String::new(), false),
+            ("/".to_string(), false),
+        ];
+        for (key, expected) in table {
+            assert_eq!(is_valid_pack_key(key), *expected, "{key:?}");
+            assert_eq!(legacy_is_valid_pack_key(key), *expected, "{key:?}");
+        }
+        for (key, variants) in key_corpus() {
+            for k in std::iter::once(key).chain(variants) {
+                assert_eq!(is_valid_pack_key(k), legacy_is_valid_pack_key(k), "{k:?}");
+            }
+        }
     }
 
     // ── is_known_repo_key ─────────────────────────────────────────────

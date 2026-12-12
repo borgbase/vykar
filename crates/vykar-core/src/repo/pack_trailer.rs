@@ -132,6 +132,27 @@ pub fn framed_offsets(lengths: impl IntoIterator<Item = u32>) -> impl Iterator<I
     })
 }
 
+/// The layout rule a trailer and a pack map both hold their blobs to: in
+/// pack order, each `(offset, stored_size)` starts at or after
+/// [`FIRST_BLOB_OFFSET`] and at least one length prefix after the end of the
+/// blob before it. Gaps and empty blobs are allowed; out-of-order blobs
+/// overlap. Err names the first blob that breaks it, and `blobs` is not
+/// consumed past that blob.
+pub(crate) fn check_blob_layout(
+    blobs: impl IntoIterator<Item = (u32, u32)>,
+) -> std::result::Result<(), String> {
+    let mut min_offset = FIRST_BLOB_OFFSET;
+    for (offset, stored_size) in blobs {
+        if u64::from(offset) < min_offset {
+            return Err(format!(
+                "blob at offset {offset} overlaps the header or the previous blob"
+            ));
+        }
+        min_offset = u64::from(offset) + u64::from(stored_size) + BLOB_LEN_PREFIX_SIZE;
+    }
+    Ok(())
+}
+
 /// Exact length `L` of a sealed trailer blob with this many entries.
 pub const fn trailer_blob_len(entries: usize) -> usize {
     TAG_BYTES + AEAD_OVERHEAD + BODY_HEADER_LEN + TRAILER_ENTRY_LEN * entries + TRAILER_FOOTER_LEN
@@ -246,39 +267,56 @@ impl PackTrailer {
             )));
         }
         let mut entries = Vec::with_capacity(count);
-        // End of the previous blob, plus its successor's length prefix.
-        let mut min_offset = FIRST_BLOB_OFFSET;
         // `rest` is exactly `count` entries long (checked above).
         let (raw_entries, _) = rest.as_chunks::<TRAILER_ENTRY_LEN>();
-        for raw in raw_entries {
-            let (id, raw) = raw
-                .split_at_checked(32)
-                .ok_or_else(|| invalid("short entry"))?;
-            let (offset, raw) = raw
-                .split_at_checked(4)
-                .ok_or_else(|| invalid("short entry"))?;
-            let (size, raw) = raw
-                .split_at_checked(4)
-                .ok_or_else(|| invalid("short entry"))?;
-            let kind = raw.first().ok_or_else(|| invalid("short entry"))?;
-            let chunk_id = ChunkId::from_bytes(id.try_into().map_err(|_| invalid("short entry"))?);
-            let offset = u32_le(offset).ok_or_else(|| invalid("short entry"))?;
-            let stored_size = u32_le(size).ok_or_else(|| invalid("short entry"))?;
-            let kind = TrailerBlobKind::from_u8(*kind)?;
-            if u64::from(offset) < min_offset {
-                return Err(invalid(format!(
-                    "blob at offset {offset} overlaps the header or the previous blob"
-                )));
-            }
-            min_offset = u64::from(offset) + u64::from(stored_size) + BLOB_LEN_PREFIX_SIZE;
-            entries.push(TrailerEntry {
-                chunk_id,
-                offset,
-                stored_size,
-                kind,
+        // Entries are parsed lazily as the layout check pulls them, so a
+        // parse error (an unknown kind) and a layout violation are reported
+        // in entry order: whichever comes first stops both.
+        let mut parse_error = None;
+        let parsed = raw_entries
+            .iter()
+            .map_while(|raw| match Self::parse_entry(raw) {
+                Ok(e) => Some(e),
+                Err(e) => {
+                    parse_error = Some(e);
+                    None
+                }
             });
+        let layout = check_blob_layout(parsed.map(|e| {
+            entries.push(e);
+            (e.offset, e.stored_size)
+        }));
+        if let Err(why) = layout {
+            return Err(invalid(why));
+        }
+        if let Some(e) = parse_error {
+            return Err(e);
         }
         Ok(Self { pack_type, entries })
+    }
+
+    /// One entry of [`Self::decode_body`].
+    fn parse_entry(raw: &[u8; TRAILER_ENTRY_LEN]) -> Result<TrailerEntry> {
+        let (id, raw) = raw
+            .split_at_checked(32)
+            .ok_or_else(|| invalid("short entry"))?;
+        let (offset, raw) = raw
+            .split_at_checked(4)
+            .ok_or_else(|| invalid("short entry"))?;
+        let (size, raw) = raw
+            .split_at_checked(4)
+            .ok_or_else(|| invalid("short entry"))?;
+        let kind = raw.first().ok_or_else(|| invalid("short entry"))?;
+        let chunk_id = ChunkId::from_bytes(id.try_into().map_err(|_| invalid("short entry"))?);
+        let offset = u32_le(offset).ok_or_else(|| invalid("short entry"))?;
+        let stored_size = u32_le(size).ok_or_else(|| invalid("short entry"))?;
+        let kind = TrailerBlobKind::from_u8(*kind)?;
+        Ok(TrailerEntry {
+            chunk_id,
+            offset,
+            stored_size,
+            kind,
+        })
     }
 
     /// The trailer blob (object ++ footer): what follows the frame's u32.
@@ -729,6 +767,105 @@ mod tests {
         assert_invalid(&with_u32(entry(0) + 32, 12), "inside the header");
         // The boundary itself is fine.
         assert!(PackTrailer::decode_body(&with_u32(entry(1) + 32, 18)).is_ok());
+    }
+
+    /// Both decoders accept and refuse the same blob layouts, with the same
+    /// error text after their own prefix.
+    #[test]
+    fn blob_layout_table_for_both_decoders() {
+        use crate::repo::pack_map::PackMap;
+        let overlap = |o: u32| {
+            Some(format!(
+                "blob at offset {o} overlaps the header or the previous blob"
+            ))
+        };
+        const MAX: u32 = u32::MAX;
+        // (what, [(offset, stored_size)], violation)
+        type Case = (&'static str, &'static [(u32, u32)], Option<String>);
+        let cases: [Case; 14] = [
+            ("first blob", &[(13, 10)], None),
+            ("offset inside the header", &[(12, 10)], overlap(12)),
+            ("offset 0", &[(0, 1)], overlap(0)),
+            ("adjacent", &[(13, 10), (27, 1)], None),
+            ("overlap by one", &[(13, 10), (26, 1)], overlap(26)),
+            ("gap", &[(13, 10), (40, 1)], None),
+            ("zero lengths", &[(13, 0), (17, 0)], None),
+            (
+                "zero length, no room for the prefix",
+                &[(13, 0), (16, 0)],
+                overlap(16),
+            ),
+            ("out of order", &[(30, 1), (13, 1)], overlap(13)),
+            ("same offset twice", &[(30, 1), (30, 1)], overlap(30)),
+            ("end past u32", &[(13, MAX)], None),
+            ("offset and size at u32::MAX", &[(MAX, MAX)], None),
+            (
+                "second blob inside a huge first",
+                &[(13, MAX), (MAX, 0)],
+                overlap(MAX),
+            ),
+            (
+                "reject stops at the first violation",
+                &[(13, 1), (13, 1), (12, 1)],
+                overlap(13),
+            ),
+        ];
+        for (what, blobs, want) in cases {
+            let mut trailer = vec![TRAILER_BODY_VERSION, TrailerPackType::Data as u8];
+            trailer.extend_from_slice(&(blobs.len() as u32).to_le_bytes());
+            let mut map = vec![1u8];
+            map.extend_from_slice(&1u32.to_le_bytes());
+            map.extend_from_slice(&[7; 32]);
+            map.extend_from_slice(&(blobs.len() as u32).to_le_bytes());
+            for (i, &(offset, size)) in blobs.iter().enumerate() {
+                for body in [&mut trailer, &mut map] {
+                    body.extend_from_slice(id(i).as_bytes());
+                    body.extend_from_slice(&offset.to_le_bytes());
+                    body.extend_from_slice(&size.to_le_bytes());
+                }
+                trailer.push(TrailerBlobKind::Chunk as u8);
+            }
+            let got_trailer = PackTrailer::decode_body(&trailer)
+                .map(|_| ())
+                .map_err(|e| e.to_string());
+            let got_map = PackMap::decode_body(&map)
+                .map(|_| ())
+                .map_err(|e| e.to_string());
+            let expect = |prefix: &str| match &want {
+                None => Ok(()),
+                Some(why) => Err(VykarError::InvalidFormat(format!("{prefix}: {why}")).to_string()),
+            };
+            assert_eq!(got_trailer, expect("pack trailer"), "trailer, {what}");
+            assert_eq!(got_map, expect("pack map"), "map, {what}");
+        }
+
+        // The trailer checks each entry's kind before its layout and its
+        // layout before the next entry's kind.
+        let body = |entries: &[(u32, u32, u8)]| {
+            let mut b = vec![TRAILER_BODY_VERSION, TrailerPackType::Data as u8];
+            b.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+            for (i, &(offset, size, kind)) in entries.iter().enumerate() {
+                b.extend_from_slice(id(i).as_bytes());
+                b.extend_from_slice(&offset.to_le_bytes());
+                b.extend_from_slice(&size.to_le_bytes());
+                b.push(kind);
+            }
+            b
+        };
+        let err = |b: Vec<u8>| PackTrailer::decode_body(&b).unwrap_err().to_string();
+        let kind =
+            VykarError::InvalidFormat("pack trailer: unknown blob kind 9".into()).to_string();
+        let layout = |o: u32| {
+            VykarError::InvalidFormat(format!(
+                "pack trailer: blob at offset {o} overlaps the header or the previous blob"
+            ))
+            .to_string()
+        };
+        assert_eq!(err(body(&[(12, 1, 0), (20, 1, 9)])), layout(12));
+        assert_eq!(err(body(&[(12, 1, 9), (20, 1, 0)])), kind);
+        assert_eq!(err(body(&[(13, 1, 0), (13, 1, 9)])), kind);
+        assert_eq!(err(body(&[(13, 1, 9), (13, 1, 0)])), kind);
+        assert_eq!(err(body(&[(13, 1, 0), (13, 1, 0), (30, 1, 9)])), layout(13));
     }
 
     #[test]

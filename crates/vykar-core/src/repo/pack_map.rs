@@ -22,7 +22,6 @@ use std::sync::{Mutex, PoisonError};
 
 use tracing::{debug, info, warn};
 use vykar_crypto::CryptoEngine;
-use vykar_protocol::{BLOB_LEN_PREFIX_SIZE, FIRST_BLOB_OFFSET};
 use vykar_storage::StorageBackend;
 use vykar_types::chunk_id::ChunkId;
 use vykar_types::error::{Result, VykarError};
@@ -35,6 +34,7 @@ use super::format::{
     ObjectType, pack_object_streaming_with_context, unpack_object_expect_with_context,
 };
 use super::index_store::is_object_damage;
+use super::pack_trailer::check_blob_layout;
 use crate::compress;
 use crate::index::head::ObjectName;
 
@@ -84,20 +84,9 @@ fn take_u32(bytes: &[u8]) -> Result<(u32, &[u8])> {
     Ok((u32::from_le_bytes(arr), rest))
 }
 
-/// Why `entries` (sorted by offset) break the layout rules of a map, if
-/// they do: an offset inside the pack header, overlapping blobs.
+/// [`check_blob_layout`] of one pack's entries (sorted by offset).
 fn layout_violation(entries: &[PackMapEntry]) -> Option<String> {
-    let mut min_offset = FIRST_BLOB_OFFSET;
-    for e in entries {
-        if u64::from(e.offset) < min_offset {
-            return Some(format!(
-                "blob at offset {} overlaps the header or the previous blob",
-                e.offset
-            ));
-        }
-        min_offset = u64::from(e.offset) + u64::from(e.stored_size) + BLOB_LEN_PREFIX_SIZE;
-    }
-    None
+    check_blob_layout(entries.iter().map(|e| (e.offset, e.stored_size))).err()
 }
 
 impl PackMap {
@@ -655,6 +644,7 @@ mod tests {
     use vykar_crypto::aes_gcm::Aes256GcmEngine;
     use vykar_crypto::chacha20_poly1305::ChaCha20Poly1305Engine;
     use vykar_crypto::testing::DeterministicEngine;
+    use vykar_protocol::FIRST_BLOB_OFFSET;
     use vykar_storage::{InnerBackend, delegate_storage_backend};
 
     fn plain() -> DeterministicEngine {

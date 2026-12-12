@@ -107,18 +107,21 @@ pub(crate) struct HeadCheck {
 }
 
 impl HeadCheck {
-    /// [`sessions::head_landing_check`] with [`HEAD_LANDING_ALLOWANCE`], at
-    /// the fence (the last step before the head PUT on every path) and again
-    /// at the head step, just before its first request.
+    /// [`sessions::head_landing_check`] against the session's marker record,
+    /// with `allowance` for the time still to pass before the head lands:
+    /// [`HEAD_LANDING_ALLOWANCE`] at the fence (the last step before the head
+    /// PUT on every path) and again at the head step, just before its first
+    /// request; `Duration::ZERO` after the head PUT returned, before the
+    /// snapshot PUT (the binding check, `BackupCommit::check_landed_head`).
     ///
     /// [`HEAD_LANDING_ALLOWANCE`]: super::ages::HEAD_LANDING_ALLOWANCE
-    fn run(&self, repo: &super::Repo) -> Result<()> {
+    pub(crate) fn run(&self, repo: &super::Repo, allowance: std::time::Duration) -> Result<()> {
         let clock = repo.host_env().clock.as_ref();
         sessions::head_landing_check(
             &self.session_id,
             &self.marker.report(clock),
             self.marker.elapsed(clock),
-            super::ages::HEAD_LANDING_ALLOWANCE,
+            allowance,
         )
     }
 }
@@ -1238,7 +1241,7 @@ fn write_step(
             repo.require_writer_mode()?;
             fence.check()?;
             match head_check {
-                Some(check) => check.run(repo),
+                Some(check) => check.run(repo, HEAD_LANDING_ALLOWANCE),
                 None => Ok(()),
             }
         }
@@ -1266,7 +1269,7 @@ fn write_step(
             // after the request returned (zero allowance) keeps the snapshot
             // from being written, but the head has landed.
             if let Some(check) = head_check {
-                check.run(repo)?;
+                check.run(repo, HEAD_LANDING_ALLOWANCE)?;
             }
             let packed = match w.packed_head.take() {
                 Some(packed) => packed,

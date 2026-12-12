@@ -3215,6 +3215,45 @@ fn a_head_that_lands_late_writes_no_snapshot() {
     sim.check_invariants(Invariant::STEP7).assert_clean();
 }
 
+/// B2 with no allowance: as above, but a's head PUT lands 15 min after the
+/// fence, at 11 h 25 min, inside `PACK_AGE_LIMIT` but within
+/// `HEAD_LANDING_ALLOWANCE` of it. The check after the head PUT allows
+/// nothing more, so it does not refuse the snapshot.
+#[test]
+fn a_head_that_lands_inside_the_limit_is_not_refused_by_the_landed_check() {
+    const WAIT: Duration = Duration::from_secs(5);
+    let mut sim = Sim::new();
+    let (a, c) = (sim.client("a"), sim.client("c"));
+    sim.backup(c, "t0", &tree("t0")).expect_ok();
+    let (ga, sa) = hold_after_upload(&mut sim, a);
+    let gh = sim.gate(GateRule::new(
+        a,
+        OpMatch::AnyWrite,
+        KeyMatch::Prefix("index.h/".into()),
+    ));
+    assert!(sim.time().wait_for_waiters(1, WAIT));
+    sim.advance(Duration::from_secs(11 * 3600 + 10 * 60));
+    assert!(sim.time().wait_for_waiters(1, WAIT));
+    sim.resume(ga);
+    sim.expect_paused(gh, "a's head PUT");
+    assert!(sim.time().wait_for_waiters(1, WAIT));
+    sim.advance(Duration::from_secs(15 * 60));
+    assert!(sim.time().wait_for_waiters(1, WAIT));
+    sim.resume(gh);
+    let ra = sim.join(sa);
+    assert!(
+        !allowed_as(&ra, AllowedError::StaleChunksDuringCommit),
+        "{:?}",
+        ra.outcome
+    );
+    ra.expect_ok();
+    assert!(
+        !sim.store().keys_written_by(a, "snapshots/").is_empty(),
+        "a wrote its snapshot"
+    );
+    sim.check_invariants(Invariant::STEP7).assert_clean();
+}
+
 /// `x`'s backup fails at its segment PUT: its session ends, its journal
 /// stays (`flush_on_abort`) and its packs are orphans. Returns them.
 fn fail_backup_leaving_journal(sim: &mut Sim, x: ClientId, tree: &SourceTree) -> Vec<String> {

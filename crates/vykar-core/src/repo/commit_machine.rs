@@ -518,18 +518,23 @@ impl BackupCommit {
     /// write its snapshot. The head stays without its snapshot, the state of a
     /// commit whose snapshot PUT failed: the error is
     /// `StaleChunksDuringCommit`, and a retry deduplicates against that head
-    /// (it indexes this run's chunks).
+    /// (it indexes this run's chunks). [`HeadCheck::run`] with no allowance:
+    /// the head has landed, so no time is left to allow for.
     fn check_landed_head(&self, repo: &Repo) -> Result<()> {
-        let (true, Some(m)) = (self.wrote_head, &self.marker) else {
+        if !self.wrote_head {
             return Ok(());
-        };
-        let clock = repo.host_env().clock.as_ref();
-        sessions::head_landing_check(
-            &self.session_id,
-            &m.report(clock),
-            m.elapsed(clock),
-            Duration::ZERO,
-        )
+        }
+        self.head_check()
+            .map_or(Ok(()), |check| check.run(repo, Duration::ZERO))
+    }
+
+    /// The session's pack-age term ([`HeadCheck`]); `None` for a session
+    /// without a marker.
+    fn head_check(&self) -> Option<HeadCheck> {
+        self.marker.as_ref().map(|marker| HeadCheck {
+            session_id: self.session_id.clone(),
+            marker: Arc::clone(marker),
+        })
     }
 
     /// A commit writes its snapshot only while its marker was never reaped: the
@@ -893,10 +898,7 @@ impl BackupCommit {
         let repo = &mut *cx.repo;
         let head = synced.head.clone();
         repo.install_synced_index(synced);
-        let check = self.marker.as_ref().map(|marker| HeadCheck {
-            session_id: self.session_id.clone(),
-            marker: Arc::clone(marker),
-        });
+        let check = self.head_check();
         self.head_only = additions.is_empty();
         if additions.is_empty() {
             // The reuse-only head, in both modes: a head anyway, the head

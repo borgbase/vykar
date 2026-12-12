@@ -12,7 +12,7 @@
 use std::fs;
 use std::path::Path;
 
-use super::helpers::pass;
+use super::helpers::{assert_check_clean, pass};
 use crate::commands;
 use crate::commands::backup;
 use crate::commands::restore::{RestoreOptions, RestoreRequest, RestoreSelection};
@@ -68,19 +68,6 @@ fn item<'a>(items: &'a [Item], name: &str) -> Option<&'a Item> {
 fn unreferenced(config: &VykarConfig) -> commands::compact::UnreferencedReport {
     let mut repo = open_local_repo(Path::new(&config.repository.url));
     commands::compact::report_unreferenced_on_repo(&mut repo, &CancelToken::new()).unwrap()
-}
-
-fn check_clean(config: &VykarConfig) {
-    let result = commands::check::run(
-        config,
-        pass(config),
-        &commands::check::CheckRequest {
-            verify_data: true,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    assert!(result.errors.is_empty(), "{:?}", result.errors);
 }
 
 fn restore(config: &VykarConfig, snapshot: &str, dest: &Path) {
@@ -212,7 +199,7 @@ fn drift_in_a_later_segment_skips_the_file_and_keeps_its_chunks() {
         !report.unreferenced.is_empty(),
         "segment 0's chunks are indexed, unreferenced"
     );
-    check_clean(&config);
+    assert_check_clean(&config);
 
     let dest = dir.path().join("restore-1");
     restore(&config, "s1", &dest);
@@ -235,7 +222,7 @@ fn drift_in_a_later_segment_skips_the_file_and_keeps_its_chunks() {
     .unwrap();
     assert!(compacted.chunks_unreferenced > 0, "{compacted:?}");
     assert!(unreferenced(&config).unreferenced.is_empty());
-    check_clean(&config);
+    assert_check_clean(&config);
     let dest = dir.path().join("restore-2");
     restore(&config, "s1", &dest);
     assert_eq!(restored(&dest, "a.txt"), b"a small file");
@@ -284,7 +271,7 @@ fn streamed_files_round_trip_at_four_workers() {
     let outcome = try_backup_single_source(&config, &src, "src", "s1").unwrap();
     assert!(!outcome.is_partial);
     assert_eq!(outcome.stats.nfiles, files.len() as u64);
-    check_clean(&config);
+    assert_check_clean(&config);
     let dest = dir.path().join("restore");
     restore(&config, "s1", &dest);
     for (name, data) in &files {
@@ -313,7 +300,7 @@ fn many_walk_entries_behind_a_streamed_file_keep_walk_order() {
         let config = streaming_config_in(&dir.path().join(sub), threads);
         let outcome = try_backup_single_source(&config, &src, "src", "s1").unwrap();
         assert!(!outcome.is_partial);
-        check_clean(&config);
+        assert_check_clean(&config);
         let paths = items_of(&config, "s1")
             .into_iter()
             .map(|i| i.path)
@@ -396,7 +383,7 @@ fn drift_in_a_streamed_file_skips_it_and_keeps_its_chunks() {
         !unreferenced(&config).unreferenced.is_empty(),
         "the committed parts' chunks are indexed, unreferenced"
     );
-    check_clean(&config);
+    assert_check_clean(&config);
     let dest = dir.path().join("restore");
     restore(&config, "s1", &dest);
     assert_eq!(restored(&dest, "a.txt"), b"a small file");
@@ -545,7 +532,7 @@ fn failed_dump_leaves_its_packs_in_the_journal() {
         "the dump's chunks were recovered, not stored again: {}",
         outcome.stats.deduplicated_size
     );
-    check_clean(&config);
+    assert_check_clean(&config);
 }
 
 /// An unchanged dump stores nothing on the next backup: every dump chunk is
@@ -581,5 +568,5 @@ fn unchanged_dump_stores_nothing_on_the_second_backup() {
         dumped.chunks.clone()
     };
     assert_eq!(chunks_of("s1"), chunks_of("s2"));
-    check_clean(&config);
+    assert_check_clean(&config);
 }

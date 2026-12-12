@@ -274,6 +274,31 @@ fn try_backup_with(
     )
 }
 
+/// Assert that `check --verify-data` on `config`'s repository finds no errors.
+pub(crate) fn assert_check_clean(config: &VykarConfig) {
+    let result = commands::check::run(
+        config,
+        pass(config),
+        &commands::check::CheckRequest {
+            verify_data: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+}
+
+/// The entries of `index`, sorted, as strings.
+pub(crate) fn sorted_entries(index: &impl crate::testutil::EntryIter) -> Vec<String> {
+    let mut v: Vec<String> = index
+        .entry_vec()
+        .iter()
+        .map(|(id, e)| format!("{id:?} {} {} {}", e.pack_id, e.pack_offset, e.stored_size))
+        .collect();
+    v.sort();
+    v
+}
+
 /// RAII guard that sets an env var and restores its previous value on drop.
 ///
 /// Tests that touch process env must serialize themselves on `CWD_LOCK`; this

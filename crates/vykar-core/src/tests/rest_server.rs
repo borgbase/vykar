@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use super::helpers::{
     PAST_T_PACK, age_repo_objects, backup_single_source, make_test_config, pass, set_store_now,
+    sorted_entries,
 };
 use crate::commands;
 use crate::commands::restore::{RestoreOptions, RestoreRequest, RestoreSelection};
@@ -131,17 +132,6 @@ fn open(config: &VykarConfig) -> Repo {
 
 fn head(config: &VykarConfig) -> IndexHead {
     open(config).index_head().cloned().unwrap()
-}
-
-/// The entries, sorted, as strings.
-fn sorted_entries(index: &impl crate::testutil::EntryIter) -> Vec<String> {
-    let mut v: Vec<String> = index
-        .entry_vec()
-        .iter()
-        .map(|(id, e)| format!("{id:?} {} {} {}", e.pack_id, e.pack_offset, e.stored_size))
-        .collect();
-    v.sort();
-    v
 }
 
 fn entries(config: &VykarConfig) -> Vec<String> {

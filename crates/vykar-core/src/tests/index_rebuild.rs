@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use super::helpers::{backup_single_source_with, make_test_config, pass};
+use super::helpers::{assert_check_clean, backup_single_source_with, make_test_config, pass};
 use crate::commands;
 use crate::commands::check::{
     IndexLoss, IndexRecovery, RebuildCounts, RepairAction, RepairMode, RepairPlan, RepairResult,
@@ -276,19 +276,6 @@ fn write_pack_maps_of(plan: &RepairPlan) -> Option<&[PackId]> {
     })
 }
 
-fn check_clean(config: &VykarConfig) {
-    let result = commands::check::run(
-        config,
-        pass(config),
-        &commands::check::CheckRequest {
-            verify_data: true,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    assert!(result.errors.is_empty(), "{:?}", result.errors);
-}
-
 /// Where the trailer frame of the pack at `path` starts.
 fn frame_start(bytes: &[u8]) -> usize {
     let len = parse_footer(bytes).unwrap();
@@ -398,7 +385,7 @@ fn repair_restores_every_snapshot_after_index_and_index_d_are_deleted() {
     for snapshot in ["s2", "s3"] {
         fx.assert_restores(&cold, snapshot);
     }
-    check_clean(&cold);
+    assert_check_clean(&cold);
     backup_single_source_with(&cold, pass(&cold), &fx.source, "src", "s4");
     commands::compact::run(
         &cold,
@@ -411,7 +398,7 @@ fn repair_restores_every_snapshot_after_index_and_index_d_are_deleted() {
         &CancelToken::new(),
     )
     .unwrap();
-    check_clean(&cold);
+    assert_check_clean(&cold);
 }
 
 /// A trailer whose frame is damaged is reported by `check --verify-data`
@@ -483,7 +470,7 @@ fn verify_data_reports_a_damaged_trailer_and_repair_maps_the_pack() {
     assert_eq!(counts.from_maps, 1);
     assert_eq!(counts.uncovered, 0);
     assert!(!result.plan.has_data_loss, "{:?}", result.plan.actions);
-    check_clean(&cold);
+    assert_check_clean(&cold);
     fx.assert_restores(&cold, "s1");
 }
 

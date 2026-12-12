@@ -6,8 +6,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::helpers::{
-    FailGet, FailList, FaultyPut, PAST_T_PACK, age_repo_objects, backup_single_source, is_base_put,
-    is_head_put, latest_head_key, make_test_config, pass, set_store_now,
+    FailGet, FailList, FaultyPut, PAST_T_PACK, age_repo_objects, assert_check_clean,
+    backup_single_source, is_base_put, is_head_put, latest_head_key, make_test_config, pass,
+    set_store_now, sorted_entries,
 };
 use crate::commands;
 use crate::commands::check::{IndexLoss, IndexRecovery, RebuildCounts, RepairAction, RepairMode};
@@ -146,19 +147,6 @@ impl Fixture {
         backup_single_source(config, &self.source, "src", name);
     }
 
-    fn check_clean(&self, config: &VykarConfig) {
-        let result = commands::check::run(
-            config,
-            pass(config),
-            &commands::check::CheckRequest {
-                verify_data: true,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        assert!(result.errors.is_empty(), "{:?}", result.errors);
-    }
-
     fn restore(&self, config: &VykarConfig, snapshot: &str) -> PathBuf {
         let dest = self.tmp.path().join(format!("restore-{snapshot}"));
         commands::restore::run(
@@ -194,17 +182,6 @@ fn find(dir: &Path, name: &str) -> PathBuf {
         })
     }
     walk(dir, name).unwrap_or_else(|| panic!("{name} not found below {}", dir.display()))
-}
-
-/// The entries, sorted, as strings.
-fn sorted_entries(index: &impl crate::testutil::EntryIter) -> Vec<String> {
-    let mut v: Vec<String> = index
-        .entry_vec()
-        .iter()
-        .map(|(id, e)| format!("{id:?} {} {} {}", e.pack_id, e.pack_offset, e.stored_size))
-        .collect();
-    v.sort();
-    v
 }
 
 /// The index as a client with no local cache builds it.
@@ -285,7 +262,7 @@ fn backups_append_one_segment_each() {
 
         let warm = sorted_entries(fx.open(&fx.cache(), true).unwrap().chunk_index());
         assert_eq!(warm, cold_index(&fx, "cold"));
-        fx.check_clean(&fx.config);
+        assert_check_clean(&fx.config);
         let dest = fx.restore(&fx.config, "s3");
         assert_eq!(std::fs::read_to_string(find(&dest, "b")).unwrap(), "bravo");
     }
@@ -390,7 +367,7 @@ fn delete_and_compact_sweep_fold_and_collect_garbage() {
         fx.open(&fx.cache(), true).unwrap().chunk_index().len(),
         chunks_before
     );
-    fx.check_clean(&fx.config);
+    assert_check_clean(&fx.config);
 
     compact(&fx, 4);
     let folded = fx.head();
@@ -415,7 +392,7 @@ fn delete_and_compact_sweep_fold_and_collect_garbage() {
         cold_index(&fx, "cold2"),
         sorted_entries(fx.open(&fx.cache(), true).unwrap().chunk_index())
     );
-    fx.check_clean(&fx.config);
+    assert_check_clean(&fx.config);
 
     // Debris of an interrupted write is removed; what kept heads name stays.
     let debris = fx.repo_dir.join(INDEX_OBJECT_DIR).join("ab".repeat(32));
@@ -623,8 +600,8 @@ fn two_clients_alternate_commits() {
     let b = sorted_entries(fx.open(&b_cache, true).unwrap().chunk_index());
     assert_eq!(a, b);
     assert_eq!(a, cold_index(&fx, "cold"));
-    fx.check_clean(&fx.config);
-    fx.check_clean(&other);
+    assert_check_clean(&fx.config);
+    assert_check_clean(&other);
 }
 
 /// Three backups; the files hold `alpha`, `bravo`, `charlie`.
@@ -730,7 +707,7 @@ fn repair_rebuilds_a_broken_chain_from_the_packs() {
         repaired.sweep.generation, repaired.generation,
         "a repair sets sweep.gen"
     );
-    fx.check_clean(&other);
+    assert_check_clean(&other);
 
     assert_eq!(read_restored(&fx.restore(&other, "s1"), "a"), "alpha");
     assert_eq!(read_restored(&fx.restore(&other, "s2"), "b"), "bravo");
@@ -942,7 +919,7 @@ fn repair_heals_a_damaged_chain_from_local_copies() {
 
         let after = fx.other_client("cold-after");
         assert_eq!(cold_index(&fx, "cold-index"), warm, "{case}");
-        fx.check_clean(&after);
+        assert_check_clean(&after);
         assert_eq!(read_restored(&fx.restore(&after, "s1"), "a"), "alpha");
         assert_eq!(read_restored(&fx.restore(&after, "s2"), "b"), "bravo");
         assert_eq!(read_restored(&fx.restore(&after, "s3"), "c"), "charlie");
@@ -1431,7 +1408,7 @@ fn empty_index_folds_to_a_head_without_base() {
     let info = commands::info::run(&fx.config, pass(&fx.config)).unwrap();
     assert_eq!(info.index.unwrap().base_bytes, 0);
     assert!(cold_index(&fx, "cold1").is_empty());
-    fx.check_clean(&fx.config);
+    assert_check_clean(&fx.config);
 
     fx.write("c", "charlie");
     fx.backup(&fx.config, "s3");
@@ -1448,7 +1425,7 @@ fn empty_index_folds_to_a_head_without_base() {
     assert_eq!(head.retired, vec![s3_segment]);
     assert!(fx.named_objects_exist(&head));
     assert_eq!(cold_index(&fx, "cold3"), warm);
-    fx.check_clean(&fx.config);
+    assert_check_clean(&fx.config);
     assert_eq!(read_restored(&fx.restore(&fx.config, "s3"), "c"), "charlie");
 }
 
@@ -1607,7 +1584,7 @@ fn repair_of_an_empty_index_writes_the_empty_head() {
     let mut expected = IndexHead::initial();
     expected.sweep.generation = 1;
     assert_eq!(head, expected);
-    fx.check_clean(&fx.config);
+    assert_check_clean(&fx.config);
 }
 
 /// Two backups over the same cache, then a repository at the second head
@@ -1788,7 +1765,7 @@ fn repair_rebuilds_from_a_corrupt_head() {
     assert!(head.segments.is_empty() && head.retired.is_empty());
     assert!(fx.named_objects_exist(&head));
     assert_eq!(cold_index(&fx, "cold-after"), before);
-    fx.check_clean(&other);
+    assert_check_clean(&other);
     assert_eq!(read_restored(&fx.restore(&other, "s3"), "c"), "charlie");
     fx.write("d", "delta");
     fx.backup(&other, "s4");
@@ -1933,7 +1910,7 @@ fn rerun_after_a_failed_rebuild_write_succeeds() {
     )
     .unwrap();
     assert!(fx.named_objects_exist(&fx.head()));
-    fx.check_clean(&cold);
+    assert_check_clean(&cold);
     assert_eq!(read_restored(&fx.restore(&cold, "s3"), "c"), "charlie");
 }
 
@@ -1995,7 +1972,7 @@ fn a_backup_drops_unknown_head_keys() {
         "built on the tampered head"
     );
     assert!(written.segments.starts_with(&next.segments));
-    fx.check_clean(&fx.config);
+    assert_check_clean(&fx.config);
 }
 
 /// A latest head of a newer layout, with unknown features (also when the
@@ -2208,7 +2185,7 @@ fn a_backup_fold_keeps_young_segments_and_its_own() {
     assert!(fx.named_objects_exist(&head));
     let warm = sorted_entries(fx.open(&fx.cache(), true).unwrap().chunk_index());
     assert_eq!(cold_index(&fx, "cold"), warm);
-    fx.check_clean(&fx.config);
+    assert_check_clean(&fx.config);
     for (snapshot, file, content) in [
         ("s1", "a", "alpha"),
         ("s2", "b", "bravo"),
@@ -2279,7 +2256,7 @@ fn the_hard_limit_counts_only_old_segments() {
         cold_index(&fx, "cold"),
         sorted_entries(fx.open(&fx.cache(), true).unwrap().chunk_index())
     );
-    fx.check_clean(&fx.config);
+    assert_check_clean(&fx.config);
 }
 
 /// A maintenance write at the hard limit behind a young backup segment has
@@ -2366,7 +2343,7 @@ fn a_maintenance_fold_behind_a_young_segment_appends_its_edits() {
     // The second toggle put the removed entry back.
     assert!(toggled.is_none());
     drop(repo);
-    fx.check_clean(&fx.config);
+    assert_check_clean(&fx.config);
 }
 
 /// `check --repair`'s fold is full: young backup segments go into the base
@@ -2519,7 +2496,7 @@ fn compact_soft_fold_keeps_young_segments() {
         cold_index(&fx, "cold"),
         sorted_entries(fx.open(&fx.cache(), true).unwrap().chunk_index())
     );
-    fx.check_clean(&fx.config);
+    assert_check_clean(&fx.config);
 }
 
 /// Fails every LIST of `index.d/` (the segments' ages).
@@ -2562,7 +2539,7 @@ fn a_failed_segment_listing_never_fails_a_backup() {
     let head = fx.head();
     assert!(head.base.is_none(), "{head:?}");
     assert_eq!(head.segments.len(), 2);
-    fx.check_clean(&fx.config);
+    assert_check_clean(&fx.config);
 
     let mut repo = fx
         .open_with(wrap(fx.storage()), &fx.cache(), OpenOptions::new())

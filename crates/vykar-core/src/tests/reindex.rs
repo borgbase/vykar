@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::helpers::{FailList, backup_single_source, latest_head_key, make_test_config, pass};
+use super::helpers::{
+    FailList, assert_check_clean, backup_single_source, latest_head_key, make_test_config, pass,
+};
 use crate::commands;
 use crate::commands::check::{IndexRecovery, RepairAction, RepairMode, RepairResult};
 use crate::commands::compact::CompactStats;
@@ -133,19 +135,6 @@ impl Fixture {
             None,
             &CancelToken::new(),
         )
-    }
-
-    fn check_clean(&self, config: &VykarConfig) {
-        let result = commands::check::run(
-            config,
-            pass(config),
-            &commands::check::CheckRequest {
-                verify_data: true,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        assert!(result.errors.is_empty(), "{:?}", result.errors);
     }
 
     /// Restore `snapshot` with `config`; returns the restored files by name.
@@ -309,8 +298,8 @@ fn a_lost_update_is_reindexed() {
     let other = fx.client("other");
     assert_eq!(fx.restore(&other, "s2")["b"], noise(1, 5000));
     assert_eq!(fx.restore(&other, "s1")["a"], b"alpha");
-    fx.check_clean(&cold);
-    fx.check_clean(&fx.client("third"));
+    assert_check_clean(&cold);
+    assert_check_clean(&fx.client("third"));
 }
 
 /// The lost update's packs are described by pack maps only (their trailers
@@ -342,7 +331,7 @@ fn a_lost_update_is_reindexed_from_pack_maps() {
     let head = fx.open(&fx.client("look")).index_head().cloned().unwrap();
     assert!(head.base.is_some() && head.segments.is_empty(), "{head:?}");
     assert_eq!(fx.restore(&fx.client("restore"), "s2")["b"], noise(2, 5000));
-    fx.check_clean(&fx.client("check"));
+    assert_check_clean(&fx.client("check"));
 }
 
 /// s2 adds b and c, each in packs of their own; the update is lost and c's
@@ -404,7 +393,7 @@ fn a_partly_recoverable_snapshot_keeps_what_the_packs_still_hold() {
     let files = fx.restore(&other, "s2");
     assert_eq!(files.get("b"), Some(&noise(4, 3000)));
     assert!(!files.contains_key("c"), "{:?}", files.keys());
-    fx.check_clean(&other);
+    assert_check_clean(&other);
 }
 
 /// A compact refused for lost entries shows in `info` on this machine until

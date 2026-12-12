@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::helpers::{
-    FaultyPut, backup_single_source, downgrade_to_legacy, is_base_put, is_head_put,
-    make_test_config, pass, try_backup_single_source,
+    FaultyPut, assert_check_clean, backup_single_source, downgrade_to_legacy, is_base_put,
+    is_head_put, make_test_config, pass, sorted_entries, try_backup_single_source,
 };
 use super::vendored_v0_24_lock as v024;
 use crate::commands;
@@ -177,19 +177,6 @@ impl Fixture {
         backup_single_source(&self.config, &self.source, "src", name);
     }
 
-    fn check_clean(&self) {
-        let result = commands::check::run(
-            &self.config,
-            pass(&self.config),
-            &commands::check::CheckRequest {
-                verify_data: true,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        assert!(result.errors.is_empty(), "{:?}", result.errors);
-    }
-
     fn snapshot_names(&self) -> Vec<String> {
         let repo = self.open_legacy(&self.cache()).unwrap();
         let mut names: Vec<String> = repo
@@ -225,17 +212,6 @@ impl Fixture {
         }
         sorted_entries(self.open(&cache, true).unwrap().chunk_index())
     }
-}
-
-/// The entries, sorted, as strings.
-fn sorted_entries(index: &impl crate::testutil::EntryIter) -> Vec<String> {
-    let mut v: Vec<String> = index
-        .entry_vec()
-        .iter()
-        .map(|(id, e)| format!("{id:?} {} {} {}", e.pack_id, e.pack_offset, e.stored_size))
-        .collect();
-    v.sort();
-    v
 }
 
 /// Upgrade rewrites the index and does not run beside a backup. Through the
@@ -332,14 +308,14 @@ fn upgrade_moves_the_index_to_a_base() {
         assert_eq!(sorted_entries(repo.chunk_index()), before);
         drop(repo);
         assert_eq!(fx.cold_index("cold-after"), before);
-        fx.check_clean();
+        assert_check_clean(&fx.config);
 
         fx.write("c", "charlie");
         fx.backup("s3");
         let repo = fx.open(&fx.cache(), false).unwrap();
         assert_eq!(repo.index_head().unwrap().segments.len(), 1);
         drop(repo);
-        fx.check_clean();
+        assert_check_clean(&fx.config);
 
         let again = commands::upgrade::run(&fx.config, pass(&fx.config)).unwrap();
         assert!(
@@ -371,7 +347,7 @@ fn upgrade_of_an_empty_repository() {
     drop(repo);
     fx.write("a", "alpha");
     fx.backup("s1");
-    fx.check_clean();
+    assert_check_clean(&fx.config);
 }
 
 /// The `config` PUT of the version switch fails, so the upgrade stops
@@ -432,7 +408,7 @@ fn interrupted_upgrade_resumes_from_the_legacy_index() {
         assert!(!fx.repo_dir.join("index.gen").exists(), "{from:?}");
         assert!(fx.legacy_bytes().is_none(), "{from:?}");
         assert_eq!(fx.cold_index("cold-after"), before, "{from:?}");
-        fx.check_clean();
+        assert_check_clean(&fx.config);
     }
 }
 
@@ -496,7 +472,7 @@ fn upgrade_drops_legacy_entries_at_refcount_zero() {
     assert!(!repo.chunk_index().contains(&zero));
     assert_eq!(sorted_entries(repo.chunk_index()), expected);
     drop(repo);
-    fx.check_clean();
+    assert_check_clean(&fx.config);
 }
 
 /// Both branches leave the handle's index at the upgraded state and its
@@ -547,7 +523,7 @@ fn upgrade_leaves_the_index_and_the_table_at_the_new_state() {
             ))
             .is_some()
         );
-        fx.check_clean();
+        assert_check_clean(&fx.config);
     }
 }
 
@@ -577,7 +553,7 @@ fn upgrade_without_config_overwrite_changes_nothing() {
     assert_eq!(fx.index_objects(), 0);
     assert!(fx.heads().is_empty());
     commands::upgrade::run(&fx.config, pass(&fx.config)).unwrap();
-    fx.check_clean();
+    assert_check_clean(&fx.config);
 }
 
 /// Debris an earlier attempt left in `index.d/`.
@@ -788,7 +764,7 @@ fn upgrade_failing_at_the_version_switch_is_resumed() {
     assert_eq!(fx.version(), 6);
     assert!(!fx.repo_dir.join("index.gen").exists());
     assert_eq!(fx.cold_index("cold-after"), before);
-    fx.check_clean();
+    assert_check_clean(&fx.config);
 }
 
 /// The writer's fence fails just before the version switch, on a fresh upgrade and
@@ -845,7 +821,7 @@ fn a_lost_fence_before_the_version_switch_leaves_config_unchanged() {
         assert!(resumed(&outcome), "{resume}: {outcome:?}");
         assert_eq!(fx.version(), 6);
         assert_eq!(fx.cold_index("cold-after"), before, "{resume}");
-        fx.check_clean();
+        assert_check_clean(&fx.config);
     }
 }
 
@@ -995,7 +971,7 @@ fn upgrade_probes_the_server_before_writing() {
         ),
         "{outcome:?}"
     );
-    fx.check_clean();
+    assert_check_clean(&fx.config);
 }
 
 fn repair(config: &VykarConfig, mode: RepairMode) -> Result<commands::check::RepairResult> {
@@ -1020,7 +996,7 @@ fn upgrade_interrupted_after_the_switch_finishes_the_cleanup() {
     std::fs::write(fx.repo_dir.join("index"), &legacy).unwrap();
     std::fs::write(fx.repo_dir.join("index.gen"), 9u64.to_le_bytes()).unwrap();
 
-    fx.check_clean();
+    assert_check_clean(&fx.config);
     fx.write("b", "bravo");
     fx.backup("s2");
     let again = commands::upgrade::run(&fx.config, pass(&fx.config)).unwrap();
@@ -1030,7 +1006,7 @@ fn upgrade_interrupted_after_the_switch_finishes_the_cleanup() {
     );
     assert!(fx.legacy_bytes().is_none());
     assert!(!fx.repo_dir.join("index.gen").exists());
-    fx.check_clean();
+    assert_check_clean(&fx.config);
 }
 
 /// `check --repair` refuses an interrupted upgrade like any v3 repository
@@ -1364,7 +1340,7 @@ fn upgrade_reports_packs_no_map_can_describe() {
     assert!(packs_unmapped > 0, "{packs_unmapped}");
     assert!(packs_mapped + packs_unmapped > 0);
     assert_eq!(fx.version(), 6);
-    fx.check_clean();
+    assert_check_clean(&fx.config);
 }
 
 /// R1: a legacy index that describes a pack inconsistently (two chunks
@@ -1443,7 +1419,7 @@ fn garbage_collection_after_a_resumed_upgrade_keeps_the_latest_objects() {
     }
     assert_eq!(fx.heads(), vec![1, 2], "within latest - 16");
     drop(repo);
-    fx.check_clean();
+    assert_check_clean(&fx.config);
 }
 
 /// TRL-3: packs of an upgraded repository are recorded without a trailer
@@ -1506,7 +1482,7 @@ fn a_trailer_recorded_as_absent_is_repacked_once() {
         );
     }
     drop(repo);
-    fx.check_clean();
+    assert_check_clean(&fx.config);
 }
 
 /// The frozen unencrypted v2/v3 fixtures, opened as `vykar upgrade` opens
@@ -1677,7 +1653,7 @@ fn upgrade_records_the_mode_the_check_decides() {
         c.features,
         vec![crate::repo::MULTI_WRITER_FEATURE.to_string()]
     );
-    fx.check_clean();
+    assert_check_clean(&fx.config);
 }
 
 /// `--commit-mode single` on a v3 repository records single-writer, with
@@ -1698,7 +1674,7 @@ fn upgrade_with_commit_mode_single_records_single() {
     assert_eq!(writer_mode.single_reason, None);
     assert_eq!(fx.writer_mode(), WriterMode::Single);
     fx.backup("s2");
-    fx.check_clean();
+    assert_check_clean(&fx.config);
 }
 
 /// `--commit-mode multi` on storage without put-if-absent refuses before
@@ -1768,7 +1744,7 @@ fn a_v6_upgrade_reports_the_mode_and_switches_on_request() {
     assert_eq!((r.mode, r.changed), (WriterMode::Multi, true));
     assert_eq!(fx.decoded_config().into_repo_config(), before);
     fx.backup("s3");
-    fx.check_clean();
+    assert_check_clean(&fx.config);
 }
 
 /// A client whose storage lost put-if-absent: its backup refuses on the
@@ -1805,7 +1781,7 @@ fn a_client_without_the_condition_switches_to_single_and_backs_up() {
     assert!(err.to_string().contains("stays single-writer"), "{err}");
     assert_eq!(fx.config_bytes(), config);
     assert_eq!(fx.snapshot_names(), vec!["s1", "s2"]);
-    fx.check_clean();
+    assert_check_clean(&fx.config);
 }
 
 /// A v6 `upgrade --commit-mode` beside a live backup's session refuses
@@ -2032,7 +2008,7 @@ fn a_0_24_backup_and_compact_refuse_during_an_upgrade() {
     );
     assert!(probed.load(Ordering::SeqCst) > 0, "no pack map was written");
     assert!(legacy_lock_keys(&*fx.storage()).is_empty());
-    fx.check_clean();
+    assert_check_clean(&fx.config);
 }
 
 /// Beside a live 0.24 lock the upgrade refuses, writing nothing but its own
@@ -2157,7 +2133,7 @@ fn the_legacy_key_stays_young_across_a_7h_upgrade() {
     assert!(rewrites >= 6, "{rewrites} rewrites: {ops:?}");
     assert!(checked.load(Ordering::SeqCst) >= 7);
     assert!(legacy_lock_keys(&*fx.storage()).is_empty());
-    fx.check_clean();
+    assert_check_clean(&fx.config);
 }
 
 /// A key removed during the upgrade (`break-lock`, as 0.24 runs it) stops
@@ -2224,7 +2200,7 @@ fn an_upgrade_whose_key_was_removed_writes_nothing_more() {
 
         commands::upgrade::run(&fx.config, pass(&fx.config)).unwrap();
         assert_eq!(fx.version(), 6, "{trigger}");
-        fx.check_clean();
+        assert_check_clean(&fx.config);
     }
 }
 
@@ -2506,7 +2482,7 @@ fn an_upgrade_stops_when_a_0_24_client_slips_past_its_rewrite() {
     fx.storage().delete(&theirs).unwrap();
     commands::upgrade::run(&fx.config, pass(&fx.config)).unwrap();
     assert_eq!(fx.version(), 6);
-    fx.check_clean();
+    assert_check_clean(&fx.config);
 }
 
 /// The legacy key's own `LockExpired` through a whole v2/v3 upgrade (the
@@ -2593,7 +2569,7 @@ fn a_legacy_key_that_cannot_be_rewritten_expires_beside_a_live_marker() {
 
     commands::upgrade::run(&fx.config, pass(&fx.config)).unwrap();
     assert_eq!(fx.version(), 6);
-    fx.check_clean();
+    assert_check_clean(&fx.config);
 }
 
 /// The `sessions/x-*.json` keys on `raw`.
@@ -2665,5 +2641,5 @@ fn an_upgrade_whose_marker_was_removed_writes_nothing_more() {
 
     commands::upgrade::run(&fx.config, pass(&fx.config)).unwrap();
     assert_eq!(fx.version(), 6);
-    fx.check_clean();
+    assert_check_clean(&fx.config);
 }

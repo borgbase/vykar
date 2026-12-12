@@ -104,14 +104,10 @@ impl LocalBackend {
 
     /// Write data to a temp file in the same directory, then atomically rename
     /// into place. This ensures readers never see a partial/corrupt file.
+    /// A missing parent directory is created.
     fn atomic_write(&self, path: &Path, data: &[u8]) -> Result<()> {
         let dir = path.parent().unwrap_or(&self.root);
-        // `.tmp.` prefix so SIGKILL debris is recognised by
-        // `vykar_protocol::is_temp_file` (and thus cleaned by `delete-repo`).
-        let mut tmp = tempfile::Builder::new()
-            .prefix(vykar_protocol::TEMP_FILE_PREFIX)
-            .rand_bytes(16)
-            .tempfile_in(dir)?;
+        let mut tmp = Self::temp_file_in(dir)?;
         tmp.write_all(data)?;
         vykar_common::fs::fsync_file(tmp.as_file())?;
         let persisted = tmp.persist(path).map_err(|e| e.error)?;
@@ -121,6 +117,8 @@ impl LocalBackend {
     }
 
     /// Create a `.tmp.`-prefixed temp file in `dir`, creating `dir` if needed.
+    /// The prefix makes SIGKILL debris recognisable to
+    /// `vykar_protocol::is_temp_file` (and thus cleaned by `delete-repo`).
     fn temp_file_in(dir: &Path) -> std::io::Result<tempfile::NamedTempFile> {
         let create = || {
             tempfile::Builder::new()
@@ -197,15 +195,7 @@ impl StorageBackend for LocalBackend {
 
     fn put(&self, key: &str, data: &[u8]) -> Result<()> {
         let path = self.resolve(key)?;
-        match self.atomic_write(&path, data) {
-            Err(VykarError::Io(ref e)) if e.kind() == std::io::ErrorKind::NotFound => {
-                if let Some(parent) = path.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                self.atomic_write(&path, data)
-            }
-            other => other,
-        }
+        self.atomic_write(&path, data)
     }
 
     fn delete(&self, key: &str) -> Result<()> {

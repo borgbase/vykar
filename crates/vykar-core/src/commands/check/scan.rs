@@ -1394,6 +1394,7 @@ fn verify_trailer_by_range(
     };
     match read_pack_trailer(storage, &key, len, crypto) {
         Ok(TrailerRead::Found(trailer)) => check_trailer(pack_id, &trailer, chunks, issues),
+        Ok(TrailerRead::Newer(version)) => trailer_newer(pack_id, version),
         Ok(TrailerRead::Damaged(e)) => trailer_damage(pack_id, e, issues),
         Ok(TrailerRead::Absent | TrailerRead::PackMissing) | Err(_) => {}
     }
@@ -1418,14 +1419,20 @@ fn check_trailer(
 /// Push a `CorruptPackTrailer` for a trailer that cannot be read. A trailer
 /// of a newer body version or codec is not damage: it is logged only.
 fn trailer_damage(pack_id: &PackId, e: VykarError, issues: &mut Vec<IntegrityIssue>) {
-    if let VykarError::UnsupportedVersion(_) = e {
-        tracing::warn!("the trailer of pack {pack_id} was written by a newer vykar ({e})");
+    if let VykarError::UnsupportedVersion(version) = e {
+        trailer_newer(pack_id, version);
         return;
     }
     issues.push(IntegrityIssue::CorruptPackTrailer {
         pack_id: *pack_id,
         detail: e.to_string(),
     });
+}
+
+/// Log a trailer of a newer body version or codec: not damage, no issue.
+fn trailer_newer(pack_id: &PackId, version: u32) {
+    let e = VykarError::UnsupportedVersion(version);
+    tracing::warn!("the trailer of pack {pack_id} was written by a newer vykar ({e})");
 }
 
 /// The first way `trailer` disagrees with the pack's index entries: an

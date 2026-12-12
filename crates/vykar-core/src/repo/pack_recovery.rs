@@ -32,7 +32,6 @@ use crate::repo::pack_trailer::{
 };
 use vykar_crypto::CryptoEngine;
 use vykar_storage::StorageBackend;
-use vykar_types::error::VykarError;
 use vykar_types::pack_id::PackId;
 
 use super::bounded;
@@ -284,7 +283,7 @@ pub(crate) fn read_journal_trailers(
                 warn!(pack_id = %p.pack_id, "pending_index: pack missing from storage, skipping");
                 return;
             }
-            Ok(TrailerRead::Damaged(VykarError::UnsupportedVersion(v))) => {
+            Ok(TrailerRead::Newer(v)) => {
                 warn!(
                     pack_id = %p.pack_id,
                     version = v,

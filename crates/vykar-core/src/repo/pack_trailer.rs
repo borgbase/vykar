@@ -422,13 +422,28 @@ pub enum TrailerRead {
     Absent,
     /// The storage has no object at the key.
     PackMissing,
+    /// The trailer opens, but its body version or codec tag (the value held)
+    /// is one this binary does not know: written by a newer binary, not
+    /// broken. The AEAD authenticates the trailer, so damage never reads as
+    /// this. Callers refuse the pack rather than repair it.
+    Newer(u32),
     /// A footer is present, but the frame, the AEAD, the body or the layout
-    /// is wrong. A body of an unknown version or codec is
-    /// `Damaged(VykarError::UnsupportedVersion(_))`: written by a newer
-    /// binary, not broken; callers must refuse rather than repair it.
+    /// is wrong. Never holds `VykarError::UnsupportedVersion` (that is
+    /// `Newer`).
     ///
     /// Only the last 12 bytes decide between this and `Absent`.
     Damaged(VykarError),
+}
+
+impl TrailerRead {
+    /// The outcome of opening a trailer frame that the footer announced.
+    fn opened(opened: Result<PackTrailer>) -> Self {
+        match opened {
+            Ok(t) => Self::Found(t),
+            Err(VykarError::UnsupportedVersion(v)) => Self::Newer(v),
+            Err(e) => Self::Damaged(e),
+        }
+    }
 }
 
 /// The trailer of a pack in storage: one range read of the last
@@ -473,12 +488,9 @@ pub fn read_pack_trailer(
         };
         open_trailer_frame(&frame, crypto)
     };
-    Ok(
-        match opened.and_then(|t| t.check_within(start).map(|()| t)) {
-            Ok(t) => TrailerRead::Found(t),
-            Err(e) => TrailerRead::Damaged(e),
-        },
-    )
+    Ok(TrailerRead::opened(
+        opened.and_then(|t| t.check_within(start).map(|()| t)),
+    ))
 }
 
 /// The trailer of a `pack_len`-byte pack that ends in the trailer frame for
@@ -529,10 +541,7 @@ pub fn read_pack_trailer_frame(
                 )))
             }
         });
-    Ok(match opened {
-        Ok(t) => TrailerRead::Found(t),
-        Err(e) => TrailerRead::Damaged(e),
-    })
+    Ok(TrailerRead::opened(opened))
 }
 
 /// A range read that must return exactly `len` bytes; `None` when the key
@@ -870,7 +879,7 @@ mod tests {
         backend.put("packs/00/newer", &newer).unwrap();
         assert!(matches!(
             read_pack_trailer(&backend, "packs/00/newer", n as u64, &crypto).unwrap(),
-            TrailerRead::Damaged(VykarError::UnsupportedVersion(9))
+            TrailerRead::Newer(9)
         ));
         let mut bad = pack;
         reseal_trailer_body(&mut bad, &crypto, |b| b[1] = 7);
@@ -947,7 +956,7 @@ mod tests {
         backend.put("packs/00/newer", &newer).unwrap();
         assert!(matches!(
             read("packs/00/newer", n, 3).unwrap(),
-            TrailerRead::Damaged(VykarError::UnsupportedVersion(9))
+            TrailerRead::Newer(9)
         ));
 
         // A flipped byte inside the sealed object fails the AEAD.

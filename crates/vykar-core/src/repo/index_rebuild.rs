@@ -225,10 +225,11 @@ fn describe_packs(
                 record(slot, Outcome::Described(PackSource::Trailer));
             }
             TrailerRead::PackMissing => record(slot, Outcome::Vanished),
-            TrailerRead::Damaged(e @ VykarError::UnsupportedVersion(_)) => {
+            TrailerRead::Newer(version) => {
                 // The AEAD authenticates the trailer, so a flipped byte reads
                 // as damage, never as a version: only a newer writer
                 // produces this. The pack is not read.
+                let e = VykarError::UnsupportedVersion(version);
                 warn!(
                     "the trailer of pack {} was written by a newer vykar ({e})",
                     pack.pack_id

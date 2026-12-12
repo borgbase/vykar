@@ -11,7 +11,6 @@ use std::sync::{Arc, Mutex};
 
 use vykar_core::commands;
 use vykar_core::commands::util::open_repo;
-use vykar_core::compress::Compression;
 use vykar_core::config::{EncryptionModeConfig, VykarConfig};
 use vykar_core::repo::control::CancelToken;
 use vykar_core::repo::{EncryptionMode, OpenOptions, Repo, RepoConfig};
@@ -200,18 +199,8 @@ fn try_backup(config: &VykarConfig, src: &Path) -> std::result::Result<(), Vykar
     commands::backup::run(
         config,
         commands::backup::BackupRequest {
-            snapshot_name: "snap",
             passphrase: Some(PASS),
-            source_paths: &source_paths,
-            source_label: "src",
-            exclude_patterns: &[],
-            exclude_if_present: &[],
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
-            compression: Compression::None,
-            command_dumps: &[],
-            verbose: false,
+            ..common::backup_request("snap", &source_paths, "src")
         },
     )
     .map(|_| ())

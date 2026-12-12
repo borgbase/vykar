@@ -375,20 +375,7 @@ fn v6_folds_at_the_hard_limit_on_an_append_only_server() {
 fn backup_with_fold(c: &Client, name: &str) {
     fn no_events(_: crate::repo::control::CommitEvent) {}
     let source_paths = vec![c.source.to_string_lossy().into_owned()];
-    let req = commands::backup::BackupRequest {
-        snapshot_name: name,
-        passphrase: Some(crate::testing::TEST_PASSPHRASE),
-        source_paths: &source_paths,
-        source_label: "src",
-        exclude_patterns: &[],
-        exclude_if_present: &[],
-        one_file_system: true,
-        git_ignore: false,
-        xattrs_enabled: false,
-        compression: crate::compress::Compression::None,
-        command_dumps: &[],
-        verbose: false,
-    };
+    let req = crate::testing::backup_request(name, &source_paths, "src");
     let mut pending = commands::backup::upload(
         &c.config,
         &req,

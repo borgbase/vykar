@@ -12,7 +12,6 @@ use crate::commands::list::{
     load_snapshot_meta,
 };
 use crate::commands::listing::{ListingRead, ListingView, Query, matches};
-use crate::compress::Compression;
 use crate::config::{CommandDump, VykarConfig};
 use crate::repo::Repo;
 use crate::repo::control::CancelToken;
@@ -36,18 +35,8 @@ pub(crate) fn backup(
     commands::backup::run(
         config,
         commands::backup::BackupRequest {
-            snapshot_name: snapshot,
-            passphrase: Some(crate::testing::TEST_PASSPHRASE),
-            source_paths,
-            source_label: "src",
-            exclude_patterns: &[],
-            exclude_if_present: &[],
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
-            compression: Compression::None,
             command_dumps: dumps,
-            verbose: false,
+            ..crate::testing::backup_request(snapshot, source_paths, "src")
         },
     )
     .unwrap();

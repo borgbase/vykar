@@ -1,7 +1,6 @@
 use std::path::{Path, PathBuf};
 
 use crate::commands;
-use crate::compress::Compression;
 use crate::config::{HooksConfig, RepositoryConfig, ResolvedRepo, SourceEntry, VykarConfig};
 use crate::index::{IndexBlob, LegacyChunkIndex};
 use crate::repo::format::{ObjectType, pack_object_streaming_with_context};
@@ -264,24 +263,13 @@ fn try_backup_with(
     snapshot_name: &str,
 ) -> vykar_types::error::Result<commands::backup::BackupOutcome> {
     let source_paths = vec![source_dir.to_string_lossy().to_string()];
-    let exclude_if_present: Vec<String> = Vec::new();
-    let exclude_patterns: Vec<String> = Vec::new();
 
     commands::backup::run(
         config,
         commands::backup::BackupRequest {
-            snapshot_name,
             passphrase,
-            source_paths: &source_paths,
-            source_label,
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
             xattrs_enabled: config.xattrs.enabled,
-            compression: Compression::None,
-            command_dumps: &[],
-            verbose: false,
+            ..crate::testing::backup_request(snapshot_name, &source_paths, source_label)
         },
     )
 }

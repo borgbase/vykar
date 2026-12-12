@@ -1,7 +1,6 @@
 use tempfile::TempDir;
 
 use crate::commands;
-use crate::compress::Compression;
 
 use super::helpers::{make_test_config, pass, source_entry};
 
@@ -174,18 +173,9 @@ fn backup_on_uninitialized_repo_includes_url() {
     let result = commands::backup::run(
         &config,
         commands::backup::BackupRequest {
-            snapshot_name: "snap1",
-            passphrase: Some(crate::testing::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: &entry.label,
             exclude_patterns: &config.exclude_patterns,
             exclude_if_present: &config.exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
-            compression: Compression::None,
-            command_dumps: &[],
-            verbose: false,
+            ..crate::testing::backup_request("snap1", &source_paths, &entry.label)
         },
     );
     let err = match result {

@@ -194,20 +194,7 @@ impl Env {
         });
         backup::run_impl(
             &self.config,
-            backup::BackupRequest {
-                snapshot_name: name,
-                passphrase: Some(crate::testing::TEST_PASSPHRASE),
-                source_paths: &source_paths,
-                source_label: label,
-                exclude_patterns: &[],
-                exclude_if_present: &[],
-                one_file_system: true,
-                git_ignore: false,
-                xattrs_enabled: false,
-                compression: crate::compress::Compression::None,
-                command_dumps: &[],
-                verbose: false,
-            },
+            crate::testing::backup_request(name, &source_paths, label),
             Some(&on_event),
             &CancelToken::new(),
             wrap,

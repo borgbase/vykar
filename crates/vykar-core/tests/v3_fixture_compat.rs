@@ -215,18 +215,9 @@ fn v3_fixture_backup_is_refused_and_leaves_no_session() {
     let err = commands::backup::run(
         &config,
         commands::backup::BackupRequest {
-            snapshot_name: "refused",
             passphrase: fx.passphrase(),
-            source_paths: &source_paths,
-            source_label: "fixture-src",
-            exclude_patterns: &[],
-            exclude_if_present: &[],
-            one_file_system: true,
-            git_ignore: false,
             xattrs_enabled: config.xattrs.enabled,
-            compression: vykar_core::compress::Compression::None,
-            command_dumps: &[],
-            verbose: false,
+            ..common::backup_request("refused", &source_paths, "fixture-src")
         },
     )
     .err()

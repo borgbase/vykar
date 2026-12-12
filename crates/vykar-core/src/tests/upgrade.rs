@@ -1627,18 +1627,8 @@ impl Fixture {
         commands::backup::run_impl(
             &self.config,
             commands::backup::BackupRequest {
-                snapshot_name: name,
                 passphrase: pass(&self.config),
-                source_paths: &source_paths,
-                source_label: "src",
-                exclude_patterns: &[],
-                exclude_if_present: &[],
-                one_file_system: true,
-                git_ignore: false,
-                xattrs_enabled: false,
-                compression: crate::compress::Compression::None,
-                command_dumps: &[],
-                verbose: false,
+                ..crate::testing::backup_request(name, &source_paths, "src")
             },
             None,
             &CancelToken::new(),

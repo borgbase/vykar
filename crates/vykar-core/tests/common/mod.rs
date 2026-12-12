@@ -11,7 +11,6 @@ use std::path::Path;
 
 use vykar_core::commands;
 use vykar_core::commands::restore::{RestoreOptions, RestoreRequest, RestoreSelection};
-use vykar_core::compress::Compression;
 use vykar_core::config::VykarConfig;
 use vykar_core::repo::control::CancelToken;
 use vykar_core::repo::{ChunkerParams, EncryptionMode, OpenOptions, Repo};
@@ -20,7 +19,8 @@ pub use vykar_core::testing::TEST_PASSPHRASE;
 // Not every binary uses every item (`dead_code` does not cover imports).
 #[allow(unused_imports)]
 pub use vykar_core::testing::{
-    PAST_T_PACK, age_repo_objects, isolate_process_env, make_test_config, pass, source_entry,
+    PAST_T_PACK, age_repo_objects, backup_request, isolate_process_env, make_test_config, pass,
+    source_entry,
 };
 use vykar_storage::local_backend::LocalBackend;
 use vykar_types::hash::HashAlgorithm;
@@ -82,24 +82,13 @@ pub fn backup_source(
     xattrs_enabled: bool,
 ) -> SnapshotStats {
     let source_paths = vec![source_dir.to_string_lossy().to_string()];
-    let exclude_if_present: Vec<String> = Vec::new();
-    let exclude_patterns: Vec<String> = Vec::new();
 
     commands::backup::run(
         config,
         commands::backup::BackupRequest {
-            snapshot_name,
             passphrase,
-            source_paths: &source_paths,
-            source_label,
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
             xattrs_enabled,
-            compression: Compression::None,
-            command_dumps: &[],
-            verbose: false,
+            ..backup_request(snapshot_name, &source_paths, source_label)
         },
     )
     .unwrap()

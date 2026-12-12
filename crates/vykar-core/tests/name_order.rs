@@ -15,7 +15,6 @@ use std::path::Path;
 
 use vykar_core::commands;
 use vykar_core::commands::restore::{RestoreOptions, RestoreRequest, RestoreSelection};
-use vykar_core::compress::Compression;
 use vykar_core::config::{CommandDump, VykarConfig};
 use vykar_core::repo::control::CancelToken;
 
@@ -131,18 +130,8 @@ fn backup(
     commands::backup::run(
         config,
         commands::backup::BackupRequest {
-            snapshot_name: snapshot,
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths,
-            source_label: label,
-            exclude_patterns: &[],
-            exclude_if_present: &[],
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
-            compression: Compression::None,
             command_dumps: dumps,
-            verbose: false,
+            ..common::backup_request(snapshot, source_paths, label)
         },
     )
     .unwrap();

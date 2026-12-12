@@ -270,20 +270,7 @@ fn remote_budget_lends_sealed_packs_and_settles() {
     };
     let outcome = crate::commands::backup::run_impl(
         &config,
-        crate::commands::backup::BackupRequest {
-            snapshot_name: "snap",
-            passphrase: Some(crate::testing::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "test",
-            exclude_patterns: &[],
-            exclude_if_present: &[],
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
-            compression: crate::compress::Compression::None,
-            command_dumps: &[],
-            verbose: false,
-        },
+        crate::testing::backup_request("snap", &source_paths, "test"),
         None,
         &crate::repo::control::CancelToken::default(),
         Some(&wrap),

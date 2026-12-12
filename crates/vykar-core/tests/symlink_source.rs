@@ -13,7 +13,6 @@ mod common;
 
 use vykar_core::commands;
 use vykar_core::commands::restore::{RestoreOptions, RestoreRequest, RestoreSelection};
-use vykar_core::compress::Compression;
 use vykar_core::repo::control::CancelToken;
 
 use crate::common::make_test_config;
@@ -41,20 +40,7 @@ fn backup_symlink_to_directory_descends_target() {
     let source_paths = vec![link.to_string_lossy().to_string()];
     commands::backup::run(
         &config,
-        commands::backup::BackupRequest {
-            snapshot_name: "snap",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "docs",
-            exclude_patterns: &[],
-            exclude_if_present: &[],
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
-            compression: Compression::None,
-            command_dumps: &[],
-            verbose: false,
-        },
+        common::backup_request("snap", &source_paths, "docs"),
     )
     .unwrap();
 

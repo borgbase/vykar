@@ -2341,20 +2341,7 @@ mod deadline {
         let time = SimTime::new(chrono::Utc::now(), TimeMode::Auto);
         let env = HostEnv::system().with_clock(Arc::new(time.clock(chrono::Duration::zero())));
         let source_paths = vec![source.to_string_lossy().into_owned()];
-        let req = commands::backup::BackupRequest {
-            snapshot_name: "a1",
-            passphrase: Some(crate::testing::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "src",
-            exclude_patterns: &[],
-            exclude_if_present: &[],
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
-            compression: crate::compress::Compression::None,
-            command_dumps: &[],
-            verbose: false,
-        };
+        let req = crate::testing::backup_request("a1", &source_paths, "src");
         let mut pending =
             commands::backup::upload(&config, &req, None, &CancelToken::new(), Some(&wrap), env)
                 .map_err(|(_, e)| e)

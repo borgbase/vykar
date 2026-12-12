@@ -42,20 +42,7 @@ fn backup_to(
     let source_paths = vec![source.to_string_lossy().to_string()];
     backup::run(
         config,
-        backup::BackupRequest {
-            snapshot_name,
-            passphrase: Some(crate::testing::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "test",
-            exclude_patterns: &[],
-            exclude_if_present: &[],
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
-            compression: crate::compress::Compression::None,
-            command_dumps: &[],
-            verbose: false,
-        },
+        crate::testing::backup_request(snapshot_name, &source_paths, "test"),
     )
     .unwrap()
 }

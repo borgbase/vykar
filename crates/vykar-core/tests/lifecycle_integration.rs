@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use vykar_core::commands;
 use vykar_core::commands::restore::{RestoreOptions, RestoreRequest, RestoreSelection};
-use vykar_core::compress::Compression;
 use vykar_core::config::{ChunkerConfig, CommandDump, EncryptionModeConfig, RetentionConfig};
 use vykar_core::repo::control::{CancelToken, FnMutSink};
 use vykar_core::repo::sessions;
@@ -19,7 +18,8 @@ use vykar_storage::{InnerBackend, StorageBackend};
 use vykar_types::error::VykarError;
 
 use crate::common::{
-    backup_source, exercise_pack_naming, make_test_config, open_local_repo, source_entry,
+    backup_request, backup_source, exercise_pack_naming, make_test_config, open_local_repo,
+    source_entry,
 };
 use vykar_types::hash::HashAlgorithm;
 
@@ -474,8 +474,6 @@ fn command_dump_failure_does_not_mutate_repository_state() {
     drop(before);
 
     let source_paths = vec![source_dir.to_string_lossy().to_string()];
-    let exclude_if_present: Vec<String> = Vec::new();
-    let exclude_patterns: Vec<String> = Vec::new();
     let dumps = vec![CommandDump {
         name: "fail.txt".to_string(),
         command: "false".to_string(),
@@ -484,18 +482,8 @@ fn command_dump_failure_does_not_mutate_repository_state() {
     let result = commands::backup::run(
         &config,
         commands::backup::BackupRequest {
-            snapshot_name: "snap-atomic-fail",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "src-a",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
-            compression: Compression::None,
             command_dumps: &dumps,
-            verbose: false,
+            ..backup_request("snap-atomic-fail", &source_paths, "src-a")
         },
     );
     assert!(result.is_err());
@@ -541,25 +529,10 @@ fn backup_fails_while_an_exclusive_session_is_live() {
         .unwrap();
 
     let source_paths = vec![source_dir.to_string_lossy().to_string()];
-    let exclude_if_present: Vec<String> = Vec::new();
-    let exclude_patterns: Vec<String> = Vec::new();
 
     let blocked = commands::backup::run(
         &config,
-        commands::backup::BackupRequest {
-            snapshot_name: "snap-while-locked",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "src-a",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
-            compression: Compression::None,
-            command_dumps: &[],
-            verbose: false,
-        },
+        backup_request("snap-while-locked", &source_paths, "src-a"),
     );
 
     vykar_storage::StorageBackend::delete(&storage, &marker).unwrap();
@@ -1009,8 +982,6 @@ fn file_cache_survives_label_rename() {
 
     // Second backup with "new-label", same paths, same files.
     let source_paths = vec![source_dir.to_string_lossy().to_string()];
-    let exclude_patterns: Vec<String> = Vec::new();
-    let exclude_if_present: Vec<String> = Vec::new();
 
     let mut events = Vec::new();
     let on_progress =
@@ -1019,18 +990,8 @@ fn file_cache_survives_label_rename() {
     commands::backup::run_with_progress(
         &config,
         commands::backup::BackupRequest {
-            snapshot_name: "snap-new",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "new-label",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
-            compression: Compression::None,
-            command_dumps: &[],
             verbose: true,
+            ..backup_request("snap-new", &source_paths, "new-label")
         },
         Some(&on_progress),
         &CancelToken::new(),
@@ -1097,8 +1058,6 @@ fn parent_fallback_survives_label_rename() {
 
     // Second backup with "new-label", same paths, same files.
     let source_paths = vec![source_dir.to_string_lossy().to_string()];
-    let exclude_patterns: Vec<String> = Vec::new();
-    let exclude_if_present: Vec<String> = Vec::new();
 
     let mut events = Vec::new();
     let on_progress =
@@ -1107,18 +1066,8 @@ fn parent_fallback_survives_label_rename() {
     commands::backup::run_with_progress(
         &config,
         commands::backup::BackupRequest {
-            snapshot_name: "snap-new",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "new-label",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
-            compression: Compression::None,
-            command_dumps: &[],
             verbose: true,
+            ..backup_request("snap-new", &source_paths, "new-label")
         },
         Some(&on_progress),
         &CancelToken::new(),
@@ -1192,8 +1141,6 @@ fn command_dump_only_backup_does_not_load_or_mutate_file_cache() {
         .unwrap();
 
     // Step 3: run a command-dump-only backup (no filesystem paths).
-    let exclude_patterns: Vec<String> = Vec::new();
-    let exclude_if_present: Vec<String> = Vec::new();
     let dumps = vec![CommandDump {
         name: "echo.txt".to_string(),
         command: "echo dump-data".to_string(),
@@ -1201,18 +1148,8 @@ fn command_dump_only_backup_does_not_load_or_mutate_file_cache() {
     commands::backup::run(
         &config,
         commands::backup::BackupRequest {
-            snapshot_name: "snap-dump",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &[],
-            source_label: "dump-only",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
-            compression: Compression::None,
             command_dumps: &dumps,
-            verbose: false,
+            ..backup_request("snap-dump", &[], "dump-only")
         },
     )
     .unwrap();

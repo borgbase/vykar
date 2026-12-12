@@ -2169,20 +2169,7 @@ fn backup_with(
 ) {
     fn no_events(_: crate::repo::control::CommitEvent) {}
     let source_paths = vec![fx.source.to_string_lossy().into_owned()];
-    let req = commands::backup::BackupRequest {
-        snapshot_name: name,
-        passphrase: Some(crate::testing::TEST_PASSPHRASE),
-        source_paths: &source_paths,
-        source_label: "src",
-        exclude_patterns: &[],
-        exclude_if_present: &[],
-        one_file_system: true,
-        git_ignore: false,
-        xattrs_enabled: false,
-        compression: crate::compress::Compression::None,
-        command_dumps: &[],
-        verbose: false,
-    };
+    let req = crate::testing::backup_request(name, &source_paths, "src");
     let mut pending = commands::backup::upload(
         &fx.config,
         &req,
@@ -2211,20 +2198,7 @@ fn begin_commit_runs_under_the_backups_fence() {
     fx.write("a", "alpha");
     let source_paths = vec![fx.source.to_string_lossy().into_owned()];
     let upload = |name: &str| {
-        let req = commands::backup::BackupRequest {
-            snapshot_name: name,
-            passphrase: Some(crate::testing::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "src",
-            exclude_patterns: &[],
-            exclude_if_present: &[],
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
-            compression: crate::compress::Compression::None,
-            command_dumps: &[],
-            verbose: false,
-        };
+        let req = crate::testing::backup_request(name, &source_paths, "src");
         commands::backup::upload(
             &fx.config,
             &req,

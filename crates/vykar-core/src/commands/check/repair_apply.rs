@@ -1347,18 +1347,8 @@ mod tests {
         crate::commands::backup::run(
             &config,
             crate::commands::backup::BackupRequest {
-                snapshot_name: "snap1",
-                passphrase: Some(crate::testing::TEST_PASSPHRASE),
-                source_paths: &paths,
-                source_label: "src",
-                exclude_patterns: &[],
-                exclude_if_present: &[],
-                one_file_system: true,
-                git_ignore: false,
-                xattrs_enabled: false,
-                compression: Compression::None,
                 command_dumps: &dumps,
-                verbose: false,
+                ..crate::testing::backup_request("snap1", &paths, "src")
             },
         )
         .unwrap();

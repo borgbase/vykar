@@ -423,18 +423,8 @@ fn backup_with_dump_cancel(
     backup::run_with_progress(
         config,
         backup::BackupRequest {
-            snapshot_name: snapshot,
-            passphrase: Some(crate::testing::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "src",
-            exclude_patterns: &[],
-            exclude_if_present: &[],
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
-            compression: crate::compress::Compression::None,
             command_dumps: std::slice::from_ref(dump),
-            verbose: false,
+            ..crate::testing::backup_request(snapshot, &source_paths, "src")
         },
         None,
         cancel,

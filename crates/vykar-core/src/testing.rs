@@ -5,7 +5,9 @@
 use std::path::Path;
 use std::time::Duration;
 
+use crate::commands::backup::BackupRequest;
 pub use crate::commands::init::with_quick_cipher_selection;
+use crate::compress::Compression;
 use crate::config::{
     EncryptionConfig, EncryptionModeConfig, RepositoryConfig, SourceEntry, SourceHooksConfig,
     VykarConfig,
@@ -14,6 +16,31 @@ pub use crate::repo::{count_repo_opens, with_cheap_kdf};
 
 /// The passphrase of every repository the test helpers create.
 pub const TEST_PASSPHRASE: &str = "vykar-test-passphrase";
+
+/// The standard test backup request: `TEST_PASSPHRASE`, no excludes,
+/// one file system, no git-ignore, no xattrs, no compression, no command
+/// dumps, not verbose. Override fields with
+/// `BackupRequest { verbose: true, ..backup_request(name, paths, label) }`.
+pub fn backup_request<'a>(
+    snapshot_name: &'a str,
+    source_paths: &'a [String],
+    source_label: &'a str,
+) -> BackupRequest<'a> {
+    BackupRequest {
+        snapshot_name,
+        passphrase: Some(TEST_PASSPHRASE),
+        source_paths,
+        source_label,
+        exclude_patterns: &[],
+        exclude_if_present: &[],
+        one_file_system: true,
+        git_ignore: false,
+        xattrs_enabled: false,
+        compression: Compression::None,
+        command_dumps: &[],
+        verbose: false,
+    }
+}
 
 /// Point the per-user home, config and cache directories (`HOME`,
 /// `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` and the Windows `USERPROFILE`,
@@ -365,5 +392,24 @@ mod tests {
             );
             assert!(base.join(dir).is_dir(), "{dir}");
         }
+    }
+
+    /// The shared request is the one the replaced test literals spelled out.
+    #[test]
+    fn backup_request_is_the_standard_test_request() {
+        let paths = vec!["/src".to_string()];
+        let req = super::backup_request("snap", &paths, "label");
+        assert_eq!(req.snapshot_name, "snap");
+        assert_eq!(req.passphrase, Some(super::TEST_PASSPHRASE));
+        assert_eq!(req.source_paths, paths.as_slice());
+        assert_eq!(req.source_label, "label");
+        assert!(req.exclude_patterns.is_empty());
+        assert!(req.exclude_if_present.is_empty());
+        assert!(req.one_file_system);
+        assert!(!req.git_ignore);
+        assert!(!req.xattrs_enabled);
+        assert_eq!(req.compression, crate::compress::Compression::None);
+        assert!(req.command_dumps.is_empty());
+        assert!(!req.verbose);
     }
 }

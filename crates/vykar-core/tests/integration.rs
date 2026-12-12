@@ -20,7 +20,9 @@ use vykar_core::snapshot::item::ItemType;
 use vykar_storage::local_backend::LocalBackend;
 use vykar_types::error::VykarError;
 
-use crate::common::{backup_source, isolate_process_env, make_test_config, open_local_repo_cached};
+use crate::common::{
+    backup_request, backup_source, isolate_process_env, make_test_config, open_local_repo_cached,
+};
 
 /// [`common::init_local_repo`] with a write session begun over it.
 fn init_local_repo_with_session(dir: &std::path::Path) -> (Repo, WriteSession) {
@@ -142,25 +144,10 @@ fn snapshot_list_survives_reopen() {
     common::init_repo(&config);
 
     let source_paths = vec![source_dir.to_string_lossy().to_string()];
-    let exclude_patterns: Vec<String> = Vec::new();
-    let exclude_if_present: Vec<String> = Vec::new();
 
     commands::backup::run(
         &config,
-        commands::backup::BackupRequest {
-            snapshot_name: "test-snapshot",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "source",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
-            compression: Compression::None,
-            command_dumps: &[],
-            verbose: false,
-        },
+        backup_request("test-snapshot", &source_paths, "source"),
     )
     .unwrap();
 
@@ -283,25 +270,10 @@ fn backup_rejects_stored_invalid_chunker_parameters_but_restore_still_works() {
         let source_paths = vec![source_dir.to_string_lossy().into_owned()];
         for threads in [1, 2] {
             config.limits.threads = threads;
-            let error = commands::backup::run(
-                &config,
-                commands::backup::BackupRequest {
-                    snapshot_name: "rejected",
-                    passphrase: Some(common::TEST_PASSPHRASE),
-                    source_paths: &source_paths,
-                    source_label: "source",
-                    exclude_patterns: &[],
-                    exclude_if_present: &[],
-                    one_file_system: true,
-                    git_ignore: false,
-                    xattrs_enabled: false,
-                    compression: Compression::None,
-                    command_dumps: &[],
-                    verbose: false,
-                },
-            )
-            .unwrap_err()
-            .to_string();
+            let error =
+                commands::backup::run(&config, backup_request("rejected", &source_paths, "source"))
+                    .unwrap_err()
+                    .to_string();
             assert!(error.contains(expected), "{error}");
             assert!(error.contains("stored repository"), "{error}");
             assert_eq!(std::fs::read(&config_path).unwrap(), config_bytes);
@@ -391,23 +363,13 @@ fn backup_exclude_if_present_skips_marked_directories() {
 
     let source_paths = vec![source_dir.to_string_lossy().to_string()];
     let exclude_if_present = vec![".nobackup".to_string()];
-    let exclude_patterns: Vec<String> = Vec::new();
 
     let stats = commands::backup::run(
         &config,
         commands::backup::BackupRequest {
-            snapshot_name: "snap-marker",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "source",
-            exclude_patterns: &exclude_patterns,
             exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
             xattrs_enabled: config.xattrs.enabled,
-            compression: Compression::None,
-            command_dumps: &[],
-            verbose: false,
+            ..backup_request("snap-marker", &source_paths, "source")
         },
     )
     .unwrap()
@@ -431,24 +393,12 @@ fn backup_git_ignore_respected_when_enabled() {
     common::init_repo(&config);
 
     let source_paths = vec![source_dir.to_string_lossy().to_string()];
-    let exclude_if_present: Vec<String> = Vec::new();
-    let exclude_patterns: Vec<String> = Vec::new();
 
     let stats_without_gitignore = commands::backup::run(
         &config,
         commands::backup::BackupRequest {
-            snapshot_name: "snap-no-gitignore",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "source",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
             xattrs_enabled: config.xattrs.enabled,
-            compression: Compression::None,
-            command_dumps: &[],
-            verbose: false,
+            ..backup_request("snap-no-gitignore", &source_paths, "source")
         },
     )
     .unwrap()
@@ -457,18 +407,9 @@ fn backup_git_ignore_respected_when_enabled() {
     let stats_with_gitignore = commands::backup::run(
         &config,
         commands::backup::BackupRequest {
-            snapshot_name: "snap-with-gitignore",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "source",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
             git_ignore: true,
             xattrs_enabled: config.xattrs.enabled,
-            compression: Compression::None,
-            command_dumps: &[],
-            verbose: false,
+            ..backup_request("snap-with-gitignore", &source_paths, "source")
         },
     )
     .unwrap()
@@ -500,23 +441,11 @@ fn backup_deduplicates_identical_files_and_extracts_correctly() {
     common::init_repo(&config);
 
     let source_paths = vec![source_dir.to_string_lossy().to_string()];
-    let exclude_if_present: Vec<String> = Vec::new();
-    let exclude_patterns: Vec<String> = Vec::new();
     let stats = commands::backup::run(
         &config,
         commands::backup::BackupRequest {
-            snapshot_name: "snap-dedup",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "source",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
             xattrs_enabled: config.xattrs.enabled,
-            compression: Compression::None,
-            command_dumps: &[],
-            verbose: false,
+            ..backup_request("snap-dedup", &source_paths, "source")
         },
     )
     .unwrap()
@@ -582,8 +511,6 @@ fn backup_run_with_progress_emits_events_and_final_stats() {
     common::init_repo(&config);
 
     let source_paths = vec![source_dir.to_string_lossy().to_string()];
-    let exclude_if_present: Vec<String> = Vec::new();
-    let exclude_patterns: Vec<String> = Vec::new();
 
     let mut events = Vec::new();
     let mut on_progress = |event| events.push(event);
@@ -591,18 +518,8 @@ fn backup_run_with_progress_emits_events_and_final_stats() {
     let stats = commands::backup::run_with_progress(
         &config,
         commands::backup::BackupRequest {
-            snapshot_name: "snap-progress",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "source",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
             xattrs_enabled: config.xattrs.enabled,
-            compression: Compression::None,
-            command_dumps: &[],
-            verbose: false,
+            ..backup_request("snap-progress", &source_paths, "source")
         },
         Some(&FnMutSink::new(&mut on_progress)),
         &CancelToken::new(),
@@ -664,26 +581,14 @@ fn backup_progress_marks_cache_hits_as_reused() {
     common::init_repo(&config);
 
     let source_paths = vec![source_dir.to_string_lossy().to_string()];
-    let exclude_if_present: Vec<String> = Vec::new();
-    let exclude_patterns: Vec<String> = Vec::new();
     let run = |snapshot_name: &str| {
         let mut events = Vec::new();
         let mut on_progress = |event| events.push(event);
         commands::backup::run_with_progress(
             &config,
             commands::backup::BackupRequest {
-                snapshot_name,
-                passphrase: Some(common::TEST_PASSPHRASE),
-                source_paths: &source_paths,
-                source_label: "source",
-                exclude_patterns: &exclude_patterns,
-                exclude_if_present: &exclude_if_present,
-                one_file_system: true,
-                git_ignore: false,
                 xattrs_enabled: config.xattrs.enabled,
-                compression: Compression::None,
-                command_dumps: &[],
-                verbose: false,
+                ..backup_request(snapshot_name, &source_paths, "source")
             },
             Some(&FnMutSink::new(&mut on_progress)),
             &CancelToken::new(),
@@ -774,8 +679,6 @@ fn backup_warns_but_does_not_fail_on_unsupported_special_file() {
         common::init_repo(&config);
 
         let source_paths = vec![source_dir.to_string_lossy().to_string()];
-        let exclude_patterns: Vec<String> = Vec::new();
-        let exclude_if_present: Vec<String> = Vec::new();
 
         let mut events = Vec::new();
         let mut on_progress = |event| events.push(event);
@@ -783,18 +686,8 @@ fn backup_warns_but_does_not_fail_on_unsupported_special_file() {
         let outcome = commands::backup::run_with_progress(
             &config,
             commands::backup::BackupRequest {
-                snapshot_name,
-                passphrase: Some(common::TEST_PASSPHRASE),
-                source_paths: &source_paths,
-                source_label: "source",
-                exclude_patterns: &exclude_patterns,
-                exclude_if_present: &exclude_if_present,
-                one_file_system: true,
-                git_ignore: false,
                 xattrs_enabled: config.xattrs.enabled,
-                compression: Compression::None,
-                command_dumps: &[],
-                verbose: false,
+                ..backup_request(snapshot_name, &source_paths, "source")
             },
             Some(&FnMutSink::new(&mut on_progress)),
             &CancelToken::new(),
@@ -862,24 +755,12 @@ fn backup_and_restore_preserves_file_xattrs_when_enabled() {
     common::init_repo(&config);
 
     let source_paths = vec![source_dir.to_string_lossy().to_string()];
-    let exclude_if_present: Vec<String> = Vec::new();
-    let exclude_patterns: Vec<String> = Vec::new();
 
     commands::backup::run(
         &config,
         commands::backup::BackupRequest {
-            snapshot_name: "snap-xattrs",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "source",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
             xattrs_enabled: true,
-            compression: Compression::None,
-            command_dumps: &[],
-            verbose: false,
+            ..backup_request("snap-xattrs", &source_paths, "source")
         },
     )
     .unwrap();
@@ -941,25 +822,10 @@ fn backup_skips_xattrs_when_disabled() {
     common::init_repo(&config);
 
     let source_paths = vec![source_dir.to_string_lossy().to_string()];
-    let exclude_if_present: Vec<String> = Vec::new();
-    let exclude_patterns: Vec<String> = Vec::new();
 
     commands::backup::run(
         &config,
-        commands::backup::BackupRequest {
-            snapshot_name: "snap-no-xattrs",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "source",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
-            compression: Compression::None,
-            command_dumps: &[],
-            verbose: false,
-        },
+        backup_request("snap-no-xattrs", &source_paths, "source"),
     )
     .unwrap();
 
@@ -981,26 +847,7 @@ fn backup_skips_xattrs_when_disabled() {
 /// tests below.
 #[cfg(unix)]
 fn backup_sources(config: &VykarConfig, snapshot_name: &str, sources: &[String]) {
-    let exclude_if_present: Vec<String> = Vec::new();
-    let exclude_patterns: Vec<String> = Vec::new();
-    commands::backup::run(
-        config,
-        commands::backup::BackupRequest {
-            snapshot_name,
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: sources,
-            source_label: "source",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
-            compression: Compression::None,
-            command_dumps: &[],
-            verbose: false,
-        },
-    )
-    .unwrap();
+    commands::backup::run(config, backup_request(snapshot_name, sources, "source")).unwrap();
 }
 
 /// Scenario 1: a 2-link group restores to two paths that share one inode, both
@@ -1681,25 +1528,13 @@ fn file_cache_persists_and_matches_snapshot_items() {
     common::init_repo(&config);
 
     let source_paths = vec![source_dir.to_string_lossy().to_string()];
-    let exclude_if_present: Vec<String> = Vec::new();
-    let exclude_patterns: Vec<String> = Vec::new();
 
     // First backup — populates the file cache.
     let stats1 = commands::backup::run(
         &config,
         commands::backup::BackupRequest {
-            snapshot_name: "snap-1",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "source",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
             xattrs_enabled: config.xattrs.enabled,
-            compression: Compression::None,
-            command_dumps: &[],
-            verbose: false,
+            ..backup_request("snap-1", &source_paths, "source")
         },
     )
     .unwrap()
@@ -1761,18 +1596,8 @@ fn file_cache_persists_and_matches_snapshot_items() {
     commands::backup::run(
         &config,
         commands::backup::BackupRequest {
-            snapshot_name: "snap-2",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "source",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
             xattrs_enabled: config.xattrs.enabled,
-            compression: Compression::None,
-            command_dumps: &[],
-            verbose: false,
+            ..backup_request("snap-2", &source_paths, "source")
         },
     )
     .unwrap();
@@ -1828,25 +1653,13 @@ fn file_cache_misses_on_modified_file() {
     common::init_repo(&config);
 
     let source_paths = vec![source_dir.to_string_lossy().to_string()];
-    let exclude_if_present: Vec<String> = Vec::new();
-    let exclude_patterns: Vec<String> = Vec::new();
 
     // First backup.
     commands::backup::run(
         &config,
         commands::backup::BackupRequest {
-            snapshot_name: "snap-1",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "source",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
             xattrs_enabled: config.xattrs.enabled,
-            compression: Compression::None,
-            command_dumps: &[],
-            verbose: false,
+            ..backup_request("snap-1", &source_paths, "source")
         },
     )
     .unwrap();
@@ -1871,18 +1684,8 @@ fn file_cache_misses_on_modified_file() {
     commands::backup::run(
         &config,
         commands::backup::BackupRequest {
-            snapshot_name: "snap-2",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "source",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
             xattrs_enabled: config.xattrs.enabled,
-            compression: Compression::None,
-            command_dumps: &[],
-            verbose: false,
+            ..backup_request("snap-2", &source_paths, "source")
         },
     )
     .unwrap();
@@ -1968,23 +1771,11 @@ fn info_reports_repository_statistics() {
     assert_eq!(empty.unique_chunk_count, 0);
 
     let source_paths = vec![source_dir.to_string_lossy().to_string()];
-    let exclude_if_present: Vec<String> = Vec::new();
-    let exclude_patterns: Vec<String> = Vec::new();
     let backup_stats = commands::backup::run(
         &config,
         commands::backup::BackupRequest {
-            snapshot_name: "snap-info",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "source",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
             xattrs_enabled: config.xattrs.enabled,
-            compression: Compression::None,
-            command_dumps: &[],
-            verbose: false,
+            ..backup_request("snap-info", &source_paths, "source")
         },
     )
     .unwrap()
@@ -2029,24 +1820,12 @@ fn command_dump_backup_and_restore() {
 
     // Backup with command dumps only (no source paths)
     let source_paths: Vec<String> = Vec::new();
-    let exclude_if_present: Vec<String> = Vec::new();
-    let exclude_patterns: Vec<String> = Vec::new();
 
     let stats = commands::backup::run(
         &config,
         commands::backup::BackupRequest {
-            snapshot_name: "snap-dumps",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "dumps",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
-            compression: Compression::None,
             command_dumps: &dumps,
-            verbose: false,
+            ..backup_request("snap-dumps", &source_paths, "dumps")
         },
     )
     .unwrap()
@@ -2107,24 +1886,12 @@ fn command_dump_failing_command_aborts_backup() {
     }];
 
     let source_paths: Vec<String> = Vec::new();
-    let exclude_if_present: Vec<String> = Vec::new();
-    let exclude_patterns: Vec<String> = Vec::new();
 
     let result = commands::backup::run(
         &config,
         commands::backup::BackupRequest {
-            snapshot_name: "snap-fail",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "dumps",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
-            compression: Compression::None,
             command_dumps: &dumps,
-            verbose: false,
+            ..backup_request("snap-fail", &source_paths, "dumps")
         },
     );
 
@@ -2153,24 +1920,12 @@ fn command_dump_mixed_with_files() {
     }];
 
     let source_paths = vec![source_dir.path().to_string_lossy().to_string()];
-    let exclude_if_present: Vec<String> = Vec::new();
-    let exclude_patterns: Vec<String> = Vec::new();
 
     let stats = commands::backup::run(
         &config,
         commands::backup::BackupRequest {
-            snapshot_name: "snap-mixed",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "mixed",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
-            compression: Compression::None,
             command_dumps: &dumps,
-            verbose: false,
+            ..backup_request("snap-mixed", &source_paths, "mixed")
         },
     )
     .unwrap()
@@ -2235,25 +1990,13 @@ fn backup_many_small_files_plus_large_file_roundtrip() {
     common::init_repo(&config);
 
     let source_paths = vec![source_dir.to_string_lossy().to_string()];
-    let exclude_if_present: Vec<String> = Vec::new();
-    let exclude_patterns: Vec<String> = Vec::new();
 
     // First backup (default thread count).
     let stats = commands::backup::run(
         &config,
         commands::backup::BackupRequest {
-            snapshot_name: "snap-small-1",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "source",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
             compression: Compression::Lz4,
-            command_dumps: &[],
-            verbose: false,
+            ..backup_request("snap-small-1", &source_paths, "source")
         },
     )
     .unwrap()
@@ -2325,18 +2068,8 @@ fn backup_many_small_files_plus_large_file_roundtrip() {
     let stats2 = commands::backup::run(
         &seq_config,
         commands::backup::BackupRequest {
-            snapshot_name: "snap-small-2",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "source",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
             compression: Compression::Lz4,
-            command_dumps: &[],
-            verbose: false,
+            ..backup_request("snap-small-2", &source_paths, "source")
         },
     )
     .unwrap()
@@ -2428,24 +2161,12 @@ fn backup_pipeline_threshold_splitting_roundtrip() {
     common::init_repo(&config);
 
     let source_paths = vec![source_dir.to_string_lossy().to_string()];
-    let exclude_if_present: Vec<String> = Vec::new();
-    let exclude_patterns: Vec<String> = Vec::new();
 
     let stats = commands::backup::run(
         &config,
         commands::backup::BackupRequest {
-            snapshot_name: "snap-threshold",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "source",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
             compression: Compression::Lz4,
-            command_dumps: &[],
-            verbose: false,
+            ..backup_request("snap-threshold", &source_paths, "source")
         },
     )
     .unwrap()
@@ -2511,24 +2232,12 @@ fn backup_pipeline_preserves_walk_order_with_mixed_file_sizes() {
     common::init_repo(&config);
 
     let source_paths = vec![source_dir.to_string_lossy().to_string()];
-    let exclude_if_present: Vec<String> = Vec::new();
-    let exclude_patterns: Vec<String> = Vec::new();
 
     let stats = commands::backup::run(
         &config,
         commands::backup::BackupRequest {
-            snapshot_name: "snap-order",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "source",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
             compression: Compression::Lz4,
-            command_dumps: &[],
-            verbose: false,
+            ..backup_request("snap-order", &source_paths, "source")
         },
     )
     .unwrap()
@@ -2577,24 +2286,12 @@ fn backup_pipeline_mixed_cache_hit_processed_and_large_roundtrip() {
     common::init_repo(&config);
 
     let source_paths = vec![source_dir.to_string_lossy().to_string()];
-    let exclude_if_present: Vec<String> = Vec::new();
-    let exclude_patterns: Vec<String> = Vec::new();
 
     commands::backup::run(
         &config,
         commands::backup::BackupRequest {
-            snapshot_name: "snap-mixed-1",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "source",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
             compression: Compression::Lz4,
-            command_dumps: &[],
-            verbose: false,
+            ..backup_request("snap-mixed-1", &source_paths, "source")
         },
     )
     .unwrap();
@@ -2608,18 +2305,8 @@ fn backup_pipeline_mixed_cache_hit_processed_and_large_roundtrip() {
     let stats2 = commands::backup::run(
         &config,
         commands::backup::BackupRequest {
-            snapshot_name: "snap-mixed-2",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "source",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
             compression: Compression::Lz4,
-            command_dumps: &[],
-            verbose: false,
+            ..backup_request("snap-mixed-2", &source_paths, "source")
         },
     )
     .unwrap()
@@ -2681,28 +2368,13 @@ fn backup_emits_intermediate_progress_during_large_file() {
     common::init_repo(&config);
 
     let source_paths = vec![source_dir.to_string_lossy().to_string()];
-    let exclude_if_present: Vec<String> = Vec::new();
-    let exclude_patterns: Vec<String> = Vec::new();
 
     let mut events = Vec::new();
     let mut on_progress = |event| events.push(event);
 
     commands::backup::run_with_progress(
         &config,
-        commands::backup::BackupRequest {
-            snapshot_name: "snap-intermediate",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "source",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
-            compression: Compression::None,
-            command_dumps: &[],
-            verbose: false,
-        },
+        backup_request("snap-intermediate", &source_paths, "source"),
         Some(&FnMutSink::new(&mut on_progress)),
         &CancelToken::new(),
     )
@@ -2796,8 +2468,6 @@ fn command_dump_emits_progress_events() {
     }];
 
     let source_paths = vec![source_dir.to_string_lossy().to_string()];
-    let exclude_if_present: Vec<String> = Vec::new();
-    let exclude_patterns: Vec<String> = Vec::new();
 
     let mut events = Vec::new();
     let mut on_progress = |event| events.push(event);
@@ -2805,18 +2475,8 @@ fn command_dump_emits_progress_events() {
     commands::backup::run_with_progress(
         &config,
         commands::backup::BackupRequest {
-            snapshot_name: "snap-dump-progress",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "source",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
-            compression: Compression::None,
             command_dumps: &dumps,
-            verbose: false,
+            ..backup_request("snap-dump-progress", &source_paths, "source")
         },
         Some(&FnMutSink::new(&mut on_progress)),
         &CancelToken::new(),
@@ -2908,8 +2568,6 @@ fn command_dump_mixed_progress_events() {
     }];
 
     let source_paths = vec![source_dir.to_string_lossy().to_string()];
-    let exclude_if_present: Vec<String> = Vec::new();
-    let exclude_patterns: Vec<String> = Vec::new();
 
     let mut events = Vec::new();
     let mut on_progress = |event| events.push(event);
@@ -2917,18 +2575,8 @@ fn command_dump_mixed_progress_events() {
     commands::backup::run_with_progress(
         &config,
         commands::backup::BackupRequest {
-            snapshot_name: "snap-mixed-progress",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "source",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
-            compression: Compression::None,
             command_dumps: &dumps,
-            verbose: false,
+            ..backup_request("snap-mixed-progress", &source_paths, "source")
         },
         Some(&FnMutSink::new(&mut on_progress)),
         &CancelToken::new(),
@@ -2988,8 +2636,6 @@ fn verbose_file_processed_events_classify_new_modified_unchanged() {
     common::init_repo(&config);
 
     let source_paths = vec![source_dir.to_string_lossy().to_string()];
-    let exclude_if_present: Vec<String> = Vec::new();
-    let exclude_patterns: Vec<String> = Vec::new();
 
     // Helper to extract FileProcessed events.
     fn file_processed_events(
@@ -3014,18 +2660,8 @@ fn verbose_file_processed_events_classify_new_modified_unchanged() {
     commands::backup::run_with_progress(
         &config,
         commands::backup::BackupRequest {
-            snapshot_name: "snap1",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "source",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
-            compression: Compression::None,
-            command_dumps: &[],
             verbose: true,
+            ..backup_request("snap1", &source_paths, "source")
         },
         Some(&FnMutSink::new(&mut cb1)),
         &CancelToken::new(),
@@ -3056,18 +2692,8 @@ fn verbose_file_processed_events_classify_new_modified_unchanged() {
     commands::backup::run_with_progress(
         &config,
         commands::backup::BackupRequest {
-            snapshot_name: "snap2",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "source",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
-            compression: Compression::None,
-            command_dumps: &[],
             verbose: true,
+            ..backup_request("snap2", &source_paths, "source")
         },
         Some(&FnMutSink::new(&mut cb2)),
         &CancelToken::new(),
@@ -3102,18 +2728,8 @@ fn verbose_file_processed_events_classify_new_modified_unchanged() {
     commands::backup::run_with_progress(
         &config,
         commands::backup::BackupRequest {
-            snapshot_name: "snap3",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "source",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
-            compression: Compression::None,
-            command_dumps: &[],
             verbose: true,
+            ..backup_request("snap3", &source_paths, "source")
         },
         Some(&FnMutSink::new(&mut cb3)),
         &CancelToken::new(),
@@ -3342,7 +2958,6 @@ fn large_file_chunk_ids_do_not_depend_on_threads() {
         let snapshot_name = format!("snap-threads-{threads}");
         let source_label = format!("source-{threads}");
         let source_paths = vec![source_dir.to_string_lossy().to_string()];
-        let no_patterns: Vec<String> = Vec::new();
 
         let mut statuses = Vec::new();
         let mut on_progress = |event| {
@@ -3355,18 +2970,8 @@ fn large_file_chunk_ids_do_not_depend_on_threads() {
         commands::backup::run_with_progress(
             &config,
             commands::backup::BackupRequest {
-                snapshot_name: &snapshot_name,
-                passphrase: Some(common::TEST_PASSPHRASE),
-                source_paths: &source_paths,
-                source_label: &source_label,
-                exclude_patterns: &no_patterns,
-                exclude_if_present: &no_patterns,
-                one_file_system: true,
-                git_ignore: false,
-                xattrs_enabled: false,
-                compression: Compression::None,
-                command_dumps: &[],
                 verbose: true,
+                ..backup_request(&snapshot_name, &source_paths, &source_label)
             },
             Some(&FnMutSink::new(&mut on_progress)),
             &CancelToken::new(),
@@ -3441,25 +3046,13 @@ fn backup_item_metadata_does_not_depend_on_threads() {
     common::init_repo(&config_pipeline);
 
     let source_paths = vec![source_dir.to_string_lossy().to_string()];
-    let exclude_patterns: Vec<String> = Vec::new();
-    let exclude_if_present: Vec<String> = Vec::new();
 
     // Pipeline backup (default threads)
     commands::backup::run(
         &config_pipeline,
         commands::backup::BackupRequest {
-            snapshot_name: "snap-pipeline",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "source",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
             xattrs_enabled: xattrs_ok,
-            compression: Compression::None,
-            command_dumps: &[],
-            verbose: false,
+            ..backup_request("snap-pipeline", &source_paths, "source")
         },
     )
     .unwrap();
@@ -3470,18 +3063,8 @@ fn backup_item_metadata_does_not_depend_on_threads() {
     commands::backup::run(
         &config_seq,
         commands::backup::BackupRequest {
-            snapshot_name: "snap-one-thread",
-            passphrase: Some(common::TEST_PASSPHRASE),
-            source_paths: &source_paths,
-            source_label: "source",
-            exclude_patterns: &exclude_patterns,
-            exclude_if_present: &exclude_if_present,
-            one_file_system: true,
-            git_ignore: false,
             xattrs_enabled: xattrs_ok,
-            compression: Compression::None,
-            command_dumps: &[],
-            verbose: false,
+            ..backup_request("snap-one-thread", &source_paths, "source")
         },
     )
     .unwrap();

@@ -369,18 +369,8 @@ fn run_backup_with_passphrase(
     backup::run_impl(
         config,
         backup::BackupRequest {
-            snapshot_name: "snap",
             passphrase,
-            source_paths: &source_paths,
-            source_label: "test",
-            exclude_patterns: &[],
-            exclude_if_present: &[],
-            one_file_system: true,
-            git_ignore: false,
-            xattrs_enabled: false,
-            compression: crate::compress::Compression::None,
-            command_dumps: &[],
-            verbose: false,
+            ..crate::testing::backup_request("snap", &source_paths, "test")
         },
         None,
         &cancel,

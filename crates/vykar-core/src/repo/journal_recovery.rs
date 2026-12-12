@@ -24,7 +24,8 @@ use super::pack_trailer::trailer_frame_len;
 use super::session_chunks::SessionChunks;
 use super::session_journal::PENDING_INDEX_OBJECT_CONTEXT;
 use super::sessions::{
-    SESSION_STALE_SECS, SESSIONS_PREFIX, SessionEntry, parse_session_marker_key, session_index_key,
+    EntryAge, SESSIONS_PREFIX, SessionEntry, default_stale_session_duration,
+    parse_session_marker_key, session_index_key,
 };
 
 /// Result of recovering pending index journals from interrupted sessions.
@@ -176,21 +177,16 @@ pub(crate) fn recover_pending_index(
             continue;
         }
         let mtime = mtimes.get(key.as_str()).copied().flatten();
+        // A failed GET or a key gone since the LIST is `Unknown` (the
+        // journal is skipped), unlike a malformed body, which an old mtime
+        // makes `Stale`: so not `sessions::read_entry`, which merges gone
+        // into malformed.
         let state = match storage.get(key) {
             Ok(Some(data)) => {
                 let ts = serde_json::from_slice::<SessionEntry>(&data)
                     .ok()
-                    .and_then(|entry| {
-                        chrono::DateTime::parse_from_rfc3339(&entry.last_refresh)
-                            .or_else(|_| chrono::DateTime::parse_from_rfc3339(&entry.registered_at))
-                            .ok()
-                    });
-                marker_state(
-                    mtime,
-                    store_now,
-                    ts.map(|ts| ts.with_timezone(&chrono::Utc)),
-                    now,
-                )
+                    .and_then(|entry| entry.written_at());
+                marker_state(mtime, store_now, ts, now)
             }
             _ => MarkerState::Unknown,
         };
@@ -275,26 +271,25 @@ pub(crate) fn recover_pending_index(
 /// (`None`: malformed). With an mtime it is judged on the store's clock
 /// alone: stale once more than `SESSION_STALE_SECS` older than `store_now`,
 /// malformed or not, and `Unknown` without a reading of "now" (fail closed).
-/// Without an mtime its timestamp is judged against `local_now`.
+/// Without an mtime its timestamp is judged against `local_now`, in whole
+/// seconds. The age is `EntryAge`'s, as the reap judges it.
 fn marker_state(
     mtime: Option<std::time::SystemTime>,
     store_now: Option<vykar_storage::StoreNow>,
     ts: Option<chrono::DateTime<chrono::Utc>>,
     local_now: chrono::DateTime<chrono::Utc>,
 ) -> MarkerState {
-    let stale_after = std::time::Duration::from_secs(SESSION_STALE_SECS as u64);
-    match (mtime, store_now, ts) {
-        (Some(mtime), Some(now), _) if now.age_of(mtime) > stale_after => MarkerState::Stale,
-        (Some(_), Some(_), Some(_)) => MarkerState::Active,
-        (Some(_), _, _) => MarkerState::Unknown,
-        (None, _, Some(ts)) => {
-            if local_now.signed_duration_since(ts).num_seconds() > SESSION_STALE_SECS {
-                MarkerState::Stale
-            } else {
-                MarkerState::Active
-            }
-        }
-        (None, _, None) => MarkerState::Unknown,
+    // Whole seconds on the timestamp path: `num_seconds` truncates, so a
+    // marker 45 min + 0.5 s old by its timestamp is still active.
+    let age = EntryAge::unwarned(mtime, store_now, || {
+        ts.map(|ts| chrono::Duration::seconds(local_now.signed_duration_since(ts).num_seconds()))
+    });
+    if age.exceeds(default_stale_session_duration()) {
+        MarkerState::Stale
+    } else if ts.is_some() && !matches!(age, EntryAge::Unknown) {
+        MarkerState::Active
+    } else {
+        MarkerState::Unknown
     }
 }
 

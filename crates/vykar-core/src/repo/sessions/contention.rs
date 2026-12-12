@@ -6,7 +6,10 @@ use vykar_storage::StorageBackend;
 use vykar_types::error::{LockHolder, LockHolderDetails, Result, VykarError};
 
 use super::reap::{ReapNow, reap_sessions};
-use super::{SESSIONS_PREFIX, SessionEntry, format_age, group_session_markers, session_marker_key};
+use super::{
+    SESSIONS_PREFIX, SessionEntry, format_age, group_session_markers, read_entry,
+    session_marker_key,
+};
 use crate::repo::control::CancelToken;
 use crate::repo::host_env::{Clock, HostEnv};
 
@@ -103,9 +106,7 @@ pub(crate) fn single_writer_listing(
                 );
                 continue;
             };
-            let entry = storage
-                .get(newest)?
-                .and_then(|data| serde_json::from_slice::<SessionEntry>(&data).ok());
+            let entry = read_entry(storage, newest)?;
             match entry {
                 Some(entry) if entry.writes_heads => {
                     return Ok(Some(HeadWriter::Compact(session_holder(

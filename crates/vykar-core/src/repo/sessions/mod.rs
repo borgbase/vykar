@@ -150,6 +150,19 @@ pub(crate) fn parse_session_marker_key(key: &str) -> Option<(&str, u64)> {
     Some((stem, 0))
 }
 
+/// GET marker key `key` and parse it. `Ok(None)` when the key is gone or
+/// its body does not parse: callers that must tell the two apart (the
+/// reap's `judge_session`, `committing_sessions`' first pass, pending
+/// index recovery) read the key themselves. A failed GET is an error.
+fn read_entry(
+    storage: &dyn vykar_storage::StorageBackend,
+    key: &str,
+) -> vykar_types::error::Result<Option<SessionEntry>> {
+    Ok(storage
+        .get(key)?
+        .and_then(|data| serde_json::from_slice::<SessionEntry>(&data).ok()))
+}
+
 /// The `.json` markers among `keys`, grouped by session ID (ascending), each
 /// session's keys in ascending generation: the last is the live marker.
 fn group_session_markers(keys: &[String]) -> std::collections::BTreeMap<&str, Vec<(u64, &str)>> {
@@ -227,6 +240,16 @@ impl SessionEntry {
             committing: false,
             writes_heads: false,
         }
+    }
+
+    /// When this marker says it was last written, on its writer's clock:
+    /// `last_refresh`, or `registered_at` when `last_refresh` does not
+    /// parse. `None` when neither parses (a malformed marker).
+    pub(crate) fn written_at(&self) -> Option<DateTime<Utc>> {
+        DateTime::parse_from_rfc3339(&self.last_refresh)
+            .or_else(|_| DateTime::parse_from_rfc3339(&self.registered_at))
+            .ok()
+            .map(|ts| ts.with_timezone(&Utc))
     }
 }
 

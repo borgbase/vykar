@@ -9,7 +9,7 @@ use vykar_types::error::{ActiveSessionDetails, ActiveSessionInfo, ActiveSessionL
 use super::host::{EntryAge, EntryHost, SameHost, same_host};
 use super::{
     SESSIONS_PREFIX, SessionEntry, default_stale_session_duration, format_age,
-    group_session_markers,
+    group_session_markers, read_entry,
 };
 use crate::repo::ages::{CLOCK_PROBE_DEBRIS_AGE, MARGIN, is_probe_key};
 use crate::repo::host_env::HostEnv;
@@ -117,12 +117,7 @@ pub(super) fn judge_session(
         return Ok(keep(None));
     };
     let entry = serde_json::from_slice::<SessionEntry>(&data).ok();
-    let ts = entry.as_ref().and_then(|entry| {
-        chrono::DateTime::parse_from_rfc3339(&entry.last_refresh)
-            .or_else(|_| chrono::DateTime::parse_from_rfc3339(&entry.registered_at))
-            .ok()
-            .map(|ts| ts.with_timezone(&Utc))
-    });
+    let ts = entry.as_ref().and_then(SessionEntry::written_at);
     let age = EntryAge::of(mtime, now, env, || {
         ts.map(|ts| local_now.signed_duration_since(ts))
     });
@@ -349,9 +344,7 @@ pub(crate) fn committing_sessions(storage: &dyn StorageBackend, own: &str) -> Re
                 );
                 continue;
             };
-            let entry = storage
-                .get(newest)?
-                .and_then(|data| serde_json::from_slice::<SessionEntry>(&data).ok());
+            let entry = read_entry(storage, newest)?;
             if entry.is_none_or(|e| e.committing) {
                 committing.push(id);
             }
@@ -377,9 +370,7 @@ pub fn list_session_entries(
         let Some(&(_, newest)) = markers.last() else {
             continue;
         };
-        let entry = storage
-            .get(newest)?
-            .and_then(|data| serde_json::from_slice::<SessionEntry>(&data).ok());
+        let entry = read_entry(storage, newest)?;
         entries.push((session_id.to_string(), entry));
     }
     Ok(entries)
@@ -507,7 +498,9 @@ pub fn clear_stale_sessions(
 
 #[cfg(test)]
 mod tests {
-    use crate::repo::sessions::{SessionEntry, build_active_session_list};
+    use crate::repo::sessions::{SessionEntry, build_active_session_list, read_entry};
+    use crate::testutil::MemoryBackend;
+    use vykar_storage::StorageBackend;
 
     fn entry(hostname: &str, pid: u32, last_refresh: &str) -> SessionEntry {
         SessionEntry {
@@ -522,6 +515,49 @@ mod tests {
             committing: false,
             writes_heads: false,
         }
+    }
+
+    #[test]
+    fn written_at_prefers_last_refresh_then_registered_at() {
+        let refreshed = "2026-01-02T03:04:05Z";
+        let registered = "2026-01-01T00:00:00Z";
+        let at = |s: &str| {
+            chrono::DateTime::parse_from_rfc3339(s)
+                .unwrap()
+                .with_timezone(&chrono::Utc)
+        };
+        let both = SessionEntry {
+            registered_at: registered.into(),
+            ..entry("h", 1, refreshed)
+        };
+        assert_eq!(both.written_at(), Some(at(refreshed)));
+        let bad_refresh = SessionEntry {
+            registered_at: registered.into(),
+            ..entry("h", 1, "garbage")
+        };
+        assert_eq!(bad_refresh.written_at(), Some(at(registered)));
+        assert_eq!(entry("h", 1, "garbage").written_at(), None);
+        let offset = entry("h", 1, "2026-01-02T05:04:05+02:00").written_at();
+        assert_eq!(offset, Some(at(refreshed)));
+        assert_eq!(offset.unwrap().timezone(), chrono::Utc);
+    }
+
+    #[test]
+    fn read_entry_merges_gone_and_malformed() {
+        let storage = MemoryBackend::new();
+        assert!(
+            read_entry(&storage, "sessions/gone.json")
+                .unwrap()
+                .is_none()
+        );
+        storage.put("sessions/bad.json", b"not json").unwrap();
+        assert!(read_entry(&storage, "sessions/bad.json").unwrap().is_none());
+        let written = entry("host-a", 7, "2026-01-02T03:04:05Z");
+        storage
+            .put("sessions/ok.json", &serde_json::to_vec(&written).unwrap())
+            .unwrap();
+        let read = read_entry(&storage, "sessions/ok.json").unwrap().unwrap();
+        assert_eq!((read.hostname.as_str(), read.pid), ("host-a", 7));
     }
 
     #[test]

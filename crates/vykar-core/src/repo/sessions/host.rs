@@ -33,13 +33,24 @@ impl EntryAge {
         env: &HostEnv,
         timestamp: impl FnOnce() -> Option<Duration>,
     ) -> Self {
+        if mtime.is_none() {
+            warn_timestamp_fallback(env);
+        }
+        Self::unwarned(mtime, now, timestamp)
+    }
+
+    /// [`Self::of`] without the timestamp-fallback warning, for pending
+    /// index recovery, which judges markers on a clock, not a `HostEnv`,
+    /// and has never warned.
+    pub(crate) fn unwarned(
+        mtime: Option<std::time::SystemTime>,
+        now: Option<StoreNow>,
+        timestamp: impl FnOnce() -> Option<Duration>,
+    ) -> Self {
         match (mtime, now) {
             (Some(mtime), Some(now)) => Self::Store(now.age_of(mtime)),
             (Some(_), None) => Self::Unknown,
-            (None, _) => {
-                warn_timestamp_fallback(env);
-                Self::Timestamp(timestamp())
-            }
+            (None, _) => Self::Timestamp(timestamp()),
         }
     }
 

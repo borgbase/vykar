@@ -368,6 +368,58 @@ vykar_storage::delegate_storage_backend! {
     }
 }
 
+/// Answers every GET of `hidden` with `Ok(None)` (gone since the LIST)
+/// or, with `fail`, an error, while the LIST still shows it.
+struct HiddenMarkerBackend {
+    inner: MemoryBackend,
+    hidden: String,
+    fail: bool,
+}
+
+impl vykar_storage::InnerBackend for HiddenMarkerBackend {
+    fn inner_backend(&self) -> &dyn StorageBackend {
+        &self.inner
+    }
+}
+
+vykar_storage::delegate_storage_backend! {
+    for HiddenMarkerBackend;
+    except [get];
+
+    fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
+        match (key == self.hidden, self.fail) {
+            (false, _) => self.inner.get(key),
+            (true, false) => Ok(None),
+            (true, true) => Err(vykar_types::error::VykarError::Other("injected marker GET failure".into())),
+        }
+    }
+}
+
+/// A foreign marker listed with an old mtime whose GET finds it gone, or
+/// fails, is `Unknown`, not stale: its journal is not recovered. (A
+/// malformed body with the same mtime would be `Stale`.)
+#[test]
+fn gone_or_unreadable_marker_keeps_its_journal() {
+    isolate_process_env();
+    for fail in [false, true] {
+        let storage = HiddenMarkerBackend {
+            inner: MemoryBackend::with_mtimes(),
+            hidden: session_marker_key("gone"),
+            fail,
+        };
+        let crypto = test_crypto();
+        write_session_marker(&storage, "gone", &stale_timestamp());
+        storage.inner.set_mtime(
+            &session_marker_key("gone"),
+            std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 3600),
+        );
+        write_valid_journal(&storage, &crypto, &session_index_key("gone"));
+        let (ws, recovery) = recover_from(&storage);
+        assert!(recovery.recovered_sessions.is_empty(), "fail={fail}");
+        assert!(ws.recovered_index_keys.is_empty(), "fail={fail}");
+    }
+}
+
 /// Recovery reads only the markers of foreign sessions that have a
 /// journal; a marker without one (our own included) is never fetched,
 /// and the stale / active classification of the others is unchanged.
@@ -1546,6 +1598,27 @@ fn marker_state_ages_by_mtime_against_the_own_marker() {
         MarkerState::Active
     );
     assert_eq!(marker_state(None, None, None, local), MarkerState::Unknown);
+}
+
+/// Without an mtime the timestamp rule counts whole seconds: a marker
+/// 45 min + 0.5 s old by its timestamp is still active; one from the
+/// future (clock skew) is active.
+#[test]
+fn marker_state_timestamp_rule_counts_whole_seconds() {
+    let local = chrono::Utc::now();
+    let ago = |ms: i64| Some(local - chrono::Duration::milliseconds(ms));
+    assert_eq!(
+        marker_state(None, None, ago(2_700_500), local),
+        MarkerState::Active
+    );
+    assert_eq!(
+        marker_state(None, None, ago(2_701_000), local),
+        MarkerState::Stale
+    );
+    assert_eq!(
+        marker_state(None, None, ago(-60_000), local),
+        MarkerState::Active
+    );
 }
 
 // ── The journal rule ─────────────────────────────────────────────────

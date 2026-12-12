@@ -1,17 +1,17 @@
-//! Test fixtures shared across `pipeline/` submodule test blocks.
+//! Test fixtures shared across the `pipeline/` and `walk` test blocks.
 
 use crate::platform::fs;
 use crate::snapshot::SnapshotStats;
 use crate::snapshot::item::Item;
 
-pub(super) fn test_item(path: &str) -> Item {
+pub(in crate::commands::backup) fn test_item(path: &str) -> Item {
     Item {
         size: 1024,
         ..Item::test_file(path)
     }
 }
 
-pub(super) fn test_metadata() -> fs::MetadataSummary {
+pub(in crate::commands::backup) fn test_metadata() -> fs::MetadataSummary {
     fs::MetadataSummary {
         mode: 0o644,
         uid: 0,

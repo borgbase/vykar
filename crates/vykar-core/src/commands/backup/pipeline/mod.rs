@@ -43,7 +43,7 @@ use super::{BackupProgressEvent, ListingWriter};
 mod consumer;
 mod segmentation;
 #[cfg(test)]
-mod test_support;
+pub(super) mod test_support;
 mod worker;
 
 // ---------------------------------------------------------------------------

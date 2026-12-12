@@ -660,29 +660,8 @@ fn walked_entry_to_walk_items(
 
 #[cfg(test)]
 mod tests {
+    use super::super::pipeline::test_support::{test_item, test_metadata};
     use super::*;
-
-    fn test_item(path: &str) -> Item {
-        Item {
-            size: 1024,
-            ..Item::test_file(path)
-        }
-    }
-
-    fn test_metadata() -> fs::MetadataSummary {
-        fs::MetadataSummary {
-            mode: 0o644,
-            uid: 0,
-            gid: 0,
-            mtime_ns: 0,
-            ctime_ns: 0,
-            device: 0,
-            inode: 0,
-            nlink: 1,
-            size: 1024,
-            is_dataless: false,
-        }
-    }
 
     #[test]
     fn one_file_system_device_filter_logic() {

@@ -1,6 +1,7 @@
 import { VerticalBox, HorizontalBox, Button, ScrollView, Palette } from "std-widgets.slint";
 import { RepoInfo, SourceInfo } from "../components/types.slint";
 import { AdvancedNote } from "../components/advanced_note.slint";
+import { FormState } from "../components/config_forms.slint";
 
 // A clickable list row with hover and pressed feedback.
 component ClickRow inherits Rectangle {
@@ -60,14 +61,31 @@ export component HomePage inherits Rectangle {
     in property <bool> can_add_repository;
     in property <string> add_repository_blocked;
     in property <string> add_repository_waiting;
+    in property <string> schedule_brief;
+    in property <bool> operation_busy;
     callback open_repo(int);
     callback open_source(/* label */ string);
     callback add_repository();
     callback add_source();
     callback open_advanced();
+    callback open_schedule();
+    callback open_retention();
+    callback backup_all();
+    callback backup_repo(int);
+    callback backup_source(/* label */ string);
 
     VerticalBox {
         padding: 12px;
+
+        HorizontalLayout {
+            alignment: end;
+            Button {
+                text: "Full Backup Cycle";
+                primary: true;
+                enabled: !root.operation_busy && root.repo_model.length > 0;
+                clicked => { root.backup_all(); }
+            }
+        }
 
         ScrollView {
             vertical-stretch: 1;
@@ -131,44 +149,56 @@ export component HomePage inherits Rectangle {
                             }
                         }
                     }
-                    for repo[idx] in root.repo_model: ClickRow {
-                        clicked => { root.open_repo(idx); }
-                        HorizontalLayout {
-                            padding: 8px;
-                            spacing: 12px;
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                Text {
-                                    text: repo.has_error ? "⚠  " + repo.name : repo.name;
-                                    font-weight: 700;
-                                    overflow: elide;
-                                }
-                                Text {
-                                    text: repo.url;
-                                    color: #888888;
-                                    font-size: 11px;
-                                    overflow: elide;
-                                }
+                    for repo[idx] in root.repo_model: HorizontalLayout {
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            Button {
+                                text: "Backup";
+                                enabled: !root.operation_busy && !repo.has_error;
+                                clicked => { root.backup_repo(idx); }
                             }
-                            VerticalLayout {
-                                horizontal-stretch: 0;
-                                min-width: 160px;
-                                max-width: 260px;
-                                if repo.has_error: Text {
-                                    text: repo.error;
-                                    color: #cc0000;
-                                    font-size: 11px;
-                                    overflow: elide;
+                        }
+                        ClickRow {
+                            horizontal-stretch: 1;
+                            clicked => { root.open_repo(idx); }
+                            HorizontalLayout {
+                                padding: 8px;
+                                spacing: 12px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    Text {
+                                        text: repo.has_error ? "⚠  " + repo.name : repo.name;
+                                        font-weight: 700;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: repo.url;
+                                        color: #888888;
+                                        font-size: 11px;
+                                        overflow: elide;
+                                    }
                                 }
-                                if !repo.has_error: Text {
-                                    text: repo.snapshots + " snapshots";
-                                    overflow: elide;
-                                }
-                                if !repo.has_error: Text {
-                                    text: "Last: " + repo.last_snapshot;
-                                    color: #888888;
-                                    font-size: 11px;
-                                    overflow: elide;
+                                VerticalLayout {
+                                    horizontal-stretch: 0;
+                                    min-width: 160px;
+                                    max-width: 260px;
+                                    if repo.has_error: Text {
+                                        text: repo.error;
+                                        color: #cc0000;
+                                        font-size: 11px;
+                                        overflow: elide;
+                                    }
+                                    if !repo.has_error: Text {
+                                        text: repo.snapshots + " snapshots";
+                                        overflow: elide;
+                                    }
+                                    if !repo.has_error: Text {
+                                        text: "Last: " + repo.last_snapshot;
+                                        color: #888888;
+                                        font-size: 11px;
+                                        overflow: elide;
+                                    }
                                 }
                             }
                         }
@@ -190,26 +220,38 @@ export component HomePage inherits Rectangle {
                         text: root.add_source_blocked;
                         open_advanced => { root.open_advanced(); }
                     }
-                    for source in root.source_model: ClickRow {
-                        clicked => { root.open_source(source.label); }
+                    for source in root.source_model: HorizontalLayout {
+                        spacing: 8px;
                         VerticalLayout {
-                            padding: 8px;
-                            Text {
-                                text: source.label;
-                                font-weight: 700;
-                                overflow: elide;
+                            alignment: center;
+                            Button {
+                                text: "Backup";
+                                enabled: !root.operation_busy;
+                                clicked => { root.backup_source(source.label); }
                             }
-                            Text {
-                                text: source.paths;
-                                color: #888888;
-                                font-size: 11px;
-                                overflow: elide;
-                            }
-                            Text {
-                                text: "Repos: " + source.target_repos;
-                                color: #888888;
-                                font-size: 11px;
-                                overflow: elide;
+                        }
+                        ClickRow {
+                            horizontal-stretch: 1;
+                            clicked => { root.open_source(source.label); }
+                            VerticalLayout {
+                                padding: 8px;
+                                Text {
+                                    text: source.label;
+                                    font-weight: 700;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: source.paths;
+                                    color: #888888;
+                                    font-size: 11px;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: "Repos: " + source.target_repos;
+                                    color: #888888;
+                                    font-size: 11px;
+                                    overflow: elide;
+                                }
                             }
                         }
                     }
@@ -235,6 +277,56 @@ export component HomePage inherits Rectangle {
                             text: line;
                             font-size: 11px;
                             overflow: elide;
+                        }
+                    }
+                }
+
+                // Schedule
+                VerticalLayout {
+                    spacing: 6px;
+                    SectionHeader { title: "Schedule"; }
+                    ClickRow {
+                        clicked => { root.open_schedule(); }
+                        VerticalLayout {
+                            padding: 8px;
+                            Text {
+                                text: root.schedule_brief;
+                                overflow: elide;
+                            }
+                            if FormState.schedule_overrides.length > 0: Text {
+                                text: FormState.schedule_overrides.length == 1
+                                    ? "1 repository uses its own schedule"
+                                    : FormState.schedule_overrides.length + " repositories use their own schedule";
+                                color: #888888;
+                                font-size: 11px;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+
+                // Retention
+                VerticalLayout {
+                    spacing: 6px;
+                    SectionHeader { title: "Retention"; }
+                    ClickRow {
+                        clicked => { root.open_retention(); }
+                        VerticalLayout {
+                            padding: 8px;
+                            Text {
+                                text: !FormState.loaded ? "Loading..."
+                                    : FormState.unavailable != "" ? "The configuration could not be read."
+                                    : FormState.retention_brief;
+                                overflow: elide;
+                            }
+                            if FormState.retention_overrides.length > 0: Text {
+                                text: FormState.retention_overrides.length == 1
+                                    ? "1 repository or source uses its own rules"
+                                    : FormState.retention_overrides.length + " repositories or sources use their own rules";
+                                color: #888888;
+                                font-size: 11px;
+                                overflow: elide;
+                            }
                         }
                     }
                 }

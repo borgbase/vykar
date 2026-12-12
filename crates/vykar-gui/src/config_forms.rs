@@ -287,6 +287,33 @@ pub(crate) fn schedule_overrides(cfg: &EditableConfig) -> Vec<ConfigOverride> {
     repository_names(cfg, |r| r.schedule.present)
 }
 
+/// One-line summary of the retention rules for Overview.
+pub(crate) fn retention_brief(v: &RetentionValues) -> String {
+    let mut parts = Vec::new();
+    if v.last_on {
+        parts.push(format!("last {}", v.last));
+    }
+    for (on, n, period) in [
+        (v.hourly_on, v.hourly, "hourly"),
+        (v.daily_on, v.daily, "daily"),
+        (v.weekly_on, v.weekly, "weekly"),
+        (v.monthly_on, v.monthly, "monthly"),
+        (v.yearly_on, v.yearly, "yearly"),
+    ] {
+        if on {
+            parts.push(format!("{n} {period}"));
+        }
+    }
+    if !v.keep_within.is_empty() {
+        parts.push(format!("everything within {}", v.keep_within));
+    }
+    if parts.is_empty() {
+        "No rules: prune keeps every snapshot".to_string()
+    } else {
+        format!("Keep {}", parts.join(", "))
+    }
+}
+
 fn set_retention(g: &FormState<'_>, v: &RetentionValues) {
     g.set_ret_last_on(v.last_on);
     g.set_ret_last(v.last);
@@ -329,18 +356,24 @@ pub(crate) fn apply_forms(ui: &MainWindow, data: FormsData) {
     g.set_src_error(SharedString::default());
     g.set_sf_error(SharedString::default());
     match &data.config {
-        Err(msg) => g.set_unavailable(msg.as_str().into()),
+        Err(msg) => {
+            g.set_unavailable(msg.as_str().into());
+            g.set_retention_brief(SharedString::default());
+        }
         Ok(cfg) => {
             g.set_unavailable(SharedString::default());
 
             let (values, readonly) = retention_values(&cfg.retention);
             set_retention(&g, &values);
-            g.set_retention_baseline(values);
             let raw = if readonly.is_empty() {
+                g.set_retention_brief(retention_brief(&values).into());
                 String::new()
             } else {
-                retention_raw(&cfg.retention.view)
+                let raw = retention_raw(&cfg.retention.view);
+                g.set_retention_brief(raw.clone().into());
+                raw
             };
+            g.set_retention_baseline(values);
             g.set_retention_readonly(readonly.into());
             g.set_retention_raw(raw.into());
             g.set_retention_overrides(overrides_model(retention_overrides(cfg)));
@@ -482,6 +515,29 @@ mod tests {
         assert_eq!(form.keep_last, Some(0));
         assert_eq!(form.keep_daily, None);
         assert_eq!(form.keep_within.as_deref(), Some("2d"));
+    }
+
+    #[test]
+    fn retention_brief_lists_set_rules() {
+        let none = RetentionValues::default();
+        assert_eq!(
+            retention_brief(&none),
+            "No rules: prune keeps every snapshot"
+        );
+        let v = RetentionValues {
+            last_on: true,
+            last: 3,
+            daily_on: true,
+            daily: 7,
+            weekly_on: true,
+            weekly: 0,
+            keep_within: "2d".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            retention_brief(&v),
+            "Keep last 3, 7 daily, 0 weekly, everything within 2d"
+        );
     }
 
     #[test]

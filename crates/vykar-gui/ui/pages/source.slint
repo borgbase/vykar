@@ -42,14 +42,12 @@ component PatternList inherits VerticalLayout {
     }
 }
 
-// One source: its settings in the configuration file, Run Backup and Remove.
+// One source: its settings in the configuration file, and Remove.
 export component SourcePage inherits Rectangle {
     in property <SourceInfo> source;
     in property <bool> found;        // the selected label is in the sidebar list
     in property <bool> unresolved;   // no repository: values as written
-    in property <bool> operation_busy;
     in property <bool> editor_dirty;
-    callback backup_clicked();
     callback open_advanced();
     callback open_overview();
 
@@ -68,28 +66,6 @@ export component SourcePage inherits Rectangle {
             saving: FormState.sf_saving;
             save => { FormState.save_source_form(); }
             discard => { FormState.discard_source_form(); }
-        }
-
-        if root.found: HorizontalLayout {
-            spacing: 8px;
-            Text {
-                text: root.source.paths;
-                color: #888888;
-                font-size: 11px;
-                overflow: elide;
-                vertical-alignment: center;
-                horizontal-stretch: 1;
-            }
-            Button {
-                text: "Advanced Config";
-                clicked => { root.open_advanced(); }
-            }
-            Button {
-                text: "Run Backup";
-                primary: true;
-                enabled: !root.operation_busy && !root.unresolved;
-                clicked => { root.backup_clicked(); }
-            }
         }
 
         if root.found: FormStatus {

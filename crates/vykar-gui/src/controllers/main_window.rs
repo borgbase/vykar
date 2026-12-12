@@ -635,13 +635,9 @@ fn wire_backup_actions(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
         }
     });
 
-    // Retry a single repo after a load failure (Summary error banner).
     let tx = app_tx.clone();
-    ui.on_retry_repo(move |name| {
-        let name = name.to_string();
-        if !name.is_empty() {
-            let _ = tx.send(AppCommand::FetchRepoInfo { repo_name: name });
-        }
+    ui.on_backup_all_clicked(move || {
+        let _ = tx.send(AppCommand::RunBackupAll);
     });
 
     let tx = app_tx.clone();
@@ -651,6 +647,15 @@ fn wire_backup_actions(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
             let _ = tx.send(AppCommand::RunBackupSource {
                 source_label: label,
             });
+        }
+    });
+
+    // Retry a single repo after a load failure (Summary error banner).
+    let tx = app_tx.clone();
+    ui.on_retry_repo(move |name| {
+        let name = name.to_string();
+        if !name.is_empty() {
+            let _ = tx.send(AppCommand::FetchRepoInfo { repo_name: name });
         }
     });
 

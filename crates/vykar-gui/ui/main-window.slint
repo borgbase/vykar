@@ -157,9 +157,10 @@ export component MainWindow inherits Window {
     callback discard_clicked();
     callback reload_config_clicked();
     callback clear_sessions_clicked();
+    callback backup_all_clicked();
     callback backup_repo_clicked(/* index */ int);
-    callback retry_repo(/* repo_name */ string);
     callback backup_source_clicked(/* label */ string);
+    callback retry_repo(/* repo_name */ string);
     callback backup_repo_source_clicked(/* index */ int);
     callback toggle_repo_source_expanded(/* index */ int);
     callback refresh_snapshots_clicked();
@@ -362,14 +363,14 @@ export component MainWindow inherits Window {
                             SideBarSection {
                                 title: "CONFIG";
                                 SideBarItem {
-                                    text: "Retention";
-                                    selected: root.current_page == Page.retention;
-                                    clicked => { root.select_page(Page.retention); }
-                                }
-                                SideBarItem {
                                     text: "Schedule";
                                     selected: root.current_page == Page.schedule;
                                     clicked => { root.select_page(Page.schedule); }
+                                }
+                                SideBarItem {
+                                    text: "Retention";
+                                    selected: root.current_page == Page.retention;
+                                    clicked => { root.select_page(Page.retention); }
                                 }
                                 SideBarItem {
                                     text: "Advanced";
@@ -422,11 +423,18 @@ export component MainWindow inherits Window {
                     can_add_repository: root.can_add_repository;
                     add_repository_blocked: root.add_repository_blocked;
                     add_repository_waiting: root.add_repository_waiting;
+                    schedule_brief: root.schedule_brief;
+                    operation_busy: root.operation_busy;
                     open_repo(i) => { root.select_repo_and_page(i, Page.summary); }
                     open_source(label) => { root.open_source(label); }
                     add_repository => { root.add_repository_clicked(); }
                     add_source => { root.add_source_clicked(); }
                     open_advanced => { root.select_page(Page.advanced); }
+                    open_schedule => { root.select_page(Page.schedule); }
+                    open_retention => { root.select_page(Page.retention); }
+                    backup_all => { root.backup_all_clicked(); }
+                    backup_repo(i) => { root.backup_repo_clicked(i); }
+                    backup_source(label) => { root.backup_source_clicked(label); }
                 }
 
                 if !root.setup_active && !root.no_repos && root.current_page == Page.summary: SummaryPage {
@@ -478,9 +486,7 @@ export component MainWindow inherits Window {
                     source: root.active_source;
                     found: root.active_source_found;
                     unresolved: root.sources_unresolved;
-                    operation_busy: root.operation_busy;
                     editor_dirty: root.editor_dirty;
-                    backup_clicked => { root.backup_source_clicked(root.active_source.label); }
                     open_advanced => { root.select_page(Page.advanced); }
                     open_overview => { root.select_page(Page.home); }
                 }

@@ -5,7 +5,16 @@ description: "Cut a new vykar release: bump versions, tag, push, wait for CI, an
 
 # vykar Release
 
-Release workflow for vykar. The CI pipeline lives in `.github/workflows/release.yml` and triggers on `v*` tags pushed to `main`. It builds the release binaries and then publishes a GitHub Release with the artifacts and SHA256 checksums. See `.github/workflows/` for the build matrix and the exact set of targets.
+Release workflow for vykar. The CI pipeline lives in `.github/workflows/release.yml` and triggers on any pushed `v*` tag. It builds the release binaries and then publishes a GitHub Release with the artifacts and SHA256 checksums. See `.github/workflows/` for the build matrix and the exact set of targets.
+
+## Branches
+
+- `main` is the dev line and only tags pre-releases: `-alpha.N`, `-beta.N`, `-rc.N`, which sort in that order and below the final release. Right after a stable branch is cut, `main` moves to `0.<next>.0-alpha.0` (untagged), so its builds sort below every pre-release of that minor; after that it stays at the last tagged pre-release until the next bump.
+- `v<minor>` (e.g. `v30`) is a stable line, branched from `main` at the first rc of that minor. It tags stable releases (`v0.30.0`, `v0.30.1`).
+- Fixes land on `main` first and are backported with `git cherry-pick -x`. A backport never carries an on-disk or wire format change or a new `config` feature name.
+- The release workflow marks a release "latest" (GitHub release and Docker `:latest`) only when its tag is the highest stable tag, so a patch on an older stable line does not take it from a newer one.
+
+Confirm which branch you are on (`git branch --show-current`) and that the version you are about to tag belongs to it before going further.
 
 ## Steps
 
@@ -14,6 +23,8 @@ Release workflow for vykar. The CI pipeline lives in `.github/workflows/release.
 Run `make pre-commit` first to catch formatting, clippy, and test issues before bumping versions. Fix any problems before proceeding.
 
 ### 2. Bump version
+
+Bump only in the commit you tag: `0.30.0-rc.5` → `0.30.0` or `0.30.0` → `0.30.1` on a stable branch, `0.31.0-alpha.0` → `0.31.0-beta.1` (or `-alpha.1`, `-rc.1`) on `main`.
 
 All nine crates inherit `version` from `[workspace.package]`, so there are only
 two places to update:
@@ -28,13 +39,15 @@ vykar crate versions. Commit both lockfiles with the bump.
 
 ### 3. Commit, tag, and push
 
-Commit the version bump (include any other pending changes that should ship). Create a git tag `v<version>` and push both the commit and tag to `origin main`. Pushing the tag triggers the release workflow.
+Commit the version bump (include any other pending changes that should ship). Create a git tag `v<version>` and push the current branch and that one tag. Pushing the tag triggers the release workflow. Do not use `--tags`: it pushes every local tag.
 
 ```
 git add <changed files> && git commit -m "Bump version to <version>"
 git tag v<version>
-git push origin main --tags
+git push origin <branch> v<version>
 ```
+
+When the first rc of a new minor is tagged on `main`, create its stable branch there (`git branch v<minor> v<version>`, push it), then bump `main` to the next `0.<minor+1>.0-alpha.0` in an untagged commit.
 
 ### 4. Wait for the release workflow
 
@@ -49,11 +62,14 @@ Once the build jobs finish, a `publish` job downloads the artifacts, generates S
 
 ### 5. Draft release notes
 
-Review all commits since the previous tag:
+Review all commits since the previous tag on the same branch, so a stable patch's notes do not list dev work:
 
 ```
-git log <prev-tag>..v<version> --oneline --no-merges
+prev=$(git describe --tags --abbrev=0 v<version>^)
+git log "$prev"..v<version> --oneline --no-merges
 ```
+
+For the first stable release of a minor (`v0.30.0`), compare with the previous stable release (`v0.24.0`), not the last rc.
 
 Categorize the changes into sections (e.g. Features, Performance, Bug Fixes, Infrastructure) and update the release:
 

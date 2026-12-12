@@ -484,6 +484,59 @@ vykar_storage::delegate_storage_backend! {
     }
 }
 
+/// Fails every listing below `prefix`.
+pub(crate) struct FailList {
+    pub inner: std::sync::Arc<dyn vykar_storage::StorageBackend>,
+    pub prefix: &'static str,
+}
+
+impl FailList {
+    fn check(&self, prefix: &str) -> vykar_types::error::Result<()> {
+        if prefix.starts_with(self.prefix) {
+            return Err(vykar_types::error::VykarError::Other(
+                "injected list failure".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl vykar_storage::InnerBackend for FailList {
+    fn inner_backend(&self) -> &dyn vykar_storage::StorageBackend {
+        &*self.inner
+    }
+}
+
+vykar_storage::delegate_storage_backend! {
+    for FailList;
+    except [list, list_sized, list_meta, server_ops];
+
+    fn list_meta(
+        &self,
+        prefix: &str,
+    ) -> vykar_types::error::Result<Vec<vykar_storage::ListedObject>> {
+        self.list_sized(prefix)
+    }
+
+    fn list(&self, prefix: &str) -> vykar_types::error::Result<Vec<String>> {
+        self.check(prefix)?;
+        self.inner.list(prefix)
+    }
+
+    fn list_sized(
+        &self,
+        prefix: &str,
+    ) -> vykar_types::error::Result<Vec<vykar_storage::ListedObject>> {
+        self.check(prefix)?;
+        self.inner.list_sized(prefix)
+    }
+
+    // No server behind the inner backend: listings stay on `list_sized`.
+    fn server_ops(&self) -> Option<&dyn vykar_storage::ServerOps> {
+        None
+    }
+}
+
 /// Selects the PUTs a [`FaultyPut`] fails, by key and data.
 pub(crate) type PutFilter = Box<dyn Fn(&str, &[u8]) -> bool + Send + Sync>;
 

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::helpers::{
-    FailGet, FaultyPut, PAST_T_PACK, age_repo_objects, backup_single_source, is_base_put,
+    FailGet, FailList, FaultyPut, PAST_T_PACK, age_repo_objects, backup_single_source, is_base_put,
     is_head_put, latest_head_key, make_test_config, pass, set_store_now,
 };
 use crate::commands;
@@ -1793,54 +1793,6 @@ fn repair_rebuilds_from_a_corrupt_head() {
     fx.write("d", "delta");
     fx.backup(&other, "s4");
     assert_eq!(fx.head().segments.len(), 1);
-}
-
-/// Fails every listing below `prefix`.
-struct FailList {
-    inner: Arc<dyn StorageBackend>,
-    prefix: &'static str,
-}
-
-impl FailList {
-    fn check(&self, prefix: &str) -> Result<()> {
-        if prefix.starts_with(self.prefix) {
-            return Err(VykarError::Other("injected list failure".into()));
-        }
-        Ok(())
-    }
-}
-
-impl InnerBackend for FailList {
-    fn inner_backend(&self) -> &dyn StorageBackend {
-        &*self.inner
-    }
-}
-
-delegate_storage_backend! {
-    for FailList;
-    except [list, list_sized, list_meta, server_ops];
-
-    fn list_meta(
-        &self,
-        prefix: &str,
-    ) -> vykar_types::error::Result<Vec<vykar_storage::ListedObject>> {
-        self.list_sized(prefix)
-    }
-
-    fn list(&self, prefix: &str) -> Result<Vec<String>> {
-        self.check(prefix)?;
-        self.inner.list(prefix)
-    }
-
-    fn list_sized(&self, prefix: &str) -> Result<Vec<vykar_storage::ListedObject>> {
-        self.check(prefix)?;
-        self.inner.list_sized(prefix)
-    }
-
-    // No server behind the inner backend: listings stay on `list_sized`.
-    fn server_ops(&self) -> Option<&dyn vykar_storage::ServerOps> {
-        None
-    }
 }
 
 /// A failed listing of `packs/` or `packmaps/` on an unreadable head stops

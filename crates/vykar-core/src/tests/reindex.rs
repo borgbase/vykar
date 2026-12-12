@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::helpers::{backup_single_source, latest_head_key, make_test_config, pass};
+use super::helpers::{FailList, backup_single_source, latest_head_key, make_test_config, pass};
 use crate::commands;
 use crate::commands::check::{IndexRecovery, RepairAction, RepairMode, RepairResult};
 use crate::commands::compact::CompactStats;
@@ -467,50 +467,6 @@ fn a_compact_that_marks_clears_the_record() {
     assert!(matches!(err, VykarError::MarkRefused(_)), "{msg}");
     assert!(msg.ends_with("Run `vykar check` for details"), "{msg}");
     assert_eq!(fx.info(&fx.config).compact_refused, None);
-}
-
-/// Fails every listing below `prefix`.
-struct FailList {
-    inner: Arc<dyn StorageBackend>,
-    prefix: &'static str,
-}
-
-impl FailList {
-    fn check(&self, prefix: &str) -> Result<()> {
-        if prefix.starts_with(self.prefix) {
-            return Err(VykarError::Other("injected list failure".into()));
-        }
-        Ok(())
-    }
-}
-
-impl InnerBackend for FailList {
-    fn inner_backend(&self) -> &dyn StorageBackend {
-        &*self.inner
-    }
-}
-
-delegate_storage_backend! {
-    for FailList;
-    except [list, list_sized, list_meta, server_ops];
-
-    fn list_meta(&self, prefix: &str) -> Result<Vec<vykar_storage::ListedObject>> {
-        self.list_sized(prefix)
-    }
-
-    fn list(&self, prefix: &str) -> Result<Vec<String>> {
-        self.check(prefix)?;
-        self.inner.list(prefix)
-    }
-
-    fn list_sized(&self, prefix: &str) -> Result<Vec<vykar_storage::ListedObject>> {
-        self.check(prefix)?;
-        self.inner.list_sized(prefix)
-    }
-
-    fn server_ops(&self) -> Option<&dyn vykar_storage::ServerOps> {
-        None
-    }
 }
 
 /// A lookup that cannot read storage fails the repair before anything is

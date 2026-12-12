@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use proptest::prelude::*;
 
@@ -370,6 +371,22 @@ fn prefilter_covers_table_and_applied_additions() {
     for n in 60..80 {
         assert_eq!(prefilter.lookup(&id(n)), PrefilterVerdict::Absent);
     }
+    // The filter changes no verdict: with and without it agree, also for a
+    // removed chunk and for a 64-bit key collision (a filter false positive).
+    let view = prefilter.view();
+    let filter = view.table().filter();
+    assert!(filter.is_some());
+    for n in 0..80 {
+        assert_eq!(view.classify(None, &id(n)), view.classify(filter, &id(n)));
+    }
+    let mut bytes = *id(5).as_bytes();
+    bytes[31] ^= 0xff;
+    let collision = ChunkId::from_bytes(bytes);
+    assert_eq!(chunk_id_to_u64(&collision), chunk_id_to_u64(&id(5)));
+    for f in [None, filter] {
+        assert_eq!(view.classify(f, &collision), PrefilterVerdict::Absent);
+        assert_eq!(view.classify(f, &id(3)), PrefilterVerdict::Absent);
+    }
     // An empty table: lookups go through the additions only.
     let mut empty = LiveIndex::from_table(Arc::new(ChunkTable::empty()));
     let mut add = seg.clone();
@@ -384,6 +401,34 @@ fn prefilter_covers_table_and_applied_additions() {
         }
     ));
     assert_eq!(prefilter.lookup(&id(1)), PrefilterVerdict::Absent);
+}
+
+/// PERF-1: creating a prefilter and classifying without the filter build
+/// nothing; the first worker lookup builds the filter, keyed by
+/// `chunk_id_to_u64` (ROB-18).
+#[test]
+fn prefilter_builds_the_filter_on_first_lookup() {
+    use xorf::Filter;
+
+    let dir = tempfile::tempdir().unwrap();
+    let table = scratch_of(dir.path(), &oracle_of(0..40));
+    let live = LiveIndex::from_table(Arc::clone(&table));
+    let prefilter = DedupPrefilter::new(live.view().unwrap());
+    assert!(!table.filter_is_built());
+    assert!(matches!(
+        live.view().unwrap().classify(None, &id(5)),
+        PrefilterVerdict::Present { .. }
+    ));
+    assert!(!table.filter_is_built());
+    assert!(matches!(
+        prefilter.lookup(&id(5)),
+        PrefilterVerdict::Present { .. }
+    ));
+    assert!(table.filter_is_built());
+    let filter = table.filter().unwrap();
+    for n in 0..40 {
+        assert!(filter.contains(&chunk_id_to_u64(&id(n))), "{n}");
+    }
 }
 
 fn sorted(mut v: Vec<(ChunkId, Location)>) -> Vec<(ChunkId, Location)> {

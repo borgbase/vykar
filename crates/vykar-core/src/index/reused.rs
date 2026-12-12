@@ -446,7 +446,7 @@ mod tests {
     use crate::index::ChunkIndex;
     use crate::index::head::{ObjectName, SegmentKind};
     use crate::index::segment_v2::{Location, SegmentBody};
-    use crate::index::table::LiveIndex;
+    use crate::index::table::{LiveIndex, PrefilterVerdict};
     use vykar_types::pack_id::PackId;
 
     fn index_from(ids: &[ChunkId]) -> ChunkIndex {
@@ -696,7 +696,11 @@ mod tests {
                 match op {
                     Op::ReuseExisting(i) if !tabled.is_empty() => {
                         let id = tabled[i % tabled.len()];
-                        let (position, _) = table.find(&id).unwrap();
+                        let verdict = view.classify(None, &id);
+                        let PrefilterVerdict::Present { position, .. } = verdict else {
+                            return Err(TestCaseError::fail(format!("{verdict:?}")));
+                        };
+                        prop_assert_eq!(position, table.find(&id).unwrap().0);
                         positional.insert_position(&id, position);
                         keyed.insert_key(&id);
                         model.insert(*id.as_bytes());
@@ -709,7 +713,11 @@ mod tests {
                     }
                     Op::ReuseAdded(i) if !added.is_empty() => {
                         let id = added[i % added.len()];
-                        let (_, position) = view.find_added_at(&id).unwrap();
+                        let verdict = view.classify(None, &id);
+                        let PrefilterVerdict::PresentAdded { position, .. } = verdict else {
+                            return Err(TestCaseError::fail(format!("{verdict:?}")));
+                        };
+                        prop_assert_eq!(position, view.find_added_at(&id).unwrap().1);
                         positional.insert_added(view.added(), &id, position);
                         keyed.insert_key(&id);
                         model.insert(*id.as_bytes());
@@ -725,12 +733,15 @@ mod tests {
                     }
                     Op::ReuseOther(bytes) => {
                         let id = ChunkId::from_bytes(*bytes);
-                        match (table.find(&id), view.find_added_at(&id)) {
-                            (Some((position, _)), _) => positional.insert_position(&id, position),
-                            (None, Some((_, position))) => {
+                        // Recorded as `WriteSession::reuse_existing` does.
+                        match view.classify(None, &id) {
+                            PrefilterVerdict::Present { position, .. } => {
+                                positional.insert_position(&id, position);
+                            }
+                            PrefilterVerdict::PresentAdded { position, .. } => {
                                 positional.insert_added(view.added(), &id, position);
                             }
-                            (None, None) => positional.insert_key(&id),
+                            PrefilterVerdict::Absent => positional.insert_key(&id),
                         }
                         keyed.insert_key(&id);
                         model.insert(*bytes);

@@ -1,4 +1,5 @@
 use super::WriteSessionOptions;
+use crate::index::table::PrefilterVerdict;
 use crate::repo::memory_budget::PackPolicy;
 use crate::testutil::test_repo_with_session;
 use std::sync::Arc;
@@ -771,6 +772,15 @@ fn session_dedups_against_the_table_by_position() {
         .unwrap();
     assert_eq!((again, again_size, is_new), (id, size, false));
     assert_eq!(ws.reuse_cached_chunk_ref(&repo, &id).unwrap(), size);
+    assert!(
+        !prefilter.view().table().filter_is_built(),
+        "consumer lookups never build the filter"
+    );
+    assert!(matches!(
+        prefilter.lookup(&id),
+        PrefilterVerdict::Present { .. }
+    ));
+    assert!(prefilter.view().table().filter_is_built());
 
     let delta = ws.index_delta.as_ref().unwrap();
     assert!(

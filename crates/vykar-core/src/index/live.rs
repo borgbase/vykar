@@ -137,6 +137,35 @@ impl IndexView {
     pub(crate) fn table_hit(&self, position: u32, record: &TableEntry) -> Option<u32> {
         (!self.applied.is_removed(position)).then(|| self.applied.location(position, record).2)
     }
+
+    /// Classify `id` against the view: its additions, then (with a `filter`
+    /// over this view's table) the filter as a negative check, then the table
+    /// (a hit the view's segments removed is `Absent`). The filter only
+    /// saves binary searches for absent chunks; the verdict is the same
+    /// without it (xor filters have no false negatives).
+    pub(crate) fn classify(&self, filter: Option<&Xor8>, id: &ChunkId) -> PrefilterVerdict {
+        if let Some((stored_size, position)) = self.find_added_at(id) {
+            return PrefilterVerdict::PresentAdded {
+                stored_size,
+                position,
+            };
+        }
+        if let Some(filter) = filter
+            && !filter.contains(&chunk_id_to_u64(id))
+        {
+            return PrefilterVerdict::Absent;
+        }
+        match self.table.find(id) {
+            Some((position, record)) => match self.table_hit(position, &record) {
+                Some(stored_size) => PrefilterVerdict::Present {
+                    stored_size,
+                    position,
+                },
+                None => PrefilterVerdict::Absent,
+            },
+            None => PrefilterVerdict::Absent,
+        }
+    }
 }
 
 impl LiveIndex {
@@ -757,8 +786,9 @@ pub(crate) enum PrefilterVerdict {
 }
 
 /// Read-only dedup state that parallel backup workers can query without the
-/// repository: the session's view and its table's xor filter. Cheap to
-/// clone.
+/// repository: the session's view, whose table's xor filter is built by the
+/// first lookup (not before the walk: a backup whose files are all cache
+/// hits never needs it). Cheap to clone.
 ///
 /// Confirming a hit in the worker lets it drop the raw chunk bytes
 /// immediately instead of holding them until the consumer resolves the hit.
@@ -767,44 +797,19 @@ pub(crate) enum PrefilterVerdict {
 /// `WriteSession::store`, arm `Existing`).
 #[derive(Clone)]
 pub(crate) struct DedupPrefilter {
-    filter: Option<Arc<Xor8>>,
     view: IndexView,
 }
 
 impl DedupPrefilter {
-    /// The prefilter over `view` (an empty table has no filter; its lookups
-    /// go through the additions only).
+    /// The prefilter over `view`. Builds nothing.
     pub(crate) fn new(view: IndexView) -> Self {
-        Self {
-            filter: view.table.filter(),
-            view,
-        }
+        Self { view }
     }
 
-    /// Classify `id` against the view: its additions, then the filter, then
-    /// the table.
+    /// Classify `id` against the view through its table's filter (built
+    /// on the first call; an empty table has none).
     pub(crate) fn lookup(&self, id: &ChunkId) -> PrefilterVerdict {
-        if let Some((stored_size, position)) = self.view.find_added_at(id) {
-            return PrefilterVerdict::PresentAdded {
-                stored_size,
-                position,
-            };
-        }
-        if let Some(filter) = &self.filter
-            && !filter.contains(&chunk_id_to_u64(id))
-        {
-            return PrefilterVerdict::Absent;
-        }
-        match self.view.table.find(id) {
-            Some((position, record)) => match self.view.table_hit(position, &record) {
-                Some(stored_size) => PrefilterVerdict::Present {
-                    stored_size,
-                    position,
-                },
-                None => PrefilterVerdict::Absent,
-            },
-            None => PrefilterVerdict::Absent,
-        }
+        self.view.classify(self.view.table.filter(), id)
     }
 
     /// The view the verdicts come from.

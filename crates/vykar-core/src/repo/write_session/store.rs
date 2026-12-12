@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use super::{WriteSession, duration_nanos};
 use crate::compress;
-use crate::index::table::DedupPrefilter;
+use crate::index::table::{DedupPrefilter, PrefilterVerdict};
 use crate::repo::Repo;
 use crate::repo::format::{OBJECT_ENVELOPE_BYTES, ObjectType, pack_object_streaming_with_context};
 use crate::repo::pack::{ClosedPack, PackType, compute_data_pack_target};
@@ -250,7 +250,8 @@ impl WriteSession {
     /// An existing chunk `id` for a new reference: stored earlier in the
     /// session, else (index unedited) in the session's view: an addition of
     /// its segments (recorded by position among the view's additions), or
-    /// its table, found through the filter and recorded by table position;
+    /// its table (binary search, no filter; see `IndexView::classify`),
+    /// recorded by table position;
     /// else (index edited after the session began: repair, tests) in the
     /// live index by key. Records the reuse in the session delta and returns
     /// the stored size; `None` when not found or the session has no delta.
@@ -266,20 +267,26 @@ impl WriteSession {
             return Some(stored_size);
         }
         let view = &self.view.as_ref()?.view;
-        if let Some((stored_size, position)) = view.find_added_at(id) {
-            delta.reused.insert_added(view.added(), id, position);
-            return Some(stored_size);
+        // No filter: most callers expect a hit (file-cache hits, unchanged
+        // tree chunks), and building it here would cost a backup whose
+        // workers never need it.
+        match view.classify(None, id) {
+            PrefilterVerdict::PresentAdded {
+                stored_size,
+                position,
+            } => {
+                delta.reused.insert_added(view.added(), id, position);
+                Some(stored_size)
+            }
+            PrefilterVerdict::Present {
+                stored_size,
+                position,
+            } => {
+                delta.reused.insert_position(id, position);
+                Some(stored_size)
+            }
+            PrefilterVerdict::Absent => None,
         }
-        let table = view.table();
-        if let Some(filter) = table.filter()
-            && !xorf::Filter::contains(filter.as_ref(), &crate::index::table::chunk_id_to_u64(id))
-        {
-            return None;
-        }
-        let (position, record) = table.find(id)?;
-        let stored_size = view.table_hit(position, &record)?;
-        delta.reused.insert_position(id, position);
-        Some(stored_size)
     }
 
     /// Record the reuse of this chunk if it already exists in committed or

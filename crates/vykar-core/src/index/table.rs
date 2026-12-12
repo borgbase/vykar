@@ -46,7 +46,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use memmap2::Mmap;
@@ -355,7 +355,7 @@ pub struct ChunkTable {
     /// for unnamed scratch tables.
     name: Option<ObjectName>,
     backing: TableBacking,
-    filter: OnceLock<Option<Arc<Xor8>>>,
+    filter: OnceLock<Option<Xor8>>,
     _mapped: MappedGuard,
 }
 
@@ -595,20 +595,26 @@ impl ChunkTable {
         )
     }
 
-    /// Xor filter over the first 8 bytes of every chunk ID, built once on
-    /// first call; `None` for an empty table or a failed construction.
-    pub(crate) fn filter(&self) -> Option<Arc<Xor8>> {
+    /// Xor filter over [`chunk_id_to_u64`] of every chunk ID, built on the
+    /// first call (a concurrent caller blocks until it is built); `None` for
+    /// an empty table or a failed construction. Only backup workers use it
+    /// ([`DedupPrefilter`]): other lookups binary-search the table, so a backup
+    /// whose workers see no chunk never builds it.
+    pub(crate) fn filter(&self) -> Option<&Xor8> {
         self.filter
             .get_or_init(|| {
                 let keys: Vec<u64> = (0..self.entry_count)
-                    .map(|p| {
-                        let bytes = self.chunk_id_bytes_at(p);
-                        u64::from_le_bytes(bytes[..8].try_into().expect("8-byte prefix"))
-                    })
+                    .map(|p| chunk_id_to_u64(&self.chunk_id_at(p)))
                     .collect();
-                build_xor_filter_from_keys(&keys).map(Arc::new)
+                build_xor_filter_from_keys(&keys)
             })
-            .clone()
+            .as_ref()
+    }
+
+    /// Whether [`Self::filter`] has been built (tests).
+    #[cfg(test)]
+    pub(crate) fn filter_is_built(&self) -> bool {
+        self.filter.get().is_some()
     }
 
     /// The pack table's length: no walk over the records.

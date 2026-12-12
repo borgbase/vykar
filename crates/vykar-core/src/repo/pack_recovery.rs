@@ -589,10 +589,10 @@ mod tests {
             chunks: sealed
                 .entries
                 .iter()
-                .map(|&(chunk_id, stored_size, pack_offset)| PendingChunkEntry {
-                    chunk_id,
-                    stored_size,
-                    pack_offset,
+                .map(|e| PendingChunkEntry {
+                    chunk_id: e.chunk_id,
+                    stored_size: e.stored_size,
+                    pack_offset: e.pack_offset,
                 })
                 .collect(),
         };
@@ -678,10 +678,10 @@ mod tests {
             chunks: sealed
                 .entries
                 .iter()
-                .map(|&(chunk_id, stored_size, pack_offset)| PendingChunkEntry {
-                    chunk_id,
-                    stored_size,
-                    pack_offset,
+                .map(|e| PendingChunkEntry {
+                    chunk_id: e.chunk_id,
+                    stored_size: e.stored_size,
+                    pack_offset: e.pack_offset,
                 })
                 .collect(),
         };

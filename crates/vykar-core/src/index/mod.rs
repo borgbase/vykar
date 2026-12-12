@@ -56,6 +56,15 @@ impl ChunkIndexEntry {
             stored_size: self.stored_size,
         }
     }
+
+    /// This entry as a segment location (pack, offset, stored size).
+    pub(crate) fn location(&self) -> Location {
+        Location {
+            pack_id: self.pack_id,
+            pack_offset: self.pack_offset,
+            stored_size: self.stored_size,
+        }
+    }
 }
 
 #[cfg(any(test, feature = "testing", feature = "fuzzing"))]

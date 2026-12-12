@@ -1,7 +1,7 @@
 //! Test fixtures shared across `restore/` submodule test blocks.
 
 use crate::compress::Compression;
-use crate::index::ChunkIndex;
+use crate::index::{ChunkIndex, ChunkIndexEntry};
 use crate::repo::format::{ObjectType, pack_object_with_context};
 use crate::snapshot::item::{ChunkRef, Item, ItemType};
 use smallvec::SmallVec;
@@ -31,12 +31,8 @@ pub(super) fn dummy_pack_id(byte: u8) -> PackId {
 /// Helper: create a lookup closure from a ChunkIndex.
 pub(super) fn index_lookup(
     index: &ChunkIndex,
-) -> impl Fn(&ChunkId) -> Option<(PackId, u64, u32)> + '_ {
-    move |id| {
-        index
-            .get(id)
-            .map(|e| (e.pack_id, e.pack_offset, e.stored_size))
-    }
+) -> impl Fn(&ChunkId) -> Option<ChunkIndexEntry> + '_ {
+    move |id| index.get(id).copied()
 }
 
 pub(super) fn make_file_item(path: &str, chunks: Vec<(u8, u32)>) -> Item {

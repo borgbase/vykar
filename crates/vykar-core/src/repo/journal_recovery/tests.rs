@@ -645,7 +645,7 @@ fn recovered_trailer_pack_is_reseeded() {
     let sealed = writer.seal(&crypto).unwrap();
     let data = sealed.data.as_bytes().unwrap().to_vec();
     assert!(
-        data.len() as u64 > sealed.entries[0].2 + 40,
+        data.len() as u64 > sealed.entries[0].pack_offset + 40,
         "pack has a trailer"
     );
     storage.put(&sealed.pack_id.storage_key(), &data).unwrap();
@@ -654,10 +654,10 @@ fn recovered_trailer_pack_is_reseeded() {
         chunks: sealed
             .entries
             .iter()
-            .map(|&(chunk_id, stored_size, pack_offset)| PendingChunkEntry {
-                chunk_id,
-                stored_size,
-                pack_offset,
+            .map(|e| PendingChunkEntry {
+                chunk_id: e.chunk_id,
+                stored_size: e.stored_size,
+                pack_offset: e.pack_offset,
             })
             .collect(),
     };
@@ -951,10 +951,10 @@ fn sealed_with(mut writer: PackWriter, seed: u8, blobs: usize) -> (PendingPackEn
         chunks: sealed
             .entries
             .iter()
-            .map(|&(chunk_id, stored_size, pack_offset)| PendingChunkEntry {
-                chunk_id,
-                stored_size,
-                pack_offset,
+            .map(|e| PendingChunkEntry {
+                chunk_id: e.chunk_id,
+                stored_size: e.stored_size,
+                pack_offset: e.pack_offset,
             })
             .collect(),
     };

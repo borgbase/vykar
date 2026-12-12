@@ -10,6 +10,7 @@ use vykar_types::pack_id::PackId;
 use smallvec::SmallVec;
 
 use super::plan::{ChunkTargets, WriteTarget};
+use crate::index::ChunkIndexEntry;
 use crate::repo::blob_read::{PlannedRead, coalesce_groups};
 
 /// A chunk within a coalesced read group.
@@ -48,13 +49,16 @@ pub(super) fn build_read_groups<L>(
     lookup: L,
 ) -> Result<Vec<ReadGroup>>
 where
-    L: Fn(&ChunkId) -> Option<(PackId, u64, u32)>,
+    L: Fn(&ChunkId) -> Option<ChunkIndexEntry>,
 {
     let mut pack_blobs: HashMap<PackId, Vec<PlannedBlob>> = HashMap::new();
 
     for (chunk_id, ct) in chunk_targets {
-        let (pack_id, pack_offset, stored_size) =
-            lookup(&chunk_id).ok_or(VykarError::ChunkNotInIndex(chunk_id))?;
+        let ChunkIndexEntry {
+            stored_size,
+            pack_id,
+            pack_offset,
+        } = lookup(&chunk_id).ok_or(VykarError::ChunkNotInIndex(chunk_id))?;
         pack_blobs.entry(pack_id).or_default().push(PlannedBlob {
             chunk_id,
             pack_offset,
@@ -80,13 +84,13 @@ mod tests {
     use crate::snapshot::item::Item;
     use std::path::PathBuf;
 
-    /// Plan reads using a lookup closure that returns `(pack_id, pack_offset, stored_size)`.
+    /// Plan reads using a lookup closure that returns the chunk's index entry.
     fn plan_reads<L>(
         file_items: &[(&Item, PathBuf)],
         lookup: L,
     ) -> Result<(Vec<PlannedFile>, Vec<ReadGroup>)>
     where
-        L: Fn(&ChunkId) -> Option<(PackId, u64, u32)>,
+        L: Fn(&ChunkId) -> Option<ChunkIndexEntry>,
     {
         let mut files: Vec<PlannedFile> = Vec::with_capacity(file_items.len());
         let mut chunk_targets: HashMap<ChunkId, ChunkTargets> = HashMap::new();
@@ -310,7 +314,13 @@ mod tests {
             },
         );
 
-        let lookup = |_id: &ChunkId| Some((pack_id, u64::MAX, 16u32));
+        let lookup = |_id: &ChunkId| {
+            Some(ChunkIndexEntry {
+                stored_size: 16,
+                pack_id,
+                pack_offset: u64::MAX,
+            })
+        };
         let err = match build_read_groups(chunk_targets, lookup) {
             Ok(_) => panic!("expected overflow error"),
             Err(e) => e.to_string(),

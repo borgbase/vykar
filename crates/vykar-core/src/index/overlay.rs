@@ -283,11 +283,11 @@ impl AddedEntries {
     }
 
     /// Move a present entry; `false` when absent.
-    pub(super) fn set_location(&mut self, id: &ChunkId, loc: (PackId, u64, u32)) -> bool {
+    pub(super) fn set_location(&mut self, id: &ChunkId, loc: Location) -> bool {
         if !self.contains(id) {
             return false;
         }
-        self.insert(*id, loc.0, loc.1, loc.2);
+        self.insert(*id, loc.pack_id, loc.pack_offset, loc.stored_size);
         true
     }
 
@@ -357,14 +357,23 @@ pub(super) struct Overlay {
     /// Bitset over table positions; set = removed.
     removed: Option<Vec<u64>>,
     pub(super) removed_count: usize,
-    /// New location (pack, offset, stored size) of a table position.
-    pub(super) relocated: HashMap<u32, (PackId, u64, u32)>,
+    /// New location of a table position.
+    pub(super) relocated: HashMap<u32, Location>,
     /// Entries for chunks absent from the table, with a pack slot instead of
     /// the pack ID.
     pub(super) added: AddedEntries,
     /// `trailer_len` of packs the table's pack table does not list (or
     /// lists with a smaller value).
     pack_trailers: HashMap<PackId, u32>,
+}
+
+/// A table record's own location.
+fn record_location(record: &TableEntry) -> Location {
+    Location {
+        pack_id: record.pack_id,
+        pack_offset: record.pack_offset,
+        stored_size: record.stored_size,
+    }
 }
 
 /// Where an entry lives in one layer.
@@ -396,17 +405,20 @@ impl Overlay {
     }
 
     /// The location of a live table position.
-    pub(super) fn location(&self, position: u32, record: &TableEntry) -> (PackId, u64, u32) {
-        self.relocated.get(&position).copied().unwrap_or((
-            record.pack_id,
-            record.pack_offset,
-            record.stored_size,
-        ))
+    pub(super) fn location(&self, position: u32, record: &TableEntry) -> Location {
+        self.relocated
+            .get(&position)
+            .copied()
+            .unwrap_or_else(|| record_location(record))
     }
 
     /// The entry of a live table position.
     pub(super) fn table_entry(&self, position: u32, record: &TableEntry) -> ChunkIndexEntry {
-        let (pack_id, pack_offset, stored_size) = self.location(position, record);
+        let Location {
+            pack_id,
+            pack_offset,
+            stored_size,
+        } = self.location(position, record);
         ChunkIndexEntry {
             stored_size,
             pack_id,
@@ -451,8 +463,8 @@ impl Overlay {
 
     /// Set the location of a table position, recording a relocation only
     /// when it differs from the record.
-    fn set_location(&mut self, position: u32, record: &TableEntry, loc: (PackId, u64, u32)) {
-        if loc == (record.pack_id, record.pack_offset, record.stored_size) {
+    fn set_location(&mut self, position: u32, record: &TableEntry, loc: Location) {
+        if loc == record_location(record) {
             self.relocated.remove(&position);
         } else {
             self.relocated.insert(position, loc);
@@ -462,12 +474,11 @@ impl Overlay {
     /// Insert an absent chunk (a removed table position comes back with the
     /// new location).
     pub(super) fn insert_absent(&mut self, table: Option<&ChunkTable>, id: ChunkId, loc: Location) {
-        let tuple = (loc.pack_id, loc.pack_offset, loc.stored_size);
         if let Some(table) = table
             && let Some((position, record)) = table.find(&id)
         {
             self.set_removed(table.len(), position, false);
-            self.set_location(position, &record, tuple);
+            self.set_location(position, &record, loc);
             return;
         }
         self.added
@@ -496,7 +507,7 @@ impl Overlay {
         &mut self,
         table: Option<&ChunkTable>,
         id: &ChunkId,
-        loc: (PackId, u64, u32),
+        loc: Location,
     ) -> bool {
         match self.slot(table, id) {
             Some(Slot::Table(position, record)) => {

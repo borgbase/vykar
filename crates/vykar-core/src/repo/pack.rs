@@ -34,9 +34,14 @@ pub const MAX_BLOBS_PER_PACK: usize = 10_000;
 /// from sitting in memory indefinitely during long backups.
 pub const PACK_MAX_AGE_SECS: u64 = 300;
 
-/// One chunk's location in a closed or sealed pack:
-/// `(chunk_id, stored_size, offset)`.
-pub type PackedChunkEntry = (ChunkId, u32, u64);
+/// One chunk's location in a closed or sealed pack. In-memory only: never
+/// serialized (the pending journal stores `PendingChunkEntry`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PackedChunkEntry {
+    pub chunk_id: ChunkId,
+    pub stored_size: u32,
+    pub pack_offset: u64,
+}
 
 /// Storage directory key that staged packs are written under (the final key
 /// is `packs/<shard>/<id>`, below it).
@@ -509,7 +514,11 @@ impl PackWriter {
         let entries = trailer
             .entries
             .iter()
-            .map(|e| (e.chunk_id, e.stored_size, u64::from(e.offset)))
+            .map(|e| PackedChunkEntry {
+                chunk_id: e.chunk_id,
+                stored_size: e.stored_size,
+                pack_offset: u64::from(e.offset),
+            })
             .collect();
         Ok((entries, trailer))
     }
@@ -801,7 +810,11 @@ mod tests {
                         .unwrap()
                         .expect("sealed pack has a trailer");
                 assert_eq!(trailer.entries.len(), blobs.len());
-                assert!(trailer.offsets().eq(heap.entries.iter().map(|e| e.2)));
+                assert!(
+                    trailer
+                        .offsets()
+                        .eq(heap.entries.iter().map(|e| e.pack_offset))
+                );
             }
         }
     }
@@ -1050,7 +1063,11 @@ mod tests {
                     let trailer = read_trailer_from_pack_bytes(&bytes, &aes_engine())
                         .unwrap()
                         .expect("finished pack has a trailer");
-                    assert!(trailer.offsets().eq(closed.entries.iter().map(|e| e.2)));
+                    assert!(
+                        trailer
+                            .offsets()
+                            .eq(closed.entries.iter().map(|e| e.pack_offset))
+                    );
                 }
             }
         }
@@ -1345,8 +1362,14 @@ mod tests {
             memory_bytes(&sealed.data).len() as u64
         );
         for (i, (offset, length)) in scanned.iter().take(blobs.len()).enumerate() {
-            assert_eq!(*offset, sealed.entries[i].2, "scan offset mismatch at {i}");
-            assert_eq!(*length, sealed.entries[i].1, "scan length mismatch at {i}");
+            assert_eq!(
+                *offset, sealed.entries[i].pack_offset,
+                "scan offset mismatch at {i}"
+            );
+            assert_eq!(
+                *length, sealed.entries[i].stored_size,
+                "scan length mismatch at {i}"
+            );
         }
     }
 

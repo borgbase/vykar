@@ -836,10 +836,8 @@ fn arb_added_op() -> impl Strategy<Value = AddedOp> {
 
 fn sorted_entries(
     it: impl Iterator<Item = (ChunkId, ChunkIndexEntry)>,
-) -> Vec<(ChunkId, (PackId, u64, u32))> {
-    let mut v: Vec<_> = it
-        .map(|(id, e)| (id, (e.pack_id, e.pack_offset, e.stored_size)))
-        .collect();
+) -> Vec<(ChunkId, ChunkIndexEntry)> {
+    let mut v: Vec<_> = it.collect();
     v.sort_unstable_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
     v
 }
@@ -861,12 +859,10 @@ proptest! {
                     oracle.insert(id(n), ChunkIndexEntry { stored_size: size, pack_id: pack(p), pack_offset: o });
                 }
                 AddedOp::Remove(n) => {
-                    let got = subject.remove(&id(n)).map(|e| (e.pack_id, e.pack_offset, e.stored_size));
-                    let want = oracle.remove(&id(n)).map(|e| (e.pack_id, e.pack_offset, e.stored_size));
-                    prop_assert_eq!(got, want);
+                    prop_assert_eq!(subject.remove(&id(n)), oracle.remove(&id(n)));
                 }
                 AddedOp::SetLocation(n, p, o) => {
-                    let got = subject.set_location(&id(n), (pack(p), o, 9));
+                    let got = subject.set_location(&id(n), loc(p, o, 9));
                     let want = oracle.get_mut(&id(n)).map(|e| {
                         *e = ChunkIndexEntry { stored_size: 9, pack_id: pack(p), pack_offset: o };
                     }).is_some();
@@ -881,10 +877,10 @@ proptest! {
             }
             prop_assert_eq!(subject.len(), oracle.len());
             for n in 0..200u8 {
-                let want = oracle.get(&id(n)).map(|e| (e.pack_id, e.pack_offset, e.stored_size));
-                prop_assert_eq!(subject.get(&id(n)).map(|e| (e.pack_id, e.pack_offset, e.stored_size)), want);
+                let want = oracle.get(&id(n)).copied();
+                prop_assert_eq!(subject.get(&id(n)), want);
                 prop_assert_eq!(subject.contains(&id(n)), want.is_some());
-                prop_assert_eq!(subject.stored_size(&id(n)), want.map(|w| w.2));
+                prop_assert_eq!(subject.stored_size(&id(n)), want.map(|w| w.stored_size));
             }
             let want = sorted_entries(oracle.iter().map(|(id, e)| (*id, *e)));
             prop_assert_eq!(&sorted_entries(subject.iter()), &want);

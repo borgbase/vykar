@@ -663,7 +663,11 @@ mod tests {
             w.add_blob(id(i), vec![i as u8; 10 + i % 5]).unwrap();
         }
         let sealed = w.seal(crypto).unwrap();
-        let entries = sealed.entries.iter().map(|e| (e.0, e.1, e.2)).collect();
+        let entries = sealed
+            .entries
+            .iter()
+            .map(|e| (e.chunk_id, e.stored_size, e.pack_offset))
+            .collect();
         (sealed.data.as_bytes().unwrap().to_vec(), entries)
     }
 

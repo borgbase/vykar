@@ -46,12 +46,12 @@ use super::machine::{StepCx, drive_blocking};
 use super::publish_machine::{PublishMachine, Published};
 use super::sessions::MarkerStamp;
 use super::writer::Fence;
-use crate::index::LiveIndex;
 use crate::index::head::{BaseRef, HEAD_LAYOUT_VERSION, IndexHead, SegmentRef};
 use crate::index::head::{SegmentKind, SweepState};
 use crate::index::segment_v2::SegmentBody;
 use crate::index::sweep_record::SweepRecord;
 use crate::index::table::{self, ChunkTable, IndexState};
+use crate::index::{ChunkIndexEntry, LiveIndex};
 use vykar_types::chunk_id::ChunkId;
 use vykar_types::error::{Result, VykarError};
 use vykar_types::pack_id::PackId;
@@ -896,7 +896,12 @@ impl Repo {
         let mut added = 0;
         let mut packs = Vec::new();
         for id in ids {
-            let Some(&(pack, offset, size)) = recovered.entries.get(&id) else {
+            let Some(&ChunkIndexEntry {
+                stored_size: size,
+                pack_id: pack,
+                pack_offset: offset,
+            }) = recovered.entries.get(&id)
+            else {
                 continue;
             };
             if self.chunk_index.contains(&id) {

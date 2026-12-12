@@ -806,7 +806,11 @@ pub(super) mod tests {
         entry
             .chunks
             .iter()
-            .map(|c| (c.chunk_id, c.stored_size, c.pack_offset))
+            .map(|c| PackedChunkEntry {
+                chunk_id: c.chunk_id,
+                stored_size: c.stored_size,
+                pack_offset: c.pack_offset,
+            })
             .collect()
     }
 

@@ -14,6 +14,7 @@ use crate::commands::list::{
 };
 use crate::commands::listing::{ListingRead, ListingView};
 use crate::config::VykarConfig;
+use crate::index::ChunkIndexEntry;
 use crate::platform::fs;
 use crate::repo::Repo;
 use crate::repo::control::{CancelToken, EventSink};
@@ -22,7 +23,6 @@ use crate::snapshot::item::Item;
 use vykar_common::display::{format_bytes, format_count};
 use vykar_types::chunk_id::ChunkId;
 use vykar_types::error::{Result, VykarError};
-use vykar_types::pack_id::PackId;
 
 mod finalize;
 mod parallel;
@@ -775,11 +775,7 @@ where
             let groups = if batch_chunks.is_empty() {
                 Vec::new()
             } else {
-                let lookup = |id: &ChunkId| {
-                    ro.chunk_index()
-                        .get(id)
-                        .map(|e| (e.pack_id, e.pack_offset, e.stored_size))
-                };
+                let lookup = |id: &ChunkId| ro.chunk_index().get(id);
                 if let (true, Some(f)) = (continue_on_error, &failures) {
                     batch_chunks.retain(|id, ct| {
                         let present = lookup(id).is_some();
@@ -1028,7 +1024,7 @@ fn sorted_read_groups<L>(
     lookup: L,
 ) -> Result<Vec<read_groups::ReadGroup>>
 where
-    L: Fn(&ChunkId) -> Option<(PackId, u64, u32)>,
+    L: Fn(&ChunkId) -> Option<ChunkIndexEntry>,
 {
     let mut groups =
         read_groups::build_read_groups(chunk_targets, lookup).map_err(|e| match e {

@@ -135,7 +135,8 @@ impl IndexView {
     /// A table hit already found at `position`, unless the view's segments
     /// removed it; the current stored size.
     pub(crate) fn table_hit(&self, position: u32, record: &TableEntry) -> Option<u32> {
-        (!self.applied.is_removed(position)).then(|| self.applied.location(position, record).2)
+        (!self.applied.is_removed(position))
+            .then(|| self.applied.location(position, record).stored_size)
     }
 
     /// Classify `id` against the view: its additions, then (with a `filter`
@@ -310,7 +311,7 @@ impl LiveIndex {
             .added
             .distinct_packs()
             .into_iter()
-            .chain(layer.relocated.values().map(|l| l.0))
+            .chain(layer.relocated.values().map(|l| l.pack_id))
         {
             if table.is_none_or(|t| t.pack_trailer_len(&p).is_none()) {
                 outside.insert(p);
@@ -362,7 +363,15 @@ impl LiveIndex {
             return false;
         }
         let (table, layer) = self.edit_layer();
-        layer.relocate(table, id, (pack_id, pack_offset, stored_size))
+        layer.relocate(
+            table,
+            id,
+            Location {
+                pack_id,
+                pack_offset,
+                stored_size,
+            },
+        )
     }
 
     /// Remove a chunk; returns its entry when it was present.
@@ -389,7 +398,7 @@ impl LiveIndex {
         if let Some(table) = table {
             for position in positions {
                 let record = table.entry_at(position);
-                if layer.location(position, &record).0 == *pack_id {
+                if layer.location(position, &record).pack_id == *pack_id {
                     layer.set_removed(table.len(), position, true);
                     removed += 1;
                 }
@@ -446,7 +455,7 @@ impl LiveIndex {
             }
         }
         for (id, loc) in seg.iter_relocations() {
-            if !layer.relocate(table, &id, (loc.pack_id, loc.pack_offset, loc.stored_size)) {
+            if !layer.relocate(table, &id, loc) {
                 return Err(damaged("relocates", &id));
             }
         }
@@ -461,7 +470,7 @@ impl LiveIndex {
                     let lower = (loc.pack_id.as_bytes(), loc.pack_offset)
                         < (e.pack_id.as_bytes(), e.pack_offset);
                     if lower {
-                        layer.relocate(table, &id, (loc.pack_id, loc.pack_offset, loc.stored_size));
+                        layer.relocate(table, &id, loc);
                     }
                 }
             }
@@ -500,11 +509,6 @@ impl LiveIndex {
         };
         let applied = &*self.applied;
         let table = self.table.as_deref();
-        let loc_of = |(pack_id, pack_offset, stored_size): (PackId, u64, u32)| Location {
-            pack_id,
-            pack_offset,
-            stored_size,
-        };
         if let Some(table) = table {
             let words = table.len().div_ceil(64);
             for word in 0..words {
@@ -520,7 +524,7 @@ impl LiveIndex {
                         seg.removals.push(record.chunk_id);
                     } else {
                         seg.additions
-                            .push((record.chunk_id, loc_of(edits.location(position, &record))));
+                            .push((record.chunk_id, edits.location(position, &record)));
                     }
                 }
             }
@@ -537,18 +541,15 @@ impl LiveIndex {
                 let record = table.entry_at(position);
                 let now = edits.location(position, &record);
                 if applied.location(position, &record) != now {
-                    seg.relocations.push((record.chunk_id, loc_of(now)));
+                    seg.relocations.push((record.chunk_id, now));
                 }
             }
         }
         // Decoded locations are compared, not pack slots.
         for (id, e) in edits.added.iter() {
-            let now = (e.pack_id, e.pack_offset, e.stored_size);
             match applied.added.get(&id) {
-                None => seg.additions.push((id, loc_of(now))),
-                Some(a) if (a.pack_id, a.pack_offset, a.stored_size) != now => {
-                    seg.relocations.push((id, loc_of(now)));
-                }
+                None => seg.additions.push((id, e.location())),
+                Some(a) if a != e => seg.relocations.push((id, e.location())),
                 Some(_) => {}
             }
         }

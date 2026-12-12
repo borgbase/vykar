@@ -310,12 +310,16 @@ pub(super) fn compact_packs(
         repo.chunk_index_mut()
             .set_pack_trailer(new_pack_id, trailer_len);
 
-        for (chunk_id, stored_size, offset) in &new_entries {
-            if !still_in(repo, chunk_id, &analysis.pack_id) {
+        for e in &new_entries {
+            if !still_in(repo, &e.chunk_id, &analysis.pack_id) {
                 continue;
             }
-            repo.chunk_index_mut()
-                .update_location(chunk_id, new_pack_id, *offset, *stored_size);
+            repo.chunk_index_mut().update_location(
+                &e.chunk_id,
+                new_pack_id,
+                e.pack_offset,
+                e.stored_size,
+            );
         }
 
         // A source counts once its batch's head is created and it is

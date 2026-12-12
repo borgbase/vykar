@@ -407,12 +407,17 @@ fn failed_upload_fails_the_session() {
 /// reused that the index does not hold.
 #[test]
 fn save_session_refuses_chunks_without_an_index_entry() {
+    use crate::repo::pack::PackedChunkEntry;
     use vykar_types::chunk_id::ChunkId;
 
     let (mut repo, mut ws) = test_repo_with_session();
     let lost = ChunkId::from_bytes([7; 32]);
     // A closed pack whose upload never confirmed.
-    ws.record_closed(&[(lost, 10, 0)]);
+    ws.record_closed(&[PackedChunkEntry {
+        chunk_id: lost,
+        stored_size: 10,
+        pack_offset: 0,
+    }]);
     let err = repo.unchecked_writer().save_session(ws).unwrap_err();
     assert!(err.to_string().contains("no index entry"), "{err}");
 

@@ -92,8 +92,8 @@ impl SessionChunks {
     /// A closed pack's chunks are dedup hits from now on (their pack ID is
     /// not known yet).
     pub(crate) fn record_closed(&mut self, entries: &[PackedChunkEntry]) {
-        for &(chunk_id, stored_size, _) in entries {
-            self.unconfirmed.insert(chunk_id, stored_size);
+        for e in entries {
+            self.unconfirmed.insert(e.chunk_id, e.stored_size);
         }
     }
 
@@ -111,7 +111,8 @@ impl SessionChunks {
             return;
         }
         let hasher = |&v: &u32| hash(&id_at(journal, v));
-        for (i, (id, _, _)) in entries.iter().enumerate() {
+        for (i, e) in entries.iter().enumerate() {
+            let id = &e.chunk_id;
             let pos = start + run_len(i);
             self.unconfirmed.remove(id);
             match self
@@ -313,10 +314,10 @@ impl SessionChunks {
 fn pending_chunks(entries: &[PackedChunkEntry]) -> Vec<PendingChunkEntry> {
     entries
         .iter()
-        .map(|&(chunk_id, stored_size, pack_offset)| PendingChunkEntry {
-            chunk_id,
-            stored_size,
-            pack_offset,
+        .map(|e| PendingChunkEntry {
+            chunk_id: e.chunk_id,
+            stored_size: e.stored_size,
+            pack_offset: e.pack_offset,
         })
         .collect()
 }
@@ -351,7 +352,11 @@ mod tests {
     /// A pack's entries: chunk `b` has stored size `b` and offset `10 * b`.
     fn entries(ids: &[u8]) -> Vec<PackedChunkEntry> {
         ids.iter()
-            .map(|&b| (id(b), u32::from(b), u64::from(b) * 10))
+            .map(|&b| PackedChunkEntry {
+                chunk_id: id(b),
+                stored_size: u32::from(b),
+                pack_offset: u64::from(b) * 10,
+            })
             .collect()
     }
 
@@ -485,7 +490,11 @@ mod tests {
             let entries: Vec<PackedChunkEntry> = (0..per_pack)
                 .map(|i| {
                     let n = p * per_pack + i;
-                    (id_of(n), size_of(n), u64::from(i) * 100)
+                    PackedChunkEntry {
+                        chunk_id: id_of(n),
+                        stored_size: size_of(n),
+                        pack_offset: u64::from(i) * 100,
+                    }
                 })
                 .collect();
             chunks.record_closed(&entries);

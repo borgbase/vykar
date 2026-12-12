@@ -28,6 +28,7 @@ use super::control::CancelToken;
 use super::pack_listing::{ListedPack, list_packs};
 use super::pack_map::{PackMapScan, read_pack_maps};
 use super::pack_trailer::{TrailerRead, read_pack_trailer};
+use crate::index::ChunkIndexEntry;
 use crate::index::base_v2::BaseWriter;
 use crate::index::table::{ChunkTable, TableFileWriter};
 use crate::repo::pack_trailer::trailer_frame_len;
@@ -438,9 +439,9 @@ pub(crate) fn rebuild_index_from_packs(
 /// of (`check --repair` after a lost index update).
 #[derive(Debug, Default)]
 pub(crate) struct Recovered {
-    /// Chunk -> (pack, offset, stored size): the lowest (pack ID, offset)
-    /// per chunk that `lacks` accepted.
-    pub entries: HashMap<ChunkId, (PackId, u64, u32)>,
+    /// Chunk -> its entry: the lowest (pack ID, offset) per chunk that
+    /// `lacks` accepted.
+    pub entries: HashMap<ChunkId, ChunkIndexEntry>,
     /// `trailer_len` of the packs `entries` use, where known.
     pub trailer_lens: HashMap<PackId, u32>,
     /// Over the unindexed packs; `entries` = `entries.len()`.
@@ -492,7 +493,14 @@ pub(crate) fn recover_unindexed_entries(
         if let Some(&t) = trailers.get(&slot) {
             trailer_lens.insert(pack_id, t);
         }
-        entries.insert(chunk_id, (pack_id, u64::from(offset), stored_size));
+        entries.insert(
+            chunk_id,
+            ChunkIndexEntry {
+                stored_size,
+                pack_id,
+                pack_offset: u64::from(offset),
+            },
+        );
     }
     counts.entries = entries.len() as u64;
     info!(
@@ -559,10 +567,10 @@ mod tests {
             .entries
             .iter()
             .map(|e| BlobLocation {
-                chunk_id: e.0,
+                chunk_id: e.chunk_id,
                 pack_id: id,
-                pack_offset: e.2,
-                stored_size: e.1,
+                pack_offset: e.pack_offset,
+                stored_size: e.stored_size,
             })
             .collect();
         (id, locs)
@@ -970,8 +978,15 @@ mod tests {
         )
     }
 
-    fn entry_of(l: &BlobLocation) -> (ChunkId, (PackId, u64, u32)) {
-        (l.chunk_id, (l.pack_id, l.pack_offset, l.stored_size))
+    fn entry_of(l: &BlobLocation) -> (ChunkId, ChunkIndexEntry) {
+        (
+            l.chunk_id,
+            ChunkIndexEntry {
+                stored_size: l.stored_size,
+                pack_id: l.pack_id,
+                pack_offset: l.pack_offset,
+            },
+        )
     }
 
     #[test]

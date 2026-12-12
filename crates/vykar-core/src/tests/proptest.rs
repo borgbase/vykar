@@ -744,6 +744,14 @@ mod session_chunks {
     /// A chunk with its location: chunk, stored size, pack, offset.
     type Entry = (ChunkId, u32, PackId, u64);
 
+    /// A closed pack's entries as the model's journal tuples.
+    fn triples(entries: &[PackedChunkEntry]) -> Vec<(ChunkId, u32, u64)> {
+        entries
+            .iter()
+            .map(|e| (e.chunk_id, e.stored_size, e.pack_offset))
+            .collect()
+    }
+
     /// Raw operations; `run` turns each into one a session can perform
     /// (or skips it), as production does: recoveries come before the first
     /// store, a store never repeats a chunk the session already holds, and
@@ -879,11 +887,15 @@ mod session_chunks {
                                 && seen.insert(*id)
                         })
                         .enumerate()
-                        .map(|(i, (id, size))| (id, size, 13 + 100 * i as u64))
+                        .map(|(i, (id, size))| PackedChunkEntry {
+                            chunk_id: id,
+                            stored_size: size,
+                            pack_offset: 13 + 100 * i as u64,
+                        })
                         .collect();
                     stored_any = true;
-                    for &(id, size, _) in &entries {
-                        model.session_new.insert(id, size);
+                    for e in &entries {
+                        model.session_new.insert(e.chunk_id, e.stored_size);
                     }
                     chunks.record_closed(&entries);
                     closed.push((next_pack(), entries));
@@ -893,10 +905,12 @@ mod session_chunks {
                         continue;
                     }
                     let (pack_id, entries) = closed.remove(pick % closed.len());
-                    model.journal.insert(pack_id, entries.clone());
-                    model
-                        .entries
-                        .extend(entries.iter().map(|&(id, s, o)| (id, s, pack_id, o)));
+                    model.journal.insert(pack_id, triples(&entries));
+                    model.entries.extend(
+                        entries
+                            .iter()
+                            .map(|e| (e.chunk_id, e.stored_size, pack_id, e.pack_offset)),
+                    );
                     chunks.record_confirmed(&mut journal, pack_id, &entries);
                 }
                 Op::Resolve { id } => {
@@ -931,7 +945,7 @@ mod session_chunks {
 
         // Packs confirmed after the take are journaled only.
         for (pack_id, entries) in closed {
-            model.journal.insert(pack_id, entries.clone());
+            model.journal.insert(pack_id, triples(&entries));
             chunks.record_confirmed(&mut journal, pack_id, &entries);
         }
         prop_assert_eq!(chunks.new_entry_ids(&journal).count(), 0);

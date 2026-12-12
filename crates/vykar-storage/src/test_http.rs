@@ -137,8 +137,8 @@ pub(crate) fn range_response(req: &Request, object: &[u8]) -> Vec<u8> {
     let end: usize = end.parse().unwrap();
     let body = &object[start..=end];
     let mut out = format!(
-        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\n\r\n",
-        object.len(),
+        "HTTP/1.1 206 Partial Content\r\nContent-Range: {}\r\nContent-Length: {}\r\n\r\n",
+        vykar_protocol::format_content_range(start as u64, end as u64, object.len() as u64),
         body.len()
     )
     .into_bytes();

@@ -164,7 +164,7 @@ async fn handle_range_read(
         [
             (
                 "Content-Range",
-                format!("bytes {start}-{actual_end}/{file_len}"),
+                vykar_protocol::format_content_range(start, actual_end, file_len),
             ),
             ("Content-Length", to_read_u64.to_string()),
         ],

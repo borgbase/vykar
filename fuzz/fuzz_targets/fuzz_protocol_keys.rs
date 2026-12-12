@@ -1,6 +1,7 @@
 #![no_main]
 //! Storage keys and `Range` headers as `vykar-server` receives them over
-//! the network, and the pack header it checks on upload.
+//! the network, the `Content-Range` header the REST client receives, and the
+//! pack header the server checks on upload.
 //!
 //! Input: a selector byte, then the string (or header bytes).
 
@@ -8,9 +9,10 @@ use std::path::{Component, Path};
 
 use libfuzzer_sys::fuzz_target;
 use vykar_protocol::{
-    PACK_MAGIC, PACK_VERSION_MAX, PACK_VERSION_MIN, TEMP_FILE_PREFIX, is_index_object_key,
-    is_known_repo_key, is_safe_relative_path, is_temp_file, is_valid_pack_key,
-    is_valid_storage_key, is_valid_upload_token, parse_byte_range, validate_pack_header,
+    PACK_MAGIC, PACK_VERSION_MAX, PACK_VERSION_MIN, TEMP_FILE_PREFIX, format_content_range,
+    is_index_object_key, is_known_repo_key, is_safe_relative_path, is_temp_file, is_valid_pack_key,
+    is_valid_storage_key, is_valid_upload_token, parse_byte_range, parse_content_range,
+    validate_pack_header,
 };
 
 /// The lexical half of the server's key → path resolution: what
@@ -90,6 +92,14 @@ fuzz_target!(|data: &[u8]| {
                 assert_eq!(
                     parse_byte_range(&format!("bytes={start}-{end}")),
                     Ok((start, length))
+                );
+            }
+            if let Ok((start, length, _total)) = parse_content_range(header) {
+                assert!(length >= 1);
+                let end = start.checked_add(length - 1).unwrap();
+                assert_eq!(
+                    parse_content_range(&format_content_range(start, end, 0)),
+                    Ok((start, length, "0"))
                 );
             }
         }

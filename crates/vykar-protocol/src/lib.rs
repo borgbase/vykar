@@ -29,7 +29,7 @@ pub use pack::{
     BLOB_LEN_PREFIX_SIZE, FIRST_BLOB_OFFSET, PACK_HEADER_SIZE, PACK_MAGIC, PACK_VERSION_CURRENT,
     PACK_VERSION_MAX, PACK_VERSION_MIN, validate_blob_ref, validate_pack_header,
 };
-pub use range::parse_byte_range;
+pub use range::{format_content_range, parse_byte_range, parse_content_range};
 pub use repack::{
     MAX_ADMIN_BODY_BYTES, MAX_KEEP_BLOBS_PER_OP, MAX_REPACK_OPS, MAX_REPACK_OUTPUT_BYTES,
     MAX_REPACK_PLAN_JSON_BYTES, MAX_REPACK_TRAILER_BYTES, REPACK_PLAN_JSON_ENVELOPE,

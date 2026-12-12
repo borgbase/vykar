@@ -417,46 +417,13 @@ impl RestBackend {
         expected_length: u64,
         key: &str,
     ) -> Result<()> {
-        // Expected format: "bytes {start}-{end}/{total}"
-        let rest = header.strip_prefix("bytes ").ok_or_else(|| {
-            VykarError::Other(format!(
-                "REST GET_RANGE {key}: malformed Content-Range header: {header}"
-            ))
-        })?;
-        let (range_part, _total) = rest.split_once('/').ok_or_else(|| {
-            VykarError::Other(format!(
-                "REST GET_RANGE {key}: malformed Content-Range header: {header}"
-            ))
-        })?;
-        let (start_str, end_str) = range_part.split_once('-').ok_or_else(|| {
-            VykarError::Other(format!(
-                "REST GET_RANGE {key}: malformed Content-Range header: {header}"
-            ))
-        })?;
-        let start: u64 = start_str.parse().map_err(|_| {
-            VykarError::Other(format!(
-                "REST GET_RANGE {key}: malformed Content-Range start: {header}"
-            ))
-        })?;
-        let end: u64 = end_str.parse().map_err(|_| {
-            VykarError::Other(format!(
-                "REST GET_RANGE {key}: malformed Content-Range end: {header}"
-            ))
-        })?;
-        let range_len = end
-            .checked_sub(start)
-            .and_then(|d| d.checked_add(1))
-            .ok_or_else(|| {
-                VykarError::Other(format!(
-                    "REST GET_RANGE {key}: Content-Range overflow or end < start: {header}"
-                ))
-            })?;
+        let (start, range_len, total) = vykar_protocol::parse_content_range(header)
+            .map_err(|e| VykarError::Other(format!("REST GET_RANGE {key}: {e}: {header}")))?;
         if start != expected_offset || range_len != expected_length {
             return Err(VykarError::Other(format!(
                 "REST GET_RANGE {key}: Content-Range mismatch: got {header}, \
-                 expected bytes {expected_offset}-{}/{}",
+                 expected bytes {expected_offset}-{}/{total}",
                 expected_offset + expected_length - 1,
-                _total
             )));
         }
         Ok(())

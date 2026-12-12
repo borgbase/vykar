@@ -139,6 +139,8 @@ pub struct NewRepository {
     pub access_key_id: Option<String>,
     pub secret_access_key: Option<String>,
     pub access_token: Option<String>,
+    /// SFTP: path to the private key, or to a public key held by the agent.
+    pub sftp_key: Option<String>,
     /// Written only when true.
     pub allow_insecure_http: bool,
     /// Written as `encryption.passphrase` inside the entry. A value containing
@@ -254,6 +256,7 @@ impl fmt::Debug for NewRepository {
             .field("access_key_id", &self.access_key_id)
             .field("secret_access_key", &SecretOption(&self.secret_access_key))
             .field("access_token", &SecretOption(&self.access_token))
+            .field("sftp_key", &self.sftp_key)
             .field("allow_insecure_http", &self.allow_insecure_http)
             .field("passphrase", &SecretOption(&self.passphrase))
             .finish()

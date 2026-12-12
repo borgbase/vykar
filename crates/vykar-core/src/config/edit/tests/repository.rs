@@ -223,6 +223,22 @@ fn new_encryption_blocks_copy_the_top_level_mode() {
 }
 
 #[test]
+fn add_sftp_repository_writes_key() {
+    let added = ok(
+        "repositories:\n  - url: /a\n",
+        ConfigEdit::AddRepository(NewRepository {
+            label: Some("nas".into()),
+            sftp_key: Some("~/.ssh/id_ed25519".into()),
+            ..new_repo("sftp://backup@nas:2222/srv/vykar")
+        }),
+    );
+    assert_eq!(
+        added,
+        "repositories:\n  - url: /a\n  - url: 'sftp://backup@nas:2222/srv/vykar'\n    label: nas\n    sftp_key: '~/.ssh/id_ed25519'\n"
+    );
+}
+
+#[test]
 fn compression_set_and_remove() {
     let before =
         "repositories:\n  - url: /a\n    compression:\n      algorithm: lz4\n    label: a\n";

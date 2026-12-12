@@ -315,6 +315,7 @@ fn new_repository_node(n: &NewRepository, mode: Option<&str>) -> PlainNode {
         ("access_key_id", &n.access_key_id),
         ("secret_access_key", &n.secret_access_key),
         ("access_token", &n.access_token),
+        ("sftp_key", &n.sftp_key),
     ] {
         if let Some(v) = value {
             entries.push((key, PlainNode::str(v)));

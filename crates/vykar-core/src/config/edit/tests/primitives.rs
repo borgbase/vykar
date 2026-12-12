@@ -222,6 +222,7 @@ fn append_repository() {
         access_key_id: Some("AK".into()),
         secret_access_key: Some("SK".into()),
         access_token: None,
+        sftp_key: None,
         allow_insecure_http: true,
         passphrase: Some("pw".into()),
     };

@@ -774,7 +774,7 @@ fn h_committing_reaped_on(kind: StoreKind) -> HazardOutcome {
         )
         .client(b),
     );
-    sim.advance(std::time::Duration::from_secs(46 * 60));
+    sim.advance(runner::PAST_SESSION_STALE);
     let rc = sim.compact(a);
     if !rc.is_ok() || !rc.shared {
         return broken(format!(
@@ -1368,7 +1368,7 @@ pub fn h3_compact_with(late: LateHead) -> HazardOutcome {
 /// The stall of [`h_late_head_single`] and [`h_switch_late_head`]: past
 /// the session staleness (45 min), so the stalled backup's marker is
 /// reaped meanwhile.
-const LATE_HEAD_STALL: std::time::Duration = std::time::Duration::from_secs(46 * 60);
+const LATE_HEAD_STALL: std::time::Duration = runner::PAST_SESSION_STALE;
 
 /// Gate `c`'s head PUT (a single-writer head write is past its EXISTS
 /// there), spawn `c`'s backup of `name`, wait for the gate, then suspend

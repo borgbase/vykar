@@ -15,7 +15,7 @@ use crate::compress::Compression;
 use crate::repo::control::{CancelToken, CommitEvent};
 use crate::repo::machine::StepKind;
 use crate::repo::{Committed, WriterMode};
-use crate::sim::checker::{Invariant, Report};
+use crate::sim::checker::{Invariant, Report, exclusive_key_prefix, is_exclusive_marker_key};
 use crate::sim::env::SimMachine;
 use crate::sim::fault::{
     ClientId, FaultRule, INJECTED_MARKER, KeyMatch, OpKind, OpMatch, ParkedId,
@@ -535,9 +535,9 @@ impl<'c> Driver<'c> {
                 let exclusive_listed = self
                     .sim
                     .store()
-                    .keys("sessions/x-")
+                    .keys(&exclusive_key_prefix())
                     .iter()
-                    .any(|k| k.ends_with(".json"));
+                    .any(|k| is_exclusive_marker_key(k));
                 m.observe(&p, exclusive_listed);
                 self.actors[i].phase = Phase::Maint(m);
             }

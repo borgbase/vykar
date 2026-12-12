@@ -25,7 +25,9 @@
 
 use std::time::Duration;
 
-use super::checker::{Invariant, Report, ViolationKind};
+use super::checker::{
+    Invariant, Report, ViolationKind, exclusive_key_prefix, is_exclusive_marker_key,
+};
 use super::env::{INIT_PID_NS, SimMachine};
 use super::fault::{ClientId, KeyMatch, OpKind, OpMatch};
 use super::gate::{GateId, GateRule, Paused};
@@ -242,17 +244,15 @@ fn before_commit(c: ClientId) -> GateRule {
 
 /// The exclusive session's marker `run` wrote (`sessions/x-*.json`).
 fn exclusive_key_of(sim: &Sim, run: &RunRecord) -> Option<String> {
-    first_write_of(sim, run, |k| {
-        k.starts_with("sessions/x-") && k.ends_with(".json")
-    })
+    first_write_of(sim, run, is_exclusive_marker_key)
 }
 
 /// `c` wrote no exclusive session marker.
 fn took_no_exclusive(sim: &Sim, c: ClientId) -> bool {
     !sim.store()
-        .keys_written_by(c, "sessions/x-")
+        .keys_written_by(c, &exclusive_key_prefix())
         .iter()
-        .any(|k| k.ends_with(".json"))
+        .any(|k| is_exclusive_marker_key(k))
 }
 
 /// The outcome of an exclusive scenario whose clients registered no
@@ -413,7 +413,7 @@ fn h1_runs(hosts: Hosts) -> Result<H1End, HazardOutcome> {
     let gb = sim.gate(GateRule::new(
         b,
         OpMatch::Kind(OpKind::Exists),
-        KeyMatch::Prefix("sessions/x-".into()),
+        KeyMatch::Prefix(exclusive_key_prefix()),
     ));
     let sa = sim.spawn(
         a,

@@ -31,7 +31,7 @@ use super::history::{
 };
 use super::log::{OpOutcome, OpRecord};
 use super::runner::SourceTree;
-use super::store::SimStore;
+use super::store::{SimStore, is_head_key};
 use crate::commands::list;
 use crate::commands::restore::{self, RestoreOptions, RestoreRequest, RestoreSelection};
 use crate::repo::control::CancelToken;
@@ -849,10 +849,18 @@ const PROTECTED_DELETE_PREFIXES: &[&str] =
     &["snapshots/", "packs/", "index.d/", "index.h/", "packmaps/"];
 
 /// An exclusive session's marker key (`sessions/x-*.json`): a hold for
-/// invariant 13.
-fn is_exclusive_marker_key(key: &str) -> bool {
+/// invariant 13. The product's own key parsing, shared with the sim's
+/// drivers and signatures.
+pub(crate) fn is_exclusive_marker_key(key: &str) -> bool {
     crate::repo::sessions::parse_session_marker_key(key)
         .is_some_and(|(id, _)| crate::repo::sessions::is_exclusive_session(id))
+}
+
+/// The prefix of an exclusive session's keys (`sessions/x-`), its marker's
+/// and its journal's.
+pub(crate) fn exclusive_key_prefix() -> String {
+    use crate::repo::sessions::{EXCLUSIVE_ID_PREFIX, SESSIONS_PREFIX};
+    format!("{SESSIONS_PREFIX}{EXCLUSIVE_ID_PREFIX}")
 }
 
 /// A write or delete no run may make under another run's exclusive session:
@@ -1024,10 +1032,6 @@ pub(crate) fn exclusive_sessions(
 
 fn is_marker_key(key: &str) -> bool {
     key.starts_with("sessions/") && key.ends_with(".json")
-}
-
-fn is_head_key(key: &str) -> bool {
-    key.starts_with("index.h/")
 }
 
 fn applied_write(r: &OpRecord) -> bool {

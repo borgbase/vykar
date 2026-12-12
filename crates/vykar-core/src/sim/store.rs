@@ -240,8 +240,9 @@ fn append_only_delete_ok(key: &str) -> bool {
         .is_none_or(|c| c.append_only_allows(vykar_protocol::Verb::Delete))
 }
 
-fn is_head_key(key: &str) -> bool {
-    key.starts_with("index.h/")
+/// A head key (`index.h/<generation>`), by the product's prefix.
+pub(crate) fn is_head_key(key: &str) -> bool {
+    key.starts_with(crate::repo::index_store::HEAD_PREFIX)
 }
 
 fn observer_refusal() -> VykarError {

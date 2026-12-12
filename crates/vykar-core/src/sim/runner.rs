@@ -232,10 +232,15 @@ const JOIN_TIMEOUT: Duration = Duration::from_secs(120);
 /// Real time `wait_paused` waits for a gate.
 pub const GATE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Ageing before the probe of invariant 9: past the 45 min staleness of every
+/// One minute past the session staleness (`SESSION_STALE_SECS`, 45 min):
+/// every marker last written before the jump is stale after it.
+pub(crate) const PAST_SESSION_STALE: Duration =
+    Duration::from_secs(crate::repo::sessions::SESSION_STALE_SECS as u64 + 60);
+
+/// Ageing before the probe of invariant 9: past the staleness of every
 /// marker, shared and exclusive; nothing on a v6 repository reads the legacy
 /// lock directory.
-const WEDGE_AGE: Duration = Duration::from_secs(46 * 60);
+const WEDGE_AGE: Duration = PAST_SESSION_STALE;
 
 /// A run started with [`Sim::spawn`]; [`Sim::join`] records it.
 #[must_use = "a spawned run must be joined"]

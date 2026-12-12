@@ -6,15 +6,14 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::repo::WriterMode;
-use crate::sim::checker::{Invariant, Report, Violation, ViolationKind, run_subject};
+use crate::repo::sessions::SESSION_STALE_SECS;
+use crate::sim::checker::{
+    Invariant, Report, Violation, ViolationKind, is_exclusive_marker_key, run_subject,
+};
 use crate::sim::fault::{ClientId, OpKind};
 use crate::sim::history::{ClientOp, RunOutcome, RunRecord};
 use crate::sim::log::{OpOutcome, OpRecord};
 use crate::sim::runner::Sim;
-
-/// Session staleness of today's protocol (`SESSION_STALE_SECS`), on the
-/// store's clock.
-const STALE_SESSION_SECS: i64 = 45 * 60;
 
 /// What a case's damage looks like. Every variant but `Unknown` is a known
 /// property of today's protocol, named here with the plan that removes it.
@@ -408,7 +407,7 @@ fn claim_compact_marker_reap(claims: &mut Claims<'_>, log: &[OpRecord], runs: &[
             for k in r.deleted_keys() {
                 if let Some(&(w, run, at)) = written.get(k)
                     && w != r.client
-                    && (r.at - at).num_seconds() > STALE_SESSION_SECS
+                    && (r.at - at).num_seconds() > SESSION_STALE_SECS
                 {
                     aged_marker_reaps.push((r.step, w, run));
                 }
@@ -487,7 +486,7 @@ fn claim_reaped_markers(claims: &mut Claims<'_>, log: &[OpRecord], runs: &[RunRe
             if writer == r.client {
                 continue;
             }
-            let young = (r.at - written).num_seconds() <= STALE_SESSION_SECS;
+            let young = (r.at - written).num_seconds() <= SESSION_STALE_SECS;
             let sig = if young {
                 Signature::SessionReaped
             } else {
@@ -550,7 +549,7 @@ fn claim_stale_at_listing(claims: &mut Claims<'_>, log: &[OpRecord], runs: &[Run
                 .iter()
                 .find(|p| matches!(p.outcome, OpOutcome::Parked(pid, _) if pid == id))
                 .map(|p| p.at)
-                .filter(|&built| (r.at - built).num_seconds() > STALE_SESSION_SECS)
+                .filter(|&built| (r.at - built).num_seconds() > SESSION_STALE_SECS)
                 .unwrap_or(r.at),
             _ => r.at,
         }
@@ -617,7 +616,7 @@ fn claim_stale_at_listing(claims: &mut Claims<'_>, log: &[OpRecord], runs: &[Run
         else {
             return false;
         };
-        if (now - newest).num_seconds() <= STALE_SESSION_SECS {
+        if (now - newest).num_seconds() <= SESSION_STALE_SECS {
             return false;
         }
         // The pack was past the pack-age limit at that "now".
@@ -669,7 +668,7 @@ fn claim_stale_at_listing(claims: &mut Claims<'_>, log: &[OpRecord], runs: &[Run
                 return true;
             }
             let registration = built_at(w) == victim_start;
-            let live_at_listing = now - w.at <= chrono::Duration::seconds(STALE_SESSION_SECS);
+            let live_at_listing = now - w.at <= chrono::Duration::seconds(SESSION_STALE_SECS);
             let horizon = w.at - margin;
             matches!(w.outcome, OpOutcome::Released(_))
                 && registration
@@ -739,7 +738,7 @@ fn claim_single_writer_head_race(claims: &mut Claims<'_>, log: &[OpRecord], runs
                         .max();
                     is_marker(k)
                         && own
-                        && last.is_some_and(|l| (d.at - l).num_seconds() > STALE_SESSION_SECS)
+                        && last.is_some_and(|l| (d.at - l).num_seconds() > SESSION_STALE_SECS)
                 })
             });
         if !reaped {
@@ -961,7 +960,7 @@ fn claim_exclusive_session_reaped(
         };
         let reaped = log.iter().filter(|d| d.step < s).any(|d| {
             d.deleted_keys().iter().any(|k| {
-                is_exclusive_marker(k)
+                is_exclusive_marker_key(k)
                     && log.iter().any(|w| {
                         w.step < d.step
                             && w.run == Some(run)
@@ -976,10 +975,4 @@ fn claim_exclusive_session_reaped(
             claims.claim_index(Signature::ExclusiveSessionReaped, i);
         }
     }
-}
-
-/// An exclusive session's marker key (`sessions/x-*.json`).
-fn is_exclusive_marker(key: &str) -> bool {
-    crate::repo::sessions::parse_session_marker_key(key)
-        .is_some_and(|(id, _)| crate::repo::sessions::is_exclusive_session(id))
 }

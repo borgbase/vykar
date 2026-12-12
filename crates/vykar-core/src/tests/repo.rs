@@ -83,6 +83,31 @@ fn init_twice_fails() {
     assert!(err.contains("already exists"), "unexpected error: {err}");
 }
 
+/// The GUI offers init on a folder holding only what a failed init left
+/// (`sessions/` with probe or temp-file debris); init must accept it.
+#[test]
+fn init_succeeds_over_failed_init_debris() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sessions = tmp.path().join("sessions");
+    std::fs::create_dir(&sessions).unwrap();
+    std::fs::write(sessions.join("vykar-probe-1-00ff"), b"x").unwrap();
+    std::fs::write(sessions.join(".tmp.abc123"), b"x").unwrap();
+
+    let storage =
+        vykar_storage::local_backend::LocalBackend::new(tmp.path().to_str().unwrap()).unwrap();
+    let repo = Repo::init(
+        Box::new(storage),
+        EncryptionMode::Aes256Gcm,
+        ChunkerParams::default(),
+        Some(crate::testing::TEST_PASSPHRASE),
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(repo.storage().exists("config").unwrap());
+    assert!(repo.single_writer_reason().is_none());
+}
+
 #[test]
 fn store_and_read_chunk_roundtrip() {
     let (mut repo, mut ws) = test_repo_with_session();

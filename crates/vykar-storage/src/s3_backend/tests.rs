@@ -1378,10 +1378,10 @@ fn conditional_put_501_truncated_body_is_refused() {
     );
     let backend = conditional_backend(port, no_retry());
     match backend.put_if_absent_raw("locks/k", b"d") {
-        Err(VykarError::UnsupportedBackend(m)) => {
+        Err(VykarError::ConditionalWriteUnsupported(m)) => {
             assert!(m.contains("refuses If-None-Match"), "{m}")
         }
-        other => panic!("expected UnsupportedBackend, got {other:?}"),
+        other => panic!("expected ConditionalWriteUnsupported, got {other:?}"),
     }
     handle.join().unwrap();
 }
@@ -1431,7 +1431,7 @@ fn a_store_that_ignores_the_condition_is_refused() {
     assert!(reason.contains("ignores the condition"), "{reason}");
     assert!(backend.conditional().is_none());
     match backend.put_if_absent("locks/x", b"x") {
-        Err(VykarError::UnsupportedBackend(m)) => {
+        Err(VykarError::ConditionalWriteUnsupported(m)) => {
             assert!(m.contains("s3_conditional_writes"), "{m}");
         }
         other => panic!("{other:?}"),
@@ -1499,7 +1499,7 @@ fn known_bad_service_refuses_on_without_a_request() {
         ConditionalSupport::Unsupported { reason: r } if r == reason
     ));
     match backend.put_if_absent("index.h/1", b"x") {
-        Err(VykarError::UnsupportedBackend(m)) => assert!(m.contains("IDrive e2"), "{m}"),
+        Err(VykarError::ConditionalWriteUnsupported(m)) => assert!(m.contains("IDrive e2"), "{m}"),
         other => panic!("{other:?}"),
     }
 
@@ -1512,7 +1512,7 @@ fn known_bad_service_refuses_on_without_a_request() {
     let fresh = bad(S3ConditionalWrites::On);
     assert!(matches!(
         fresh.put_if_absent("index.h/1", b"x"),
-        Err(VykarError::UnsupportedBackend(_))
+        Err(VykarError::ConditionalWriteUnsupported(_))
     ));
     assert!(fresh.conditional().is_none());
     assert_eq!(

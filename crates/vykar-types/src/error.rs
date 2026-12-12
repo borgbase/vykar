@@ -313,8 +313,21 @@ pub enum VykarError {
     #[error("configuration error: {0}")]
     Config(String),
 
+    /// The URL names a backend this build does not have (an unknown scheme, a
+    /// backend compiled out), or the storage lacks an operation every write
+    /// needs (an SFTP server without `posix-rename@openssh.com`). Never
+    /// put-if-absent: that is [`VykarError::ConditionalWriteUnsupported`].
     #[error("unsupported backend: '{0}'")]
     UnsupportedBackend(String),
+
+    /// The storage refuses or does not offer put-if-absent (conditional
+    /// create). From a backend's raw primitive it means "the storage refuses
+    /// the mechanism" (the put-if-absent check concludes `Unsupported`); from
+    /// `ConditionalWrite::put_if_absent` it means the check concluded
+    /// `Unsupported` or the backend withdrew the capability. Core turns it into
+    /// `MultiWriterUnsupported` at a head create. Not persisted.
+    #[error("unsupported backend: '{0}'")]
+    ConditionalWriteUnsupported(String),
 
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
@@ -661,6 +674,15 @@ impl VykarError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The typed put-if-absent refusal prints as `UnsupportedBackend` did.
+    #[test]
+    fn conditional_write_unsupported_keeps_the_message() {
+        assert_eq!(
+            VykarError::ConditionalWriteUnsupported("x".into()).to_string(),
+            VykarError::UnsupportedBackend("x".into()).to_string()
+        );
+    }
 
     fn holder(key: &str, details: bool) -> String {
         LockHolder {

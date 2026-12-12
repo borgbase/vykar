@@ -651,13 +651,15 @@ impl RestBackend {
         match answer {
             ConditionalAnswer::Created => Ok(Created::Yes),
             ConditionalAnswer::Exists => Ok(Created::AlreadyExists),
-            ConditionalAnswer::NotImplemented => Err(VykarError::UnsupportedBackend(
+            ConditionalAnswer::NotImplemented => Err(VykarError::ConditionalWriteUnsupported(
                 "vykar-server: conditional PUT not implemented on its storage".into(),
             )),
-            ConditionalAnswer::Replaced(s) => Err(VykarError::UnsupportedBackend(format!(
-                "vykar-server {}: answered {s} to a conditional PUT (overwrote?)",
-                crate::conditional::IGNORES_CONDITION
-            ))),
+            ConditionalAnswer::Replaced(s) => {
+                Err(VykarError::ConditionalWriteUnsupported(format!(
+                    "vykar-server {}: answered {s} to a conditional PUT (overwrote?)",
+                    crate::conditional::IGNORES_CONDITION
+                )))
+            }
         }
     }
 }

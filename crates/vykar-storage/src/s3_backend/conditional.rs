@@ -150,7 +150,7 @@ impl S3Backend {
         match answer {
             Answer::Created => Ok(Created::Yes),
             Answer::Exists => Ok(Created::AlreadyExists),
-            Answer::Refused(detail) => Err(VykarError::UnsupportedBackend(format!(
+            Answer::Refused(detail) => Err(VykarError::ConditionalWriteUnsupported(format!(
                 "S3 endpoint refuses If-None-Match (s3_conditional_writes): {detail}"
             ))),
         }

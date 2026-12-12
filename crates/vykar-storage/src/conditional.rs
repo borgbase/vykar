@@ -117,7 +117,7 @@ pub trait ConditionalWrite: Send + Sync {
     /// not have been created.
     ///
     /// Runs [`Self::verify`] first (once per backend instance; see there).
-    /// After `Unsupported` it returns `Err(VykarError::UnsupportedBackend)`.
+    /// After `Unsupported` it returns `Err(VykarError::ConditionalWriteUnsupported)`.
     /// `data` must not exceed [`MAX_PUT_IF_ABSENT_BYTES`] and `key` must not
     /// be a temp-file name (`Err(InvalidFormat)` otherwise, without a
     /// request). On S3 with `s3_soft_delete`, a deleted (tombstoned) key still
@@ -155,7 +155,7 @@ pub trait ConditionalWrite: Send + Sync {
     fn verify_at_init(&self) -> Result<ConditionalSupport>;
 }
 
-/// A backend's unverified primitive. `Err(VykarError::UnsupportedBackend(_))`
+/// A backend's unverified primitive. `Err(VykarError::ConditionalWriteUnsupported(_))`
 /// means "the storage refuses the mechanism itself". Any other `Err` is
 /// undecided.
 /// `Sync`, so [`Verifier::verify_at_init`]'s race can share it across threads.
@@ -296,7 +296,7 @@ impl Verifier {
     }
 
     /// [`Self::verify`], then `Verified` gives `Ok(())` and `Unsupported`
-    /// gives `Err(UnsupportedBackend)` naming `label` and the reason.
+    /// gives `Err(ConditionalWriteUnsupported)` naming `label` and the reason.
     pub(crate) fn require(
         &self,
         label: &str,
@@ -337,7 +337,7 @@ impl Verifier {
 /// no longer offered (its check concluded `Unsupported`). `detail` names the
 /// backend and the reason.
 pub fn put_if_absent_unavailable(detail: impl std::fmt::Display) -> VykarError {
-    VykarError::UnsupportedBackend(format!("put-if-absent unavailable: {detail}"))
+    VykarError::ConditionalWriteUnsupported(format!("put-if-absent unavailable: {detail}"))
 }
 
 /// The outcome of a raw create made after the check passed. The storage is
@@ -351,7 +351,7 @@ pub(crate) fn after_verified(outcome: Result<Created>) -> Result<Created> {
 /// The error half of [`after_verified`].
 fn after_verified_err(e: VykarError) -> VykarError {
     match e {
-        VykarError::UnsupportedBackend(m) => VykarError::Other(format!(
+        VykarError::ConditionalWriteUnsupported(m) => VykarError::Other(format!(
             "conditional write failed on a verified backend: {m}"
         )),
         other => other,
@@ -510,7 +510,7 @@ fn check_steps(
                 ));
             }
         },
-        Err(VykarError::UnsupportedBackend(m)) => return Ok(unsupported(m)),
+        Err(VykarError::ConditionalWriteUnsupported(m)) => return Ok(unsupported(m)),
         Err(e) => return Err(e),
     }
     match raw(key, b) {
@@ -520,7 +520,7 @@ fn check_steps(
                 "{IGNORES_CONDITION}: a second create of the same key succeeded"
             )));
         }
-        Err(VykarError::UnsupportedBackend(m)) => return Ok(unsupported(m)),
+        Err(VykarError::ConditionalWriteUnsupported(m)) => return Ok(unsupported(m)),
         Err(e) => return Err(e),
     }
     match store.get(key)? {
@@ -669,13 +669,43 @@ mod tests {
         let map = Map::default();
         let v = Verifier::new();
         let raw = |_: &str, _: &[u8]| -> Result<Created> {
-            Err(VykarError::UnsupportedBackend("no hard links".into()))
+            Err(VykarError::ConditionalWriteUnsupported(
+                "no hard links".into(),
+            ))
         };
         assert_eq!(
             v.verify(&map, &raw).unwrap(),
             ConditionalSupport::Unsupported {
                 reason: "no hard links".into()
             }
+        );
+        assert!(v.refused());
+    }
+
+    /// Only the typed refusal concludes `Unsupported`: an
+    /// `UnsupportedBackend` from the primitive is undecided like any other
+    /// error.
+    #[test]
+    fn check_reads_only_the_typed_refusal_as_unsupported() {
+        let map = Map::default();
+        let v = Verifier::new();
+        let raw = |_: &str, _: &[u8]| -> Result<Created> {
+            Err(VykarError::UnsupportedBackend("x".into()))
+        };
+        assert!(matches!(
+            v.verify(&map, &raw),
+            Err(VykarError::UnsupportedBackend(_))
+        ));
+        assert!(!v.refused());
+
+        let map = Map::default();
+        let v = Verifier::new();
+        let raw = |_: &str, _: &[u8]| -> Result<Created> {
+            Err(VykarError::ConditionalWriteUnsupported("x".into()))
+        };
+        assert_eq!(
+            v.verify(&map, &raw).unwrap(),
+            ConditionalSupport::Unsupported { reason: "x".into() }
         );
         assert!(v.refused());
     }
@@ -734,7 +764,9 @@ mod tests {
 
     #[test]
     fn after_verified_reports_a_refusal_as_a_failed_write() {
-        let refused = after_verified(Err(VykarError::UnsupportedBackend("no link".into())));
+        let refused = after_verified(Err(VykarError::ConditionalWriteUnsupported(
+            "no link".into(),
+        )));
         assert!(matches!(refused, Err(VykarError::Other(m)) if m.contains("no link")));
         assert_eq!(after_verified(Ok(Created::Yes)).unwrap(), Created::Yes);
         assert!(matches!(
@@ -748,16 +780,16 @@ mod tests {
         let map = Map::default();
         let v = Verifier::new();
         let raw = |_: &str, _: &[u8]| -> Result<Created> {
-            Err(VykarError::UnsupportedBackend(
+            Err(VykarError::ConditionalWriteUnsupported(
                 "refuses If-None-Match".into(),
             ))
         };
         match v.require("S3", &map, &raw) {
-            Err(VykarError::UnsupportedBackend(m)) => {
+            Err(VykarError::ConditionalWriteUnsupported(m)) => {
                 assert!(m.contains("S3"), "{m}");
                 assert!(m.contains("refuses If-None-Match"), "{m}");
             }
-            other => panic!("expected UnsupportedBackend, got {other:?}"),
+            other => panic!("expected ConditionalWriteUnsupported, got {other:?}"),
         }
     }
 
@@ -785,10 +817,10 @@ mod tests {
             Ok(Created::Yes)
         };
         match v.put_if_absent("test", &ignoring, &raw, "index.h/1", b"a") {
-            Err(VykarError::UnsupportedBackend(m)) => {
+            Err(VykarError::ConditionalWriteUnsupported(m)) => {
                 assert!(m.contains(IGNORES_CONDITION), "{m}");
             }
-            other => panic!("expected UnsupportedBackend, got {other:?}"),
+            other => panic!("expected ConditionalWriteUnsupported, got {other:?}"),
         }
         assert!(v.refused());
         assert!(!ignoring.objects.lock().unwrap().contains_key("index.h/1"));
@@ -1004,7 +1036,9 @@ mod tests {
         let failed = AtomicBool::new(false);
         let p = Scripted::new(&map, |m: &Map, k: &str, d: &[u8]| {
             if !failed.swap(true, Ordering::SeqCst) {
-                return Err(VykarError::UnsupportedBackend("link failed".into()));
+                return Err(VykarError::ConditionalWriteUnsupported(
+                    "link failed".into(),
+                ));
             }
             honest(m, k, d)
         });

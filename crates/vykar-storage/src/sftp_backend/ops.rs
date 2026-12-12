@@ -540,9 +540,11 @@ pub(super) async fn put_if_absent_once(
         }
         HardlinkOutcome::NotAdvertised => {
             remove_temp_best_effort(sftp, tmp).await;
-            Err(RetryError::permanent(VykarError::UnsupportedBackend(
-                format!("SFTP server {server} does not offer hardlink@openssh.com"),
-            )))
+            Err(RetryError::permanent(
+                VykarError::ConditionalWriteUnsupported(format!(
+                    "SFTP server {server} does not offer hardlink@openssh.com"
+                )),
+            ))
         }
         HardlinkOutcome::Refused { detail, err } => {
             remove_temp_best_effort(sftp, tmp).await;
@@ -551,9 +553,11 @@ pub(super) async fn put_if_absent_once(
             }
             // Advertised, but refused for a target that does not exist, in a
             // directory the temp was just written to: the server cannot link.
-            Err(RetryError::permanent(VykarError::UnsupportedBackend(
-                format!("SFTP server {server} refuses hardlink@openssh.com: {detail}"),
-            )))
+            Err(RetryError::permanent(
+                VykarError::ConditionalWriteUnsupported(format!(
+                    "SFTP server {server} refuses hardlink@openssh.com: {detail}"
+                )),
+            ))
         }
         // No answer: the link may or may not exist. The next attempt removes
         // this temp, and a retry that finds the target reports AlreadyExists.

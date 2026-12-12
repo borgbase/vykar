@@ -119,7 +119,9 @@ impl ConditionalWrite for WriteChecked {
         match self.inner.conditional() {
             Some(c) => c.put_if_absent(key, data),
             // The inner backend stopped offering it (as `batch_delete` above).
-            None => Err(VykarError::UnsupportedBackend("put-if-absent".into())),
+            None => Err(VykarError::ConditionalWriteUnsupported(
+                "put-if-absent".into(),
+            )),
         }
     }
 
@@ -130,14 +132,18 @@ impl ConditionalWrite for WriteChecked {
     fn verify(&self) -> Result<ConditionalSupport> {
         match self.inner.conditional() {
             Some(c) => c.verify(),
-            None => Err(VykarError::UnsupportedBackend("put-if-absent".into())),
+            None => Err(VykarError::ConditionalWriteUnsupported(
+                "put-if-absent".into(),
+            )),
         }
     }
 
     fn verify_at_init(&self) -> Result<ConditionalSupport> {
         match self.inner.conditional() {
             Some(c) => c.verify_at_init(),
-            None => Err(VykarError::UnsupportedBackend("put-if-absent".into())),
+            None => Err(VykarError::ConditionalWriteUnsupported(
+                "put-if-absent".into(),
+            )),
         }
     }
 }
@@ -486,6 +492,25 @@ mod tests {
             rig.take_log(),
             vec!["verify ".to_string(), "verify_at_init ".to_string()]
         );
+    }
+
+    /// An inner backend that withdrew put-if-absent gives the typed refusal,
+    /// which a head create turns into `MultiWriterUnsupported`.
+    #[test]
+    fn a_withdrawn_put_if_absent_is_the_typed_refusal() {
+        let rig = Rig::offering_conditional(false);
+        assert!(matches!(
+            rig.checked.put_if_absent("index.h/1", b"a"),
+            Err(VykarError::ConditionalWriteUnsupported(_))
+        ));
+        assert!(matches!(
+            rig.checked.verify(),
+            Err(VykarError::ConditionalWriteUnsupported(_))
+        ));
+        assert!(matches!(
+            rig.checked.verify_at_init(),
+            Err(VykarError::ConditionalWriteUnsupported(_))
+        ));
     }
 
     #[test]

@@ -156,7 +156,7 @@ impl LocalBackend {
                 Ok(Created::AlreadyExists)
             }
             Err(e) if vykar_common::fs::is_no_clobber_unsupported(&e.error) => {
-                Err(VykarError::UnsupportedBackend(format!(
+                Err(VykarError::ConditionalWriteUnsupported(format!(
                     "local filesystem cannot create without replacing ({})",
                     e.error
                 )))

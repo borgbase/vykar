@@ -1692,7 +1692,7 @@ fn conditional_put_sends_if_none_match_and_maps_statuses() {
         match expected {
             Some(want) => assert_eq!(got.unwrap(), want, "{status}"),
             None => assert!(
-                matches!(got, Err(VykarError::UnsupportedBackend(_))),
+                matches!(got, Err(VykarError::ConditionalWriteUnsupported(_))),
                 "{status}: {got:?}"
             ),
         }
@@ -1749,7 +1749,7 @@ fn conditional_501_makes_verify_unsupported() {
     assert!(backend.conditional().is_none());
     assert!(matches!(
         backend.put_if_absent("locks/x", b"x"),
-        Err(VykarError::UnsupportedBackend(_))
+        Err(VykarError::ConditionalWriteUnsupported(_))
     ));
     let seen = seen.lock().unwrap();
     assert_eq!(count(&seen, |s| s.line.starts_with("PUT ")), 1, "cached");

@@ -120,7 +120,7 @@ pub(crate) enum HeadWrite<'a> {
 ///   backend's own retry after a lost reply); other bytes or none (collected
 ///   since, or a soft-deleted key on S3) → `Taken`.
 /// - `Err(InvalidFormat)` passes through.
-/// - `Err(UnsupportedBackend)` (the storage withdrew put-if-absent after the
+/// - `Err(ConditionalWriteUnsupported)` (the storage withdrew put-if-absent after the
 ///   check passed), or a backend that offers no put-if-absent →
 ///   `MultiWriterUnsupported`, with nothing written: never a plain PUT on a
 ///   multi-writer repository.
@@ -166,7 +166,7 @@ pub(crate) fn create_head(
         Ok(vykar_storage::Created::AlreadyExists) => {
             Ok(compare(storage)?.unwrap_or(HeadPut::Taken))
         }
-        Err(VykarError::UnsupportedBackend(reason)) => Err(unsupported(reason)),
+        Err(VykarError::ConditionalWriteUnsupported(reason)) => Err(unsupported(reason)),
         Err(VykarError::InvalidFormat(m)) => Err(VykarError::InvalidFormat(m)),
         Err(e) => match compare(storage) {
             Ok(Some(outcome)) => Ok(outcome),

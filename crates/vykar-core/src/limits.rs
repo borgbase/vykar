@@ -643,7 +643,7 @@ mod tests {
         ));
         let refused = ConditionalWrite::put_if_absent(&wrapped, "k", &[0u8; 10]).unwrap_err();
         assert!(
-            matches!(&refused, vykar_types::error::VykarError::UnsupportedBackend(m) if m.contains("put-if-absent unavailable")),
+            matches!(&refused, vykar_types::error::VykarError::ConditionalWriteUnsupported(m) if m.contains(WITHDRAWN)),
             "{refused:?}"
         );
     }

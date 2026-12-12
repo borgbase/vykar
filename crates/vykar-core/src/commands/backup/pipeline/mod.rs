@@ -641,6 +641,12 @@ pub(crate) fn run_parallel_pipeline(
                                     batch_start = seq_idx;
                                     batch.reserve_exact(last_batch_len.clamp(1, WALK_BATCH_CAP));
                                 }
+                                // A batch never spans a work item.
+                                debug_assert_eq!(
+                                    seq_idx,
+                                    batch_start + batch.len(),
+                                    "walk batch not contiguous"
+                                );
                                 batch.push(processed);
                                 seq_idx += 1;
                                 if batch.len() >= WALK_BATCH_CAP

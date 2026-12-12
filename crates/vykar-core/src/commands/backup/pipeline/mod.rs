@@ -37,7 +37,7 @@ use vykar_types::error::{Result, VykarError};
 
 use super::instrument::{PipelineClocks, PipelineTimings};
 use super::source::ResolvedSource;
-use super::walk::{DatalessKind, WalkEntry, build_walk_iter, reserve_budget};
+use super::walk::{DatalessKind, WalkEntry, WalkOptions, build_walk_iter, reserve_budget};
 use super::{BackupProgressEvent, ListingWriter};
 
 mod consumer;
@@ -468,11 +468,7 @@ impl<'a> Inbox<'a> {
 #[derive(Clone, Copy)]
 pub(crate) struct PipelineCtx<'a> {
     pub sources: &'a [ResolvedSource],
-    pub exclude_patterns: &'a [String],
-    pub exclude_if_present: &'a [String],
-    pub one_file_system: bool,
-    pub git_ignore: bool,
-    pub xattrs_enabled: bool,
+    pub walk: WalkOptions<'a>,
     /// The loaded cache: looked up by the walk thread, written over by the
     /// consumer for re-read files (`FileCache::insert_reread`).
     pub file_cache: &'a RwLock<FileCache>,
@@ -520,11 +516,7 @@ pub(crate) fn run_parallel_pipeline(
 ) -> Result<PipelineTimings> {
     let PipelineCtx {
         sources,
-        exclude_patterns,
-        exclude_if_present,
-        one_file_system,
-        git_ignore,
-        xattrs_enabled,
+        walk,
         file_cache,
         crypto,
         compression,
@@ -586,17 +578,8 @@ pub(crate) fn run_parallel_pipeline(
         // --- Stage A: Walk thread — iterate + acquire budget in walk order ---
         s.spawn(move || {
             let _span = tracing::debug_span!("backup_walk").entered();
-            let walk_iter = build_walk_iter(
-                sources,
-                exclude_patterns,
-                exclude_if_present,
-                one_file_system,
-                git_ignore,
-                xattrs_enabled,
-                file_cache,
-                segment_size,
-                parent_reuse_index,
-            );
+            let walk_iter =
+                build_walk_iter(sources, walk, file_cache, segment_size, parent_reuse_index);
 
             // Entries needing no file read are converted here and sent to
             // the consumer in batches. The open batch MUST be flushed before

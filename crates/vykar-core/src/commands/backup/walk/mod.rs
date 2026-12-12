@@ -388,15 +388,21 @@ pub(super) fn reserve_budget(entry: &WalkEntry, budget: &MemoryBudget) -> Result
     }
 }
 
+/// The walk's filter options: which entries it skips and whether it reads
+/// extended attributes. Built once per backup and borrowed per source.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WalkOptions<'a> {
+    pub exclude_patterns: &'a [String],
+    pub exclude_if_present: &'a [String],
+    pub one_file_system: bool,
+    pub git_ignore: bool,
+    pub xattrs_enabled: bool,
+}
+
 /// Build a walk iterator that yields `WalkEntry` items for all resolved sources.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn build_walk_iter<'a>(
     sources: &'a [ResolvedSource],
-    exclude_patterns: &'a [String],
-    exclude_if_present: &'a [String],
-    one_file_system: bool,
-    git_ignore: bool,
-    xattrs_enabled: bool,
+    walk: WalkOptions<'a>,
     file_cache: &'a RwLock<FileCache>,
     segment_size: u64,
     parent_reuse_index: Option<&'a ParentReuseIndex>,
@@ -407,17 +413,8 @@ pub(super) fn build_walk_iter<'a>(
             root: source.segment_root(),
         }));
 
-        let entries = walk_source_inode_sorted(
-            source,
-            exclude_patterns,
-            exclude_if_present,
-            one_file_system,
-            git_ignore,
-            xattrs_enabled,
-            file_cache,
-            segment_size,
-            parent_reuse_index,
-        );
+        let entries =
+            walk_source_inode_sorted(source, &walk, file_cache, segment_size, parent_reuse_index);
 
         let source_finished = std::iter::once(Ok(WalkEntry::SourceFinished {
             path: source.configured.clone(),
@@ -521,24 +518,19 @@ const STAT_CHANNEL_DEPTH: usize = 2;
 /// Walk a single resolved source using the inode-sorted walker. The walker
 /// (readdir, stat, filters) runs on a helper thread and arrives in batches;
 /// materialising entries stays on the calling thread.
-#[allow(clippy::too_many_arguments)]
 fn walk_source_inode_sorted<'a>(
     source: &'a ResolvedSource,
-    exclude_patterns: &'a [String],
-    exclude_if_present: &'a [String],
-    one_file_system: bool,
-    git_ignore: bool,
-    xattrs_enabled: bool,
+    walk: &WalkOptions<'a>,
     file_cache: &'a RwLock<FileCache>,
     segment_size: u64,
     parent_reuse_index: Option<&'a ParentReuseIndex>,
 ) -> Box<dyn Iterator<Item = Result<WalkEntry>> + Send + 'a> {
     let inode_walk = match InodeSortedWalk::new(
         source,
-        exclude_patterns,
-        exclude_if_present,
-        one_file_system,
-        git_ignore,
+        walk.exclude_patterns,
+        walk.exclude_if_present,
+        walk.one_file_system,
+        walk.git_ignore,
     ) {
         Ok(w) => w,
         Err(e) => return Box::new(std::iter::once(Err(e))),
@@ -557,6 +549,7 @@ fn walk_source_inode_sorted<'a>(
         Err(e) => return Box::new(std::iter::once(Err(e))),
     };
 
+    let xattrs_enabled = walk.xattrs_enabled;
     let walk_entries = inode_walk.flat_map(move |event_result| {
         event_to_walk_items(
             event_result,
@@ -1427,19 +1420,17 @@ mod tests {
             .flat_map(|ev| event_to_walk_items(ev, false, &cache, u64::MAX, None))
             .map(walk_key)
             .collect();
-        let threaded: Vec<String> = walk_source_inode_sorted(
-            &source,
-            &excludes,
-            &[],
-            false,
-            false,
-            false,
-            &cache,
-            u64::MAX,
-            None,
-        )
-        .map(walk_key)
-        .collect();
+        let walk = WalkOptions {
+            exclude_patterns: &excludes,
+            exclude_if_present: &[],
+            one_file_system: false,
+            git_ignore: false,
+            xattrs_enabled: false,
+        };
+        let threaded: Vec<String> =
+            walk_source_inode_sorted(&source, &walk, &cache, u64::MAX, None)
+                .map(walk_key)
+                .collect();
 
         #[cfg(unix)]
         {

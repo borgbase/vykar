@@ -8,6 +8,7 @@ use std::sync::Arc;
 use tracing::{debug, info, warn};
 
 use super::instrument::{BackupInstrumentation, PipelineTimings};
+use super::walk::WalkOptions;
 use super::{
     BackupProgressEvent, BackupRequest, DatalessTally, ListingWriter, Prepared, command_dump,
     emit_progress, pipeline, source,
@@ -60,15 +61,17 @@ pub(super) fn phase1_upload(
     let snapshot_name = req.snapshot_name;
     let source_paths = req.source_paths;
     let source_label = req.source_label;
-    let exclude_if_present = req.exclude_if_present;
-    let one_file_system = req.one_file_system;
-    let git_ignore = req.git_ignore;
     let compression = req.compression;
     let command_dumps = req.command_dumps;
     // Verbose per-file events only make sense when there is a sink to receive them.
     let verbose = req.verbose && progress.is_some();
-    let xattrs_enabled = prepared.xattrs_enabled;
-    let exclude_patterns: &[String] = &prepared.exclude_patterns;
+    let walk_options = WalkOptions {
+        exclude_patterns: &prepared.exclude_patterns,
+        exclude_if_present: req.exclude_if_present,
+        one_file_system: req.one_file_system,
+        git_ignore: req.git_ignore,
+        xattrs_enabled: prepared.xattrs_enabled,
+    };
     let resolved_sources: &[source::ResolvedSource] = &prepared.resolved_sources;
 
     // Existing repositories bypass YAML validation and may store odd
@@ -273,11 +276,7 @@ pub(super) fn phase1_upload(
 
         let pipeline_ctx = pipeline::PipelineCtx {
             sources: resolved_sources,
-            exclude_patterns,
-            exclude_if_present,
-            one_file_system,
-            git_ignore,
-            xattrs_enabled,
+            walk: walk_options,
             file_cache: &file_cache_snapshot,
             crypto: &crypto,
             compression,

@@ -18,10 +18,10 @@ Background backups follow the [`schedule`](/configuration#schedule) section of t
 
 The sidebar has these entries:
 
-- **Overview**: every repository with its snapshot count and last snapshot, every source, and buttons to add either. On a first run with no configuration file, the GUI creates one and opens a setup wizard that adds folders and a repository.
-- **Repositories**: one entry per repository. The selected one shows **Summary**, **Snapshots**, **Find Files** and **Settings**. **+ Add repository** adds a local, S3 or REST repository and initializes it or adopts an existing one.
+- **Overview**: every repository with its snapshot count and last snapshot, every source, and buttons to add either, plus summaries of the schedule and retention rules. **Full Backup Cycle** runs the same cycle as *Back up all* in the tray; the **Backup** button on a repository or source row runs only a backup of that repository or source, without prune or compact. On a first run with no configuration file, the GUI creates one and opens a setup wizard that adds folders and a repository.
+- **Repositories**: one entry per repository. The selected one shows **Summary**, **Snapshots**, **Find Files** and **Settings**. **+ Add repository** adds a local, S3, REST or SFTP repository and initializes it or adopts an existing one.
 - **Sources**: one entry per source, then **+ Add source**.
-- **Config**: **Retention**, **Schedule**, and **Advanced**, the text editor for everything the forms do not cover.
+- **Config**: **Schedule**, **Retention**, and **Advanced**, the text editor for everything the forms do not cover.
 - **Log** and **Settings**.
 
 ## Sources
@@ -48,7 +48,7 @@ Selecting a source opens its page. The form edits these keys of the source's ent
 | Options | `one_file_system`, `git_ignore`, `xattrs` | Each shows whether it is set for this source or comes from the global setting. |
 | Repositories | `repos` | See below. |
 
-The label, hooks, command dumps and per-source retention are shown but edited in **Advanced**. **Run Backup** backs this source up to every repository that includes it.
+The label, hooks, command dumps and per-source retention are shown but edited in **Advanced**. The **Backup** button on the source's Overview row backs it up to every repository that includes it.
 
 **Repositories.** With **All repositories, including ones added later** checked, the entry has no `repos` list, so the source is backed up to every repository, also ones added later. Unchecked, the source goes only to the repositories ticked below it, written as a `repos` list; a repository added later does not back it up until you tick it. At least one repository stays ticked. A repository without a `label` cannot be chosen on its own, and a `repos` name that matches no repository is shown as not in the configuration.
 

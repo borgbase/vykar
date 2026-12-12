@@ -266,7 +266,7 @@ export global FormState {
     // Add repository steps (setup shell). Cleared when the shell closes.
     in-out property <bool> ar_flow;              // the shell runs a repository flow
     in-out property <bool> ar_first_run;         // sources step first; folders commit with the repository
-    in-out property <int> ar_kind;               // 0 local, 1 S3, 2 REST
+    in-out property <int> ar_kind;               // 0 local, 1 S3, 2 REST, 3 SFTP
     in-out property <string> ar_label;
     in-out property <string> ar_path;
     in-out property <string> ar_endpoint;
@@ -277,6 +277,11 @@ export global FormState {
     in-out property <string> ar_secret_access_key;
     in-out property <string> ar_rest_url;
     in-out property <string> ar_access_token;
+    in-out property <string> ar_sftp_host;
+    in-out property <string> ar_sftp_port;
+    in-out property <string> ar_sftp_user;
+    in-out property <string> ar_sftp_path;
+    in-out property <string> ar_sftp_key;
     in-out property <bool> ar_insecure;
     in-out property <string> ar_passphrase;
     in-out property <string> ar_passphrase_confirm;

@@ -25,7 +25,7 @@ const NOTE_EXISTING: &str =
 /// Values of the location step as typed.
 #[derive(Clone, Default)]
 pub(crate) struct LocationForm {
-    /// 0 local, 1 S3, 2 REST (ComboBox index).
+    /// 0 local, 1 S3, 2 REST, 3 SFTP (ComboBox index).
     pub kind: i32,
     pub label: String,
     /// Local folder.
@@ -39,6 +39,11 @@ pub(crate) struct LocationForm {
     pub secret_access_key: String,
     pub rest_url: String,
     pub access_token: String,
+    pub sftp_host: String,
+    pub sftp_port: String,
+    pub sftp_user: String,
+    pub sftp_path: String,
+    pub sftp_key: String,
     pub insecure: bool,
 }
 
@@ -57,6 +62,11 @@ impl fmt::Debug for LocationForm {
             .field("secret_access_key", &presence(&self.secret_access_key))
             .field("rest_url", &self.rest_url)
             .field("access_token", &presence(&self.access_token))
+            .field("sftp_host", &self.sftp_host)
+            .field("sftp_port", &self.sftp_port)
+            .field("sftp_user", &self.sftp_user)
+            .field("sftp_path", &self.sftp_path)
+            .field("sftp_key", &self.sftp_key)
             .field("insecure", &self.insecure)
             .finish()
     }
@@ -135,9 +145,15 @@ pub(crate) fn new_repository(
             ("access key ID", &form.access_key_id),
             ("secret access key", &form.secret_access_key),
         ],
-        _ => &[
+        2 => &[
             ("server URL", &form.rest_url),
             ("access token", &form.access_token),
+        ],
+        _ => &[
+            ("host", &form.sftp_host),
+            ("user", &form.sftp_user),
+            ("path", &form.sftp_path),
+            ("SSH key", &form.sftp_key),
         ],
     };
     if let Some((what, _)) = fields.iter().find(|(_, v)| contains_placeholder(v)) {
@@ -197,7 +213,7 @@ pub(crate) fn new_repository(
             repo.secret_access_key = Some(secret);
             repo.allow_insecure_http = http;
         }
-        _ => {
+        2 => {
             let url = form.rest_url.trim();
             let http = if starts_with_ignore_case(url, "https://") {
                 false
@@ -214,6 +230,35 @@ pub(crate) fn new_repository(
             })?;
             repo.access_token = non_empty(&form.access_token);
             repo.allow_insecure_http = http;
+        }
+        _ => {
+            let host = form.sftp_host.trim();
+            if host.is_empty() {
+                return Err("Enter the host.".into());
+            }
+            let port = match form.sftp_port.trim() {
+                "" => None,
+                p => match p.parse::<u16>() {
+                    Ok(n) if n > 0 => Some(n),
+                    _ => return Err("Enter a port between 1 and 65535, or leave it empty.".into()),
+                },
+            };
+            let path = form.sftp_path.trim();
+            if path.is_empty() {
+                return Err("Enter the path on the server.".into());
+            }
+            let path = if path.starts_with('/') {
+                path.to_string()
+            } else {
+                format!("/{path}")
+            };
+            repo.url = compose(&ParsedUrl::Sftp {
+                user: non_empty(&form.sftp_user),
+                host: host.to_string(),
+                port,
+                path,
+            })?;
+            repo.sftp_key = non_empty(&form.sftp_key);
         }
     }
     Ok(repo)
@@ -308,6 +353,11 @@ fn location_form(g: &FormState<'_>) -> LocationForm {
         secret_access_key: g.get_ar_secret_access_key().into(),
         rest_url: g.get_ar_rest_url().into(),
         access_token: g.get_ar_access_token().into(),
+        sftp_host: g.get_ar_sftp_host().into(),
+        sftp_port: g.get_ar_sftp_port().into(),
+        sftp_user: g.get_ar_sftp_user().into(),
+        sftp_path: g.get_ar_sftp_path().into(),
+        sftp_key: g.get_ar_sftp_key().into(),
         insecure: g.get_ar_insecure(),
     }
 }
@@ -329,6 +379,11 @@ fn reset(ui: &MainWindow) {
     g.set_ar_secret_access_key(empty());
     g.set_ar_rest_url(empty());
     g.set_ar_access_token(empty());
+    g.set_ar_sftp_host(empty());
+    g.set_ar_sftp_port(empty());
+    g.set_ar_sftp_user(empty());
+    g.set_ar_sftp_path(empty());
+    g.set_ar_sftp_key(empty());
     g.set_ar_insecure(false);
     g.set_ar_passphrase(empty());
     g.set_ar_passphrase_confirm(empty());
@@ -601,6 +656,18 @@ mod tests {
         }
     }
 
+    fn sftp(host: &str, port: &str, path: &str) -> LocationForm {
+        LocationForm {
+            kind: 3,
+            label: "nas".into(),
+            sftp_host: host.into(),
+            sftp_port: port.into(),
+            sftp_user: "backup".into(),
+            sftp_path: path.into(),
+            ..LocationForm::default()
+        }
+    }
+
     #[test]
     fn suggest_label_skips_taken_names() {
         assert_eq!(suggest_label(&[]), "backup");
@@ -755,6 +822,60 @@ mod tests {
     }
 
     #[test]
+    fn sftp_repository() {
+        let repo = new_repository(&sftp(" nas.local ", "", "/srv/vykar"), &[]).unwrap();
+        assert_eq!(repo.url, "sftp://backup@nas.local/srv/vykar");
+        assert_eq!(repo.sftp_key, None);
+        assert!(!repo.allow_insecure_http);
+
+        let form = LocationForm {
+            sftp_user: String::new(),
+            sftp_key: " ~/.ssh/id_ed25519.pub ".into(),
+            ..sftp("nas", "2222", "backups")
+        };
+        let repo = new_repository(&form, &[]).unwrap();
+        assert_eq!(repo.url, "sftp://nas:2222/backups");
+        assert_eq!(repo.sftp_key.as_deref(), Some("~/.ssh/id_ed25519.pub"));
+
+        assert_eq!(
+            new_repository(&sftp(" ", "", "/p"), &[]).unwrap_err(),
+            "Enter the host."
+        );
+        assert_eq!(
+            new_repository(&sftp("h", "", " "), &[]).unwrap_err(),
+            "Enter the path on the server."
+        );
+        for port in ["0", "70000", "ssh"] {
+            assert_eq!(
+                new_repository(&sftp("h", port, "/p"), &[]).unwrap_err(),
+                "Enter a port between 1 and 65535, or leave it empty.",
+                "{port}"
+            );
+        }
+        assert_eq!(
+            new_repository(&sftp("h/x", "", "/p"), &[]).unwrap_err(),
+            NOT_A_URL
+        );
+    }
+
+    #[test]
+    fn sftp_entry_reads_back() {
+        let form = LocationForm {
+            sftp_key: "~/.ssh/id_ed25519".into(),
+            ..sftp("nas", "2222", "/srv/vykar")
+        };
+        let repo = new_repository(&form, &[]).unwrap();
+        let text = config_edit::apply(minimal_config_template(), &ConfigEdit::AddRepository(repo))
+            .unwrap();
+        let entry = parse(&text).repositories.items.first().cloned().unwrap();
+        assert_eq!(
+            entry.url.map(|r| r.text().to_string()).as_deref(),
+            Some("sftp://backup@nas:2222/srv/vykar")
+        );
+        assert!(text.contains("sftp_key: '~/.ssh/id_ed25519'"), "{text}");
+    }
+
+    #[test]
     fn placeholders_are_refused() {
         let cases = [
             (local("${HOME}/repo"), "folder"),
@@ -779,6 +900,7 @@ mod tests {
                 },
                 "access token",
             ),
+            (sftp("${HOST}", "", "/p"), "host"),
         ];
         for (form, what) in cases {
             assert_eq!(

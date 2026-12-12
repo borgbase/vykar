@@ -19,8 +19,8 @@ component FieldLabel inherits Text {
     min-width: 130px;
 }
 
-// Where the repository is: a local folder, an S3-compatible bucket or a
-// Vykar server.
+// Where the repository is: a local folder, an S3-compatible bucket, a
+// Vykar server or an SFTP server.
 export component RepoLocationStep inherits VerticalLayout {
     in property <string> blocked;       // why adding is not possible now ("" = ok)
     in property <string> waiting;       // another operation runs ("" = none)
@@ -46,7 +46,7 @@ export component RepoLocationStep inherits VerticalLayout {
         Row {
             FieldLabel { text: "Type"; }
             ComboBox {
-                model: ["Local folder", "S3-compatible", "Vykar server (REST)"];
+                model: ["Local folder", "S3-compatible", "Vykar server (REST)", "SFTP"];
                 current-index <=> FormState.ar_kind;
                 enabled: root.inputs_enabled;
             }
@@ -141,7 +141,55 @@ export component RepoLocationStep inherits VerticalLayout {
         }
     }
 
-    if FormState.ar_kind != 0: CheckBox {
+    if FormState.ar_kind == 3: GridLayout {
+        spacing: 8px;
+        Row {
+            FieldLabel { text: "Host"; }
+            LineEdit {
+                text <=> FormState.ar_sftp_host;
+                placeholder-text: "nas.example.com";
+                enabled: root.inputs_enabled;
+            }
+        }
+        Row {
+            FieldLabel { text: "Port"; }
+            LineEdit {
+                text <=> FormState.ar_sftp_port;
+                placeholder-text: "optional (22)";
+                enabled: root.inputs_enabled;
+            }
+        }
+        Row {
+            FieldLabel { text: "User"; }
+            LineEdit {
+                text <=> FormState.ar_sftp_user;
+                placeholder-text: "optional (your login name)";
+                enabled: root.inputs_enabled;
+            }
+        }
+        Row {
+            FieldLabel { text: "Path"; }
+            LineEdit {
+                text <=> FormState.ar_sftp_path;
+                placeholder-text: "/srv/backups/vykar";
+                enabled: root.inputs_enabled;
+            }
+        }
+        Row {
+            FieldLabel { text: "SSH key"; }
+            LineEdit {
+                text <=> FormState.ar_sftp_key;
+                placeholder-text: "optional: ~/.ssh/id_ed25519";
+                enabled: root.inputs_enabled;
+            }
+        }
+    }
+
+    if FormState.ar_kind == 3: Note {
+        text: "Without an SSH key, Vykar uses the keys held by the SSH agent, then ~/.ssh/id_ed25519, id_rsa and id_ecdsa. Passphrase-protected keys work only through the agent. The server's host key is trusted on first connect and recorded in your known_hosts file.";
+    }
+
+    if FormState.ar_kind == 1 || FormState.ar_kind == 2: CheckBox {
         text: "plain HTTP (insecure)";
         checked <=> FormState.ar_insecure;
         enabled: root.inputs_enabled;

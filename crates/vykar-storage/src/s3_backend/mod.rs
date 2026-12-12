@@ -20,6 +20,7 @@ use conditional::{OCTET_STREAM, prepare_put};
 mod batch_delete;
 mod checksum;
 pub(crate) mod conditional;
+mod error;
 mod multipart;
 #[cfg(any(test, feature = "testing"))]
 pub(crate) mod probe;
@@ -174,11 +175,11 @@ impl S3Backend {
 ///
 /// Returns `Ok(())` for success status codes (< 400). For error statuses,
 /// reads the S3 XML error body and classifies for retry: an S3 `<Code>` that
-/// [`multipart::is_retryable_s3_code`] accepts is retryable whatever the
+/// [`error::is_retryable_s3_code`] accepts is retryable whatever the
 /// status (S3 answers a stalled upload with `400 RequestTimeout`); otherwise
 /// the status decides ([`crate::retry::classify_status`]: 429 and 5xx retry).
 /// A 4xx whose body read is cut off is retried as `BodyIo`
-/// ([`multipart::read_error_body`]).
+/// ([`error::read_error_body`]).
 fn s3_check_status(
     resp: &mut http::Response<ureq::Body>,
     op: &str,
@@ -190,18 +191,12 @@ fn s3_check_status(
     }
     // Read error body for diagnostics — S3 returns XML with error details.
     // A body cut mid-read on a 4xx is retried (see read_error_body).
-    let (body, code) = multipart::read_error_body(resp, status)?;
-    let truncated;
-    let display_body = if body.len() > 1024 {
-        truncated = format!("{}...(truncated)", &body[..body.floor_char_boundary(1024)]);
-        &truncated
-    } else {
-        &body
-    };
+    let (body, code) = error::read_error_body(resp, status)?;
+    let display_body = error::body_snippet(&body);
     tracing::debug!("S3 {op} {key}: HTTP {status}: {display_body}");
     let message = format!("HTTP {status}: {display_body}");
     // Parsed from the full body: a display-truncated one is not valid XML.
-    if code.is_some_and(|c| multipart::is_retryable_s3_code(&c)) {
+    if code.is_some_and(|c| error::is_retryable_s3_code(&c)) {
         return Err(HttpRetryError::RetryableStatus { message });
     }
     crate::retry::classify_status(status, message)

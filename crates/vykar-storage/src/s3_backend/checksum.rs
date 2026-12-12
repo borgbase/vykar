@@ -15,7 +15,7 @@ use md5::{Digest, Md5};
 use rusty_s3::actions::CreateMultipartUpload;
 
 use super::S3Backend;
-use super::multipart::{classify_s3_error, read_error_body};
+use super::error::{classify_s3_error, read_error_body};
 use crate::retry::HttpRetryError;
 
 /// How the parts of one multipart upload are checksummed. Fixed for the

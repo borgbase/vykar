@@ -11,11 +11,10 @@ use md5::{Digest, Md5};
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use rusty_s3::S3Action;
 use rusty_s3::actions::CreateMultipartUpload;
-use serde::Deserialize;
 use vykar_types::error::{Result, VykarError};
 
 use super::conditional::{OCTET_STREAM, PreparedPut, prepare_put};
-use super::multipart::parse_s3_error_code;
+use super::error::{CompleteResultDoc, parse_s3_error_code};
 use super::{PRESIGN_DURATION, S3Backend};
 use crate::probe::{
     CREATE, CaseResult, Cleanup, LIST_AFTER_WRITE, Ledger, MPU_COMPLETE_RETRY, MPU_ON_EXISTING,
@@ -254,13 +253,6 @@ fn reduce_xml(s: &str) -> String {
         Some(code) => format!("{head} {code}"),
         None => format!("{head} <xml body omitted>"),
     }
-}
-
-/// Minimal view of a `CompleteMultipartUploadResult`.
-#[derive(Deserialize)]
-struct CompleteResultDoc {
-    #[serde(rename = "ETag")]
-    etag: Option<String>,
 }
 
 fn status_detail(status: u16, body: &str) -> (Option<String>, String) {

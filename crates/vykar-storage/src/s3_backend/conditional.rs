@@ -8,7 +8,7 @@ use md5::{Digest, Md5};
 use rusty_s3::S3Action;
 use vykar_types::error::{Result, VykarError};
 
-use super::multipart::{classify_s3_error, read_error_body};
+use super::error::{classify_s3_error, read_error_body};
 use super::services::ServiceStatus;
 use super::{PRESIGN_DURATION, S3Backend, s3_error};
 use crate::conditional::check_args;

@@ -6,7 +6,7 @@ use rusty_s3::S3Action;
 use rusty_s3::actions::{DeleteObjectsResponse, ErrorObject, ObjectIdentifier};
 use vykar_types::error::Result;
 
-use super::multipart::{classify_s3_error, is_retryable_s3_code, parse_s3_error_code};
+use super::error::{body_snippet, classify_s3_error, is_retryable_s3_code, parse_s3_error_code};
 use super::{PRESIGN_DURATION, S3Backend, s3_error};
 use crate::StorageBackend;
 use crate::retry::HttpRetryError;
@@ -138,11 +138,7 @@ fn handle_delete_objects_response(
         return Ok(ChunkOutcome::NotImplemented);
     }
     if !(200..300).contains(&status) {
-        let display_body = if body.len() > 1024 {
-            format!("{}...(truncated)", &body[..body.floor_char_boundary(1024)])
-        } else {
-            body.to_string()
-        };
+        let display_body = body_snippet(body);
         tracing::debug!("S3 DELETE_OBJECTS: HTTP {status}: {display_body}");
         return Err(classify_s3_error(status, code.as_deref()));
     }

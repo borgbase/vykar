@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Local, Utc};
 use vykar_core::app::service::HookedCommand;
+use vykar_core::app::views::format_mtime_nanos;
 use vykar_core::commands;
 use vykar_core::commands::find::{FileStatus, FindFilter, FindScope};
 use vykar_core::commands::restore::{RestoreOptions, RestoreRequest, RestoreSelection};
@@ -299,18 +300,6 @@ pub(super) fn handle_prune_repo(ctx: &mut WorkerContext, repo_name: String) {
         .send(AppCommand::RefreshRepoAfterAction { repo_name });
 }
 
-fn format_mtime_nanos(mtime_nanos: i64) -> String {
-    let secs = mtime_nanos.div_euclid(1_000_000_000);
-    let nsecs = mtime_nanos.rem_euclid(1_000_000_000) as u32;
-    match DateTime::<Utc>::from_timestamp(secs, nsecs) {
-        Some(dt) => dt
-            .with_timezone(&Local)
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string(),
-        None => String::new(),
-    }
-}
-
 pub(super) fn handle_find_files(ctx: &mut WorkerContext, repo_name: String, name_pattern: String) {
     // Built before the operation starts: a bad pattern is a user input error,
     // not a repository failure, so it never opens a repo.
@@ -349,7 +338,7 @@ pub(super) fn handle_find_files(ctx: &mut WorkerContext, repo_name: String, name
                 .or_default()
                 .push(FindResultRow {
                     path: tl.path.clone(),
-                    mtime: format_mtime_nanos(ah.hit.mtime),
+                    mtime: format_mtime_nanos(ah.hit.mtime, &Local).unwrap_or_default(),
                     size: format_bytes(ah.hit.size),
                     status: match ah.status {
                         FileStatus::Added => "Added".to_string(),

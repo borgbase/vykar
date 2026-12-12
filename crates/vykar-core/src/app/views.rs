@@ -291,6 +291,24 @@ pub fn format_last_snapshot(t: Option<DateTime<Utc>>) -> String {
     }
 }
 
+/// A file mtime, in nanoseconds since the epoch, as `YYYY-MM-DD HH:MM:SS`
+/// in timezone `tz`; `None` if chrono cannot represent it.
+///
+/// Euclidean division keeps pre-1970 times with a sub-second part valid:
+/// -0.5 s is (-1 s, 500_000_000 ns), not (0 s, -500_000_000 ns). Every `i64`
+/// (about 1677..2262) is in chrono's range, so `None` is not expected; each
+/// consumer keeps its own placeholder for it.
+#[must_use]
+pub fn format_mtime_nanos<Tz: chrono::TimeZone>(nanos: i64, tz: &Tz) -> Option<String>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let secs = nanos.div_euclid(1_000_000_000);
+    let nsecs = nanos.rem_euclid(1_000_000_000) as u32;
+    DateTime::<Utc>::from_timestamp(secs, nsecs)
+        .map(|dt| dt.with_timezone(tz).format("%Y-%m-%d %H:%M:%S").to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -392,5 +410,22 @@ mod tests {
         );
         // A future timestamp shows as an absolute time, not a negative age.
         assert!(format_last_snapshot(Some(now + chrono::Duration::hours(1))).contains('-'));
+    }
+
+    #[test]
+    fn format_mtime_nanos_pins_format() {
+        let fmt = |n| format_mtime_nanos(n, &Utc);
+        // Pre-1970 with a sub-second part floors instead of failing.
+        assert_eq!(fmt(-500_000_000).as_deref(), Some("1969-12-31 23:59:59"));
+        assert_eq!(fmt(-1).as_deref(), Some("1969-12-31 23:59:59"));
+        assert_eq!(fmt(-1_000_000_000).as_deref(), Some("1969-12-31 23:59:59"));
+        assert_eq!(fmt(0).as_deref(), Some("1970-01-01 00:00:00"));
+        assert_eq!(
+            fmt(1_700_000_000_500_000_000).as_deref(),
+            Some("2023-11-14 22:13:20")
+        );
+        // Saturated values from out-of-range filesystem timestamps display.
+        assert_eq!(fmt(i64::MIN).as_deref(), Some("1677-09-21 00:12:43"));
+        assert_eq!(fmt(i64::MAX).as_deref(), Some("2262-04-11 23:47:16"));
     }
 }

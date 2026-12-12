@@ -3,7 +3,7 @@ use std::cmp::Reverse;
 use chrono::Local;
 use comfy_table::{Cell, CellAlignment};
 
-use vykar_core::app::views::SnapshotRowView;
+use vykar_core::app::views::{SnapshotRowView, format_mtime_nanos};
 use vykar_core::commands;
 use vykar_core::repo::OpenOptions;
 use vykar_core::repo::control::CancelToken;
@@ -18,27 +18,6 @@ use vykar_core::app::passphrase::RepoPassphrase;
 fn normalize_path_filter(raw: &str) -> String {
     let s = raw.trim_prefix("./");
     s.trim_end_matches('/').to_string()
-}
-
-/// Split nanoseconds since the epoch into whole seconds and a non-negative
-/// sub-second part. Euclidean division keeps pre-1970 times with a
-/// sub-second part valid: -0.5 s is (-1, 500_000_000), not (0, -500_000_000).
-fn split_mtime_nanos(nanos: i64) -> (i64, u32) {
-    (
-        nanos.div_euclid(1_000_000_000),
-        nanos.rem_euclid(1_000_000_000) as u32,
-    )
-}
-
-/// `--long` mtime column in timezone `tz`; "-" if chrono cannot represent it.
-fn format_mtime_in<Tz: chrono::TimeZone>(nanos: i64, tz: &Tz) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
-    let (secs, nsecs) = split_mtime_nanos(nanos);
-    chrono::DateTime::<chrono::Utc>::from_timestamp(secs, nsecs)
-        .map(|dt| dt.with_timezone(tz).format("%Y-%m-%d %H:%M:%S").to_string())
-        .unwrap_or_else(|| "-".to_string())
 }
 
 pub(crate) fn run_snapshot_command(
@@ -89,7 +68,8 @@ pub(crate) fn run_snapshot_command(
                         vykar_core::snapshot::item::ItemType::RegularFile => "-",
                         vykar_core::snapshot::item::ItemType::Symlink => "l",
                     };
-                    let mtime = format_mtime_in(item.mtime, &Local);
+                    let mtime =
+                        format_mtime_nanos(item.mtime, &Local).unwrap_or_else(|| "-".to_string());
                     println!(
                         "{}{:04o} {:>10} {} {}",
                         type_char,
@@ -342,40 +322,4 @@ fn run_snapshot_find(
     }
 
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn split_mtime_nanos_floors_pre_epoch() {
-        assert_eq!(split_mtime_nanos(-500_000_000), (-1, 500_000_000));
-        assert_eq!(split_mtime_nanos(-1_000_000_000), (-1, 0));
-        assert_eq!(split_mtime_nanos(-1), (-1, 999_999_999));
-        assert_eq!(split_mtime_nanos(1_500_000_000), (1, 500_000_000));
-        assert_eq!(split_mtime_nanos(0), (0, 0));
-    }
-
-    #[test]
-    fn format_mtime_shows_pre_epoch_subsecond_times() {
-        // The old truncating split turned this into "-".
-        assert_eq!(
-            format_mtime_in(-500_000_000, &chrono::Utc),
-            "1969-12-31 23:59:59"
-        );
-        assert_eq!(
-            format_mtime_in(1_700_000_000_500_000_000, &chrono::Utc),
-            "2023-11-14 22:13:20"
-        );
-        // Saturated values from out-of-range filesystem timestamps display.
-        assert_eq!(
-            format_mtime_in(i64::MIN, &chrono::Utc),
-            "1677-09-21 00:12:43"
-        );
-        assert_eq!(
-            format_mtime_in(i64::MAX, &chrono::Utc),
-            "2262-04-11 23:47:16"
-        );
-    }
 }

@@ -231,40 +231,23 @@ pub fn run_command_with_timeout(cmd: &mut Command, timeout: Duration) -> std::io
         Ok(buf)
     });
 
-    let deadline = std::time::Instant::now() + timeout;
-    let poll_interval = Duration::from_millis(100);
-
-    loop {
-        match child.try_wait()? {
-            Some(status) => {
-                let stdout = stdout_thread
-                    .join()
-                    .map_err(|_| std::io::Error::other("stdout reader panicked"))??;
-                let stderr = stderr_thread
-                    .join()
-                    .map_err(|_| std::io::Error::other("stderr reader panicked"))??;
-                return Ok(Output {
-                    status,
-                    stdout,
-                    stderr,
-                });
-            }
-            None => {
-                if std::time::Instant::now() >= deadline {
-                    terminate_child(&mut child);
-                    let _ = child.wait();
-                    // Join reader threads (they'll finish once pipes close)
-                    let _ = stdout_thread.join();
-                    let _ = stderr_thread.join();
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        format!("command timed out after {} seconds", timeout.as_secs()),
-                    ));
-                }
-                std::thread::sleep(poll_interval);
-            }
-        }
-    }
+    let Some(status) = wait_until(&mut child, timeout)? else {
+        // Join reader threads (they'll finish once pipes close)
+        let _ = stdout_thread.join();
+        let _ = stderr_thread.join();
+        return Err(timed_out(timeout));
+    };
+    let stdout = stdout_thread
+        .join()
+        .map_err(|_| std::io::Error::other("stdout reader panicked"))??;
+    let stderr = stderr_thread
+        .join()
+        .map_err(|_| std::io::Error::other("stderr reader panicked"))??;
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 /// Run an already-configured `Command` with a timeout, inheriting stdout/stderr.
@@ -275,26 +258,41 @@ pub fn run_command_status_with_timeout(
     timeout: Duration,
 ) -> std::io::Result<ExitStatus> {
     let mut child = cmd.spawn()?;
+    wait_until(&mut child, timeout)?.ok_or_else(|| timed_out(timeout))
+}
 
+/// Poll `child` every 100 ms until it exits or `timeout` has passed.
+///
+/// Returns its exit status, or `None` when the timeout passed first: the
+/// child and its process group have then been terminated
+/// ([`terminate_child`]) and the child reaped. A `try_wait` error is
+/// returned at once, leaving the child running.
+fn wait_until(
+    child: &mut std::process::Child,
+    timeout: Duration,
+) -> std::io::Result<Option<ExitStatus>> {
     let deadline = std::time::Instant::now() + timeout;
     let poll_interval = Duration::from_millis(100);
 
     loop {
-        match child.try_wait()? {
-            Some(status) => return Ok(status),
-            None => {
-                if std::time::Instant::now() >= deadline {
-                    terminate_child(&mut child);
-                    let _ = child.wait();
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        format!("command timed out after {} seconds", timeout.as_secs()),
-                    ));
-                }
-                std::thread::sleep(poll_interval);
-            }
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
         }
+        if std::time::Instant::now() >= deadline {
+            terminate_child(child);
+            let _ = child.wait();
+            return Ok(None);
+        }
+        std::thread::sleep(poll_interval);
     }
+}
+
+/// The error both timed runners return when the command outlives `timeout`.
+fn timed_out(timeout: Duration) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        format!("command timed out after {} seconds", timeout.as_secs()),
+    )
 }
 
 /// Run a shell script with a timeout, inheriting stdout/stderr (no capture).

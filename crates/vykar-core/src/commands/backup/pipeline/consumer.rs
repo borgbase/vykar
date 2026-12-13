@@ -104,18 +104,21 @@ impl<'a> EntryDrain<'a> {
         // Draining remaining segments of a skipped file: release
         // their parts, count their closing messages.
         if self.segments_to_skip > 0 {
-            if let Ok(ProcessedEntry::FileSegment {
+            // An error here is fatal like any other (see `run_worker`):
+            // workers send soft read errors as `SegmentSkipped`.
+            let result = result?;
+            if let ProcessedEntry::FileSegment {
                 acquired_bytes,
                 last_part,
                 ..
-            }) = &result
+            } = result
             {
-                self.memory.release_stream(seq, *acquired_bytes);
-                if !*last_part {
+                self.memory.release_stream(seq, acquired_bytes);
+                if !last_part {
                     return Ok(());
                 }
             }
-            // SegmentSkipped / errors hold nothing.
+            // SegmentSkipped holds nothing.
             self.segments_to_skip -= 1;
             return Ok(());
         }
@@ -419,5 +422,67 @@ impl<'a> EntryDrain<'a> {
             )));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compress::Compression;
+
+    /// A fatal worker error for a later segment of a file whose earlier
+    /// segment was skipped must end the run, not count as a drained segment.
+    #[test]
+    fn worker_error_while_draining_skipped_segments_is_fatal() {
+        let (repo, mut ws) = crate::testutil::test_repo_with_session();
+        let mut stats = SnapshotStats::default();
+        let mut new_file_cache = FileCache::new();
+        let old_file_cache = RwLock::new(FileCache::new());
+        let mut listing = ListingWriter::new(repo.crypto().chunk_hasher(), Compression::None);
+        let mut dataless = DatalessTally::default();
+        let memory = MemoryBudget::for_pipeline(1024);
+        let mut drain = EntryDrain {
+            repo: &repo,
+            ws: &mut ws,
+            stats: &mut stats,
+            new_file_cache: &mut new_file_cache,
+            old_file_cache: &old_file_cache,
+            listing: &mut listing,
+            progress: None,
+            memory: &memory,
+            prefilter: None,
+            verbose: false,
+            dataless: &mut dataless,
+            large_file_accum: None,
+            segments_to_skip: 0,
+            dataless_files: 0,
+            dataless_dirs: 0,
+        };
+
+        // Segment 0 of 3 skipped: segments 1 and 2 are drained.
+        drain
+            .handle(
+                0,
+                Ok(ProcessedEntry::SegmentSkipped {
+                    segment_index: 0,
+                    num_segments: 3,
+                    path: "/src/large".into(),
+                    reason: "read failed".into(),
+                }),
+            )
+            .unwrap();
+        assert_eq!(drain.segments_to_skip, 2);
+
+        let err = drain
+            .handle(1, Err(VykarError::Other("worker panicked".into())))
+            .unwrap_err();
+        assert!(
+            matches!(&err, VykarError::Other(m) if m == "worker panicked"),
+            "{err}"
+        );
+        assert_eq!(
+            drain.segments_to_skip, 2,
+            "the error must not count as a drained segment"
+        );
     }
 }

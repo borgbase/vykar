@@ -252,16 +252,18 @@ impl WriteSession {
     /// its segments (recorded by position among the view's additions), or
     /// its table (binary search, no filter; see `IndexView::classify`),
     /// recorded by table position;
-    /// else (index edited after the session began: repair, tests) in the
-    /// live index by key. Records the reuse in the session delta and returns
-    /// the stored size; `None` when not found or the session has no delta.
+    /// else (index edited after the session began: repair, tests; or a
+    /// session without a view: an index without a head, such as one
+    /// rebuilt for repair) in the live index by key. Records the reuse in
+    /// the session delta and returns the stored size; `None` when not
+    /// found or the session has no delta.
     fn reuse_existing(&mut self, repo: &Repo, id: &ChunkId) -> Option<u32> {
         let delta = self.index_delta.as_mut()?;
         if let Some(stored_size) = self.chunks.session_new(&self.journal.entries, id) {
             delta.reused.insert_key(id);
             return Some(stored_size);
         }
-        if repo.chunk_index.is_modified() {
+        if repo.chunk_index.is_modified() || self.view.is_none() {
             let stored_size = repo.chunk_index.get(id)?.stored_size;
             delta.reused.insert_key(id);
             return Some(stored_size);

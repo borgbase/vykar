@@ -750,3 +750,47 @@ fn rebuild_after_removing_a_corrupt_chunk_leaves_it_out() {
     assert!(!kept.contains(&corrupt), "{kept:?}");
     assert_eq!(kept.len(), entries.len() - 1);
 }
+
+/// A write session over an index rebuilt for repair (no head, so the
+/// session has no view) reuses the chunks the rebuilt index holds by key
+/// instead of packing them again, and the commit accepts the reuse.
+/// Repair's item-level rewrites store their tree chunks this way.
+#[test]
+fn a_session_over_a_rebuilt_index_reuses_its_chunks() {
+    use crate::compress::Compression;
+    use crate::repo::WriteSessionOptions;
+    use crate::repo::pack::PackType;
+
+    let mut fx = Fx::new();
+    let content = data(1, 1000);
+    fx.write("a.bin", &content);
+    fx.backup("s1");
+    fx.delete_index();
+
+    let mut repo = commands::util::open_repo(
+        &fx.config,
+        pass(&fx.config),
+        OpenOptions::new().tolerate_broken_index(),
+        &CancelToken::new(),
+    )
+    .unwrap();
+    repo.load_chunk_index_for_repair(&CancelToken::new())
+        .unwrap();
+    assert!(!repo.chunk_index().is_modified());
+    let chunks = repo.chunk_index().len();
+
+    let mut ws = repo.begin_write_session(&WriteSessionOptions::default());
+    assert!(ws.dedup_prefilter().is_none(), "no view without a head");
+    let (id, stored_size, new) = ws
+        .store_chunk(&repo, &content, Compression::None, PackType::Data)
+        .unwrap();
+    assert!(!new, "the rebuilt index holds the chunk");
+    assert_eq!(
+        stored_size,
+        repo.chunk_index().get(&id).unwrap().stored_size
+    );
+    assert!(!ws.holds_unflushed_work(), "nothing was packed");
+
+    repo.unchecked_writer().save_session(ws).unwrap();
+    assert_eq!(repo.chunk_index().len(), chunks);
+}

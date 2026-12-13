@@ -274,25 +274,27 @@ impl LruHandles {
     }
 
     /// Return a mutable reference to the file handle for `file_idx`,
-    /// promoting it to most-recently-used.  Returns `None` if not cached.
-    fn get(&mut self, file_idx: usize) -> Option<&mut std::fs::File> {
+    /// promoting it to most-recently-used.  On a miss, `open` supplies the
+    /// handle; if the cache is full, the least-recently-used entry (front of
+    /// the vec) is evicted to make room.  An error from `open` leaves the
+    /// cache unchanged.
+    fn get_or_try_insert(
+        &mut self,
+        file_idx: usize,
+        open: impl FnOnce() -> Result<std::fs::File>,
+    ) -> Result<&mut std::fs::File> {
         if let Some(pos) = self.entries.iter().position(|(idx, _)| *idx == file_idx) {
             // Move to back (MRU position).
             let entry = self.entries.remove(pos);
             self.entries.push(entry);
-            Some(&mut self.entries.last_mut().expect("entry was just pushed").1)
         } else {
-            None
+            let file = open()?;
+            if self.entries.len() >= MAX_OPEN_FILES_PER_GROUP {
+                self.entries.remove(0); // evict LRU
+            }
+            self.entries.push((file_idx, file));
         }
-    }
-
-    /// Insert a handle for `file_idx`.  If the cache is full, evicts the
-    /// least-recently-used entry (front of the vec).
-    fn insert(&mut self, file_idx: usize, file: std::fs::File) {
-        if self.entries.len() >= MAX_OPEN_FILES_PER_GROUP {
-            self.entries.remove(0); // evict LRU
-        }
-        self.entries.push((file_idx, file));
+        Ok(&mut self.entries.last_mut().expect("entry was just pushed").1)
     }
 }
 
@@ -817,7 +819,7 @@ fn write_buf(
     counters: &WriteCounters,
     root: &Path,
 ) -> Result<()> {
-    if file_handles.get(file_idx).is_none() {
+    let fh = file_handles.get_or_try_insert(file_idx, || {
         let pf = files
             .get(file_idx)
             .ok_or_else(|| VykarError::Other(format!("file_idx {file_idx} out of range")))?;
@@ -827,17 +829,13 @@ fn write_buf(
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true);
         fs::set_nofollow(&mut opts);
-        let handle = opts.open(&full_path).map_err(|e| {
+        opts.open(&full_path).map_err(|e| {
             VykarError::Other(format!(
                 "failed to open {} for writing: {e}",
                 full_path.display()
             ))
-        })?;
-        file_handles.insert(file_idx, handle);
-    }
-    let fh = file_handles
-        .get(file_idx)
-        .ok_or_else(|| VykarError::Other("missing file handle in restore worker".into()))?;
+        })
+    })?;
     fs::write_all_at(fh, buf, offset)?;
     counters.wrote(file_idx, buf.len() as u64);
     Ok(())

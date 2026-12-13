@@ -1957,3 +1957,36 @@ fn execute_parallel_restore_reports_written_totals() {
         last = (files, bytes);
     }
 }
+
+/// A hit promotes the entry without calling `open`; a miss on a full cache
+/// evicts the least-recently-used entry; a failed `open` leaves the cache
+/// unchanged.
+#[test]
+fn lru_handles_get_or_try_insert_evicts_least_recently_used() {
+    let temp = tempdir().unwrap();
+    let handle = || Ok(tempfile::tempfile_in(temp.path()).unwrap());
+    let keys = |h: &LruHandles| h.entries.iter().map(|(idx, _)| *idx).collect::<Vec<_>>();
+    let mut handles = LruHandles::new();
+    for idx in 0..MAX_OPEN_FILES_PER_GROUP {
+        handles.get_or_try_insert(idx, handle).unwrap();
+    }
+    assert_eq!(
+        keys(&handles),
+        (0..MAX_OPEN_FILES_PER_GROUP).collect::<Vec<_>>()
+    );
+
+    handles
+        .get_or_try_insert(0, || panic!("a hit must not open"))
+        .unwrap();
+    let err = handles.get_or_try_insert(100, || Err(VykarError::Other("open failed".into())));
+    assert!(err.is_err());
+    let mut expected: Vec<usize> = (1..MAX_OPEN_FILES_PER_GROUP).collect();
+    expected.push(0);
+    assert_eq!(keys(&handles), expected);
+
+    handles.get_or_try_insert(100, handle).unwrap();
+    expected.remove(0);
+    expected.push(100);
+    assert_eq!(keys(&handles), expected);
+    assert_eq!(handles.entries.len(), MAX_OPEN_FILES_PER_GROUP);
+}

@@ -505,7 +505,7 @@ Packs are in increasing pack-ID order, every pack has at least one entry, entrie
 #### Data Packs vs Tree Packs
 
 Two separate `PackWriter` instances:
-- **Data packs** — file content chunks. Dynamic target size. Assembled in heap `Vec<u8>` buffers.
+- **Data packs** — file content chunks. Dynamic target size. Streamed to a temp file in the repository where the backend supports it (local), otherwise assembled in heap `Vec<u8>` buffers.
 - **Tree packs** — item-stream metadata. Fixed at `min(min_pack_size, 4 MiB)` and assembled in heap `Vec<u8>` buffers.
 
 #### Dynamic Pack Sizing
@@ -526,14 +526,29 @@ target = clamp(min_pack_size * sqrt(num_data_packs / 50), min_pack_size, max_pac
 
 `max_pack_size` has a hard ceiling of **512 MiB**. Values above that are rejected at repository init/open.
 
-| Data packs in repo | Target pack size |
-|--------------------|------------------|
-| < 50               | 32 MiB (floor)   |
-| 200                | 64 MiB           |
-| 800                | 128 MiB          |
-| 1,800+             | 192 MiB (default cap) |
+A backup that cannot stream data packs to the backend (REST, S3, SFTP, and a local repository with an upload rate limit) holds each pack on the heap until it is uploaded, the filling one and the few waiting for an upload slot. There the target stops at **96 MiB** (`HEAP_PACK_TARGET_MAX`), whatever `max_pack_size` says; a `min_pack_size` above 96 MiB still applies. The cap is applied when a session computes its target and is not stored, so clients with and without it can write to the same repository.
 
-If you raise `max_pack_size`, target size can grow further, up to the 512 MiB hard ceiling.
+| Data packs in repo | Target, streamed packs (local) | Target, heap packs (REST, S3, SFTP, rate-limited local) |
+|--------------------|--------------------------------|-------------------------------------|
+| < 50               | 32 MiB (floor)                 | 32 MiB (floor)                      |
+| 200                | 64 MiB                         | 64 MiB                              |
+| 450                | 96 MiB                         | 96 MiB (cap)                        |
+| 800                | 128 MiB                        | 96 MiB                              |
+| 1,800+             | 192 MiB (default `max_pack_size`) | 96 MiB                         |
+
+If you raise `max_pack_size`, the target of streamed packs can grow further, up to the 512 MiB hard ceiling.
+
+The cap follows a measurement with the pack size pinned (10 GiB corpus, full backup, 40 ms RTT, relative to 192 MiB packs):
+
+| Pack size | S3 peak memory | S3 wall time | REST peak memory | REST wall time |
+|-----------|----------------|--------------|------------------|----------------|
+| 192 MiB   | 703 MiB        | 20.6 s       | 652 MiB          | 18.8 s         |
+| 96 MiB    | −30%           | +3.8%        | −33%             | −0.8%          |
+| 64 MiB    | −44%           | +5.4%        | −42%             | +0.4%          |
+| 32 MiB    | −60%           | +12.3%       | −60%             | +5.2%          |
+| 16 MiB    | −68%           | +74%         | −66%             | +26%           |
+
+An incremental backup with about 180 MiB of new data was 9–13% faster at 64–96 MiB than at 192 MiB, and a restore from S3 took the same time from 64 MiB packs as from 192 MiB packs.
 
 `num_data_packs` is computed at `open()` by counting distinct `pack_id` values in the ChunkIndex (zero extra I/O). During a backup session, the target is recalculated after each data-pack flush, so the first large backup benefits from scaling immediately.
 

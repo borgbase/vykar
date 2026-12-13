@@ -557,6 +557,45 @@ fn streamed_data_pack_is_committed_then_journaled() {
     drop(ws);
 }
 
+/// The retarget after a data pack flush stops at `HEAP_PACK_TARGET_MAX` for a
+/// session that buffers its packs and at `max_pack_size` for one that
+/// streams them, as the target at the session's begin does.
+#[test]
+fn flush_retarget_caps_heap_packs_only() {
+    use crate::compress::Compression;
+    use crate::repo::pack::{HEAP_PACK_TARGET_MAX, PackType};
+
+    // Far up the ramp, so the ceiling decides the target.
+    const MANY_PACKS: usize = 1 << 40;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut repo, ws) = test_repo_with_session();
+    drop(ws);
+    repo.storage = std::sync::Arc::new(
+        vykar_storage::local_backend::LocalBackend::new(dir.path().to_str().unwrap()).unwrap(),
+    );
+    let max_pack_size = repo.config.max_pack_size;
+    assert!(max_pack_size > HEAP_PACK_TARGET_MAX);
+
+    for (stream_data_packs, expected) in [(false, HEAP_PACK_TARGET_MAX), (true, max_pack_size)] {
+        let mut ws = repo.begin_write_session(&WriteSessionOptions {
+            stream_data_packs,
+            ..Default::default()
+        });
+        ws.persisted_pack_count = MANY_PACKS;
+        let chunk = [u8::from(stream_data_packs); 16];
+        ws.store_chunk(&repo, &chunk, Compression::None, PackType::Data)
+            .unwrap();
+        ws.flush_writer_async(&repo, PackType::Data).unwrap();
+        assert_eq!(
+            ws.data_pack_target(),
+            expected as usize,
+            "stream_data_packs={stream_data_packs}"
+        );
+        ws.flush_packs(&repo).unwrap();
+        drop(ws);
+    }
+}
+
 /// Stores a pack, releases its buffer, then blocks until the gate opens,
 /// like an HTTP backend waiting on a slow completion.
 struct ReleaseThenBlock {

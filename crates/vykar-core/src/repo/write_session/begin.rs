@@ -87,6 +87,7 @@ impl Repo {
             num_packs,
             self.config.min_pack_size,
             self.config.max_pack_size,
+            !opts.stream_data_packs,
         );
         let tree_target = compute_tree_pack_target(self.config.min_pack_size);
         let mut ws = WriteSession::new(

@@ -115,7 +115,7 @@ Each entry in the `repositories` list accepts the following fields. `url` is the
 | `label` | — | string | Human label for `--repo` targeting. Must be unique |
 | `allow_insecure_http` | `false` | bool | Allow plaintext HTTP (required for `http://` and `s3+http://` URLs) |
 | `min_pack_size` | 32 MiB (33554432) | integer (bytes) | Minimum pack file size |
-| `max_pack_size` | 192 MiB (201326592) | integer (bytes) | Maximum pack file size (hard ceiling: 512 MiB) |
+| `max_pack_size` | 192 MiB (201326592) | integer (bytes) | Maximum pack file size (hard ceiling: 512 MiB). REST, S3 and SFTP repositories, and local ones with `upload_mib_per_sec` set, hold packs in memory until they are uploaded and stop at 96 MiB, even when this is set higher; see [Dynamic Pack Sizing](/architecture#dynamic-pack-sizing) |
 
 Every repository is addressed by its label, or by its URL when it has none —
 `--repo`, the GUI selector, and the daemon's per-repo schedule rows all use that

@@ -1133,6 +1133,7 @@ fn index_reload_resets_session_counter() {
         repo.chunk_index().count_distinct_packs(),
         1024,
         8192,
+        true,
     );
     assert_eq!(
         target_after_reload, expected,
@@ -1313,7 +1314,7 @@ fn initial_session_seed_includes_tree_packs() {
     // The target should match compute_data_pack_target(total_packs, ...) —
     // i.e. it includes tree packs in the count. This documents the current
     // behavior rather than asserting the ideal (data-only) behavior.
-    let expected = crate::repo::pack::compute_data_pack_target(total_packs, 1024, 8192);
+    let expected = crate::repo::pack::compute_data_pack_target(total_packs, 1024, 8192, true);
     assert_eq!(
         target, expected,
         "initial session target should be based on all packs (data + tree)"

@@ -350,6 +350,19 @@ limits:
 - `upload_mib_per_sec` and `download_mib_per_sec` cap backend throughput in MiB/s (an average; the link still sees short full-speed bursts per pack).
 - If this is too slow, raise `upload_mib_per_sec` first, then increase `connections`.
 
+On REST, S3 and SFTP repositories a backup holds a few data packs in memory until they are uploaded, so peak memory follows the pack size. To use the least memory, create the repository with 64 MiB packs:
+
+```yaml
+repositories:
+  - url: "s3://s3.us-east-1.amazonaws.com/my-bucket/vykar"
+    max_pack_size: 67108864   # 64 MiB
+```
+
+- 64 MiB is the most memory-efficient setting: in our measurements a full backup peaked 10–20% lower than at the default limit of 96 MiB for these backends, at the same speed on REST and about 1.5% slower on S3.
+- Smaller packs save more memory but slow full backups down (32 MiB: 5–12% slower than 192 MiB packs; 16 MiB: 26–74% slower).
+- The pack sizes are read by `vykar init` and stored in the repository; changing them in the config later has no effect on an existing repository.
+- Local repositories write packs straight to disk and do not need this.
+
 
 ## Network-Aware Backups
 

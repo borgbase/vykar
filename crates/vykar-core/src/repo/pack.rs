@@ -733,12 +733,27 @@ pub fn scan_pack_blobs(storage: &dyn StorageBackend, pack_id: &PackId) -> Result
     scan_pack_blobs_bytes(&pack_data)
 }
 
-/// Compute the dynamic target pack size for data packs.
+/// Ceiling on the data pack target of a session that holds its data packs on
+/// the heap until they are uploaded (every backend without a staged put).
+/// Such a session's peak memory is a few times the target, and packs above
+/// this size bought no speed on REST and under 4% on S3 at 40 ms RTT. A
+/// larger `min_pack_size` still wins.
+pub const HEAP_PACK_TARGET_MAX: u32 = 96 * 1024 * 1024;
+
+/// Compute the dynamic target pack size for data packs. `heap_packs` says
+/// that the session buffers its data packs in memory instead of streaming
+/// them to the backend, which limits the target to [`HEAP_PACK_TARGET_MAX`].
 pub fn compute_data_pack_target(
     num_data_packs: usize,
     min_pack_size: u32,
     max_pack_size: u32,
+    heap_packs: bool,
 ) -> usize {
+    let max_pack_size = if heap_packs {
+        max_pack_size.min(HEAP_PACK_TARGET_MAX)
+    } else {
+        max_pack_size
+    };
     let min = f64::from(min_pack_size);
     // `clamp` panics on `min > max`, which an unchecked `config` can hold.
     let max = f64::from(max_pack_size.max(min_pack_size));
@@ -1679,7 +1694,7 @@ mod tests {
     fn compute_data_pack_target_min_above_max_does_not_panic() {
         let (min, max) = (64 * 1024 * 1024u32, 32 * 1024 * 1024u32);
         for n in [0, 50, 10_000] {
-            assert_eq!(compute_data_pack_target(n, min, max), min as usize);
+            assert_eq!(compute_data_pack_target(n, min, max, false), min as usize);
         }
     }
 
@@ -1689,30 +1704,77 @@ mod tests {
         let max = 192 * 1024 * 1024u32; // 192 MiB
 
         // At 0 packs: clamped to min
-        assert_eq!(compute_data_pack_target(0, min, max), min as usize);
+        assert_eq!(compute_data_pack_target(0, min, max, false), min as usize);
 
         // At 50 packs: min * sqrt(50/50) = min * 1 = min
-        assert_eq!(compute_data_pack_target(50, min, max), min as usize);
+        assert_eq!(compute_data_pack_target(50, min, max, false), min as usize);
 
         // At 200 packs: min * sqrt(200/50) = min * 2 = 64 MiB
-        assert_eq!(compute_data_pack_target(200, min, max), 64 * 1024 * 1024);
+        assert_eq!(
+            compute_data_pack_target(200, min, max, false),
+            64 * 1024 * 1024
+        );
 
         // At 800 packs: min * sqrt(800/50) = min * 4 = 128 MiB
-        assert_eq!(compute_data_pack_target(800, min, max), 128 * 1024 * 1024);
+        assert_eq!(
+            compute_data_pack_target(800, min, max, false),
+            128 * 1024 * 1024
+        );
 
         // At 1800 packs: min * sqrt(1800/50) = min * 6 = 192 MiB (max)
-        assert_eq!(compute_data_pack_target(1800, min, max), 192 * 1024 * 1024);
+        assert_eq!(
+            compute_data_pack_target(1800, min, max, false),
+            192 * 1024 * 1024
+        );
 
         // Beyond max: clamped
-        assert_eq!(compute_data_pack_target(10_000, min, max), max as usize);
+        assert_eq!(
+            compute_data_pack_target(10_000, min, max, false),
+            max as usize
+        );
 
         // Monotonic increase
         let mut prev = 0;
         for n in [0, 10, 50, 100, 200, 400, 800, 1600, 3200] {
-            let t = compute_data_pack_target(n, min, max);
+            let t = compute_data_pack_target(n, min, max, false);
             assert!(t >= prev, "target should be monotonically non-decreasing");
             prev = t;
         }
+    }
+
+    /// Heap-held packs follow the same ramp up to [`HEAP_PACK_TARGET_MAX`]
+    /// and stop there; `max_pack_size` below it and `min_pack_size` above
+    /// it are kept.
+    #[test]
+    fn compute_data_pack_target_caps_heap_packs() {
+        const MIB: u32 = 1024 * 1024;
+        let (min, max) = (32 * MIB, 192 * MIB);
+        for n in [0, 50, 200, 450] {
+            assert_eq!(
+                compute_data_pack_target(n, min, max, true),
+                compute_data_pack_target(n, min, max, false),
+                "n={n}"
+            );
+        }
+        assert_eq!(
+            compute_data_pack_target(450, min, max, true),
+            96 * MIB as usize
+        );
+        for n in [800, 1800, 10_000, usize::MAX] {
+            assert_eq!(
+                compute_data_pack_target(n, min, max, true),
+                HEAP_PACK_TARGET_MAX as usize,
+                "n={n}"
+            );
+        }
+        assert_eq!(
+            compute_data_pack_target(10_000, min, 64 * MIB, true),
+            64 * MIB as usize
+        );
+        assert_eq!(
+            compute_data_pack_target(10_000, 128 * MIB, max, true),
+            128 * MIB as usize
+        );
     }
 
     #[test]

@@ -39,10 +39,17 @@ fuzz_target!(|data: &[u8]| {
     }
 
     for packs in [0, 1, 50, 10_000, usize::MAX] {
-        let target = compute_data_pack_target(packs, config.min_pack_size, config.max_pack_size);
-        if config.min_pack_size <= config.max_pack_size {
-            assert!(target >= config.min_pack_size as usize);
-            assert!(target <= config.max_pack_size as usize);
+        for heap_packs in [false, true] {
+            let target = compute_data_pack_target(
+                packs,
+                config.min_pack_size,
+                config.max_pack_size,
+                heap_packs,
+            );
+            if config.min_pack_size <= config.max_pack_size {
+                assert!(target >= config.min_pack_size as usize);
+                assert!(target <= config.max_pack_size as usize);
+            }
         }
     }
     let _ = compute_tree_pack_target(config.min_pack_size);

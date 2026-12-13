@@ -509,6 +509,7 @@ impl WriteSession {
                 total,
                 repo.config.min_pack_size,
                 repo.config.max_pack_size,
+                !self.stream_data_packs,
             );
             self.data_pack_writer.set_target_size(new_target);
             self.memory.set_pack_target(new_target);

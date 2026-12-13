@@ -260,18 +260,23 @@ fn options(
     xattrs: Option<&RawScalar>,
     defaults: &SourceDefaultsView,
 ) -> SharedString {
+    use crate::defaults::{BUILTIN_GIT_IGNORE, BUILTIN_ONE_FILE_SYSTEM, BUILTIN_XATTRS};
     let toggles = [
         (
             "one_file_system",
             one_file_system.or(defaults.one_file_system.as_ref()),
-            false,
+            BUILTIN_ONE_FILE_SYSTEM,
         ),
         (
             "git_ignore",
             git_ignore.or(defaults.git_ignore.as_ref()),
-            false,
+            BUILTIN_GIT_IGNORE,
         ),
-        ("xattrs", xattrs.or(defaults.xattrs.as_ref()), true),
+        (
+            "xattrs",
+            xattrs.or(defaults.xattrs.as_ref()),
+            BUILTIN_XATTRS,
+        ),
     ];
     let mut out = Vec::new();
     for (name, value, default) in toggles {

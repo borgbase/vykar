@@ -42,7 +42,7 @@ export component AdvancedPage inherits Rectangle {
             }
             Button {
                 text: "Discard changes";
-                enabled: root.editor_dirty;
+                enabled: root.editor_dirty && !root.form_save_pending;
                 clicked => { root.discard_clicked(); }
             }
             Button {
@@ -89,7 +89,7 @@ export component AdvancedPage inherits Rectangle {
             }
         }
         if root.form_save_pending: Text {
-            text: "A form save is pending; the editor is read-only until it finishes.";
+            text: "The editor is read-only until the current save finishes.";
             color: Style.secondary;
             wrap: word-wrap;
         }

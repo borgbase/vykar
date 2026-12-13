@@ -211,7 +211,18 @@ export component PassphraseStep inherits VerticalLayout {
         wrap: word-wrap;
     }
 
-    if FormState.ar_target == 1: GridLayout {
+    if FormState.saved_passphrase_source != 0: CheckBox {
+        text: "Use default passphrase settings";
+        checked <=> FormState.ar_inherit_passphrase;
+        enabled: root.inputs_enabled;
+    }
+    if FormState.ar_inherit_passphrase: Note {
+        text: (FormState.saved_passphrase_source == 2
+            ? "Vykar will run the command saved in Backup defaults."
+            : "Vykar will use the passphrase saved in Backup defaults.")
+            + (FormState.ar_target == 1 ? " Keep a separate copy of the passphrase somewhere safe." : "");
+    }
+    if !FormState.ar_inherit_passphrase && FormState.ar_target == 1: GridLayout {
         spacing: 8px;
         Row {
             FieldLabel { text: "Passphrase"; }
@@ -230,11 +241,11 @@ export component PassphraseStep inherits VerticalLayout {
             }
         }
     }
-    if FormState.ar_target == 1: Note {
+    if !FormState.ar_inherit_passphrase && FormState.ar_target == 1: Note {
         text: "The passphrase is stored in the configuration file, which only your user can read. Without it the backups cannot be restored: if both the file and your copy of the passphrase are lost, so are the backups. Keep a copy somewhere safe.";
     }
 
-    if FormState.ar_target == 2: HorizontalLayout {
+    if !FormState.ar_inherit_passphrase && FormState.ar_target == 2: HorizontalLayout {
         spacing: 8px;
         FieldLabel { text: "Passphrase of this repository"; }
         LineEdit {

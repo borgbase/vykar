@@ -13,12 +13,12 @@ export component SourceDetails inherits VerticalLayout {
     }
     if root.source.detail_excludes != "": VerticalLayout {
         spacing: 2px;
-        Text { text: "Exclusions"; font-weight: 700; color: Style.secondary; }
+        Text { text: "Exclude patterns"; font-weight: 700; color: Style.secondary; }
         Text { text: root.source.detail_excludes; wrap: word-wrap; }
     }
     if root.source.detail_exclude_if_present != "": VerticalLayout {
         spacing: 2px;
-        Text { text: "Exclude if present"; font-weight: 700; color: Style.secondary; }
+        Text { text: "Skip folders containing"; font-weight: 700; color: Style.secondary; }
         Text { text: root.source.detail_exclude_if_present; wrap: word-wrap; }
     }
     if root.source.detail_flags != "": VerticalLayout {
@@ -44,7 +44,7 @@ export component SourceDetails inherits VerticalLayout {
     if root.source.detail_retention != "": VerticalLayout {
         spacing: 2px;
         Text { text: "Snapshot retention"; font-weight: 700; color: Style.secondary; }
-        Text { text: root.source.detail_retention; }
+        Text { text: root.source.detail_retention; wrap: word-wrap; }
     }
 }
 

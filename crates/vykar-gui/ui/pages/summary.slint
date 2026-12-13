@@ -1,3 +1,4 @@
+import { FormState } from "../components/config_forms.slint";
 import { Style, PageTitle } from "../components/style.slint";
 import { VerticalBox, Button, ListView, Palette } from "std-widgets.slint";
 import { RepoInfo, SourceInfo } from "../components/types.slint";
@@ -7,38 +8,17 @@ import { RepoErrorBanner } from "../components/repo_banner.slint";
 component MetricCard inherits Rectangle {
     in property <string> caption;
     in property <string> value;
-    in property <bool> clickable: false;
-    callback clicked();
-
+    in property <string> detail;
     background: Palette.alternate-background;
     border-radius: 6px;
-    min-height: 70px;
     horizontal-stretch: 1;
-
-    if root.clickable: TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-
-    // Hover reveals the full value when the card elides it.
-    if root.value != "": Tooltip {
-        text: @markdown("\{root.caption}: \{root.value}");
-    }
-
     VerticalLayout {
         padding: 10px;
-        spacing: 4px;
-        Text {
-            text: root.caption;
-            color: Style.secondary;
-        }
-        Text {
-            text: root.value + (root.clickable ? " ›" : "");
-            color: root.clickable ? Style.link : Palette.foreground;
-            font-size: 16px;
-            font-weight: 700;
-            overflow: elide;
-        }
+        spacing: 5px;
+        alignment: start;
+        Text { text: root.caption; color: Style.secondary; wrap: word-wrap; }
+        Text { text: root.value; font-size: 16px; font-weight: 700; wrap: word-wrap; }
+        Text { text: root.detail; color: Style.secondary; wrap: word-wrap; }
     }
 }
 
@@ -49,7 +29,7 @@ component RecentRow inherits HorizontalLayout {
     spacing: 12px;
     padding: 6px;
     Text {
-        width: 19%;
+        width: 15%;
         text: root.header ? "ID" : root.cells[0].text;
         font-weight: root.header ? 700 : 400;
         overflow: elide;
@@ -61,15 +41,21 @@ component RecentRow inherits HorizontalLayout {
         overflow: elide;
     }
     Text {
+        width: 20%;
+        text: root.header ? "Source" : root.cells[2].text;
+        font-weight: root.header ? 700 : 400;
+        overflow: elide;
+    }
+    Text {
         width: 16%;
-        text: root.header ? "Files" : root.cells[2].text;
+        text: root.header ? "Files" : root.cells[3].text;
         font-weight: root.header ? 700 : 400;
         horizontal-alignment: right;
         overflow: elide;
     }
     Text {
         width: 22%;
-        text: root.header ? "Original size" : root.cells[3].text;
+        text: root.header ? "Original size" : root.cells[4].text;
         font-weight: root.header ? 700 : 400;
         horizontal-alignment: right;
         overflow: elide;
@@ -96,9 +82,11 @@ export component SummaryPage inherits Rectangle {
     in property <bool> show_schedule_hint;
 
     callback backup_clicked();
+    callback view_log();
     callback retry_clicked();
     callback view_all_snapshots_clicked();
     callback view_all_sources_clicked();
+    callback retention_clicked();
     callback schedule_clicked();
     callback toggle_source_expanded(int);
     callback backup_source(int);
@@ -144,9 +132,10 @@ export component SummaryPage inherits Rectangle {
 
         // Error state: banner + Retry, replacing the metrics/snapshots/sources.
         if root.repo.has_error: RepoErrorBanner {
-            vertical-stretch: 1;
+            vertical-stretch: 0;
             error: root.repo.error;
             operation_busy: root.operation_busy;
+            view_log => { root.view_log(); }
             retry_clicked => { root.retry_clicked(); }
         }
 
@@ -176,17 +165,42 @@ export component SummaryPage inherits Rectangle {
 
         // Metric cards
         if !root.repo.has_error: HorizontalLayout {
+            vertical-stretch: 0;
             spacing: 10px;
-            MetricCard { caption: "Snapshots"; value: root.repo.snapshots; }
-            MetricCard { caption: "Stored data"; value: root.repo.size; }
-            MetricCard { caption: "Last snapshot"; value: root.repo.last_snapshot; }
             MetricCard {
-                caption: "Schedule";
-                value: root.repo.schedule;
-                clickable: true;
-                clicked => { root.schedule_clicked(); }
+                caption: "Last snapshot";
+                value: root.repo.snapshots == "0" ? "None yet" : root.repo.last_snapshot;
+                detail: root.repo.snapshots == "1" ? "1 snapshot" : root.repo.snapshots + " snapshots";
+            }
+            MetricCard { caption: "Original size"; value: root.repo.original; detail: "Across snapshots"; }
+            MetricCard { caption: "Compressed size"; value: root.repo.compressed; detail: "Across snapshots · " + root.repo.compression_change; }
+            MetricCard { caption: "Stored data"; value: root.repo.size; detail: root.repo.chunks; }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            vertical-stretch: 0;
+            Button { text: "Schedule ›"; clicked => { root.schedule_clicked(); } }
+            Text {
+                text: root.repo.schedule + (FormState.rs_present && root.repo.schedule != "—"
+                    ? (FormState.rs_schedule.saved_inherit ? " · Default" : " · Custom") : "");
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                wrap: word-wrap;
             }
         }
+
+        if FormState.rs_present: HorizontalLayout {
+            spacing: 12px;
+            vertical-stretch: 0;
+            Button { text: "Snapshot retention ›"; clicked => { root.retention_clicked(); } }
+            Text {
+                text: FormState.rs_retention_brief + (FormState.rs_retention.saved_inherit ? " · Default" : " · Custom");
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                wrap: word-wrap;
+            }
+        }
+        if root.repo.has_error: Rectangle { vertical-stretch: 1; }
 
         if !root.repo.has_error: VerticalLayout {
             spacing: 4px;

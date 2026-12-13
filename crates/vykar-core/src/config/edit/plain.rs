@@ -213,9 +213,23 @@ fn set(node: &mut PlainNode, key: &str, value: PlainNode) -> Result<(), EditErro
     let entries = ensure_map(node)?;
     match find_mut(entries, key) {
         Some(slot) => *slot = value,
-        None => entries.push((PlainNode::str(key), value)),
+        None => insert_new(entries, key, value),
     }
     Ok(())
+}
+
+/// As `splice::set_key` places it: a new key goes before the first list,
+/// which only the root holds; a new list goes last.
+fn insert_new(entries: &mut Entries, key: &str, value: PlainNode) {
+    let is_list = |name: &str| matches!(name, "repositories" | "sources");
+    let at = if is_list(key) {
+        None
+    } else {
+        entries
+            .iter()
+            .position(|(k, _)| matches!(k, PlainNode::Str(name) if is_list(name)))
+    };
+    entries.insert(at.unwrap_or(entries.len()), (PlainNode::str(key), value));
 }
 
 /// Remove the key; a mapping left empty reads back as null.
@@ -333,7 +347,7 @@ fn new_repository_node(n: &NewRepository, mode: Option<&str>) -> PlainNode {
 fn list_mut<'a>(root: &'a mut PlainNode, key: &str) -> Result<&'a mut PlainNode, EditError> {
     let entries = ensure_map(root)?;
     if find_mut(entries, key).is_none() {
-        entries.push((PlainNode::str(key), PlainNode::Null));
+        insert_new(entries, key, PlainNode::Null);
     }
     find_mut(entries, key).ok_or(INTERNAL)
 }
@@ -465,13 +479,17 @@ fn update_repository(
         }
     }
 
-    field(entry, "compression", &form.compression, |c| {
-        let mut pairs = vec![("algorithm", PlainNode::str(c.algorithm.as_str()))];
-        if let Some(level) = c.zstd_level {
-            pairs.push(("zstd_level", PlainNode::Int(i128::from(level))));
-        }
-        map_of(pairs)
-    })
+    field(entry, "schedule", &form.schedule, schedule_node)?;
+    field(entry, "retention", &form.retention, retention_node)?;
+    field(entry, "compression", &form.compression, compression_node)
+}
+
+fn compression_node(c: &super::forms::CompressionForm) -> PlainNode {
+    let mut pairs = vec![("algorithm", PlainNode::str(c.algorithm.as_str()))];
+    if let Some(level) = c.zstd_level {
+        pairs.push(("zstd_level", PlainNode::Int(i128::from(level))));
+    }
+    map_of(pairs)
 }
 
 fn str_seq(items: &[String]) -> PlainNode {
@@ -528,6 +546,9 @@ fn source_form_nodes(form: &SourceForm) -> Vec<(&'static str, PlainNode)> {
     }
     if let FieldEdit::Set(b) = form.xattrs {
         pairs.push(("xattrs", xattrs_node(b)));
+    }
+    if let FieldEdit::Set(v) = &form.retention {
+        pairs.push(("retention", retention_node(v)));
     }
     if let FieldEdit::Set(v) = &form.repos
         && !v.is_empty()
@@ -603,6 +624,7 @@ fn update_source(root: &mut PlainNode, index: usize, form: &SourceForm) -> Resul
         PlainNode::Bool(*b)
     })?;
     field(entry, "xattrs", &form.xattrs, |b| xattrs_node(*b))?;
+    field(entry, "retention", &form.retention, retention_node)?;
     list_or_absent(entry, "repos", &form.repos)
 }
 
@@ -636,6 +658,35 @@ fn convert_plain_sources(
     Ok(())
 }
 
+fn default_source(root: &mut PlainNode, source: &PassphraseSource) -> Result<(), EditError> {
+    let secret = match source {
+        PassphraseSource::Stored(p) => Some(("passphrase", p.as_str())),
+        PassphraseSource::Command(c) => Some(("passcommand", c.as_str())),
+        PassphraseSource::Prompt => None,
+    };
+    if encryption_state(root) == EncryptionState::Absent {
+        if let Some(pair) = secret {
+            set(root, "encryption", new_encryption(None, Some(pair)))?;
+        } else {
+            remove(root, "encryption");
+        }
+        return Ok(());
+    }
+    let enc = find_mut(ensure_map(root)?, "encryption").ok_or(INTERNAL)?;
+    if let Some((key, value)) = secret {
+        set(enc, key, PlainNode::str(value))?;
+    }
+    for key in ["passphrase", "passcommand"] {
+        if secret.is_none_or(|(selected, _)| selected != key) {
+            remove(enc, key);
+        }
+    }
+    if *enc == PlainNode::Null {
+        remove(root, "encryption");
+    }
+    Ok(())
+}
+
 /// The data `apply` must produce: `edit` applied to `old`.
 pub(super) fn model_apply(old: &PlainNode, edit: &ConfigEdit) -> Result<PlainNode, EditError> {
     let mut root = old.clone();
@@ -645,6 +696,21 @@ pub(super) fn model_apply(old: &PlainNode, edit: &ConfigEdit) -> Result<PlainNod
             set(&mut root, "retention", retention_node(f))?;
         }
         ConfigEdit::SetRetention(_) => remove(&mut root, "retention"),
+        ConfigEdit::UpdateDefaults(f) => {
+            list_or_absent(&mut root, "exclude_patterns", &f.exclude_patterns)?;
+            list_or_absent(&mut root, "exclude_if_present", &f.exclude_if_present)?;
+            field(&mut root, "one_file_system", &f.one_file_system, |b| {
+                PlainNode::Bool(*b)
+            })?;
+            field(&mut root, "git_ignore", &f.git_ignore, |b| {
+                PlainNode::Bool(*b)
+            })?;
+            field(&mut root, "xattrs", &f.xattrs, |b| xattrs_node(*b))?;
+            field(&mut root, "compression", &f.compression, compression_node)?;
+            if let Some(source) = &f.passphrase_source {
+                default_source(&mut root, source)?;
+            }
+        }
         ConfigEdit::SetSchedule(Some(f)) => set(&mut root, "schedule", schedule_node(f))?,
         ConfigEdit::SetSchedule(None) => remove(&mut root, "schedule"),
         ConfigEdit::UpdateRepository { index, form } => {

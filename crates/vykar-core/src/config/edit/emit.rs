@@ -87,6 +87,10 @@ pub(super) fn block(
     };
     match value {
         Value::Map(entries) => {
+            // An explicit empty retention override keeps all snapshots.
+            if key == "retention" && entries.is_empty() {
+                return Ok(format!("{pad}{key}: {{}}\n"));
+            }
             if entries.is_empty() {
                 return Err(EditError::Internal("an empty mapping cannot be written"));
             }
@@ -110,6 +114,16 @@ pub(super) fn block(
     }
 }
 
+pub(super) fn item_prefix(dash_indent: usize, content_indent: usize) -> Result<String, EditError> {
+    let gap = content_indent
+        .checked_sub(dash_indent + 1)
+        .filter(|g| *g > 0)
+        .ok_or(EditError::Internal(
+            "a list item has no room after its dash",
+        ))?;
+    Ok(format!("{}-{}", " ".repeat(dash_indent), " ".repeat(gap)))
+}
+
 /// One sequence item: the dash at `dash_indent`, the content at
 /// `content_indent`. `field` names the list in errors.
 pub(super) fn item(
@@ -119,13 +133,7 @@ pub(super) fn item(
     content_indent: usize,
     step: usize,
 ) -> Result<String, EditError> {
-    let gap = content_indent
-        .checked_sub(dash_indent + 1)
-        .filter(|g| *g > 0)
-        .ok_or(EditError::Internal(
-            "a list item has no room after its dash",
-        ))?;
-    let head = format!("{}-{}", " ".repeat(dash_indent), " ".repeat(gap));
+    let head = item_prefix(dash_indent, content_indent)?;
     match value {
         Value::Map(entries) => {
             let mut out = head;

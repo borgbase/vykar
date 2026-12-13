@@ -20,6 +20,7 @@ mod cancel;
 mod config_forms;
 mod config_helpers;
 mod controllers;
+mod defaults;
 mod event_consumer;
 mod file_tree;
 mod messages;
@@ -164,7 +165,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if !tray_ready || !autostart::should_start_hidden(gui_state.start_in_background, autostart_on) {
         ui.show()?;
     }
-    slint::run_event_loop_until_quit()?;
+    // A native quit (e.g. Cmd-Q) can end the loop without sending UiEvent::Quit.
+    // Keep processing worker results while the same quit guard defers exit.
+    loop {
+        slint::run_event_loop_until_quit()?;
+        if !controllers::navigation::guard(&ui, controllers::navigation::Destination::Quit) {
+            break;
+        }
+    }
     tray::shutdown();
 
     // Persist GUI state. Eager saves (config change, window hide) cover most

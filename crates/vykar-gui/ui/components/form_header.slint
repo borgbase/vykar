@@ -1,3 +1,4 @@
+import { FormState } from "config_forms.slint";
 import { Style, PageTitle } from "style.slint";
 import { HorizontalBox, Button } from "std-widgets.slint";
 
@@ -12,6 +13,11 @@ export component FormHeader inherits HorizontalBox {
     padding: 0px;
     spacing: 8px;
     PageTitle { text: root.title; }
+    if !root.saving && !root.dirty && FormState.saved: Text {
+        text: "✓ Saved";
+        vertical-alignment: center;
+        color: Style.secondary;
+    }
     if root.saving || root.dirty: Text {
         text: root.saving ? "Saving..." : "Unsaved changes";
         color: Style.secondary;
@@ -41,6 +47,11 @@ export component FormStatus inherits VerticalLayout {
     callback open_advanced();
     spacing: 4px;
 
+    if FormState.any_saving: Text {
+        text: "Settings are read-only until the current save finishes.";
+        color: Style.secondary;
+        wrap: word-wrap;
+    }
     if !root.loaded: Text {
         text: "Loading configuration...";
         color: Style.secondary;
@@ -59,7 +70,7 @@ export component FormStatus inherits VerticalLayout {
             Text { text: "Open Configuration editor"; color: Style.link; }
         }
     }
-    if root.loaded && root.unavailable == "" && root.editor_dirty: Text {
+    if root.loaded && root.unavailable == "" && root.editor_dirty && !FormState.editor_saving: Text {
         text: "Save or discard changes in the Configuration editor first.";
         color: Style.secondary;
         wrap: word-wrap;

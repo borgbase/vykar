@@ -1,6 +1,7 @@
 use crossbeam_channel::Sender;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
+use super::navigation::{self, Destination};
 use crate::add_repository;
 use crate::add_sources;
 use crate::cancel::CancelSlot;
@@ -55,6 +56,11 @@ pub(crate) fn wire_callbacks(
     ui_tx: Sender<UiEvent>,
     cancel_requested: CancelSlot,
 ) {
+    navigation::wire(ui);
+    let quit_tx = ui_tx.clone();
+    ui.on_confirm_quit(move || {
+        let _ = quit_tx.send(UiEvent::Quit);
+    });
     wire_config_editor(ui, &app_tx);
     wire_config_forms(ui, &app_tx);
     wire_repo_settings(ui, &app_tx);
@@ -80,17 +86,9 @@ fn wire_config_editor(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
     let ui_weak = ui.as_weak();
     ui.on_switch_config_clicked(move || {
         if let Some(u) = ui_weak.upgrade()
-            && u.get_editor_dirty()
+            && navigation::guard(&u, Destination::Switch)
         {
-            let proceed = tinyfiledialogs::message_box_yes_no(
-                "Unsaved changes",
-                "You have unsaved changes in the editor. Discard them and switch config?",
-                tinyfiledialogs::MessageBoxIcon::Warning,
-                tinyfiledialogs::YesNo::No,
-            );
-            if proceed == tinyfiledialogs::YesNo::No {
-                return;
-            }
+            return;
         }
         let _ = tx.send(AppCommand::SwitchConfig);
     });
@@ -100,6 +98,11 @@ fn wire_config_editor(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
     let ui_weak = ui.as_weak();
     ui.on_save_and_apply_clicked(move || {
         if let Some(u) = ui_weak.upgrade() {
+            let g = u.global::<FormState>();
+            if g.get_any_saving() {
+                return;
+            }
+            g.set_editor_saving(true);
             let yaml = u.get_editor_text().to_string();
             // Immediate feedback: the worker's result event overwrites this with
             // success/error, but if the command queues behind a long-running
@@ -124,14 +127,76 @@ fn wire_config_editor(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
     let ui_weak = ui.as_weak();
     ui.on_reload_config_clicked(move || {
         if let Some(u) = ui_weak.upgrade() {
+            if navigation::guard(&u, Destination::Reload) {
+                return;
+            }
             u.set_repo_loading(true);
         }
         let _ = tx.send(AppCommand::ReloadConfig);
     });
 }
 
-/// Retention and Schedule pages: build the typed edit and send it to the worker.
+/// Backup defaults, Retention and Schedule pages: build the typed edit and send it to the worker.
 fn wire_config_forms(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
+    let tx = app_tx.clone();
+    let ui_weak = ui.as_weak();
+    ui.global::<FormState>().on_save_defaults(move || {
+        let Some(ui) = ui_weak.upgrade() else { return };
+        let g = ui.global::<FormState>();
+        if !may_save_form(&ui, &g, |g, msg| g.set_defaults_error(msg)) {
+            return;
+        }
+        match crate::defaults::edit(&g) {
+            Ok(edit) => {
+                g.set_defaults_error(SharedString::default());
+                g.set_defaults_saving(true);
+                let _ = tx.send(AppCommand::EditConfig {
+                    edit,
+                    form: FormId::Defaults,
+                    revision: ui_state::config_forms_revision(),
+                });
+            }
+            Err(msg) => g.set_defaults_error(msg.into()),
+        }
+    });
+    let ui_weak = ui.as_weak();
+    ui.global::<FormState>().on_discard_defaults(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            crate::defaults::discard(&ui.global::<FormState>());
+        }
+    });
+    let ui_weak = ui.as_weak();
+    ui.global::<FormState>()
+        .on_add_default_pattern(move |marker, text| {
+            if let Some(ui) = ui_weak.upgrade() {
+                crate::defaults::change_list(&ui.global::<FormState>(), marker, |list| {
+                    source_form::add_pattern(list, text.as_str());
+                });
+            }
+        });
+    let ui_weak = ui.as_weak();
+    ui.global::<FormState>()
+        .on_remove_default_pattern(move |marker, index| {
+            if let Some(ui) = ui_weak.upgrade() {
+                crate::defaults::change_list(&ui.global::<FormState>(), marker, |list| {
+                    if let Ok(i) = usize::try_from(index)
+                        && i < list.len()
+                    {
+                        list.remove(i);
+                    }
+                });
+            }
+        });
+    let ui_weak = ui.as_weak();
+    ui.on_open_repo_settings(move |name| {
+        let Some(ui) = ui_weak.upgrade() else { return };
+        if let Some(i) = ui.get_repo_model().iter().position(|r| r.name == name) {
+            ui.invoke_select_repo_and_page(i as i32, Page::RepoSettings);
+        } else {
+            ui.invoke_select_page(Page::Advanced);
+        }
+    });
+
     let tx = app_tx.clone();
     let ui_weak = ui.as_weak();
     ui.global::<FormState>().on_save_retention(move || {
@@ -210,12 +275,15 @@ fn wire_repo_settings(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
             passphrase: g.get_rs_passphrase().to_string(),
             passcommand: g.get_rs_passcommand().to_string(),
         };
-        match repo_settings::repository_form(&seed, &g.get_repo_settings(), &secrets) {
+        match repo_settings::repository_form(&seed, &g.get_repo_settings(), &secrets)
+            .and_then(|form| config_forms::repo_policy(&g, form))
+        {
             Ok(None) => g.invoke_discard_repo_settings(),
             Err(msg) => g.set_repo_settings_error(msg.into()),
             Ok(Some(form)) => {
                 g.set_repo_settings_error(SharedString::default());
                 g.set_repo_settings_saving(true);
+                ui_state::set_saving_repo(Some(name));
                 let _ = tx.send(AppCommand::EditConfig {
                     edit: ConfigEdit::UpdateRepository { index, form },
                     form: FormId::Repository,
@@ -269,6 +337,9 @@ fn wire_add_sources(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
     ui.on_add_source_clicked(move || {
         let Some(ui) = ui_weak.upgrade() else { return };
         if !ui.get_setup_active() {
+            if navigation::guard(&ui, Destination::AddSource) {
+                return;
+            }
             add_sources::open(&ui);
         }
     });
@@ -389,7 +460,17 @@ fn wire_source_form(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
             eip_inherit: values.eip_inherit,
         };
         let flags = source_form::repo_flags(&g);
-        match source_form::build_edit(seed, &live.lists, toggles, g.get_sf_repos_all(), &flags) {
+        match config_forms::retention_edit(g.get_sf_retention_dirty(), &g.get_sf_retention())
+            .and_then(|retention| {
+                source_form::build_edit(
+                    seed,
+                    &live.lists,
+                    toggles,
+                    g.get_sf_repos_all(),
+                    &flags,
+                    retention,
+                )
+            }) {
             Ok(None) => g.invoke_discard_source_form(),
             Err(msg) => g.set_sf_error(msg.into()),
             Ok(Some(edit)) => {
@@ -532,6 +613,9 @@ fn wire_add_repository(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
     ui.on_add_repository_clicked(move || {
         let Some(ui) = ui_weak.upgrade() else { return };
         if !ui.get_setup_active() {
+            if navigation::guard(&ui, Destination::AddRepository) {
+                return;
+            }
             add_repository::open(&ui, false);
         }
     });
@@ -589,7 +673,6 @@ fn wire_add_repository(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
         }
         add_repository::close(&ui);
         ui.set_current_page(Page::Home);
-        // Keeps the unsaved-editor confirmation of Advanced's Switch.
         ui.invoke_switch_config_clicked();
     });
 }
@@ -683,6 +766,10 @@ fn wire_navigation(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
     let ui_weak = ui.as_weak();
     ui.on_select_page(move |page| {
         if let Some(ui) = ui_weak.upgrade() {
+            if ui.get_current_page() == page || navigation::guard(&ui, Destination::Page(page)) {
+                return;
+            }
+            ui.global::<FormState>().set_saved(false);
             ui.set_setup_added_repo(SharedString::default());
             ui.set_current_page(page);
         }
@@ -691,6 +778,16 @@ fn wire_navigation(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
     let ui_weak = ui.as_weak();
     ui.on_select_source(move |idx| {
         if let Some(ui) = ui_weak.upgrade() {
+            if ui.get_current_page() == Page::Source && ui.get_current_source_index() == idx {
+                return;
+            }
+            let Some(source) = ui.get_source_nav_model().row_data(idx as usize) else {
+                return;
+            };
+            if navigation::guard(&ui, Destination::Source(source.label)) {
+                return;
+            }
+            ui.global::<FormState>().set_saved(false);
             ui_state::select_source(&ui, idx);
         }
     });
@@ -701,6 +798,10 @@ fn wire_navigation(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
     let ui_weak = ui.as_weak();
     ui.on_open_source(move |label| {
         let Some(ui) = ui_weak.upgrade() else { return };
+        if navigation::guard(&ui, Destination::Source(label.clone())) {
+            return;
+        }
+        ui.global::<FormState>().set_saved(false);
         if !ui_state::open_source(&ui, label.as_str()) {
             ui.set_setup_added_repo(SharedString::default());
             ui.set_current_page(Page::Advanced);
@@ -713,6 +814,16 @@ fn wire_navigation(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
         let Some(ui) = ui_weak.upgrade() else {
             return;
         };
+        if ui.get_current_page() == page && ui.get_current_repo_index() == repo_idx {
+            return;
+        }
+        let Some(repo) = ui.get_repo_model().row_data(repo_idx as usize) else {
+            return;
+        };
+        if navigation::guard(&ui, Destination::Repository(repo.name, page)) {
+            return;
+        }
+        ui.global::<FormState>().set_saved(false);
         let prev_repo = ui.get_current_repo_index();
         ui.set_setup_added_repo(SharedString::default());
         ui.set_current_repo_index(repo_idx);
@@ -723,9 +834,11 @@ fn wire_navigation(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
             && let Some(repo_name) = ui_state::repo_name_at(repo_idx)
         {
             ui_state::refresh_repo_source_model(Some(repo_name.as_str()));
-            let _ = tx.send(AppCommand::RefreshSnapshots {
-                repo_selector: repo_name,
-            });
+            if !repo.has_error {
+                let _ = tx.send(AppCommand::RefreshSnapshots {
+                    repo_selector: repo_name,
+                });
+            }
         }
     });
 }

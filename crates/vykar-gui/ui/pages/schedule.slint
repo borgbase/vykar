@@ -1,3 +1,4 @@
+import { OverrideList, ScheduleFields } from "../components/policy.slint";
 import { Style } from "../components/style.slint";
 import { VerticalBox, HorizontalBox, CheckBox, SpinBox, LineEdit, ScrollView, Switch, ComboBox } from "std-widgets.slint";
 import { FormState } from "../components/config_forms.slint";
@@ -10,14 +11,13 @@ export component SchedulePage inherits Rectangle {
     in property <bool> start_at_login;
     callback open_advanced();
     callback open_settings();
-    callback override_clicked(/* is_source */ bool);
+    callback override_clicked(string, bool);
 
     property <bool> editable: FormState.loaded && FormState.unavailable == ""
-        && FormState.schedule_readonly == "" && !FormState.schedule_saving;
-    property <bool> timing_editable: root.editable && FormState.sch_enabled;
-    property <bool> valid: FormState.sch_mode == 1
-        ? !FormState.sch_cron.is-empty
-        : FormState.sch_interval >= 1;
+        && FormState.schedule_readonly == "" && !FormState.any_saving;
+    property <bool> valid: FormState.schedule.mode == 1
+        ? !FormState.schedule.cron.is-empty
+        : FormState.schedule.interval >= 1;
 
     VerticalBox {
         padding: 12px;
@@ -25,9 +25,8 @@ export component SchedulePage inherits Rectangle {
 
         FormHeader {
             title: "Schedule";
-            dirty: FormState.schedule != FormState.schedule_baseline;
-            can_save: self.dirty && root.valid && root.editable && !root.editor_dirty
-                && !FormState.any_saving;
+            dirty: FormState.schedule_dirty;
+            can_save: self.dirty && root.valid && root.editable && !root.editor_dirty;
             saving: FormState.schedule_saving;
             save => { FormState.save_schedule(); }
             discard => { FormState.discard_schedule(); }
@@ -50,70 +49,9 @@ export component SchedulePage inherits Rectangle {
                 spacing: 10px;
                 alignment: start;
 
-                Switch {
-                    text: "Run backups on a schedule by default";
-                    checked <=> FormState.sch_enabled;
-                    enabled: root.editable;
-                }
-
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-                    Text { text: "Timing"; vertical-alignment: center; }
-                    ComboBox {
-                        model: ["Interval", "Cron"];
-                        current-index <=> FormState.sch_mode;
-                        enabled: root.timing_editable;
-                    }
-                }
-
-                if FormState.sch_mode == 0: HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-                    SpinBox {
-                        value <=> FormState.sch_interval;
-                        minimum: 1;
-                        maximum: 2147483647;
-                        enabled: root.timing_editable;
-                    }
-                    ComboBox {
-                        model: ["seconds", "minutes", "hours", "days"];
-                        current-index <=> FormState.sch_unit;
-                        enabled: root.timing_editable;
-                    }
-                }
-
-                if FormState.sch_mode == 1: VerticalLayout {
-                    spacing: 4px;
-                    LineEdit {
-                        text <=> FormState.sch_cron;
-                        placeholder-text: "0 3 * * *";
-                        enabled: root.timing_editable;
-                    }
-                    Text {
-                        text: "5 fields: minute, hour, day of month, month, day of week.";
-                        color: Style.secondary;
-                        font-size: 12px;
-                    }
-                }
-
-                CheckBox {
-                    text: "Also run when Vykar starts";
-                    checked <=> FormState.sch_on_startup;
-                    enabled: root.timing_editable;
-                }
-
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-                    Text { text: "Random delay up to"; vertical-alignment: center; }
-                    SpinBox {
-                        value <=> FormState.sch_jitter;
-                        minimum: 0;
-                        maximum: 2147483647;
-                        enabled: root.timing_editable;
-                    }
-                    Text { text: "seconds"; vertical-alignment: center; }
+                ScheduleFields {
+                    values <=> FormState.schedule;
+                    editable: root.editable;
                 }
 
                 if FormState.schedule_drops_deprecated: Text {
@@ -132,7 +70,7 @@ export component SchedulePage inherits Rectangle {
                     wrap: word-wrap;
                 }
 
-                if FormState.sch_enabled && !root.start_at_login && !root.scheduler_external: HorizontalLayout {
+                if FormState.schedule.enabled && !root.start_at_login && !root.scheduler_external: HorizontalLayout {
                     spacing: 6px;
                     Text {
                         text: "Scheduled backups only run while Vykar is running.";
@@ -147,25 +85,9 @@ export component SchedulePage inherits Rectangle {
                     Rectangle { horizontal-stretch: 1; }
                 }
 
-                if FormState.schedule_overrides.length > 0: VerticalLayout {
-                    spacing: 4px;
-                    Text { text: "Custom schedules"; font-weight: 700; }
-                    Text {
-                        text: "These repositories use their own schedule instead:";
-                        color: Style.secondary;
-                        wrap: word-wrap;
-                    }
-                    for item in FormState.schedule_overrides: HorizontalLayout {
-                        alignment: start;
-                        TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.override_clicked(item.is_source); }
-                            Text {
-                                text: item.name + (item.is_source ? " (source)" : " (repository)");
-                                color: Style.link;
-                            }
-                        }
-                    }
+                if FormState.schedule_overrides.length > 0: OverrideList {
+                    items: FormState.schedule_overrides;
+                    open(name, source) => { root.override_clicked(name, source); }
                 }
             }
         }

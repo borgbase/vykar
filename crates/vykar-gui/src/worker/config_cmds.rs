@@ -52,7 +52,7 @@ pub(super) enum ApplyScope {
     /// Repositories may have changed: drop cached card data and closed
     /// upgrade offers, and re-probe every repository.
     Full,
-    /// Only top-level retention or schedule, or the sources list, changed:
+    /// Only non-credential defaults, retention, schedule or sources changed:
     /// keep card data, no re-probe.
     SettingsOnly,
 }
@@ -60,7 +60,9 @@ pub(super) enum ApplyScope {
 impl ApplyScope {
     pub(super) fn of_edit(edit: &ConfigEdit) -> Self {
         match edit {
-            ConfigEdit::SetRetention(_)
+            ConfigEdit::UpdateDefaults(f) if f.passphrase_source.is_some() => Self::Full,
+            ConfigEdit::UpdateDefaults(_)
+            | ConfigEdit::SetRetention(_)
             | ConfigEdit::SetSchedule(_)
             | ConfigEdit::AddSource(_)
             | ConfigEdit::UpdateSource { .. }
@@ -74,9 +76,8 @@ impl ApplyScope {
 }
 
 pub(super) fn handle_save_and_apply_config(ctx: &mut WorkerContext, yaml_text: String) {
-    if let Err(msg) = save_text_and_apply(ctx, &yaml_text, ApplyScope::Full) {
-        let _ = ctx.ui_tx.send(UiEvent::ConfigSaveError(msg));
-    }
+    let result = save_text_and_apply(ctx, &yaml_text, ApplyScope::Full);
+    let _ = ctx.ui_tx.send(UiEvent::ConfigSaveResult(result));
 }
 
 /// Write `text` to the config file through a 0600 tmp file, validate it,
@@ -135,7 +136,7 @@ pub(super) fn commit_staged(
 }
 
 pub(super) const STALE_FORM: &str = "The configuration was reloaded while this form was open. \
-                          Check the values and save again.";
+                          Discard these changes to load the latest settings before editing again.";
 pub(super) const CHANGED_ON_DISK: &str = "The config file changed on disk since it was loaded. \
                                Reload it (Configuration editor, Reload) and try again.";
 
@@ -478,6 +479,54 @@ mod tests {
     }
 
     #[test]
+    fn changing_the_default_passphrase_refreshes_repositories() {
+        let mut h = base_harness();
+        let rev = h.ctx.config_revision;
+        let edit = ConfigEdit::UpdateDefaults(vykar_core::config::edit::DefaultsForm {
+            passphrase_source: Some(PassphraseSource::Stored("replacement".into())),
+            ..Default::default()
+        });
+        handle_edit_config(&mut h.ctx, edit, FormId::Defaults, rev);
+        assert_eq!(edit_result(&events(&h)), (FormId::Defaults, None));
+        assert!(fetch_queued(&h));
+        let repo = h.ctx.runtime.repos.first().unwrap();
+        assert_eq!(
+            repo.config.encryption.passphrase.as_deref(),
+            Some("replacement")
+        );
+    }
+
+    #[test]
+    fn defaults_save_updates_resolved_settings_without_probing() {
+        let mut h = base_harness();
+        let rev = h.ctx.config_revision;
+        let edit = ConfigEdit::UpdateDefaults(vykar_core::config::edit::DefaultsForm {
+            exclude_patterns: FieldEdit::Set(vec!["*.tmp".into()]),
+            exclude_if_present: FieldEdit::Set(vec![".skip".into()]),
+            git_ignore: FieldEdit::Set(true),
+            compression: FieldEdit::Set(CompressionForm {
+                algorithm: CompressionAlgorithm::Zstd,
+                zstd_level: Some(5),
+            }),
+            ..Default::default()
+        });
+        handle_edit_config(&mut h.ctx, edit, FormId::Defaults, rev);
+        let events = events(&h);
+        assert_eq!(edit_result(&events), (FormId::Defaults, None));
+        assert_eq!(forms_revisions(&events), [rev + 1]);
+        let repo = h.ctx.runtime.repos.first().unwrap();
+        let source = repo.sources.first().unwrap();
+        assert_eq!(source.exclude, ["*.tmp"]);
+        assert_eq!(source.exclude_if_present, [".skip"]);
+        assert!(source.git_ignore);
+        assert_eq!(
+            repo.config.compression.algorithm,
+            CompressionAlgorithm::Zstd
+        );
+        assert!(!fetch_queued(&h));
+    }
+
+    #[test]
     fn retention_edit_changes_only_the_block() {
         let mut h = base_harness();
         let original = read(&h);
@@ -772,11 +821,10 @@ sources:
                 .iter()
                 .any(|m| m == "Configuration saved and applied.")
         );
-        assert!(
-            !events
-                .iter()
-                .any(|e| matches!(e, UiEvent::ConfigSaveError(_)))
-        );
+        assert!(matches!(
+            events.last(),
+            Some(UiEvent::ConfigSaveResult(Ok(())))
+        ));
         assert_eq!(read(&h), text);
     }
 
@@ -789,7 +837,7 @@ sources:
         assert!(
             events
                 .iter()
-                .any(|e| matches!(e, UiEvent::ConfigSaveError(_)))
+                .any(|e| matches!(e, UiEvent::ConfigSaveResult(Err(_))))
         );
         assert_eq!(read(&h), original);
         assert!(no_tmp_file(&h));

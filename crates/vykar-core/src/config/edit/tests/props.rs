@@ -126,6 +126,7 @@ fn source_form() -> impl Strategy<Value = SourceForm> {
                 repos,
             )| {
                 SourceForm {
+                    retention: FieldEdit::Keep,
                     label,
                     paths,
                     exclude,

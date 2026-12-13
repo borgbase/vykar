@@ -13,6 +13,10 @@ pub(crate) fn repo_card(d: &RepoInfoData, schedule: SharedString) -> RepoInfo {
         url: d.url.clone(),
         snapshots: d.snapshots.clone(),
         last_snapshot: d.last_snapshot.clone(),
+        original: d.original.clone(),
+        compressed: d.compressed.clone(),
+        compression_change: d.compression_change.clone(),
+        chunks: d.chunks.clone(),
         size: d.size.clone(),
         schedule,
         has_error: d.has_error,
@@ -25,6 +29,7 @@ pub(crate) fn repo_card(d: &RepoInfoData, schedule: SharedString) -> RepoInfo {
 impl From<&SourceInfoData> for SourceInfo {
     fn from(d: &SourceInfoData) -> Self {
         SourceInfo {
+            observation: SharedString::default(),
             label: d.label.clone(),
             paths: d.paths.clone(),
             excludes: d.excludes.clone(),
@@ -100,9 +105,33 @@ pub(crate) fn build_source_model_data(
             detail_paths: s.paths.join("\n").into(),
             detail_excludes: s.excludes.join("\n").into(),
             detail_exclude_if_present: s.exclude_if_present.join("\n").into(),
-            detail_flags: s.options.join(", ").into(),
+            detail_flags: s
+                .options
+                .iter()
+                .map(|name| match name.as_str() {
+                    "one_file_system" => "Stay on one file system",
+                    "git_ignore" => "Respect .gitignore files",
+                    "xattrs" => "Back up extended attributes",
+                    other => other,
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+                .into(),
             detail_hooks: s.hooks.join("\n").into(),
-            detail_retention: s.retention.join(", ").into(),
+            detail_retention: s
+                .retention
+                .iter()
+                .map(|rule| match rule.split_once(": ") {
+                    Some(("keep_last", count)) => format!("Keep last {count}"),
+                    Some(("keep_within", duration)) => format!("Keep everything within {duration}"),
+                    Some((key, count)) if key.starts_with("keep_") => {
+                        format!("Keep {count} {}", key.trim_start_matches("keep_"))
+                    }
+                    _ => rule.clone(),
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+                .into(),
             detail_command_dumps: s.command_dumps.join("\n").into(),
         });
     }

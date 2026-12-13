@@ -20,12 +20,72 @@ use super::shared::{OpGuard, select_repo_or_fail};
 /// Placeholder shown for metric cells of a repo that failed to load.
 const METRIC_PLACEHOLDER: &str = "\u{2014}"; // em dash
 
-pub(super) fn ok_repo_info(repo_name: &str, url: &str, stats: &InfoStats) -> RepoInfoData {
+fn load_error(message: &str) -> &'static str {
+    let lower = message.to_lowercase();
+    if lower.contains("connection refused") {
+        "Connection refused. Check that the backup server is running."
+    } else if lower.contains("timed out") {
+        "Connection timed out. Check the network and server address."
+    } else if lower.contains("permission denied") {
+        "Access denied. Check the repository permissions."
+    } else {
+        "Unable to load repository. See the log for details."
+    }
+}
+
+fn compression_change(original: u64, compressed: u64) -> SharedString {
+    if original == 0 {
+        return "—".into();
+    }
+    // Round to the nearest percent without overflowing for large repositories.
+    let difference = u128::from(original.abs_diff(compressed));
+    let total = u128::from(original);
+    let percent = (100 * difference + total / 2) / total;
+    let direction = if compressed > original {
+        "larger"
+    } else {
+        "smaller"
+    };
+    if percent == 0 {
+        "About the same".into()
+    } else {
+        format!("{percent}% {direction}").into()
+    }
+}
+
+pub(super) fn probe(
+    repo_name: &str,
+    url: &str,
+    config: &config::VykarConfig,
+    pass: &str,
+) -> Result<RepoInfoData, VykarError> {
+    let mut latest = HashMap::<String, chrono::DateTime<chrono::Utc>>::new();
+    let stats = vykar_core::commands::info::run_with_snapshots(config, pass, |entry| {
+        let label = vykar_core::app::views::SnapshotRowView::effective_label(entry);
+        latest
+            .entry(label.to_owned())
+            .and_modify(|time| *time = (*time).max(entry.time))
+            .or_insert(entry.time);
+    })?;
+    let mut data = ok_repo_info(repo_name, url, &stats);
+    data.latest_by_source = latest;
+    Ok(data)
+}
+
+fn ok_repo_info(repo_name: &str, url: &str, stats: &InfoStats) -> RepoInfoData {
     RepoInfoData {
+        latest_by_source: HashMap::new(),
         name: repo_name.into(),
         url: url.into(),
         snapshots: stats.snapshot_count.to_string().into(),
         last_snapshot: format_last_snapshot(stats.last_snapshot_at).into(),
+        original: format_bytes(stats.original_size).into(),
+        compressed: format_bytes(stats.compressed_size).into(),
+        compression_change: compression_change(stats.original_size, stats.compressed_size),
+        chunks: match stats.unique_chunk_count {
+            1 => "1 chunk".into(),
+            n => format!("{n} chunks").into(),
+        },
         size: format_bytes(stats.unique_stored_size).into(),
         has_error: false,
         error: SharedString::default(),
@@ -48,10 +108,15 @@ pub(super) fn ok_repo_info(repo_name: &str, url: &str, stats: &InfoStats) -> Rep
 
 pub(super) fn error_repo_info(repo_name: &str, url: &str, error: &str) -> RepoInfoData {
     RepoInfoData {
+        latest_by_source: HashMap::new(),
         name: repo_name.into(),
         url: url.into(),
         snapshots: METRIC_PLACEHOLDER.into(),
         last_snapshot: METRIC_PLACEHOLDER.into(),
+        original: METRIC_PLACEHOLDER.into(),
+        compressed: METRIC_PLACEHOLDER.into(),
+        compression_change: METRIC_PLACEHOLDER.into(),
+        chunks: METRIC_PLACEHOLDER.into(),
         size: METRIC_PLACEHOLDER.into(),
         has_error: true,
         error: error.into(),
@@ -93,11 +158,11 @@ fn fetch_one_repo_info(
     let mut probe_pass: Option<zeroize::Zeroizing<String>> = None;
     let outcome = run_with_passphrase(service, repo, |pass| {
         probe_pass = Some(zeroize::Zeroizing::new(pass.to_string()));
-        vykar_core::commands::info::run(&repo.config, pass)
+        probe(&repo_name, &url, &repo.config, pass)
     });
 
     match outcome {
-        Ok(PassphraseRun::Ran(stats)) => (ok_repo_info(&repo_name, &url, &stats), None),
+        Ok(PassphraseRun::Ran(data)) => (data, None),
         Ok(PassphraseRun::Canceled) => {
             send_log(
                 ui_tx,
@@ -163,8 +228,8 @@ fn fetch_one_repo_info(
         Err(e) => {
             send_log(ui_tx, format!("[{repo_name}] info failed: {e}"));
             (
-                error_repo_info(&repo_name, &url, &format!("{e}")),
-                Some(format!("{e}")),
+                error_repo_info(&repo_name, &url, load_error(&e.to_string())),
+                Some(load_error(&e.to_string()).into()),
             )
         }
     }
@@ -211,9 +276,7 @@ pub(super) fn handle_fetch_all_repo_info(ctx: &mut WorkerContext, after_backup: 
     }
 
     let total = ctx.runtime.repos.len();
-    // Aggregate per-repo failures into a single `guard.fail` after the loop, so a
-    // partial failure yields a persistent red footer rather than silently
-    // returning to "Idle". Mirrors `handle_refresh_snapshots`.
+    // The log retains the failure reasons. The status bar shows a short summary.
     let mut failures: Vec<(String, String)> = Vec::new();
     for (i, repo) in ctx.runtime.repos.iter().enumerate() {
         if ctx.cancel_requested.is_cancelled() {
@@ -356,6 +419,23 @@ mod tests {
         })
         .unwrap();
         h
+    }
+
+    #[test]
+    fn connection_failure_has_actionable_summary() {
+        let message = load_error("REST GET config: io: Connection refused (os error 61)");
+        assert!(message.contains("server"));
+        assert!(!message.contains("REST"));
+        assert!(!message.contains("os error"));
+    }
+
+    #[test]
+    fn compression_change_handles_empty_and_expansion() {
+        assert_eq!(compression_change(0, 0).as_str(), "—");
+        assert_eq!(compression_change(100, 68).as_str(), "32% smaller");
+        assert_eq!(compression_change(100, 103).as_str(), "3% larger");
+        assert_eq!(compression_change(u64::MAX, 1).as_str(), "100% smaller");
+        assert_eq!(compression_change(100, 100).as_str(), "About the same");
     }
 
     fn card_of(h: &Harness, label: &str) -> RepoInfoData {

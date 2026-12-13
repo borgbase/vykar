@@ -15,6 +15,7 @@ deserves space and which action, if any, deserves emphasis.
 | Repository summary | What does this repository contain, and how recent are its snapshots? |
 | Snapshots and Find files | Which snapshot or file do I want to recover? |
 | Source and Repository settings | What am I backing up, and where does it go? |
+| Backup defaults | Which settings apply across sources and repositories, and who overrides them? |
 | Schedule and Snapshot retention | When do backups run, and which snapshots do I keep? |
 | Configuration editor | How do I inspect or edit the full configuration? |
 | Log | What happened during an operation? |
@@ -31,8 +32,12 @@ prevents a likely mistake.
 - Name the selected repository or source in the page heading. Keep global
   actions in the page header and actions for individual items beside them.
 - Show the effective value and where it comes from. For example, “Every 6 hours
-  · Global default” or “Every 12 hours · Custom schedule”. Explain which
+  · Default” or “Every 12 hours · Custom”. Explain which
   repositories or sources override a global rule.
+- Keep inherited values visible while editing a custom setting. Use **Default**
+  to resume inheritance, including when a custom value matches the default.
+  Link each exception to its source or repository and summarize its effect.
+  For credentials, describe only the method.
 - Use **Back up** for a single repository or source. Explain that a source
   goes to every repository that includes it. **Back up all** runs the full
   cycle, which can also prune snapshots and compact repositories. Make that
@@ -54,8 +59,9 @@ cycle succeeded or that the stored data passed verification.
 - Say **Last snapshot** when the timestamp belongs to a snapshot. Use relative
   times for scanning and make precise times available for investigation.
 - Give different measurements different names. **Stored data** counts stored
-  chunks once across the repository. **Original size** describes the data in
-  one snapshot. Stored data can include unreferenced chunks until compaction.
+  chunks once across the repository and can include unreferenced chunks
+  until compaction. **Original size** describes one snapshot. On Summary,
+  label the sum of original sizes as **Across snapshots**.
 - Distinguish loading, empty, unavailable and unknown. A repository that
   cannot be reached has an unknown snapshot count. Showing zero would tell
   the user it is empty.
@@ -81,6 +87,10 @@ Make unsaved changes visible, put validation near the relevant field and
 preserve input after a failed save. Explain read-only values and point to the
 configuration editor when it can help. Keep immediate app preferences distinct
 from forms that require saving.
+
+Before leaving an edited form, offer Cancel, Discard and Save. Continue after
+Save only when the change succeeds. Keep unrelated YAML formatting intact and
+confirm successful saves beside the form actions.
 
 ## Build a readable visual hierarchy
 

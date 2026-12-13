@@ -119,7 +119,7 @@ impl<'a> OpGuard<'a> {
 
     /// Record a failure message. Also appends the message to the log immediately
     /// (the guard holds the `UiEvent` sender), so call sites need not pair a
-    /// separate `send_log`. On drop the status bar shows a persistent, clickable
+    /// separate `send_log`. On drop the status bar shows a temporary, clickable
     /// error state instead of returning to "Idle". The *last* `fail` call wins (a
     /// later success does not clear an earlier failure — call `fail` only on the
     /// terminal failure path of an operation).

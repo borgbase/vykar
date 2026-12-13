@@ -22,9 +22,9 @@ pub struct EditableConfig {
     pub retention: Section<RetentionView>,
     /// Top-level `schedule`.
     pub schedule: Section<ScheduleView>,
-    /// Top-level `encryption`, display only.
+    /// Top-level `encryption`. Only the passphrase source can be changed.
     pub encryption: Section<EncryptionView>,
-    /// Top-level `compression`, display only.
+    /// Top-level `compression`.
     pub compression: Section<CompressionView>,
     pub repositories: ListSection<RepositoryView>,
     pub sources: ListSection<SourceItem>,
@@ -33,7 +33,8 @@ pub struct EditableConfig {
     /// item is `Other` (an alias could be a plain path). Says nothing about
     /// whether a plain entry exists.
     pub plain_group: Editability,
-    /// Display only.
+    /// Whether the source defaults can be edited together.
+    pub source_defaults_editability: Editability,
     pub source_defaults: SourceDefaultsView,
 }
 
@@ -384,9 +385,9 @@ pub struct RepositoryView {
     pub encryption: Section<EncryptionView>,
     /// Structural and representable (the block is regenerated).
     pub compression: Section<CompressionView>,
-    /// Display only.
+    /// Regenerated only when every rule is editable.
     pub retention: Section<RetentionView>,
-    /// Display only.
+    /// Regenerated only when every schedule field is editable.
     pub schedule: Section<ScheduleView>,
     /// Whether `UpdateRepository` can change this entry.
     pub editability: Editability,
@@ -431,6 +432,7 @@ pub enum TokenKey {
 
 #[derive(Debug, Clone)]
 pub struct SourceItem {
+    pub retention: Section<RetentionView>,
     pub source: SourceView,
     /// Rich: whether `UpdateSource` can change this entry. Plain: whether
     /// `ConvertPlainSources` can rewrite it. Other: never.
@@ -536,10 +538,10 @@ impl SourceItem {
     }
 }
 
-/// Top-level settings a source inherits when it does not set its own;
-/// display only (raw, unexpanded; `None` = absent, the built-in default).
+/// Unexpanded source defaults. Global patterns also apply to sources with their own exclusions.
 #[derive(Debug, Clone, Default)]
 pub struct SourceDefaultsView {
+    pub exclude_patterns: Option<Vec<RawScalar>>,
     pub exclude_if_present: Option<Vec<RawScalar>>,
     pub one_file_system: Option<RawScalar>,
     pub git_ignore: Option<RawScalar>,
@@ -631,7 +633,12 @@ fn section<T: Default>(
     let is_map = matches!(v.kind, Kind::Map { .. });
     let view = if is_map { read(v) } else { T::default() };
     let check = path.and_then(|()| {
-        v.check_subtree()?;
+        if key == "retention" && is_map && v.entries().is_empty() {
+            // An empty mapping can only be expressed in flow style.
+            v.check_replaceable()?;
+        } else {
+            v.check_subtree()?;
+        }
         if !is_map {
             return Err(ReadOnlyReason::NotAMapping);
         }
@@ -752,8 +759,22 @@ fn repository(
             CompressionView::read,
             Some((COMPRESSION_KEYS, &compression_check)),
         ),
-        retention: section(tree, map, path, "retention", RetentionView::read, None),
-        schedule: section(tree, map, path, "schedule", ScheduleView::read, None),
+        retention: section(
+            tree,
+            map,
+            &entry,
+            "retention",
+            RetentionView::read,
+            Some((RETENTION_KEYS, &|v| v.check().map(|_| ()))),
+        ),
+        schedule: section(
+            tree,
+            map,
+            &entry,
+            "schedule",
+            ScheduleView::read,
+            Some((SCHEDULE_KEYS, &|v| v.check().map(|_| ()))),
+        ),
         editability: Editability::from_result(entry),
         removability: removability(tree, path, node),
         encryption_inheritable,
@@ -816,6 +837,10 @@ fn rich_check(tree: &Tree<'_>, path: &Check, node: &Node) -> Check {
     for key in ["paths", "exclude", "exclude_if_present", "repos"] {
         list_check(node, key)?;
     }
+    check_source_options(node)
+}
+
+fn check_source_options(node: &Node) -> Check {
     scalar_check(node, "one_file_system", |r| r.as_bool().is_some())?;
     scalar_check(node, "git_ignore", |r| r.as_bool().is_some())?;
     if let Some((_, v)) = node.entry("xattrs") {
@@ -892,6 +917,14 @@ fn source_item(tree: &Tree<'_>, path: &Check, node: &Node) -> SourceItem {
         Kind::Seq { .. } => (SourceView::Other, Err(ReadOnlyReason::NotAMapping)),
     };
     SourceItem {
+        retention: section(
+            tree,
+            Some(node),
+            &editability,
+            "retention",
+            RetentionView::read,
+            Some((RETENTION_KEYS, &|v| v.check().map(|_| ()))),
+        ),
         source,
         editability: Editability::from_result(editability),
         removability: removability(tree, path, node),
@@ -913,11 +946,26 @@ fn plain_group(path: &Check, items: &[SourceItem]) -> Editability {
     }))
 }
 
+fn defaults_check(tree: &Tree<'_>, root: Option<&Node>, document: &Check) -> Check {
+    document.clone()?;
+    let Some(node) = root else { return Ok(()) };
+    for key in super::SOURCE_DEFAULT_KEYS {
+        if let Some((k, v)) = node.entry(key) {
+            tree.key_layout(k)?;
+            v.check_replaceable()?;
+        }
+    }
+    list_check(node, "exclude_patterns")?;
+    list_check(node, "exclude_if_present")?;
+    check_source_options(node)
+}
+
 fn source_defaults(root: Option<&Node>) -> SourceDefaultsView {
     let Some(root) = root else {
         return SourceDefaultsView::default();
     };
     SourceDefaultsView {
+        exclude_patterns: raw_list(root, "exclude_patterns"),
         exclude_if_present: raw_list(root, "exclude_if_present"),
         one_file_system: raw_field(root, "one_file_system"),
         git_ignore: raw_field(root, "git_ignore"),
@@ -1018,7 +1066,7 @@ impl EditableConfig {
                 &document,
                 "compression",
                 CompressionView::read,
-                None,
+                Some((COMPRESSION_KEYS, &|v| v.check().map(drop))),
             ),
             repositories: ListSection {
                 editability: Editability::from_result(repos_append),
@@ -1034,6 +1082,9 @@ impl EditableConfig {
                     .collect(),
             },
             plain_group: plain_group(&sources_path, &source_items),
+            source_defaults_editability: Editability::from_result(defaults_check(
+                &tree, root, &document,
+            )),
             source_defaults: source_defaults(root),
             sources: ListSection {
                 editability: Editability::from_result(sources_append),

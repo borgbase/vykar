@@ -1,0 +1,32 @@
+import { Button, LineEdit } from "std-widgets.slint";
+
+// A list of strings with Remove per row and a line edit to add one.
+export component PatternList inherits VerticalLayout {
+    in property <[string]> items;
+    in property <bool> enabled;
+    in property <string> placeholder;
+    callback add(string);
+    callback remove(int);
+    property <string> input;
+    spacing: 4px;
+    for item[i] in root.items: HorizontalLayout {
+        spacing: 8px;
+        Text { text: item; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+        Button { text: "Remove"; enabled: root.enabled; clicked => { root.remove(i); } }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        LineEdit {
+            text <=> root.input;
+            placeholder-text: root.placeholder;
+            enabled: root.enabled;
+            horizontal-stretch: 1;
+            accepted => { root.add(root.input); root.input = ""; }
+        }
+        Button {
+            text: "Add";
+            enabled: root.enabled && root.input != "";
+            clicked => { root.add(root.input); root.input = ""; }
+        }
+    }
+}

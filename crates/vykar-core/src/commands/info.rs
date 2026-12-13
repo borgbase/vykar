@@ -108,6 +108,7 @@ pub(crate) struct SnapshotTotals {
 /// gone now was removed by another client's prune or delete since the open:
 /// skipped with a warning, as find skips one, and left out of the count and
 /// the last snapshot time.
+#[cfg(test)]
 pub(crate) fn snapshot_totals(repo: &Repo) -> Result<SnapshotTotals> {
     visit_snapshot_totals(repo, |_, _| {})
 }
@@ -149,13 +150,26 @@ fn visit_snapshot_totals(
 
 /// Run `vykar info`.
 pub fn run(config: &VykarConfig, passphrase: &str) -> Result<InfoStats> {
+    run_with_snapshots(config, passphrase, |_| {})
+}
+
+/// Also visit each snapshot included in the totals without opening the repository twice.
+pub fn run_with_snapshots(
+    config: &VykarConfig,
+    passphrase: &str,
+    mut visit: impl FnMut(&SnapshotEntry),
+) -> Result<InfoStats> {
     let repo = open_repo(
         config,
         passphrase,
         OpenOptions::new().with_index(),
         &crate::repo::control::CancelToken::new(),
     )?;
-    let totals = snapshot_totals(&repo)?;
+    let totals = visit_snapshot_totals(&repo, |entry, stats| {
+        if stats.is_some() {
+            visit(entry)
+        }
+    })?;
     Ok(stats_with_totals(&repo, totals))
 }
 

@@ -2,7 +2,7 @@
 //!
 //! [`EditableConfig::parse`] reads the sections the GUI forms show, raw and
 //! unexpanded, and says for each whether it can be edited. [`apply`] splices
-//! one [`ConfigEdit`] into the text: only the targeted block changes, and
+//! one [`ConfigEdit`] into the text: only the targeted keys change, and
 //! comments, ordering and formatting elsewhere stay byte-identical. Before
 //! returning, `apply` checks the new text against an independent model of the
 //! edit and refuses with [`EditError::Internal`] when they disagree.
@@ -30,7 +30,7 @@ mod tests;
 
 pub use error::{EditError, Editability, ReadOnlyReason};
 pub use forms::{
-    CompressionForm, ConfigEdit, EncryptionEdit, FieldEdit, NewRepository, NewSource,
+    CompressionForm, ConfigEdit, DefaultsForm, EncryptionEdit, FieldEdit, NewRepository, NewSource,
     PassphraseSource, RepositoryForm, RetentionForm, ScheduleForm, SourceForm,
 };
 pub use view::{
@@ -109,13 +109,44 @@ fn item<'v, T>(
         .ok_or(EditError::IndexOutOfRange { list: name, index })
 }
 
+const SOURCE_DEFAULT_KEYS: &[&str] = &[
+    "exclude_patterns",
+    "exclude_if_present",
+    "git_ignore",
+    "one_file_system",
+    "xattrs",
+];
+
 fn check_target(view: &EditableConfig, edit: &ConfigEdit) -> Result<(), EditError> {
     match edit {
+        ConfigEdit::UpdateDefaults(f) => {
+            if f.passphrase_source.is_some() {
+                require("encryption", &view.encryption.editability)?;
+            }
+            if f.compression != FieldEdit::Keep {
+                require("compression", &view.compression.editability)?;
+            }
+            if f.exclude_patterns != FieldEdit::Keep
+                || f.exclude_if_present != FieldEdit::Keep
+                || f.one_file_system != FieldEdit::Keep
+                || f.git_ignore != FieldEdit::Keep
+                || f.xattrs != FieldEdit::Keep
+            {
+                require("source defaults", &view.source_defaults_editability)?;
+            }
+            Ok(())
+        }
         ConfigEdit::SetRetention(_) => require("retention", &view.retention.editability),
         ConfigEdit::SetSchedule(_) => require("schedule", &view.schedule.editability),
         ConfigEdit::UpdateRepository { index, form } => {
             let entry = item(&view.repositories, "repositories", *index)?;
             require("repository", &entry.editability)?;
+            if form.retention != FieldEdit::Keep {
+                require("retention", &entry.retention.editability)?;
+            }
+            if form.schedule != FieldEdit::Keep {
+                require("schedule", &entry.schedule.editability)?;
+            }
             if form.compression != FieldEdit::Keep {
                 require("compression", &entry.compression.editability)?;
             }
@@ -148,6 +179,9 @@ fn check_target(view: &EditableConfig, edit: &ConfigEdit) -> Result<(), EditErro
                 });
             };
             require("source", &entry.editability)?;
+            if form.retention != FieldEdit::Keep {
+                require("retention", &entry.retention.editability)?;
+            }
             // An unlabelled entry is named after its first folder, and several
             // folders need a label (normalize_sources).
             if matches!(form.paths, FieldEdit::Set(_))
@@ -181,6 +215,28 @@ fn check_target(view: &EditableConfig, edit: &ConfigEdit) -> Result<(), EditErro
 
 fn validate(edit: &ConfigEdit) -> Result<(), EditError> {
     match edit {
+        ConfigEdit::UpdateDefaults(f) => {
+            match &f.passphrase_source {
+                Some(PassphraseSource::Stored(p)) if p.is_empty() => {
+                    return Err(invalid("passphrase", "must not be empty"));
+                }
+                Some(PassphraseSource::Command(c)) if c.trim().is_empty() => {
+                    return Err(invalid("passcommand", "must not be empty"));
+                }
+                _ => {}
+            }
+            for (key, edit) in [
+                ("exclude_patterns", &f.exclude_patterns),
+                ("exclude_if_present", &f.exclude_if_present),
+            ] {
+                if let FieldEdit::Set(items) = edit
+                    && items.iter().any(|s| s.trim().is_empty())
+                {
+                    return Err(invalid(key, "an entry must not be empty"));
+                }
+            }
+            Ok(())
+        }
         ConfigEdit::AddRepository(n) if n.url.trim().is_empty() => Err(EditError::InvalidValue {
             field: "url",
             problem: "must not be empty",
@@ -443,13 +499,29 @@ fn update_repository(
         }
     };
 
-    field_edit(out, &entry_path, "compression", &form.compression, |c| {
-        let mut entries = vec![("algorithm", Value::Str(c.algorithm.as_str()))];
-        if let Some(level) = c.zstd_level {
-            entries.push(("zstd_level", Value::Int(i64::from(level))));
-        }
-        Value::Map(entries)
-    })
+    out = field_edit(out, &entry_path, "schedule", &form.schedule, schedule_value)?;
+    out = field_edit(
+        out,
+        &entry_path,
+        "retention",
+        &form.retention,
+        retention_value,
+    )?;
+    field_edit(
+        out,
+        &entry_path,
+        "compression",
+        &form.compression,
+        compression_value,
+    )
+}
+
+fn compression_value(c: &CompressionForm) -> Value<'_> {
+    let mut entries = vec![("algorithm", Value::Str(c.algorithm.as_str()))];
+    if let Some(level) = c.zstd_level {
+        entries.push(("zstd_level", Value::Int(i64::from(level))));
+    }
+    Value::Map(entries)
 }
 
 fn str_seq(items: &[String]) -> Value<'_> {
@@ -485,6 +557,9 @@ fn source_form_entries(form: &SourceForm) -> Vec<(&'static str, Value<'_>)> {
     }
     if let FieldEdit::Set(b) = form.xattrs {
         entries.push(("xattrs", xattrs_value(b)));
+    }
+    if let FieldEdit::Set(v) = &form.retention {
+        entries.push(("retention", retention_value(v)));
     }
     if let FieldEdit::Set(v) = &form.repos
         && !v.is_empty()
@@ -565,6 +640,13 @@ fn update_source(
     out = field_edit(out, &entry_path, "xattrs", &form.xattrs, |b| {
         xattrs_value(*b)
     })?;
+    out = field_edit(
+        out,
+        &entry_path,
+        "retention",
+        &form.retention,
+        retention_value,
+    )?;
     list_field(out, &entry_path, "repos", &form.repos)
 }
 
@@ -627,12 +709,65 @@ fn set_secret(
     remove_key(&out, enc_path, other)
 }
 
+fn set_default_source(
+    out: String,
+    old: &PlainNode,
+    source: &PassphraseSource,
+) -> Result<String, EditError> {
+    let path = &[Seg::Key("encryption")];
+    let state = encryption_state(old);
+    match source {
+        PassphraseSource::Stored(p) => set_secret(
+            out,
+            ROOT,
+            path,
+            state,
+            None,
+            ("passphrase", p),
+            "passcommand",
+        ),
+        PassphraseSource::Command(c) => set_secret(
+            out,
+            ROOT,
+            path,
+            state,
+            None,
+            ("passcommand", c),
+            "passphrase",
+        ),
+        PassphraseSource::Prompt if state == EncryptionState::HasOther => {
+            let out = remove_key(&out, path, "passphrase")?;
+            remove_key(&out, path, "passcommand")
+        }
+        PassphraseSource::Prompt => remove_key(&out, ROOT, "encryption"),
+    }
+}
+
 fn splice_edit(text: &str, edit: &ConfigEdit, old: &PlainNode) -> Result<String, EditError> {
     match edit {
         ConfigEdit::SetRetention(Some(f)) if !f.is_empty() => {
             set_key(text, ROOT, "retention", &retention_value(f))
         }
         ConfigEdit::SetRetention(_) => remove_key(text, ROOT, "retention"),
+        ConfigEdit::UpdateDefaults(f) => {
+            let out = list_field(
+                text.to_owned(),
+                ROOT,
+                "exclude_patterns",
+                &f.exclude_patterns,
+            )?;
+            let out = list_field(out, ROOT, "exclude_if_present", &f.exclude_if_present)?;
+            let out = field_edit(out, ROOT, "one_file_system", &f.one_file_system, |b| {
+                Value::Bool(*b)
+            })?;
+            let out = field_edit(out, ROOT, "git_ignore", &f.git_ignore, |b| Value::Bool(*b))?;
+            let out = field_edit(out, ROOT, "xattrs", &f.xattrs, |b| xattrs_value(*b))?;
+            let out = field_edit(out, ROOT, "compression", &f.compression, compression_value)?;
+            match &f.passphrase_source {
+                Some(source) => set_default_source(out, old, source),
+                None => Ok(out),
+            }
+        }
         ConfigEdit::SetSchedule(Some(f)) => set_key(text, ROOT, "schedule", &schedule_value(f)),
         ConfigEdit::SetSchedule(None) => remove_key(text, ROOT, "schedule"),
         ConfigEdit::UpdateRepository { index, form } => update_repository(text, *index, form, old),

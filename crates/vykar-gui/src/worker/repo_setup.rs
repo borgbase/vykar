@@ -13,7 +13,7 @@ use crate::repo_helpers::{
     PassphraseRun, run_with_passphrase, run_with_passphrase_after_refusal, send_log,
 };
 
-use super::repo_info::{error_repo_info, ok_repo_info};
+use super::repo_info::{error_repo_info, probe};
 
 /// Offer to initialize an uninitialized repo, then re-probe it. Returns the
 /// resulting card (success, declined, or failed) plus an optional footer failure
@@ -159,8 +159,8 @@ pub(super) fn init_repo_interactive(
     }
 
     // Re-probe with the init passphrase to populate the card.
-    match vykar_core::commands::info::run(&repo.config, &retry_pass) {
-        Ok(stats) => (ok_repo_info(repo_name, url, &stats), None),
+    match probe(repo_name, url, &repo.config, &retry_pass) {
+        Ok(data) => (data, None),
         Err(e) => {
             send_log(ui_tx, format!("[{repo_name}] info failed after init: {e}"));
             (
@@ -363,9 +363,9 @@ pub(super) fn upgrade_repo_interactive(
 
     // Re-probe (the passphrase is cached now) to populate the card.
     match run_with_passphrase(service, repo, |pass| {
-        vykar_core::commands::info::run(&repo.config, pass)
+        probe(repo_name, url, &repo.config, pass)
     }) {
-        Ok(PassphraseRun::Ran(stats)) => (ok_repo_info(repo_name, url, &stats), None),
+        Ok(PassphraseRun::Ran(data)) => (data, None),
         Ok(PassphraseRun::Canceled) => {
             (error_repo_info(repo_name, url, "Passphrase required"), None)
         }

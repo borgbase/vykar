@@ -27,6 +27,64 @@ sources:
 }
 
 #[test]
+fn new_key_keeps_the_comment_above_a_list_attached() {
+    let text = "\
+encryption:
+  mode: auto
+  # indented: stays with encryption
+
+# Where backups go
+# (two lines)
+repositories:
+  - url: /a
+# What to back up
+sources:
+  - /h
+";
+    let expected = "\
+encryption:
+  mode: auto
+  # indented: stays with encryption
+
+retention:
+  keep_daily: 7
+
+# Where backups go
+# (two lines)
+repositories:
+  - url: /a
+# What to back up
+sources:
+  - /h
+";
+    assert_eq!(
+        ok(text, ConfigEdit::SetRetention(Some(keep_daily(7)))),
+        expected
+    );
+    assert_eq!(ok(expected, ConfigEdit::SetRetention(None)), text);
+
+    let compact = "encryption:\n  mode: auto\n# Lists\nsources:\n  - /h\n";
+    assert_eq!(
+        ok(compact, ConfigEdit::SetRetention(Some(keep_daily(7)))),
+        "encryption:\n  mode: auto\nretention:\n  keep_daily: 7\n# Lists\nsources:\n  - /h\n"
+    );
+    assert_eq!(
+        ok(
+            "# Lists\nsources:\n  - /h\n",
+            ConfigEdit::SetRetention(Some(keep_daily(7)))
+        ),
+        "retention:\n  keep_daily: 7\n\n# Lists\nsources:\n  - /h\n"
+    );
+    assert_eq!(
+        ok(
+            "retention:\n  keep_daily: 7\n\n# Lists\nsources:\n  - /h\n",
+            ConfigEdit::SetRetention(None)
+        ),
+        "# Lists\nsources:\n  - /h\n"
+    );
+}
+
+#[test]
 fn replace_reuses_the_existing_indentation_step() {
     let before = "retention:\n    keep_daily: 7\nsources:\n  - /h\n";
     let after = "retention:\n    keep_daily: 3\nsources:\n  - /h\n";
@@ -37,13 +95,27 @@ fn replace_reuses_the_existing_indentation_step() {
 }
 
 #[test]
-fn append_top_level_key() {
+fn new_top_level_key_goes_before_the_lists() {
     assert_eq!(
         ok(
             "sources:\n  - /home\n",
             ConfigEdit::SetRetention(Some(keep_daily(7)))
         ),
-        "sources:\n  - /home\n\nretention:\n  keep_daily: 7\n"
+        "retention:\n  keep_daily: 7\n\nsources:\n  - /home\n"
+    );
+    assert_eq!(
+        ok(
+            "compression:\n  algorithm: zstd\n",
+            ConfigEdit::SetRetention(Some(keep_daily(7)))
+        ),
+        "compression:\n  algorithm: zstd\n\nretention:\n  keep_daily: 7\n"
+    );
+    assert_eq!(
+        ok(
+            "sources:\n  - /h\n",
+            ConfigEdit::AddRepository(new_repo("/b"))
+        ),
+        "sources:\n  - /h\n\nrepositories:\n  - url: /b\n"
     );
     let template = minimal_config_template();
     let out = ok(template, ConfigEdit::SetRetention(Some(keep_daily(7))));
@@ -70,6 +142,17 @@ fn empty_and_comment_only_files() {
         ),
         "sources:\n  - label: home\n    path: /home\n"
     );
+}
+
+#[test]
+fn removing_an_appended_key_restores_the_original_line_endings() {
+    for lb in ["\n", "\r\n"] {
+        for final_break in ["", lb, &format!("{lb}{lb}"), &format!("{lb}# end{lb}")] {
+            let text = format!("compression:{lb}  algorithm: zstd{final_break}");
+            let with = ok(&text, ConfigEdit::SetRetention(Some(keep_daily(7))));
+            assert_eq!(ok(&with, ConfigEdit::SetRetention(None)), text);
+        }
+    }
 }
 
 #[test]
@@ -119,7 +202,15 @@ fn crlf_is_preserved() {
     let out = ok(before, ConfigEdit::SetRetention(Some(keep_daily(7))));
     assert_eq!(
         out,
-        "repositories:\r\n  - url: /a\r\nsources:\r\n  - /home\r\n\r\nretention:\r\n  keep_daily: 7\r\n"
+        "retention:\r\n  keep_daily: 7\r\n\r\nrepositories:\r\n  - url: /a\r\nsources:\r\n  - /home\r\n"
+    );
+    let out = ok(
+        "# lists\r\nrepositories:\r\n  - url: /a\r\n",
+        ConfigEdit::SetRetention(Some(keep_daily(7))),
+    );
+    assert_eq!(
+        out,
+        "retention:\r\n  keep_daily: 7\r\n\r\n# lists\r\nrepositories:\r\n  - url: /a\r\n"
     );
     assert!(!out.replace("\r\n", "").contains('\n'));
 }
@@ -129,10 +220,18 @@ fn missing_final_newline_stays_missing() {
     // Insert at EOF.
     assert_eq!(
         ok(
+            "compression:\n  algorithm: zstd",
+            ConfigEdit::SetRetention(Some(keep_daily(7)))
+        ),
+        "compression:\n  algorithm: zstd\n\nretention:\n  keep_daily: 7"
+    );
+    // Insert before the lists.
+    assert_eq!(
+        ok(
             "sources:\n  - /home",
             ConfigEdit::SetRetention(Some(keep_daily(7)))
         ),
-        "sources:\n  - /home\n\nretention:\n  keep_daily: 7"
+        "retention:\n  keep_daily: 7\n\nsources:\n  - /home"
     );
     // Replace at EOF.
     assert_eq!(
@@ -436,7 +535,7 @@ fn block_scalar_at_the_end_of_the_file() {
     );
     assert_eq!(
         ok(unterminated, ConfigEdit::SetRetention(Some(keep_daily(7)))),
-        format!("{text}\nretention:\n  keep_daily: 7")
+        format!("retention:\n  keep_daily: 7\n\n{unterminated}")
     );
 }
 

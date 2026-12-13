@@ -20,7 +20,7 @@ const PLAIN_HTTP: &str = "Plain HTTP needs 'plain HTTP (insecure)'.";
 const NOT_A_URL: &str = "This location cannot be written as a repository URL.";
 const NOTE_NEW: &str = "No repository exists here yet. Vykar will create one.";
 const NOTE_EXISTING: &str =
-    "A Vykar repository already exists here. Enter its passphrase to add it.";
+    "A Vykar repository already exists here. Vykar will verify its passphrase before adding it.";
 
 /// Values of the location step as typed.
 #[derive(Clone, Default)]
@@ -289,7 +289,12 @@ pub(crate) fn should_auto_open(cfg: &EditableConfig) -> bool {
 }
 
 /// The finish step's text.
-pub(crate) fn summary(repo: &NewRepository, source: Option<&NewSource>, existing: bool) -> String {
+pub(crate) fn summary(
+    repo: &NewRepository,
+    source: Option<&NewSource>,
+    existing: bool,
+    inherit: bool,
+) -> String {
     let mut lines = Vec::new();
     if let Some(s) = source {
         lines.push(format!("Source: {}", s.label));
@@ -308,7 +313,11 @@ pub(crate) fn summary(repo: &NewRepository, source: Option<&NewSource>, existing
     } else {
         "A new repository will be created.".to_string()
     });
-    lines.push("The passphrase will be stored in the configuration file.".to_string());
+    lines.push(if inherit {
+        "This repository will use the passphrase settings from Backup defaults.".to_string()
+    } else {
+        "The passphrase will be stored in the configuration file.".to_string()
+    });
     lines.join("\n")
 }
 
@@ -385,6 +394,7 @@ fn reset(ui: &MainWindow) {
     g.set_ar_sftp_path(empty());
     g.set_ar_sftp_key(empty());
     g.set_ar_insecure(false);
+    g.set_ar_inherit_passphrase(false);
     g.set_ar_passphrase(empty());
     g.set_ar_passphrase_confirm(empty());
     g.set_ar_target(0);
@@ -479,7 +489,9 @@ pub(crate) fn next(ui: &MainWindow, tx: &Sender<AppCommand>) {
             let pass = g.get_ar_passphrase();
             let confirm = g.get_ar_passphrase_confirm();
             let confirm = (g.get_ar_target() == 1).then_some(confirm.as_str());
-            if let Err(msg) = check_passphrase(&pass, confirm) {
+            if !g.get_ar_inherit_passphrase()
+                && let Err(msg) = check_passphrase(&pass, confirm)
+            {
                 g.set_ar_error(msg.into());
                 return;
             }
@@ -488,7 +500,13 @@ pub(crate) fn next(ui: &MainWindow, tx: &Sender<AppCommand>) {
             };
             g.set_ar_error(SharedString::default());
             g.set_ar_summary(
-                summary(&repo, first_run_source(&g).as_ref(), g.get_ar_target() == 2).into(),
+                summary(
+                    &repo,
+                    first_run_source(&g).as_ref(),
+                    g.get_ar_target() == 2,
+                    g.get_ar_inherit_passphrase(),
+                )
+                .into(),
             );
             ui.set_setup_step(SetupStep::RepoFinish);
         }
@@ -507,7 +525,8 @@ pub(crate) fn next(ui: &MainWindow, tx: &Sender<AppCommand>) {
                     source: first_run_source(&g),
                     revision: ui_state::config_forms_revision(),
                 },
-                passphrase: SetupSecret(Zeroizing::new(g.get_ar_passphrase().to_string())),
+                passphrase: (!g.get_ar_inherit_passphrase())
+                    .then(|| SetupSecret(Zeroizing::new(g.get_ar_passphrase().to_string()))),
                 expect_existing: g.get_ar_target() == 2,
             });
         }
@@ -557,6 +576,7 @@ pub(crate) fn apply_probe_result(ui: &MainWindow, target: SetupTarget) {
         SetupTarget::Unavailable => return g.set_ar_error(UNAVAILABLE.into()),
         SetupTarget::Refused(msg) => return g.set_ar_error(msg.into()),
     };
+    g.set_ar_inherit_passphrase(g.get_saved_passphrase_source() != 0);
     g.set_ar_target(code);
     g.set_ar_target_note(note.into());
     ui.set_setup_step(SetupStep::RepoPassphrase);
@@ -953,7 +973,7 @@ mod tests {
                 source: None,
                 revision: 1,
             },
-            passphrase: SetupSecret(Zeroizing::new("typed-passphrase".into())),
+            passphrase: Some(SetupSecret(Zeroizing::new("typed-passphrase".into()))),
             expect_existing: false,
         };
         let shown = format!("{command:?}");
@@ -969,12 +989,15 @@ mod tests {
             label: "docs".into(),
             paths: vec!["/a".into()],
         };
-        let text = summary(&repo, Some(&source), false);
+        let text = summary(&repo, Some(&source), false, false);
         assert!(text.contains("Source: docs"), "{text}");
         assert!(text.contains("/a"), "{text}");
         assert!(text.contains("Name: backup"), "{text}");
         assert!(text.contains("A new repository will be created."), "{text}");
-        let text = summary(&repo, None, true);
+        let inherited = summary(&repo, None, true, true);
+        assert!(inherited.contains("Backup defaults"));
+        assert!(!inherited.contains("will be stored"));
+        let text = summary(&repo, None, true, false);
         assert!(!text.contains("Source:"), "{text}");
         assert!(!text.contains("Folders"), "{text}");
         assert!(

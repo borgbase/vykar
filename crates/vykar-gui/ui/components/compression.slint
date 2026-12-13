@@ -1,0 +1,28 @@
+import { ComboBox, SpinBox } from "std-widgets.slint";
+import { FormState } from "config_forms.slint";
+
+export component CompressionFields inherits HorizontalLayout {
+    in property <bool> enabled;
+    in-out property <int> algorithm;
+    in-out property <int> level;
+    spacing: 8px;
+    alignment: start;
+    Text { text: "Algorithm"; vertical-alignment: center; }
+    ComboBox {
+        model: ["auto", "none", "lz4", "zstd"];
+        current-index <=> root.algorithm;
+        enabled: root.enabled;
+    }
+    Text { text: "zstd level"; vertical-alignment: center; }
+    SpinBox {
+        value <=> root.level;
+        minimum: FormState.zstd_min;
+        maximum: FormState.zstd_max;
+        enabled: root.enabled && (root.algorithm == 0 || root.algorithm == 3);
+    }
+}
+
+// Index order matches the passphrase source: 0 ask, 1 stored, 2 command.
+export component PassphraseSourceBox inherits ComboBox {
+    model: ["Ask when needed", "Store in configuration file", "Run a command"];
+}

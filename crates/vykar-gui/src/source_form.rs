@@ -11,6 +11,7 @@ use vykar_core::config::edit::{
 
 use crate::add_sources::{comparable, string_model};
 use crate::config_forms::read_only_sentence;
+use crate::defaults::{BUILTIN_GIT_IGNORE, BUILTIN_ONE_FILE_SYSTEM, BUILTIN_XATTRS};
 use crate::source_page::{RawSource, raw_source_for};
 use crate::ui_state;
 use crate::{FormState, MainWindow, Page, SourceFormValues, SourceRepoChoice};
@@ -37,8 +38,6 @@ const NO_REPOS: &str = "No repository is configured yet. This source is backed u
 const UNLABELLED_NOTE: &str = "No label: backs up this source only when all \
     repositories are selected. Add a label in the Configuration editor to choose it on its own.";
 const UNKNOWN_NOTE: &str = "Not in the configuration.";
-const OWN: &str = "Set for this source";
-const GLOBAL: &str = "Global setting";
 
 /// What Save edits.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,12 +63,12 @@ pub(crate) struct Lists {
     pub eip: Vec<String>,
 }
 
-/// The checkbox fields; mirrors the Slint struct SourceFormValues.
+/// The option selections and marker-list checkbox; mirrors the Slint struct SourceFormValues.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Toggles {
-    pub one_file_system: bool,
-    pub git_ignore: bool,
-    pub xattrs: bool,
+    pub one_file_system: i32,
+    pub git_ignore: i32,
+    pub xattrs: i32,
     pub eip_inherit: bool,
 }
 
@@ -115,11 +114,11 @@ pub(crate) struct PageInfo {
     pub label_text: String,
     /// "" or the read-only sentence for the three option checkboxes.
     pub options_readonly: String,
-    /// OWN or GLOBAL per toggle.
+    /// First menu item shows the inherited value.
     pub ofs_note: String,
     pub gi_note: String,
     pub xattrs_note: String,
-    /// "Global list: a, b" or "Global list: none".
+    /// "Default list: a, b" or "Default list: none".
     pub eip_global: String,
 }
 
@@ -196,21 +195,21 @@ fn inherited(defaults: &SourceDefaultsView) -> Inherited {
         .map(|r| r.text().to_string())
         .collect();
     let eip_global = if eip.is_empty() {
-        "Global list: none".to_string()
+        "Default list: none".to_string()
     } else {
-        format!("Global list: {}", eip.join(", "))
+        format!("Default list: {}", eip.join(", "))
     };
     Inherited {
-        one_file_system: inherited_flag(defaults.one_file_system.as_ref(), false),
-        git_ignore: inherited_flag(defaults.git_ignore.as_ref(), false),
-        xattrs: inherited_flag(defaults.xattrs.as_ref(), true),
+        one_file_system: inherited_flag(defaults.one_file_system.as_ref(), BUILTIN_ONE_FILE_SYSTEM),
+        git_ignore: inherited_flag(defaults.git_ignore.as_ref(), BUILTIN_GIT_IGNORE),
+        xattrs: inherited_flag(defaults.xattrs.as_ref(), BUILTIN_XATTRS),
         eip,
         eip_global,
     }
 }
 
 /// Toggles and their notes from the entry's own values (`None`: inherits).
-/// An inherited value that cannot be read seeds false and makes the options
+/// An inherited value that cannot be read shows as unknown and makes the options
 /// read-only.
 fn toggles_of(
     own: [Option<bool>; 3],
@@ -223,26 +222,23 @@ fn toggles_of(
         ("git_ignore", inh.git_ignore),
         ("xattrs", inh.xattrs),
     ];
-    let mut values = [false; 3];
-    let mut notes = [OWN; 3];
-    for ((own, (name, global)), (value, note)) in own
-        .into_iter()
-        .zip(globals)
-        .zip(values.iter_mut().zip(notes.iter_mut()))
-    {
-        (*value, *note) = match (own, global) {
-            (Some(v), _) => (v, OWN),
-            (None, Some(v)) => (v, GLOBAL),
-            (None, None) => {
-                if page.options_readonly.is_empty() {
-                    page.options_readonly = read_only_sentence(&format!(
-                        "the global value of {name} cannot be read here"
-                    ));
-                }
-                (false, GLOBAL)
-            }
-        };
+    // 0 inherits, 1 explicitly enables, 2 explicitly disables.
+    let values = own.map(|value| match value {
+        None => 0,
+        Some(true) => 1,
+        Some(false) => 2,
+    });
+    for ((name, global), local) in globals.into_iter().zip(own) {
+        if global.is_none() && local.is_none() && page.options_readonly.is_empty() {
+            page.options_readonly =
+                read_only_sentence(&format!("the default value of {name} cannot be read here"));
+        }
     }
+    let notes = globals.map(|(_, global)| match global {
+        Some(true) => "Default (On)",
+        Some(false) => "Default (Off)",
+        None => "Default (unknown)",
+    });
     let [ofs_note, gi_note, xattrs_note] = notes;
     page.ofs_note = ofs_note.to_string();
     page.gi_note = gi_note.to_string();
@@ -578,11 +574,13 @@ fn repos_dirty(block: &RepoBlock, all: bool, checked: &[bool]) -> bool {
         .any(|(i, _)| checked.get(i) != block.seed_checked.get(i))
 }
 
-fn toggle_edit(seed: bool, now: bool) -> FieldEdit<bool> {
+fn toggle_edit(seed: i32, now: i32) -> FieldEdit<bool> {
     if seed == now {
         FieldEdit::Keep
+    } else if now == 0 {
+        FieldEdit::Remove
     } else {
-        FieldEdit::Set(now)
+        FieldEdit::Set(now == 1)
     }
 }
 
@@ -594,8 +592,12 @@ pub(crate) fn build_edit(
     toggles: Toggles,
     repos_all: bool,
     repo_checked: &[bool],
+    retention: FieldEdit<vykar_core::config::edit::RetentionForm>,
 ) -> Result<Option<ConfigEdit>, String> {
-    let mut form = SourceForm::default();
+    let mut form = SourceForm {
+        retention,
+        ..Default::default()
+    };
     if lists.folders != seed.lists.folders {
         if lists.folders.is_empty() {
             return Err(NO_FOLDERS.into());
@@ -696,20 +698,16 @@ pub(crate) fn add_pattern(list: &mut Vec<String>, text: &str) -> bool {
 
 /// The confirmation text for removing the source `label`.
 pub(crate) fn remove_confirm_text(label: &str, has_retention: bool) -> String {
-    if has_retention {
-        format!(
-            "Remove the source \"{label}\" from the configuration?\n\n\
-             Removing the source deletes no snapshots by itself: its existing snapshots \
-             stay in the repositories. This source's own retention rules are removed with \
-             it; the global rules then decide which of its snapshots are kept."
-        )
+    // tinyfiledialogs replaces the whole message if it contains ASCII quotes.
+    let label = label.replace(['\'', '\x60'], "’").replace('"', "”");
+    let retention = if has_retention {
+        "This source’s retention rules will be removed. Each repository’s retention rules will then apply."
     } else {
-        format!(
-            "Remove the source \"{label}\" from the configuration?\n\n\
-             No snapshots are deleted. Its existing snapshots stay in the repositories, \
-             and pruning still applies the global retention rules to them."
-        )
-    }
+        "Each repository’s retention rules will continue to apply."
+    };
+    format!(
+        "Remove the source “{label}” from the configuration?\n\nNo snapshots are deleted. {retention}"
+    )
 }
 
 // ── UI glue ──
@@ -783,17 +781,26 @@ pub(crate) fn seed(ui: &MainWindow, force: bool) {
     };
 
     let g = ui.global::<FormState>();
+    if let Some(seed) = &seed {
+        ui_state::with_config_forms(|data| {
+            if let Some(cfg) = data.and_then(|d| d.config.as_ref().ok()) {
+                let index = match seed.target {
+                    Target::Rich { index, .. } => Some(index),
+                    _ => None,
+                };
+                crate::config_forms::seed_source_policy(&g, cfg, index);
+            }
+        });
+    }
     let t = seed.as_ref().map(|s| s.toggles).unwrap_or_default();
-    g.set_sf_one_file_system(t.one_file_system);
-    g.set_sf_git_ignore(t.git_ignore);
-    g.set_sf_xattrs(t.xattrs);
-    g.set_sf_eip_inherit(t.eip_inherit);
-    g.set_sf_baseline(SourceFormValues {
+    let values = SourceFormValues {
         one_file_system: t.one_file_system,
         git_ignore: t.git_ignore,
         xattrs: t.xattrs,
         eip_inherit: t.eip_inherit,
-    });
+    };
+    g.set_sf_values(values.clone());
+    g.set_sf_baseline(values);
 
     let page = seed.as_ref().map(|s| s.page.clone()).unwrap_or_default();
     g.set_sf_present(seed.is_some());
@@ -1110,6 +1117,7 @@ mod tests {
             toggles,
             seed.repos.seed_all,
             &seed.repos.seed_checked,
+            FieldEdit::Keep,
         )
         .unwrap()
     }
@@ -1151,24 +1159,24 @@ mod tests {
         assert_eq!(
             seed.toggles,
             Toggles {
-                one_file_system: false,
-                git_ignore: false,
-                xattrs: true,
+                one_file_system: 0,
+                git_ignore: 0,
+                xattrs: 0,
                 eip_inherit: true,
             }
         );
         assert!(seed.page.convert_note.contains("\"docs\""));
-        assert_eq!(seed.page.eip_global, "Global list: none");
+        assert_eq!(seed.page.eip_global, "Default list: none");
         assert_eq!(remove, removal_at(0));
 
         let seed = seed_of(
             "git_ignore: true\nexclude_if_present: [.nobackup]\nsources:\n  - /a/docs\n",
             "docs",
         );
-        assert!(seed.toggles.git_ignore);
-        assert_eq!(seed.page.gi_note, GLOBAL);
+        assert_eq!(seed.toggles.git_ignore, 0);
+        assert_eq!(seed.page.gi_note, "Default (On)");
         assert_eq!(seed.lists.eip, [".nobackup"]);
-        assert_eq!(seed.page.eip_global, "Global list: .nobackup");
+        assert_eq!(seed.page.eip_global, "Default list: .nobackup");
     }
 
     #[test]
@@ -1185,15 +1193,15 @@ mod tests {
         assert_eq!(
             seed.toggles,
             Toggles {
-                one_file_system: true,
-                git_ignore: false,
-                xattrs: false,
+                one_file_system: 1,
+                git_ignore: 0,
+                xattrs: 2,
                 eip_inherit: false,
             }
         );
-        assert_eq!(seed.page.ofs_note, OWN);
-        assert_eq!(seed.page.xattrs_note, OWN);
-        assert_eq!(seed.page.gi_note, GLOBAL);
+        assert_eq!(seed.page.ofs_note, "Default (Off)");
+        assert_eq!(seed.page.xattrs_note, "Default (On)");
+        assert_eq!(seed.page.gi_note, "Default (Off)");
         assert_eq!(seed.page.label_text, "r");
         assert!(seed.page.convert_note.is_empty());
         assert_eq!(seed.repos.seed_checked, [true, false]);
@@ -1209,6 +1217,15 @@ mod tests {
     }
 
     #[test]
+    fn explicit_choices_can_be_reset_to_inheritance() {
+        assert_eq!(toggle_edit(1, 0), FieldEdit::Remove);
+        assert_eq!(toggle_edit(2, 0), FieldEdit::Remove);
+        assert_eq!(toggle_edit(0, 2), FieldEdit::Set(false));
+        assert_eq!(toggle_edit(0, 1), FieldEdit::Set(true));
+        assert_eq!(toggle_edit(0, 0), FieldEdit::Keep);
+    }
+
+    #[test]
     fn seed_unreadable_global_toggle() {
         let seed = seed_of(
             "one_file_system: ${OFS}\nsources:\n  - path: /x\n    label: r\n",
@@ -1216,7 +1233,7 @@ mod tests {
         );
         assert!(!seed.page.options_readonly.is_empty());
         let toggles = Toggles {
-            git_ignore: true,
+            git_ignore: 1,
             ..seed.toggles
         };
         assert!(edit_with(&seed, &seed.lists, toggles).is_none());
@@ -1273,7 +1290,7 @@ mod tests {
         );
         let seed = seed_of(&text, "r");
         let toggles = Toggles {
-            git_ignore: true,
+            git_ignore: 1,
             ..seed.toggles
         };
         let edit = edit_with(&seed, &seed.lists, toggles);
@@ -1332,7 +1349,7 @@ mod tests {
     fn plain_group_converts() {
         let seed = seed_of("sources:\n  - /data/docs\n", "docs");
         let toggles = Toggles {
-            one_file_system: true,
+            one_file_system: 1,
             ..seed.toggles
         };
         let edit = edit_with(&seed, &seed.lists, toggles);
@@ -1418,7 +1435,7 @@ mod tests {
             ..seed.lists.clone()
         };
         assert_eq!(
-            build_edit(&seed, &lists, seed.toggles, true, &[]).err(),
+            build_edit(&seed, &lists, seed.toggles, true, &[], FieldEdit::Keep).err(),
             Some(NO_FOLDERS.to_string())
         );
 
@@ -1671,7 +1688,7 @@ mod tests {
         let text = "sources:\n  - /a\n  - /b\n";
         let seed = seed_of(text, "default");
         let toggles = Toggles {
-            git_ignore: true,
+            git_ignore: 1,
             ..seed.toggles
         };
         let edit = edit_with(&seed, &seed.lists, toggles).unwrap();
@@ -1745,10 +1762,12 @@ mod tests {
     #[test]
     fn remove_confirmation_mentions_own_retention() {
         let plain = remove_confirm_text("docs", false);
-        assert!(plain.contains("\"docs\""));
+        assert!(plain.contains("“docs”"));
         assert!(plain.contains("No snapshots are deleted"));
-        let own = remove_confirm_text("docs", true);
-        assert!(!own.contains("No snapshots are deleted"));
-        assert!(own.contains("own retention rules are removed"));
+        let own = remove_confirm_text("Sam's \"docs\"", true);
+        assert!(own.contains("retention rules will be removed"));
+        for message in [plain, own] {
+            assert!(!message.contains(['\'', '"']));
+        }
     }
 }

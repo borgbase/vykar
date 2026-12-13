@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::fmt::Write;
 use std::rc::Rc;
 
 use slint::{ComponentHandle, Model, ModelRc, SharedString, StandardListViewItem, VecModel};
@@ -29,6 +30,7 @@ pub(crate) struct SelectedSnapshot {
 pub(crate) struct UiState {
     snapshot_data: Vec<SnapshotRowData>,
     snapshot_selection: SnapshotSelection,
+    observations: HashMap<String, Option<HashMap<String, chrono::DateTime<chrono::Utc>>>>,
     source_cache: Vec<SourceInfoData>,
     pending_repo_name: Option<String>,
     last_gui_state: Option<state::GuiState>,
@@ -56,6 +58,8 @@ pub(crate) struct UiState {
     removing_source: Option<String>,
     /// The source label a pending source form save edits.
     saving_source: Option<String>,
+    /// The repository a pending Settings save edits.
+    saving_repo: Option<String>,
     /// The Add source step's folder list.
     new_sources: Vec<String>,
     /// The label a pending Add source save adds.
@@ -71,6 +75,7 @@ impl UiState {
         Self {
             snapshot_data: Vec::new(),
             snapshot_selection: SnapshotSelection::default(),
+            observations: HashMap::new(),
             source_cache: Vec::new(),
             pending_repo_name,
             last_gui_state: None,
@@ -90,6 +95,7 @@ impl UiState {
             source_form: None,
             removing_source: None,
             saving_source: None,
+            saving_repo: None,
             new_sources: Vec::new(),
             adding_source: None,
             setup_repo: None,
@@ -97,11 +103,69 @@ impl UiState {
         }
     }
 
+    fn rebuild_overview_sources(&self) {
+        let rows: Vec<_> = self
+            .source_cache
+            .iter()
+            .map(|source| {
+                let mut row = SourceInfo::from(source);
+                let targets = &source.target_repo_names;
+                let mut found = 0;
+                let mut available = 0;
+                let total = if targets.is_empty() {
+                    self.observations.len()
+                } else {
+                    targets.len()
+                };
+                let mut latest = None;
+                for (repo, obs) in &self.observations {
+                    if !targets.is_empty() && !targets.contains(repo) {
+                        continue;
+                    }
+                    if let Some(obs) = obs {
+                        available += 1;
+                        if let Some(t) = obs.get(source.label.as_str()) {
+                            latest = latest.max(Some(*t));
+                            found += 1;
+                        }
+                    }
+                }
+                let mut text = if latest.is_some() {
+                    format!(
+                        "Last snapshot: {}",
+                        vykar_core::app::views::format_last_snapshot(latest)
+                    )
+                } else if available > 0 {
+                    "No snapshots found".into()
+                } else {
+                    "Last snapshot: unknown".into()
+                };
+                if found > 0 && found < total {
+                    let _ = write!(text, "\n{found} of {total} repositories");
+                    if total > available {
+                        let _ = write!(text, " ({} unavailable)", total - available);
+                    }
+                } else if total > available {
+                    let count = total - available;
+                    let noun = if count == 1 {
+                        "repository"
+                    } else {
+                        "repositories"
+                    };
+                    let _ = write!(text, "\n{count} {noun} unavailable");
+                }
+                row.observation = text.into();
+                row
+            })
+            .collect();
+        self.source_model.set_vec(rows);
+    }
+
     fn schedule_for(&self, name: &str) -> SharedString {
-        self.repo_schedules
-            .get(name)
-            .cloned()
-            .unwrap_or_else(|| "—".into())
+        let Some(brief) = self.repo_schedules.get(name) else {
+            return "—".into();
+        };
+        crate::config_forms::display_schedule(brief.as_str())
     }
 
     // Schedule-only edits do not re-probe repositories. Refresh existing cards
@@ -293,6 +357,22 @@ pub(crate) fn take_saving_source() -> Option<String> {
     with_state_mut(|state| state.saving_source.take())
 }
 
+pub(crate) fn saving_source() -> Option<String> {
+    with_state(|state| state.saving_source.clone())
+}
+
+pub(crate) fn set_saving_repo(name: Option<String>) {
+    with_state_mut(|state| state.saving_repo = name);
+}
+
+pub(crate) fn take_saving_repo() -> Option<String> {
+    with_state_mut(|state| state.saving_repo.take())
+}
+
+pub(crate) fn saving_repo() -> Option<String> {
+    with_state(|state| state.saving_repo.clone())
+}
+
 /// Labels a new source must not take.
 pub(crate) fn existing_source_labels() -> Vec<String> {
     with_state(|state| state.existing_source_labels())
@@ -378,18 +458,27 @@ pub(crate) fn replace_repo_model(items: Vec<RepoInfoData>, labels: Vec<SharedStr
             .iter()
             .map(|item| repo_card(item, state.schedule_for(item.name.as_str())))
             .collect();
+        state.observations = items
+            .into_iter()
+            .map(|r| {
+                (
+                    r.name.to_string(),
+                    (!r.has_error).then_some(r.latest_by_source),
+                )
+            })
+            .collect();
+        state.rebuild_overview_sources();
         state.repo_model.set_vec(repo_rows);
     });
 }
 
 pub(crate) fn replace_source_model(items: Vec<SourceInfoData>, current_repo: Option<&str>) {
     with_state_mut(|state| {
-        let source_rows: Vec<SourceInfo> = items.iter().map(SourceInfo::from).collect();
-        state.source_model.set_vec(source_rows);
         state
             .repo_source_model
             .set_vec(build_repo_source_model(&items, current_repo));
         state.source_cache = items;
+        state.rebuild_overview_sources();
     });
 }
 
@@ -598,6 +687,7 @@ fn recent_snapshot_row(row: &SnapshotRowData) -> ModelRc<StandardListViewItem> {
     standard_row([
         row.id.clone(),
         row.time_str.clone(),
+        row.label.clone(),
         row.files.clone(),
         row.size.clone(),
     ])
@@ -720,11 +810,11 @@ mod tests {
             state.repo_model.row_data(0).unwrap().schedule.as_str(),
             "Off"
         );
-        assert_eq!(state.schedule_for("nas").as_str(), "6h");
+        assert_eq!(state.schedule_for("nas").as_str(), "Every 6 hours");
         state.update_schedules(HashMap::from([("usb".to_owned(), "2h".into())]));
         assert_eq!(
             state.repo_model.row_data(0).unwrap().schedule.as_str(),
-            "2h"
+            "Every 2 hours"
         );
         assert_eq!(state.schedule_for("nas").as_str(), "—");
     }
@@ -763,6 +853,7 @@ mod tests {
 
     fn source_info(label: &str, expanded: bool) -> SourceInfo {
         SourceInfo {
+            observation: SharedString::default(),
             label: label.into(),
             paths: SharedString::default(),
             excludes: SharedString::default(),
@@ -835,6 +926,31 @@ mod tests {
         assert_eq!(model.row_count(), 2);
         assert!(!model.row_data(0).unwrap().expanded);
         assert!(model.row_data(1).unwrap().expanded);
+    }
+
+    #[test]
+    fn overview_distinguishes_empty_and_unreachable_repositories() {
+        let mut state = UiState::new(None, None);
+        state.source_cache = vec![source_data("docs")];
+        state.observations.insert("a".into(), Some(HashMap::new()));
+        state.observations.insert("b".into(), None);
+        state.rebuild_overview_sources();
+        let row = state.source_model.row_data(0).unwrap();
+        assert_eq!(
+            row.observation.as_str(),
+            "No snapshots found\n1 repository unavailable"
+        );
+        state.observations.insert(
+            "a".into(),
+            Some(HashMap::from([("docs".into(), chrono::Utc::now())])),
+        );
+        state.rebuild_overview_sources();
+        let row = state.source_model.row_data(0).unwrap();
+        assert!(row.observation.starts_with("Last snapshot: "));
+        assert!(
+            row.observation
+                .ends_with("\n1 of 2 repositories (1 unavailable)")
+        );
     }
 
     fn source_data(label: &str) -> SourceInfoData {

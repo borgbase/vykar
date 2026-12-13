@@ -30,8 +30,8 @@ const UNKNOWN_READ_ONLY: &str = "The repository URL could not be classified (it 
                                  environment variable), so its connection settings are edited in \
                                  the Configuration editor.";
 const ENTRY_READ_ONLY: &str = "This repository entry cannot be edited here.";
-const NOT_INHERITABLE: &str = "This repository's encryption block sets its own mode, so it \
-                               cannot use the global settings. Edit it in the Configuration editor.";
+const NOT_INHERITABLE: &str = "This repository has custom encryption settings. Review them in the \
+                               Configuration editor before using the default passphrase settings.";
 
 /// Backend of a raw (unexpanded) repository URL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,7 +140,6 @@ pub(crate) struct RepoPage {
     pub enc_inheritable: bool,
     /// Where the top-level section gets the passphrase from.
     pub enc_inherited: String,
-    pub mode: String,
     /// The top-level compression, e.g. "auto, zstd level 3".
     pub comp_inherited: String,
     /// The entry's own compression block sets zstd_level.
@@ -158,7 +157,7 @@ fn sentence(reason: &ReadOnlyReason) -> String {
     read_only_sentence(&reason.to_string())
 }
 
-fn readonly_of(e: &Editability) -> String {
+pub(crate) fn readonly_of(e: &Editability) -> String {
     match e {
         Editability::ReadOnly(r) => sentence(r),
         Editability::Editable => String::new(),
@@ -191,7 +190,7 @@ fn seed_bool(field: &'static str, raw: &Option<RawScalar>) -> Result<bool, ReadO
     }
 }
 
-fn source_index(kind: PassphraseSourceKind) -> i32 {
+pub(crate) fn source_index(kind: PassphraseSourceKind) -> i32 {
     match kind {
         PassphraseSourceKind::Prompt => 0,
         PassphraseSourceKind::Stored => 1,
@@ -199,7 +198,7 @@ fn source_index(kind: PassphraseSourceKind) -> i32 {
     }
 }
 
-fn source_text(kind: PassphraseSourceKind) -> &'static str {
+pub(crate) fn source_text(kind: PassphraseSourceKind) -> &'static str {
     match kind {
         PassphraseSourceKind::Prompt => "Ask when needed",
         PassphraseSourceKind::Stored => "Stored in the configuration file",
@@ -214,7 +213,7 @@ const ALGORITHMS: [CompressionAlgorithm; 4] = [
     CompressionAlgorithm::Zstd,
 ];
 
-fn algorithm_index(a: CompressionAlgorithm) -> i32 {
+pub(crate) fn algorithm_index(a: CompressionAlgorithm) -> i32 {
     match a {
         CompressionAlgorithm::Auto => 0,
         CompressionAlgorithm::None => 1,
@@ -227,8 +226,13 @@ fn uses_level(a: CompressionAlgorithm) -> bool {
     matches!(a, CompressionAlgorithm::Auto | CompressionAlgorithm::Zstd)
 }
 
-fn compression_text(form: &CompressionForm) -> String {
-    if uses_level(form.algorithm) {
+pub(crate) fn compression_text(form: &CompressionForm) -> String {
+    if form.algorithm == CompressionAlgorithm::Zstd {
+        format!(
+            "zstd level {}",
+            form.zstd_level.unwrap_or(DEFAULT_ZSTD_LEVEL)
+        )
+    } else if form.algorithm == CompressionAlgorithm::Auto {
         format!(
             "{}, zstd level {}",
             form.algorithm.as_str(),
@@ -237,11 +241,6 @@ fn compression_text(form: &CompressionForm) -> String {
     } else {
         form.algorithm.as_str().to_string()
     }
-}
-
-/// A non-null mode's text.
-fn mode_text(raw: &Option<RawScalar>) -> Option<&str> {
-    raw.as_ref().filter(|r| !r.is_null()).map(RawScalar::text)
 }
 
 /// Seed for entry `index` of `cfg`; None when there is no such entry.
@@ -330,15 +329,6 @@ pub(crate) fn repo_seed(cfg: &EditableConfig, index: usize) -> Option<RepoSeed> 
     }
     page.enc_inheritable = entry.encryption_inheritable;
     page.enc_inherited = source_text(cfg.encryption.view.source()).to_string();
-    // A per-entry block replaces the top-level one, so its mode is its own.
-    page.mode = if enc.present {
-        mode_text(&enc.view.mode).map_or_else(|| "auto (default)".to_string(), str::to_string)
-    } else {
-        mode_text(&cfg.encryption.view.mode).map_or_else(
-            || "auto (default)".to_string(),
-            |m| format!("{m} (global setting)"),
-        )
-    };
 
     // Compression
     let comp = &entry.compression;
@@ -458,18 +448,25 @@ fn compression_edit(
     if n.comp_inherit {
         return Ok(FieldEdit::Remove);
     }
-    let algorithm = usize::try_from(n.comp_algorithm)
+    compression_settings(n.comp_algorithm, n.comp_level, seed.page.comp_had_level)
+}
+
+pub(crate) fn compression_settings(
+    index: i32,
+    level: i32,
+    had: bool,
+) -> Result<FieldEdit<CompressionForm>, String> {
+    let algorithm = usize::try_from(index)
         .ok()
         .and_then(|i| ALGORITHMS.get(i).copied())
         .ok_or("Choose a compression algorithm.")?;
-    let had = seed.page.comp_had_level;
     let write_level = if uses_level(algorithm) {
-        had || n.comp_level != DEFAULT_ZSTD_LEVEL
+        had || level != DEFAULT_ZSTD_LEVEL
     } else {
         had
     };
     let range = zstd_level_range();
-    if write_level && !range.contains(&n.comp_level) {
+    if write_level && !range.contains(&level) {
         return Err(format!(
             "The zstd level must be between {} and {}.",
             range.start(),
@@ -478,7 +475,7 @@ fn compression_edit(
     }
     Ok(FieldEdit::Set(CompressionForm {
         algorithm,
-        zstd_level: write_level.then_some(n.comp_level),
+        zstd_level: write_level.then_some(level),
     }))
 }
 
@@ -569,14 +566,7 @@ enum Seeded {
 }
 
 fn set_values(g: &FormState<'_>, v: &RepoSettingsValues, s: &RepoSecrets) {
-    g.set_rs_region(v.region.clone());
-    g.set_rs_access_key_id(v.access_key_id.clone());
-    g.set_rs_allow_insecure_http(v.allow_insecure_http);
-    g.set_rs_enc_inherit(v.enc_inherit);
-    g.set_rs_enc_source(v.enc_source);
-    g.set_rs_comp_inherit(v.comp_inherit);
-    g.set_rs_comp_algorithm(v.comp_algorithm);
-    g.set_rs_comp_level(v.comp_level);
+    g.set_repo_settings(v.clone());
     g.set_repo_settings_baseline(v.clone());
     let secret = |s: &str| SharedString::from(s);
     g.set_rs_secret_access_key(secret(&s.secret_access_key));
@@ -601,7 +591,6 @@ fn set_page(g: &FormState<'_>, p: &RepoPage) {
     g.set_rs_compression_readonly(p.compression_readonly.as_str().into());
     g.set_rs_enc_inheritable(p.enc_inheritable);
     g.set_rs_enc_inherited(p.enc_inherited.as_str().into());
-    g.set_rs_mode(p.mode.as_str().into());
     g.set_rs_comp_inherited(p.comp_inherited.as_str().into());
     g.set_rs_remove_readonly(p.remove_readonly.as_str().into());
 }
@@ -652,6 +641,14 @@ pub(crate) fn seed(ui: &MainWindow, force: bool) {
 
     match seeded {
         Seeded::Found(s) => {
+            ui_state::with_config_forms(|data| {
+                if let Some(data) = data
+                    && let Ok(cfg) = &data.config
+                    && let Ok(index) = raw_index(data, name.as_deref())
+                {
+                    crate::config_forms::seed_repo_policy(&g, cfg, index);
+                }
+            });
             set_values(&g, &s.values, &s.secrets);
             set_page(&g, &s.page);
             g.set_rs_missing(SharedString::default());
@@ -832,7 +829,6 @@ repositories:
         assert!(seed.values.enc_inherit);
         assert_eq!(seed.values.enc_source, 1);
         assert_eq!(seed.secrets.passphrase, "");
-        assert_eq!(seed.page.mode, "aes256gcm (global setting)");
         assert_eq!(seed.page.enc_inherited, "Stored in the configuration file");
         let form = form_with(&seed, |v, s| {
             v.enc_inherit = false;
@@ -880,7 +876,6 @@ repositories:
         );
         let seed = seed_of(&other);
         assert!(!seed.page.enc_inheritable);
-        assert_eq!(seed.page.mode, "chacha20poly1305");
         assert_eq!(
             form_with(&seed, |v, _| v.enc_inherit = true).unwrap_err(),
             NOT_INHERITABLE
@@ -889,7 +884,6 @@ repositories:
         let placeholder = "repositories:\n  - url: /a\n    encryption:\n      passphrase: ${PW}\n";
         let seed = seed_of(placeholder);
         assert_eq!(seed.secrets.passphrase, "${PW}");
-        assert_eq!(seed.page.mode, "auto (default)");
         assert!(matches!(form_with(&seed, |_, _| {}), Ok(None)));
     }
 
@@ -899,7 +893,7 @@ repositories:
             "compression:\n  algorithm: zstd\n  zstd_level: 7\nrepositories:\n  - url: /a\n",
         );
         assert!(inherited.values.comp_inherit);
-        assert_eq!(inherited.page.comp_inherited, "zstd, zstd level 7");
+        assert_eq!(inherited.page.comp_inherited, "zstd level 7");
         assert_eq!(
             (inherited.values.comp_algorithm, inherited.values.comp_level),
             (3, 7)

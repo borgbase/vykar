@@ -48,10 +48,10 @@ pub(super) fn handle_setup_probe(ctx: &mut WorkerContext, request: SetupRequest)
 pub(super) fn handle_setup_commit(
     ctx: &mut WorkerContext,
     request: SetupRequest,
-    passphrase: SetupSecret,
+    passphrase: Option<SetupSecret>,
     expect_existing: bool,
 ) {
-    let error = commit(ctx, &request, passphrase.0.as_str(), expect_existing).err();
+    let error = commit(ctx, &request, passphrase, expect_existing).err();
     if let Some(e) = &error {
         send_log(&ctx.ui_tx, format!("Add repository: {e}"));
     }
@@ -84,7 +84,7 @@ fn probe(ctx: &WorkerContext, request: &SetupRequest) -> SetupTarget {
 fn commit(
     ctx: &mut WorkerContext,
     request: &SetupRequest,
-    pass: &str,
+    pass: Option<SetupSecret>,
     expect_existing: bool,
 ) -> Result<(), String> {
     let label = request.repo.label.as_deref().ok_or(NO_LABEL)?;
@@ -100,19 +100,50 @@ fn commit(
     );
     let on_disk = read_for_edit(ctx, request.revision)?;
     let with_pass = NewRepository {
-        passphrase: Some(pass.to_string()),
+        passphrase: pass.as_ref().map(|p| p.0.to_string()),
         ..request.repo.clone()
     };
     let text = candidate_text(ctx, &on_disk, &with_pass, request.source.as_ref())?;
     let (tmp, repo) = stage_new(ctx, &text, label)?;
-    if let Err(e) = create_or_verify(ctx, &repo, label, pass, expect_existing) {
-        cleanup_tmp(ctx, &tmp);
-        return Err(e);
-    }
+    let result = setup_passphrase(&repo, pass).and_then(|pass| {
+        create_or_verify(ctx, &repo, label, &pass, expect_existing)?;
+        Ok(pass)
+    });
+    let pass = match result {
+        Ok(pass) => pass,
+        Err(e) => {
+            cleanup_tmp(ctx, &tmp);
+            return Err(e);
+        }
+    };
     commit_staged(ctx, &tmp, ApplyScope::Full)?;
-    ctx.service
-        .remember(&repo.config, Zeroizing::new(pass.to_string()));
+    ctx.service.remember(&repo.config, pass);
     Ok(())
+}
+
+/// Resolve once, after staging. Never forward a command's stderr to the log.
+fn setup_passphrase(
+    repo: &ResolvedRepo,
+    typed: Option<SetupSecret>,
+) -> Result<Zeroizing<String>, String> {
+    let pass = if let Some(secret) = typed {
+        secret.0
+    } else {
+        let enc = &repo.config.encryption;
+        if enc.passphrase.is_none() && enc.passcommand.is_none() {
+            return Err(
+                "No default passphrase is configured. Go back and enter a passphrase.".into(),
+            );
+        }
+        vykar_core::app::passphrase::configured_passphrase(&repo.config)
+            .ok()
+            .flatten()
+            .ok_or("Could not obtain the default passphrase. Check the command in Backup defaults or go back and enter a passphrase.")?
+    };
+    if pass.is_empty() {
+        return Err("The passphrase is empty. Go back and enter a passphrase.".into());
+    }
+    Ok(pass)
 }
 
 /// The candidate text: AddRepository, then AddSource when `source` is Some.
@@ -287,7 +318,7 @@ mod tests {
         let secret = SetupSecret(Zeroizing::new(pass.to_string()));
         with_cheap_kdf(|| {
             with_quick_cipher_selection(|| {
-                handle_setup_commit(&mut h.ctx, request, secret, expect_existing)
+                handle_setup_commit(&mut h.ctx, request, Some(secret), expect_existing)
             })
         });
         let results: Vec<Option<String>> = h
@@ -338,6 +369,92 @@ mod tests {
         .unwrap();
         let repos = config::load_and_resolve(&path).unwrap();
         with_cheap_kdf(|| init::run(&repos.first().unwrap().config, TEST_PASSPHRASE)).unwrap();
+    }
+
+    #[test]
+    fn default_passphrase_creates_and_verifies_without_an_override() {
+        for existing in [false, true] {
+            let mut h = setup_harness(&format!(
+                "encryption:\n  passphrase: {}\n",
+                yaml_str(TEST_PASSPHRASE)
+            ));
+            let url = path_in(&h, "repo");
+            if existing {
+                init_repo_at(&url);
+            }
+            let req = request(&h, "backup", &url, None);
+            with_cheap_kdf(|| {
+                with_quick_cipher_selection(|| super::commit(&mut h.ctx, &req, None, existing))
+            })
+            .unwrap();
+            let text = String::from_utf8(read(&h)).unwrap();
+            let view = EditableConfig::parse(&text).unwrap();
+            assert!(!view.repositories.items.first().unwrap().encryption.present);
+            let config = &h.ctx.runtime.repos.first().unwrap().config;
+            assert!(h.ctx.service.is_cached(config));
+            with_cheap_kdf(|| info::run(config, TEST_PASSPHRASE)).unwrap();
+        }
+    }
+
+    #[test]
+    fn rejected_defaults_leave_the_configuration_unchanged() {
+        for top in [
+            "",
+            "encryption:\n  passphrase: ''\n",
+            "encryption:\n  passphrase: incorrect\n",
+        ] {
+            let mut h = setup_harness(top);
+            let url = path_in(&h, "repo");
+            init_repo_at(&url);
+            let before = read(&h);
+            let req = request(&h, "backup", &url, None);
+            let error = with_cheap_kdf(|| super::commit(&mut h.ctx, &req, None, true)).unwrap_err();
+            if top.contains("incorrect") {
+                assert_eq!(error, WRONG_PASSPHRASE);
+            }
+            assert_eq!(read(&h), before);
+            assert!(no_tmp_file(&h));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_default_command_does_not_log_its_output_or_create_a_repository() {
+        let mut h =
+            setup_harness("encryption:\n  passcommand: 'echo private-detail >&2 && exit 1'\n");
+        let url = path_in(&h, "repo");
+        let req = request(&h, "backup", &url, None);
+        let before = read(&h);
+        let error = super::commit(&mut h.ctx, &req, None, false).unwrap_err();
+        assert!(!error.contains("private-detail"));
+        assert_eq!(read(&h), before);
+        assert!(no_tmp_file(&h));
+        assert!(!Path::new(&url).join("config").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn default_command_runs_once_on_commit_and_never_on_probe() {
+        let mut h = setup_harness(
+            "encryption:\n  passcommand: \"echo run >> '{tmp}/calls' && echo example-secret\"\n",
+        );
+        let url = path_in(&h, "repo");
+        let calls = h.tmp.path().join("calls");
+        let req = request(&h, "backup", &url, None);
+        assert_eq!(super::probe(&h.ctx, &req), SetupTarget::New);
+        assert!(!calls.exists());
+        with_cheap_kdf(|| {
+            with_quick_cipher_selection(|| super::commit(&mut h.ctx, &req, None, false))
+        })
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(calls).unwrap(), "run\n");
+        let text = String::from_utf8(read(&h)).unwrap();
+        assert!(!text.contains("passphrase:"));
+        assert!(
+            h.ctx
+                .service
+                .is_cached(&h.ctx.runtime.repos.first().unwrap().config)
+        );
     }
 
     #[test]

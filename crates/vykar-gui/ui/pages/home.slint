@@ -36,7 +36,8 @@ component OverviewRow inherits HorizontalLayout {
             padding: 8px;
             spacing: 12px;
             VerticalLayout {
-                width: 45%;
+                horizontal-stretch: 1;
+                min-width: 90px;
                 spacing: 3px;
                 alignment: center;
                 Text {
@@ -44,10 +45,35 @@ component OverviewRow inherits HorizontalLayout {
                     font-weight: 700;
                     wrap: word-wrap;
                 }
-                if root.detail != "": Text { text: root.detail; color: Style.secondary; overflow: elide; }
+                if root.detail != "": Rectangle {
+                    min-height: full.preferred-height;
+                    clip: true;
+                    full := Text {
+                        x: 0px;
+                        horizontal-alignment: left;
+                        text: root.detail;
+                        color: Style.secondary;
+                        visible: self.preferred-width <= parent.width;
+                    }
+                    if !full.visible: HorizontalLayout {
+                        Text { text: root.detail; overflow: elide; color: Style.secondary; width: 40%; }
+                        Rectangle {
+                            clip: true;
+                            Text {
+                                text: root.detail;
+                                width: self.preferred-width;
+                                x: parent.width - self.width;
+                                color: Style.secondary;
+                            }
+                        }
+                    }
+                }
             }
             VerticalLayout {
-                horizontal-stretch: 1;
+                preferred-width: 250px;
+                min-width: 135px;
+                max-width: 270px;
+                horizontal-stretch: 0;
                 alignment: center;
                 spacing: 3px;
                 Text {
@@ -58,6 +84,7 @@ component OverviewRow inherits HorizontalLayout {
                 if root.note != "": Text { text: root.note; color: Style.secondary; wrap: word-wrap; }
             }
         }
+        if root.detail != "": Tooltip { text: @markdown("\{root.detail}"); }
         touch := TouchArea {
             mouse-cursor: pointer;
             clicked => { root.open(); }
@@ -111,7 +138,7 @@ export component HomePage inherits Rectangle {
             spacing: 12px;
             PageTitle { text: "Overview"; min-width: 100px; }
             if root.repo_model.length > 0: Text {
-                text: "This can also prune snapshots and compact repositories.";
+                text: "Back up all can also prune snapshots and compact repositories.";
                 color: Style.secondary;
                 vertical-alignment: center;
                 horizontal-alignment: right;
@@ -147,7 +174,7 @@ export component HomePage inherits Rectangle {
                             font-weight: 700;
                         }
                         Text {
-                            text: "Choose + Add repository in the sidebar to select a backup destination.";
+                            text: "Choose + Add repository in the sidebar to set up your first repository.";
                             color: Style.secondary;
                             wrap: word-wrap;
                         }
@@ -170,7 +197,8 @@ export component HomePage inherits Rectangle {
                         detail: repo.url;
                         failed: repo.has_error;
                         status: repo.has_error ? repo.error
-                            : repo.snapshots == "1" ? "1 snapshot" : repo.snapshots + " snapshots";
+                            : (repo.snapshots == "1" ? "1 snapshot" : repo.snapshots + " snapshots")
+                                + " · " + repo.size + " stored";
                         note: repo.has_error ? "" : "Last snapshot: " + repo.last_snapshot;
                         can_backup: !root.operation_busy && !repo.has_error;
                         open => { root.open_repo(idx); }
@@ -185,6 +213,7 @@ export component HomePage inherits Rectangle {
                     for source in root.source_model: OverviewRow {
                         name: source.label;
                         detail: source.paths;
+                        note: root.repo_loading ? "Loading snapshots…" : source.observation;
                         status: source.target_repos == "(all)" ? "All repositories" : source.target_repos;
                         can_backup: !root.operation_busy;
                         open => { root.open_source(source.label); }

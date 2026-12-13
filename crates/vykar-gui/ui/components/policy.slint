@@ -1,0 +1,206 @@
+import { Style } from "style.slint";
+import { RetentionValues, ScheduleValues } from "config_forms.slint";
+import { Button, CheckBox, SpinBox, LineEdit, Switch, ComboBox } from "std-widgets.slint";
+import { ConfigOverride } from "types.slint";
+
+export component OverrideList inherits VerticalLayout {
+    in property <[ConfigOverride]> items;
+    callback open(string, bool);
+    spacing: 6px;
+    Text { text: "Custom settings"; font-weight: 700; }
+    for item in root.items: HorizontalLayout {
+        spacing: 10px;
+        Button {
+            text: item.name + (item.is_source ? " (source)" : " (repository)") + " ›";
+            clicked => { root.open(item.name, item.is_source); }
+        }
+        Text { text: item.detail; horizontal-stretch: 1; wrap: word-wrap; vertical-alignment: center; }
+    }
+}
+
+component RetentionCount inherits SpinBox {
+    max-width: 140px;
+    preferred-width: 130px;
+    minimum: 0;
+    maximum: 2147483647;
+}
+
+export component RetentionFields inherits VerticalLayout {
+    in-out property <RetentionValues> values;
+    in property <bool> editable;
+    spacing: 8px;
+    in property <bool> custom;
+    if root.custom: Text {
+        text: !root.values.last_on && !root.values.hourly_on && !root.values.daily_on
+            && !root.values.weekly_on && !root.values.monthly_on && !root.values.yearly_on
+            && root.values.keep_within == "" ? "No rules selected. Pruning keeps all snapshots in this scope."
+            : "Pruning deletes snapshots outside these rules. Zero keeps none for that period.";
+        wrap: word-wrap;
+        color: Style.secondary;
+    }
+    GridLayout {
+        spacing: 8px;
+        Row {
+            CheckBox {
+                text: "Keep last";
+                checked <=> root.values.last_on;
+                enabled: root.editable;
+            }
+            RetentionCount {
+                value <=> root.values.last;
+                enabled: root.editable && root.values.last_on;
+            }
+            Text { text: "snapshots"; color: Style.secondary; vertical-alignment: center; }
+        }
+        Row {
+            CheckBox {
+                text: "Hourly";
+                checked <=> root.values.hourly_on;
+                enabled: root.editable;
+            }
+            RetentionCount {
+                value <=> root.values.hourly;
+                enabled: root.editable && root.values.hourly_on;
+            }
+            Text { text: "hours"; color: Style.secondary; vertical-alignment: center; }
+        }
+        Row {
+            CheckBox {
+                text: "Daily";
+                checked <=> root.values.daily_on;
+                enabled: root.editable;
+            }
+            RetentionCount {
+                value <=> root.values.daily;
+                enabled: root.editable && root.values.daily_on;
+            }
+            Text { text: "days"; color: Style.secondary; vertical-alignment: center; }
+        }
+        Row {
+            CheckBox {
+                text: "Weekly";
+                checked <=> root.values.weekly_on;
+                enabled: root.editable;
+            }
+            RetentionCount {
+                value <=> root.values.weekly;
+                enabled: root.editable && root.values.weekly_on;
+            }
+            Text { text: "weeks"; color: Style.secondary; vertical-alignment: center; }
+        }
+        Row {
+            CheckBox {
+                text: "Monthly";
+                checked <=> root.values.monthly_on;
+                enabled: root.editable;
+            }
+            RetentionCount {
+                value <=> root.values.monthly;
+                enabled: root.editable && root.values.monthly_on;
+            }
+            Text { text: "months"; color: Style.secondary; vertical-alignment: center; }
+        }
+        Row {
+            CheckBox {
+                text: "Yearly";
+                checked <=> root.values.yearly_on;
+                enabled: root.editable;
+            }
+            RetentionCount {
+                value <=> root.values.yearly;
+                enabled: root.editable && root.values.yearly_on;
+            }
+            Text { text: "years"; color: Style.secondary; vertical-alignment: center; }
+        }
+        Row {
+            Text { text: "Keep everything within"; vertical-alignment: center; }
+            LineEdit {
+                max-width: 140px;
+                preferred-width: 130px;
+                text <=> root.values.keep_within;
+                placeholder-text: "e.g. 2d, 1w, 6m";
+                enabled: root.editable;
+            }
+            Text {
+                wrap: word-wrap;
+                text: "h, d, w, m (months), y; a plain number means days.";
+                color: Style.secondary;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+}
+
+export component ScheduleFields inherits VerticalLayout {
+    in-out property <ScheduleValues> values;
+    in property <bool> editable;
+    spacing: 8px;
+    property <bool> timing_editable: root.editable && root.values.enabled;
+    Switch {
+        text: "Run backups on a schedule";
+        checked <=> root.values.enabled;
+        enabled: root.editable;
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        Text { text: "Timing"; vertical-alignment: center; }
+        ComboBox {
+            model: ["Interval", "Cron"];
+            current-index <=> root.values.mode;
+            enabled: root.timing_editable;
+        }
+    }
+
+    if root.values.mode == 0: HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        SpinBox {
+            value <=> root.values.interval;
+            minimum: 1;
+            maximum: 2147483647;
+            enabled: root.timing_editable;
+        }
+        ComboBox {
+            model: ["seconds", "minutes", "hours", "days"];
+            current-index <=> root.values.unit;
+            enabled: root.timing_editable;
+        }
+    }
+
+    if root.values.mode == 1: VerticalLayout {
+        spacing: 4px;
+        LineEdit {
+            text <=> root.values.cron;
+            placeholder-text: "0 3 * * *";
+            enabled: root.timing_editable;
+        }
+        Text {
+            text: "5 fields: minute, hour, day of month, month, day of week.";
+            color: Style.secondary;
+            font-size: 12px;
+        }
+    }
+
+    CheckBox {
+        text: "Also run when Vykar starts";
+        checked <=> root.values.on_startup;
+        enabled: root.timing_editable;
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        Text { text: "Random delay up to"; vertical-alignment: center; }
+        SpinBox {
+            value <=> root.values.jitter;
+            minimum: 0;
+            maximum: 2147483647;
+            enabled: root.timing_editable;
+        }
+        Text { text: "seconds"; vertical-alignment: center; }
+    }
+
+}

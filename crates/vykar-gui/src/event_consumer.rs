@@ -7,6 +7,7 @@ use crossbeam_channel::Receiver;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, StandardListViewItem, VecModel};
 
 use crate::controllers;
+use crate::controllers::navigation;
 use crate::messages::{AppCommand, SnapshotRefresh, UiEvent};
 use crate::state;
 use crate::ui_state;
@@ -158,7 +159,8 @@ fn apply_config_info(ctx: &EventCtx, path: String, schedule_brief: String) {
         .global::<AppData>()
         .set_active_config_path(path.clone().into());
     ctx.ui.set_config_path(path.into());
-    ctx.ui.set_schedule_brief(schedule_brief.into());
+    ctx.ui
+        .set_schedule_brief(crate::config_forms::display_schedule(&schedule_brief));
     // Eagerly persist so Cmd-Q keeps the config path.
     if let Some(s) = capture_gui_state(ctx.ui, ctx.prefs) {
         state::save(&s);
@@ -344,7 +346,16 @@ pub(crate) fn spawn(
                     }
                     UiEvent::ErrorStatus(message) => {
                         ui.set_status_error(true);
-                        ui.set_status_text(message.into());
+                        let summary = if let Some((counts, _)) =
+                            message.split_once(" repositories failed to load:")
+                        {
+                            format!("{counts} repositories failed to load. See Overview.")
+                        } else if message.to_lowercase().contains("connection refused") {
+                            "Connection refused. Check the backup server or view the log.".into()
+                        } else {
+                            message
+                        };
+                        ui.set_status_text(summary.into());
                     }
                     UiEvent::LogEntry {
                         date,
@@ -430,20 +441,47 @@ pub(crate) fn spawn(
                     UiEvent::FindResultsData { groups } => apply_find_results(&ctx, groups),
                     UiEvent::ConfigText(text) => {
                         ui.set_editor_baseline(text.clone().into());
+                        if ui.get_editor_dirty()
+                            && !ui.global::<crate::FormState>().get_editor_saving()
+                        {
+                            return;
+                        }
                         ui.set_editor_text(text.into());
                         ui.set_editor_dirty(false);
                         ui.set_editor_status(SharedString::default());
                     }
-                    UiEvent::ConfigSaveError(message) => ui.set_editor_status(message.into()),
-                    UiEvent::ConfigForms(data) => crate::config_forms::apply_forms(&ui, *data),
+                    UiEvent::ConfigSaveResult(result) => {
+                        ui.global::<crate::FormState>().set_editor_saving(false);
+                        let ok = result.is_ok();
+                        if let Err(message) = result {
+                            ui.set_editor_status(message.into());
+                            ui.set_status_error(true);
+                            ui.set_status_text(
+                                "Configuration not saved. See Configuration editor.".into(),
+                            );
+                        }
+                        navigation::finish(&ui, ok);
+                    }
+                    UiEvent::ConfigForms(data) => navigation::refresh(&ui, *data),
                     UiEvent::ConfigEditResult { form, error } => {
-                        crate::config_forms::apply_edit_result(&ui, form, error)
+                        let ok = error.is_none();
+                        // The user may have left the form while the save was queued.
+                        let status = error.as_ref().map(|e| format!("Changes not saved: {e}"));
+                        crate::config_forms::apply_edit_result(&ui, form, error);
+                        ui.set_status_error(!ok);
+                        ui.set_status_text(status.unwrap_or_else(|| "Idle".into()).into());
+                        if ok {
+                            ui.global::<crate::FormState>().set_saved(true);
+                        }
+                        navigation::finish(&ui, ok);
                     }
                     UiEvent::SetupProbeResult(target) => {
                         crate::add_repository::apply_probe_result(&ui, target)
                     }
                     UiEvent::SetupCommitResult { error } => {
-                        crate::add_repository::apply_commit_result(&ui, error)
+                        let ok = error.is_none();
+                        crate::add_repository::apply_commit_result(&ui, error);
+                        navigation::finish(&ui, ok);
                     }
                     UiEvent::OperationStarted => {
                         // Starting a new operation clears the previous error state.
@@ -455,7 +493,11 @@ pub(crate) fn spawn(
                         ui.set_operation_busy(false);
                         crate::tray::set_operation_busy(false);
                     }
-                    UiEvent::Quit => handle_quit(&ctx),
+                    UiEvent::Quit => {
+                        if !navigation::guard(&ui, navigation::Destination::Quit) {
+                            handle_quit(&ctx)
+                        }
+                    }
                     UiEvent::ShowWindow => raise_main_window(&ui),
                     UiEvent::MountStarted { url } => handle_mount_started(&ctx, url),
                     UiEvent::MountStopped => {

@@ -5,6 +5,8 @@ import { Button, Palette } from "std-widgets.slint";
 export component RepoErrorBanner inherits Rectangle {
     in property <string> error;
     in property <bool> operation_busy;
+    callback view_log();
+    vertical-stretch: 0;
     callback retry_clicked();
 
     property <bool> dark: Palette.color-scheme == ColorScheme.dark;
@@ -28,6 +30,8 @@ export component RepoErrorBanner inherits Rectangle {
         }
         HorizontalLayout {
             alignment: start;
+            spacing: 8px;
+            Button { text: "View log"; clicked => { root.view_log(); } }
             Button {
                 text: "Retry";
                 enabled: !root.operation_busy;

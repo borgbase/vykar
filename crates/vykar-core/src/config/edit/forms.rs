@@ -4,9 +4,10 @@ use std::fmt;
 
 use crate::config::CompressionAlgorithm;
 
-/// One edit of the configuration text. Each variant changes one block.
+/// One atomic edit of the configuration text.
 #[derive(Debug, Clone)]
 pub enum ConfigEdit {
+    UpdateDefaults(DefaultsForm),
     /// Replace the top-level `retention` block; `None` or an empty form removes it.
     SetRetention(Option<RetentionForm>),
     /// Replace the top-level `schedule` block; `None` removes it.
@@ -91,10 +92,25 @@ pub enum FieldEdit<T> {
     Remove,
 }
 
+/// Only changed backup defaults are rewritten.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DefaultsForm {
+    /// None keeps the existing source. Changing it never changes the encryption mode.
+    pub passphrase_source: Option<PassphraseSource>,
+    pub exclude_patterns: FieldEdit<Vec<String>>,
+    pub exclude_if_present: FieldEdit<Vec<String>>,
+    pub one_file_system: FieldEdit<bool>,
+    pub git_ignore: FieldEdit<bool>,
+    pub xattrs: FieldEdit<bool>,
+    pub compression: FieldEdit<CompressionForm>,
+}
+
 /// Key-level changes to one repository entry. Keys the form does not own
 /// (hooks, limits, retry, `sftp_*`, pack sizes, ...) are never touched.
 #[derive(Clone, Default)]
 pub struct RepositoryForm {
+    pub retention: FieldEdit<RetentionForm>,
+    pub schedule: FieldEdit<ScheduleForm>,
     pub region: FieldEdit<String>,
     pub access_key_id: FieldEdit<String>,
     pub secret_access_key: FieldEdit<String>,
@@ -119,7 +135,7 @@ pub enum EncryptionEdit {
     Override(PassphraseSource),
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum PassphraseSource {
     Prompt,
     /// A passphrase stored in the file. A value containing `${` is expanded
@@ -159,10 +175,11 @@ pub struct NewSource {
 }
 
 /// Key-level changes to one source entry. Keys the form does not own
-/// (`hooks`, `retention`, `command_dumps`, unknown keys) are never touched.
+/// (`hooks`, `command_dumps`, unknown keys) are never touched.
 /// Keys are processed, and new keys appended, in field order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SourceForm {
+    pub retention: FieldEdit<RetentionForm>,
     /// For pinning the resolved label on an entry without one. `Remove` is
     /// refused. Must be `Keep` for `ConvertPlainSources`.
     pub label: FieldEdit<String>,
@@ -216,6 +233,8 @@ impl fmt::Debug for SecretOption<'_> {
 impl fmt::Debug for RepositoryForm {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RepositoryForm")
+            .field("schedule", &self.schedule)
+            .field("retention", &self.retention)
             .field("region", &self.region)
             .field("access_key_id", &self.access_key_id)
             .field("secret_access_key", &SecretEdit(&self.secret_access_key))

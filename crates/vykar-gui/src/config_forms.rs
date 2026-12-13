@@ -5,14 +5,18 @@
 //! sources_pending, the label note) is seeded through `add_sources`.
 
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use std::fmt::Write;
 use vykar_core::config::edit::{
-    Editability, EditableConfig, RetentionForm, RetentionView, ScheduleForm, ScheduleView, Section,
-    SourceView,
+    Editability, EditableConfig, FieldEdit, RepositoryView, RetentionForm, RetentionView,
+    ScheduleForm, ScheduleView, Section, SourceView,
 };
 
 use crate::messages::{FormId, FormsData};
 use crate::ui_state;
-use crate::{ConfigOverride, FormState, MainWindow, Page, RetentionValues, ScheduleValues};
+use crate::{
+    ConfigOverride, FormState, MainWindow, Page, RetentionOverride, RetentionValues,
+    ScheduleOverride, ScheduleValues,
+};
 
 /// (suffix, ComboBox label), index = unit.
 const UNITS: [(char, &str); 4] = [
@@ -238,31 +242,191 @@ pub(crate) fn schedule_form(
     Ok((form != ScheduleForm::default()).then_some(form))
 }
 
+pub(crate) fn display_schedule(brief: &str) -> SharedString {
+    let Some((count, unit)) = crate::config_forms::split_every(brief) else {
+        return brief.into();
+    };
+    let unit = match unit {
+        0 => "second",
+        1 => "minute",
+        2 => "hour",
+        _ => "day",
+    };
+    if count == 1 {
+        format!("Every {unit}").into()
+    } else {
+        format!("Every {count} {unit}s").into()
+    }
+}
+
+fn rules(section: &Section<RetentionView>) -> String {
+    let (v, reason) = retention_values(section);
+    if reason.is_empty() {
+        retention_brief(&v)
+    } else {
+        retention_raw(&section.view)
+    }
+}
+
+fn timing(section: &Section<ScheduleView>) -> String {
+    let (v, reason) = schedule_values(section);
+    if !reason.is_empty() {
+        return schedule_raw(&section.view);
+    }
+    if !v.enabled {
+        return "Off".into();
+    }
+    let mut text = if v.mode == 1 {
+        format!("Cron · {}", v.cron)
+    } else {
+        display_schedule(&join_every(v.interval, v.unit).unwrap_or_default()).to_string()
+    };
+    if v.on_startup {
+        text.push_str(" · At startup")
+    }
+    if v.jitter > 0 {
+        let _ = write!(text, " · Up to {} s delay", v.jitter);
+    }
+    text
+}
+
+pub(crate) fn seed_repo_policy(g: &FormState<'_>, cfg: &EditableConfig, index: usize) {
+    let Some(r) = cfg.repositories.items.get(index) else {
+        return;
+    };
+    let section = if r.retention.present {
+        &r.retention
+    } else {
+        &cfg.retention
+    };
+    g.set_rs_retention_brief(rules(section).into());
+    g.set_rs_retention(retention_override(section, !r.retention.present));
+    let schedule = if r.schedule.present {
+        &r.schedule
+    } else {
+        &cfg.schedule
+    };
+    let (value, reason) = schedule_values(schedule);
+    g.set_rs_schedule(ScheduleOverride {
+        baseline: value.clone(),
+        value,
+        inherit: !r.schedule.present,
+        saved_inherit: !r.schedule.present,
+        readonly: reason.into(),
+    });
+}
+
+fn retention_override(section: &Section<RetentionView>, inherit: bool) -> RetentionOverride {
+    let (value, reason) = retention_values(section);
+    RetentionOverride {
+        baseline: value.clone(),
+        value,
+        inherit,
+        saved_inherit: inherit,
+        readonly: reason.into(),
+    }
+}
+
+/// A repository's label text, else its URL text.
+fn repo_text(r: &RepositoryView) -> Option<&str> {
+    r.label
+        .as_ref()
+        .and_then(|l| l.as_text())
+        .or_else(|| r.url.as_ref().and_then(|u| u.as_text()))
+}
+
+pub(crate) fn seed_source_policy(g: &FormState<'_>, cfg: &EditableConfig, index: Option<usize>) {
+    let item = index.and_then(|i| cfg.sources.items.get(i));
+    let custom = item.map(|s| &s.retention).filter(|r| r.present);
+    g.set_sf_retention(retention_override(
+        custom.unwrap_or(&cfg.retention),
+        custom.is_none(),
+    ));
+    let mut summary = rules(&cfg.retention);
+    let repositories = item
+        .and_then(|s| match &s.source {
+            SourceView::Rich { repos, .. } => Some(repos.as_slice()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    for r in &cfg.repositories.items {
+        let label = repo_text(r).unwrap_or("Repository");
+        if r.retention.present
+            && (repositories.is_empty() || repositories.iter().any(|d| d.text() == label))
+        {
+            let _ = write!(summary, "\n{label} · {}", rules(&r.retention));
+        }
+    }
+    if summary.contains('\n') {
+        summary.push_str("\nRepository rules replace the default. Source rules take precedence.")
+    }
+    g.set_sf_retention_summary(summary.into());
+}
+
+pub(crate) fn retention_edit(
+    dirty: bool,
+    o: &RetentionOverride,
+) -> Result<FieldEdit<RetentionForm>, String> {
+    if !dirty {
+        return Ok(FieldEdit::Keep);
+    }
+    if o.inherit {
+        return Ok(FieldEdit::Remove);
+    }
+    Ok(FieldEdit::Set(retention_form(&o.value)?))
+}
+
+fn repository_schedule(v: &ScheduleValues) -> Result<ScheduleForm, String> {
+    // A disabled per-repository schedule must omit cadence and startup.
+    if !v.enabled {
+        return Ok(ScheduleForm::default());
+    }
+    Ok(schedule_form(v, false)?.unwrap_or_default())
+}
+
+pub(crate) fn repo_policy(
+    g: &FormState<'_>,
+    form: Option<vykar_core::config::edit::RepositoryForm>,
+) -> Result<Option<vykar_core::config::edit::RepositoryForm>, String> {
+    if !g.get_rs_retention_dirty() && !g.get_rs_schedule_dirty() {
+        return Ok(form);
+    }
+    let mut form = form.unwrap_or_default();
+    form.retention = retention_edit(g.get_rs_retention_dirty(), &g.get_rs_retention())?;
+    let schedule = g.get_rs_schedule();
+    if g.get_rs_schedule_dirty() {
+        form.schedule = if schedule.inherit {
+            FieldEdit::Remove
+        } else {
+            FieldEdit::Set(repository_schedule(&schedule.value)?)
+        };
+    }
+    Ok(Some(form))
+}
+
 fn repository_names(
     cfg: &EditableConfig,
-    has_override: impl Fn(&vykar_core::config::edit::RepositoryView) -> bool,
+    detail: impl Fn(&RepositoryView) -> Option<String>,
 ) -> Vec<ConfigOverride> {
     cfg.repositories
         .items
         .iter()
         .enumerate()
-        .filter(|(_, r)| has_override(r))
-        .map(|(i, r)| ConfigOverride {
-            name: r
-                .label
-                .as_ref()
-                .and_then(|l| l.as_text())
-                .or_else(|| r.url.as_ref().and_then(|u| u.as_text()))
-                .map_or_else(|| format!("repository {}", i + 1), str::to_string)
-                .into(),
-            is_source: false,
+        .filter_map(|(i, r)| {
+            Some(ConfigOverride {
+                detail: detail(r)?.into(),
+                name: repo_text(r)
+                    .map_or_else(|| format!("repository {}", i + 1), str::to_string)
+                    .into(),
+                is_source: false,
+            })
         })
         .collect()
 }
 
 /// Repositories and sources with their own retention rules.
 pub(crate) fn retention_overrides(cfg: &EditableConfig) -> Vec<ConfigOverride> {
-    let mut out = repository_names(cfg, |r| r.retention.present);
+    let mut out = repository_names(cfg, |r| r.retention.present.then(|| rules(&r.retention)));
     for (i, item) in cfg.sources.items.iter().enumerate() {
         if let SourceView::Rich {
             has_retention: true,
@@ -275,6 +439,7 @@ pub(crate) fn retention_overrides(cfg: &EditableConfig) -> Vec<ConfigOverride> {
                     .or_else(|| label.as_ref().and_then(|l| l.as_text()).map(str::to_string))
                     .unwrap_or_else(|| format!("source {}", i + 1))
                     .into(),
+                detail: rules(&item.retention).into(),
                 is_source: true,
             });
         }
@@ -284,7 +449,7 @@ pub(crate) fn retention_overrides(cfg: &EditableConfig) -> Vec<ConfigOverride> {
 
 /// Repositories with their own schedule.
 pub(crate) fn schedule_overrides(cfg: &EditableConfig) -> Vec<ConfigOverride> {
-    repository_names(cfg, |r| r.schedule.present)
+    repository_names(cfg, |r| r.schedule.present.then(|| timing(&r.schedule)))
 }
 
 /// One-line summary of the retention rules for Overview.
@@ -314,33 +479,7 @@ pub(crate) fn retention_brief(v: &RetentionValues) -> String {
     }
 }
 
-fn set_retention(g: &FormState<'_>, v: &RetentionValues) {
-    g.set_ret_last_on(v.last_on);
-    g.set_ret_last(v.last);
-    g.set_ret_hourly_on(v.hourly_on);
-    g.set_ret_hourly(v.hourly);
-    g.set_ret_daily_on(v.daily_on);
-    g.set_ret_daily(v.daily);
-    g.set_ret_weekly_on(v.weekly_on);
-    g.set_ret_weekly(v.weekly);
-    g.set_ret_monthly_on(v.monthly_on);
-    g.set_ret_monthly(v.monthly);
-    g.set_ret_yearly_on(v.yearly_on);
-    g.set_ret_yearly(v.yearly);
-    g.set_ret_keep_within(v.keep_within.clone());
-}
-
-fn set_schedule(g: &FormState<'_>, v: &ScheduleValues) {
-    g.set_sch_enabled(v.enabled);
-    g.set_sch_mode(v.mode);
-    g.set_sch_interval(v.interval);
-    g.set_sch_unit(v.unit);
-    g.set_sch_cron(v.cron.clone());
-    g.set_sch_on_startup(v.on_startup);
-    g.set_sch_jitter(v.jitter);
-}
-
-fn overrides_model(items: Vec<ConfigOverride>) -> ModelRc<ConfigOverride> {
+pub(crate) fn overrides_model(items: Vec<ConfigOverride>) -> ModelRc<ConfigOverride> {
     ModelRc::new(VecModel::from(items))
 }
 
@@ -371,7 +510,7 @@ pub(crate) fn apply_forms(ui: &MainWindow, data: FormsData) {
             g.set_unavailable(SharedString::default());
 
             let (values, readonly) = retention_values(&cfg.retention);
-            set_retention(&g, &values);
+            g.set_retention(values.clone());
             let raw = if readonly.is_empty() {
                 g.set_retention_brief(retention_brief(&values).into());
                 String::new()
@@ -385,8 +524,9 @@ pub(crate) fn apply_forms(ui: &MainWindow, data: FormsData) {
             g.set_retention_raw(raw.into());
             g.set_retention_overrides(overrides_model(retention_overrides(cfg)));
 
+            g.set_default_schedule_brief(timing(&cfg.schedule).into());
             let (values, readonly) = schedule_values(&cfg.schedule);
-            set_schedule(&g, &values);
+            g.set_schedule(values.clone());
             g.set_schedule_baseline(values);
             let raw = if readonly.is_empty() {
                 String::new()
@@ -399,6 +539,7 @@ pub(crate) fn apply_forms(ui: &MainWindow, data: FormsData) {
             g.set_schedule_overrides(overrides_model(schedule_overrides(cfg)));
         }
     }
+    crate::defaults::seed(&g, &data);
     crate::add_sources::seed_forms(&g, &data.config);
     crate::add_repository::seed_forms(&g, &data.config);
     ui_state::set_config_forms(data);
@@ -422,6 +563,10 @@ pub(crate) fn apply_edit_result(ui: &MainWindow, form: FormId, error: Option<Str
     let g = ui.global::<FormState>();
     let error: SharedString = error.unwrap_or_default().into();
     match form {
+        FormId::Defaults => {
+            g.set_defaults_saving(false);
+            g.set_defaults_error(error);
+        }
         FormId::Retention => {
             g.set_retention_saving(false);
             g.set_retention_error(error);
@@ -432,7 +577,9 @@ pub(crate) fn apply_edit_result(ui: &MainWindow, form: FormId, error: Option<Str
         }
         FormId::Repository => {
             g.set_repo_settings_saving(false);
-            g.set_repo_settings_error(error);
+            if ui_state::take_saving_repo() == ui_state::current_repo_name(ui) {
+                g.set_repo_settings_error(error);
+            }
         }
         FormId::RepositoryRemoval => {
             g.set_repo_settings_saving(false);
@@ -640,6 +787,21 @@ mod tests {
     }
 
     #[test]
+    fn disabled_repository_schedule_drops_inherited_cadence() {
+        let v = ScheduleValues {
+            on_startup: true,
+            interval: 6,
+            ..default_schedule()
+        };
+        assert_eq!(repository_schedule(&v).unwrap(), ScheduleForm::default());
+        let v = ScheduleValues { enabled: true, ..v };
+        assert_eq!(
+            repository_schedule(&v).unwrap().every.as_deref(),
+            Some("6h")
+        );
+    }
+
+    #[test]
     fn schedule_form_rules() {
         let base = default_schedule();
         // Absent every saved as 24 hours stays absent; all defaults remove the block.
@@ -697,6 +859,13 @@ mod tests {
              \x20 - path: /y\n    retention:\n      keep_last: 2\n\
              \x20 - /z\n\
              \x20 - path: '${D}/w'\n    retention:\n      keep_last: 2\n",
+        );
+        let custom = retention_overrides(&cfg);
+        assert_eq!(custom.first().unwrap().detail.as_str(), "Keep 1 daily");
+        assert_eq!(custom.get(1).unwrap().detail.as_str(), "Keep last 2");
+        assert_eq!(
+            schedule_overrides(&cfg).first().unwrap().detail.as_str(),
+            "Every 24 hours"
         );
         let names = |v: Vec<ConfigOverride>| -> Vec<(String, bool)> {
             v.into_iter()

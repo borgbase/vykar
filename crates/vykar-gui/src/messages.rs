@@ -118,7 +118,8 @@ pub(crate) enum AppCommand {
     /// verifying it first. expect_existing: the probe found a repository.
     SetupCommit {
         request: SetupRequest,
-        passphrase: SetupSecret,
+        /// None uses the saved default without writing a repository override.
+        passphrase: Option<SetupSecret>,
         expect_existing: bool,
     },
     StartMount {
@@ -168,10 +169,15 @@ pub(crate) enum SetupTarget {
 
 #[derive(Debug, Clone)]
 pub(crate) struct RepoInfoData {
+    pub latest_by_source: std::collections::HashMap<String, chrono::DateTime<chrono::Utc>>,
     pub name: SharedString,
     pub url: SharedString,
     pub snapshots: SharedString,
     pub last_snapshot: SharedString,
+    pub original: SharedString,
+    pub compressed: SharedString,
+    pub compression_change: SharedString,
+    pub chunks: SharedString,
     pub size: SharedString,
     /// True when the repo could not be loaded (locked, unreachable, wrong
     /// passphrase, declined init). Metric fields hold placeholders in that case.
@@ -264,6 +270,7 @@ pub(crate) struct DiffResultRow {
 /// Which form an edit came from; routes ConfigEditResult.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FormId {
+    Defaults,
     Retention,
     Schedule,
     /// Save on the repository Settings page.
@@ -367,7 +374,8 @@ pub(crate) enum UiEvent {
         groups: Vec<FindSnapshotGroup>,
     },
     ConfigText(String),
-    ConfigSaveError(String),
+    /// Outcome of one SaveAndApplyConfig, after any refreshed forms.
+    ConfigSaveResult(Result<(), String>),
     /// Sent right after every ConfigText (and alone when the file cannot be read).
     ConfigForms(Box<FormsData>),
     /// Outcome of one EditConfig; `error` is None on success.

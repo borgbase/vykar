@@ -11,6 +11,7 @@ import { SnapshotsPage } from "pages/snapshots.slint";
 import { FindPage } from "pages/find.slint";
 import { SourcePage } from "pages/source.slint";
 import { AdvancedPage } from "pages/advanced.slint";
+import { DefaultsPage } from "pages/defaults.slint";
 import { RetentionPage } from "pages/retention.slint";
 import { SchedulePage } from "pages/schedule.slint";
 import { RepoSettingsPage } from "pages/repo_settings.slint";
@@ -26,8 +27,7 @@ export component MainWindow inherits Window {
     in-out property <string> config_path;
     in-out property <string> schedule_brief;
     in-out property <string> status_text;
-    // Persistent error state: renders the status text red and clickable
-    // (→ Log page). Cleared by the next operation start / status update.
+    // Temporary operation feedback. Repository cards keep their own error state.
     in-out property <bool> status_error: false;
     in-out property <string> version_text;
     in-out property <[[StandardListViewItem]]> log_rows: [];
@@ -174,6 +174,7 @@ export component MainWindow inherits Window {
     callback find_search_clicked();
     callback select_page(Page);
     callback select_source(/* index */ int);
+    callback open_repo_settings(string);
     callback open_source(/* label */ string);
     callback add_source_clicked();
     callback add_repository_clicked();
@@ -181,6 +182,7 @@ export component MainWindow inherits Window {
     callback setup_open_existing();
     callback select_repo_and_page(/* repo_index */ int, Page);
     callback cancel_operation_clicked();
+    callback confirm_quit();
     callback close_window();
     callback start_at_login_toggled(/* checked */ bool);
     callback start_in_background_toggled(/* checked */ bool);
@@ -214,6 +216,7 @@ export component MainWindow inherits Window {
         : root.current_page == Page.source ? (root.active_source_found ? root.active_source.label + " — Source" : "Source")
         : root.current_page == Page.advanced ? "Configuration editor"
         : root.current_page == Page.log ? "Log"
+        : root.current_page == Page.defaults ? "Backup defaults"
         : root.current_page == Page.retention ? "Snapshot retention"
         : root.current_page == Page.schedule ? "Schedule"
         : root.current_page == Page.repo_settings ? root.repo_prefix + "Repository settings"
@@ -223,6 +226,69 @@ export component MainWindow inherits Window {
     title: root.page_title + " — Vykar Backup";
     preferred-width: 1100px;
     preferred-height: 760px;
+
+    Timer {
+        interval: 8s;
+        running: root.status_error;
+        triggered => { root.status_error = false; root.status_text = "Idle"; }
+    }
+    changed current_page => {
+        if (root.current_page != Page.source && root.current_page != Page.repo_settings) { root.policy_target = Page.home; }
+        if (root.status_error) { root.status_error = false; root.status_text = "Idle"; }
+        FormState.saved = false;
+    }
+    Timer {
+        interval: 3s;
+        running: FormState.saved;
+        triggered => { FormState.saved = false; }
+    }
+
+    // Override links reveal the corresponding section after the page is laid out.
+    property <Page> policy_target: Page.home;
+    in-out property <bool> quit_after_save;
+    out property <bool> dirty: root.current_page == Page.source ? FormState.sf_dirty
+        : root.current_page == Page.repo_settings ? FormState.repo_settings_dirty
+        : root.current_page == Page.defaults ? FormState.defaults_dirty
+        : root.current_page == Page.schedule ? FormState.schedule_dirty
+        : root.current_page == Page.retention ? FormState.retention_dirty
+        : root.current_page == Page.advanced && root.editor_dirty;
+    changed dirty => {
+        if (root.dirty) { FormState.saved = false; }
+        else { root.refresh_deferred(); }
+    }
+    callback refresh_deferred();
+    callback cancel_navigation();
+    callback resolve_navigation(bool);
+    public function show_unsaved() { unsaved.show(); }
+    unsaved := PopupWindow {
+        x: 0px;
+        y: 0px;
+        preferred-width: root.width;
+        preferred-height: root.height;
+        close-policy: PopupClosePolicy.no-auto-close;
+        Rectangle {
+            background: #00000080;
+            Rectangle {
+                width: min(460px, root.width - 32px);
+                height: dialog.preferred-height;
+                x: (parent.width - self.width)/2;
+                y: (parent.height - self.height)/2;
+                background: Palette.background;
+                border-radius: 8px;
+                dialog := VerticalBox {
+                    padding: 18px;
+                    spacing: 14px;
+                    Text { text: "Unsaved changes"; font-weight: 700; }
+                    Text { text: "Save changes to " + root.page_title + "?"; wrap: word-wrap; }
+                    HorizontalBox {
+                        Button { text: "Cancel"; clicked => { unsaved.close(); root.policy_target = Page.home; root.cancel_navigation(); } }
+                        Button { text: "Discard"; clicked => { unsaved.close(); root.resolve_navigation(false); } }
+                        Button { text: "Save"; primary: true; enabled: !FormState.any_saving; clicked => { unsaved.close(); root.resolve_navigation(true); } }
+                    }
+                }
+            }
+        }
+    }
 
     password_prompt := PasswordPrompt {
         host-width: root.width;
@@ -360,9 +426,14 @@ export component MainWindow inherits Window {
                                 }
                             }
 
-                            // AUTOMATION
+                            // BACKUP POLICY
                             SideBarSection {
-                                title: "AUTOMATION";
+                                title: "BACKUP POLICY";
+                                SideBarItem {
+                                    text: "Backup defaults";
+                                    selected: root.current_page == Page.defaults;
+                                    clicked => { root.select_page(Page.defaults); }
+                                }
                                 SideBarItem {
                                     text: "Schedule";
                                     selected: root.current_page == Page.schedule;
@@ -438,12 +509,20 @@ export component MainWindow inherits Window {
                     operation_busy: root.operation_busy;
                     show_schedule_hint: root.setup_added_repo != "" && root.setup_added_repo == root.active_repo.name;
                     backup_clicked => { root.backup_repo_clicked(root.current_repo_index); }
+                    view_log => { root.select_page(Page.log); }
                     retry_clicked => { root.retry_repo(root.active_repo.name); }
                     view_all_snapshots_clicked => {
                         root.select_repo_and_page(root.current_repo_index, Page.snapshots);
                     }
                     view_all_sources_clicked => { root.select_page(Page.home); }
-                    schedule_clicked => { root.select_page(Page.schedule); }
+                    schedule_clicked => {
+                        root.policy_target = Page.schedule;
+                        root.select_page(FormState.rs_present && !FormState.rs_schedule.saved_inherit ? Page.repo_settings : Page.schedule);
+                    }
+                    retention_clicked => {
+                        root.policy_target = Page.retention;
+                        root.select_page(FormState.rs_retention.saved_inherit ? Page.retention : Page.repo_settings);
+                    }
                     toggle_source_expanded(i) => { root.toggle_repo_source_expanded(i); }
                     backup_source(i) => { root.backup_repo_source_clicked(i); }
                 }
@@ -476,6 +555,9 @@ export component MainWindow inherits Window {
                 }
 
                 if !root.setup_active && root.current_page == Page.source: SourcePage {
+                    policy_target <=> root.policy_target;
+                    open_defaults => { root.select_page(Page.defaults); }
+                    open_retention => { root.select_page(Page.retention); }
                     source: root.active_source;
                     found: root.active_source_found;
                     unresolved: root.sources_unresolved;
@@ -503,14 +585,28 @@ export component MainWindow inherits Window {
                     }
                 }
 
+                if !root.setup_active && root.current_page == Page.defaults: DefaultsPage {
+                    editor_dirty: root.editor_dirty;
+                    open_advanced => { root.select_page(Page.advanced); }
+                    override_clicked(name, is_source) => {
+                        root.policy_target = Page.defaults;
+                        if (is_source) {
+                            root.open_source(name);
+                        } else {
+                            root.open_repo_settings(name);
+                        }
+                    }
+                }
+
                 if !root.setup_active && root.current_page == Page.retention: RetentionPage {
                     editor_dirty: root.editor_dirty;
                     open_advanced => { root.select_page(Page.advanced); }
                     override_clicked(name, is_source) => {
+                        root.policy_target = Page.retention;
                         if (is_source) {
                             root.open_source(name);
                         } else {
-                            root.select_page(Page.advanced);
+                            root.open_repo_settings(name);
                         }
                     }
                 }
@@ -522,17 +618,23 @@ export component MainWindow inherits Window {
                     start_at_login: root.start_at_login;
                     open_advanced => { root.select_page(Page.advanced); }
                     open_settings => { root.select_page(Page.settings); }
-                    // Overrides open the Configuration editor. Repository settings
-                    // do not include per-repository schedules.
-                    override_clicked(is_source) => { root.select_page(Page.advanced); }
+                    override_clicked(name, source) => {
+                        root.policy_target = Page.schedule;
+                        root.open_repo_settings(name);
+                    }
                 }
 
                 if !root.setup_active && !root.no_repos && root.current_page == Page.repo_settings: RepoSettingsPage {
+                    policy_target <=> root.policy_target;
+                    open_defaults => { root.select_page(Page.defaults); }
+                    open_retention => { root.select_page(Page.retention); }
                     repo: root.active_repo;
                     editor_dirty: root.editor_dirty;
                     operation_busy: root.operation_busy;
                     open_advanced => { root.select_page(Page.advanced); }
+                    view_log => { root.select_page(Page.log); }
                     retry_clicked => { root.retry_repo(root.active_repo.name); }
+                    open_schedule => { root.select_page(Page.schedule); }
                     clear_sessions_clicked => { root.clear_sessions_clicked(); }
                 }
 
@@ -654,6 +756,15 @@ export component MainWindow inherits Window {
             }
         }
 
+        if root.quit_after_save: HorizontalBox {
+            Text {
+                text: "Vykar will quit when the configuration is saved.";
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            Button { text: "Stay open"; clicked => { root.quit_after_save = false; } }
+        }
+
         HorizontalBox {
             padding-left: 12px;
             padding-right: 12px;
@@ -671,7 +782,7 @@ export component MainWindow inherits Window {
             if root.status_error: TouchArea {
                 mouse-cursor: pointer;
                 horizontal-stretch: 1;
-                clicked => { root.current_page = Page.log; }
+                clicked => { root.select_page(Page.log); }
                 HorizontalLayout {
                     alignment: start;
                     Text {

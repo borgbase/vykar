@@ -163,32 +163,29 @@ fn stream_dump_command(
     let stdout = stdout.ok_or_else(|| {
         VykarError::Other("internal: command_dump stdout not piped (config bug)".into())
     })?;
-    let chunk_stream = chunker::chunk_stream(stdout, &repo.config().chunker_params);
+    // Unbounded: the window is the full `max_size`, so the cut points are
+    // the same as for any other reader of this byte stream.
+    let mut chunks = chunker::ChunkReader::new(
+        io::Read::take(stdout, u64::MAX),
+        &repo.config().chunker_params,
+    );
 
     let mut chunk_refs = Vec::new();
     let mut total_size: u64 = 0;
     const PROGRESS_INTERVAL_BYTES: u64 = 4 * 1024 * 1024;
     let mut bytes_since_progress: u64 = 0;
 
-    for chunk_result in chunk_stream {
-        let chunk = chunk_result.map_err(|e| match e {
-            fastcdc::v2020::Error::IoError(ioe) => VykarError::Io(ioe),
-            other => VykarError::Other(format!(
-                "chunking failed for command_dump '{}': {other}",
-                dump.name
-            )),
-        })?;
-
-        // FastCDC bounds chunk size at chunker_params.max_size (≤ 16 MiB),
+    while let Some(chunk) = chunks.next_chunk().map_err(VykarError::Io)? {
+        // The window bounds chunk size at chunker_params.max_size (≤ 16 MiB),
         // well below u32::MAX — the cast cannot overflow.
-        debug_assert!(chunk.data.len() <= u32::MAX as usize);
-        let size = chunk.data.len() as u32;
+        debug_assert!(chunk.len() <= u32::MAX as usize);
+        let size = chunk.len() as u32;
         total_size += size as u64;
         commit_file_chunk(
             repo,
             ws,
             ChunkInput::Plain {
-                data: &chunk.data,
+                data: chunk,
                 compression,
             },
             stats,

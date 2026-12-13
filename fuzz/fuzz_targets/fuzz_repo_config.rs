@@ -68,7 +68,7 @@ fuzz_target!(|data: &[u8]| {
         assert!(len > 0 && len <= params.max_size as usize);
     }
     // The resumable reader cuts exactly where fastcdc's own streaming
-    // chunker (used for command dumps) does.
+    // chunker (the reference cut) does.
     let streamed = vykar_core::fuzzing::stream_chunk_lengths(&input, params).unwrap();
     assert_eq!(lengths, streamed);
 });

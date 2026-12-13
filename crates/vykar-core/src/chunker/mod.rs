@@ -1,8 +1,10 @@
 use std::io::{self, Read, Take};
 use std::sync::LazyLock;
 
+#[cfg(any(test, feature = "fuzzing"))]
+use fastcdc::v2020::StreamCDC;
 use fastcdc::v2020::{
-    AVERAGE_MAX, AVERAGE_MIN, MAXIMUM_MIN, MINIMUM_MAX, MINIMUM_MIN, Normalization, StreamCDC,
+    AVERAGE_MAX, AVERAGE_MIN, MAXIMUM_MIN, MINIMUM_MAX, MINIMUM_MIN, Normalization,
     get_gear_with_seed, select_masks,
 };
 use serde::{Deserialize, Serialize};
@@ -137,7 +139,10 @@ pub(crate) fn chunk_data(data: &[u8], config: &ChunkerParams) -> Vec<(usize, usi
     chunker.map(|chunk| (chunk.offset, chunk.length)).collect()
 }
 
-/// Chunk a reader stream using FastCDC content-defined chunking.
+/// Chunk a reader stream with fastcdc's own `StreamCDC`: the reference the
+/// fuzz target and tests hold [`ChunkReader`] to. Production code chunks
+/// through [`ChunkReader`].
+#[cfg(any(test, feature = "fuzzing"))]
 pub fn chunk_stream<R: Read>(source: R, config: &ChunkerParams) -> StreamCDC<R> {
     StreamCDC::new(
         source,
@@ -610,6 +615,40 @@ mod tests {
         let data = xorshift_data(2026, len);
         assert_matches_reference(&data, len, &config, 11);
         assert_matches_reference(&data, len - 4_000_001, &config, 13);
+    }
+
+    /// Command dumps read an unbounded stream as `take(u64::MAX)`: the
+    /// window is `max_size` and the cuts are StreamCDC's over the same
+    /// stream, under short and interrupted reads too.
+    #[test]
+    fn unbounded_take_matches_stream_cdc() {
+        for config in differential_configs()
+            .into_iter()
+            .chain([ChunkerParams::default()])
+        {
+            assert_eq!(
+                bounded_window_size(u64::MAX, &config),
+                config.max_size as usize
+            );
+            let max = config.max_size as usize;
+            let mut data = xorshift_data(77, 5 * max + 333);
+            data[max..3 * max].fill(0);
+            let expected: Vec<usize> = chunk_stream(Cursor::new(&data), &config)
+                .map(|chunk| chunk.unwrap().length)
+                .collect();
+            let whole = reader_chunks(Cursor::new(&data).take(u64::MAX), &data, &config);
+            assert_eq!(whole, expected);
+            for max_read in [1, 777, max / 3 + 1] {
+                let choppy = ChoppyReader {
+                    data: &data,
+                    pos: 0,
+                    state: 5,
+                    max_read,
+                };
+                let got = reader_chunks(choppy.take(u64::MAX), &data, &config);
+                assert_eq!(got, expected, "choppy reads ({max_read})");
+            }
+        }
     }
 
     /// Stored parameters are checked, never clamped.

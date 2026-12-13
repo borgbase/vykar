@@ -105,7 +105,8 @@ pub fn chunk_lengths(data: &[u8], config: &ChunkerParams) -> std::io::Result<Vec
     Ok(lengths)
 }
 
-/// Chunk lengths of `chunker::chunk_stream` (command dumps) over `data`.
+/// Chunk lengths of `chunker::chunk_stream` (fastcdc's `StreamCDC`, the
+/// reference cut) over `data`.
 pub fn stream_chunk_lengths(data: &[u8], config: &ChunkerParams) -> Result<Vec<usize>> {
     crate::chunker::chunk_stream(data, config)
         .map(|chunk| {

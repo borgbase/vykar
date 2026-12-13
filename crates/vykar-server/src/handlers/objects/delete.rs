@@ -45,8 +45,8 @@ pub async fn delete_object(
             if crate::index_etag::is_index_key(&key) {
                 *state.lock_index_validator() = None;
             }
-            // Temp-file bytes were never committed to `quota_usage` (they live
-            // in `quota_reserved` while the upload runs, released on failure),
+            // Temp-file bytes were never committed to usage (they are
+            // reserved bytes while the upload runs, released on failure),
             // so subtracting them would drift usage low — the unsafe direction.
             // Debris counted by a startup/rescan dir scan is over-counted until
             // the next rescan instead (safe direction).

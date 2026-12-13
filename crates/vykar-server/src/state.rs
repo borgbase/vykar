@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use chrono::{DateTime, Utc};
@@ -18,15 +17,69 @@ pub struct AppState {
     pub(crate) inner: Arc<AppStateInner>,
 }
 
+/// Quota counters, all under one lock so a reservation checks a consistent
+/// `used + reserved` and a commit moves bytes between them atomically.
+#[derive(Debug, Default)]
+pub(crate) struct QuotaCounters {
+    /// Committed usage in bytes (bytes actually on disk).
+    used: u64,
+    /// In-flight reserved bytes for uploads/repacks not yet committed. A
+    /// rescan of committed usage never touches it.
+    reserved: u64,
+    /// Cumulative bytes ever added to `used` (wrapping). A rescan diffs it
+    /// across its walk to replay commits made meanwhile.
+    added: u64,
+    /// Cumulative bytes ever requested off `used` (wrapping), counted
+    /// before saturation. A rescan diffs it across its walk.
+    removed: u64,
+}
+
+impl QuotaCounters {
+    /// Reserve `bytes` more if `limit == 0 || used + reserved + bytes <= limit`.
+    /// Returns `Err(used)` and changes nothing otherwise.
+    fn try_reserve(&mut self, bytes: u64, limit: u64) -> Result<(), u64> {
+        if limit == 0 {
+            // Unlimited: track reserved bytes for accounting symmetry.
+            self.reserved = self.reserved.saturating_add(bytes);
+            return Ok(());
+        }
+        match self.reserved.checked_add(bytes) {
+            Some(after) if self.used.saturating_add(after) <= limit => {
+                self.reserved = after;
+                Ok(())
+            }
+            _ => Err(self.used),
+        }
+    }
+
+    fn add_used(&mut self, bytes: u64) {
+        self.used = self.used.saturating_add(bytes);
+        self.added = self.added.wrapping_add(bytes);
+    }
+
+    fn sub_used(&mut self, bytes: u64) {
+        self.used = self.used.saturating_sub(bytes);
+        self.removed = self.removed.wrapping_add(bytes);
+    }
+
+    fn release(&mut self, bytes: u64) {
+        self.reserved = self.reserved.saturating_sub(bytes);
+    }
+}
+
 pub(crate) struct AppStateInner {
     pub(crate) config: ServerSection,
     pub(crate) data_dir: PathBuf,
-    /// Committed quota usage in bytes (bytes actually on disk).
-    pub(crate) quota_usage: AtomicU64,
-    /// In-flight reserved bytes for uploads/repacks not yet committed. Kept
-    /// separate from `quota_usage` so a background rescan of committed usage
-    /// (`rescan_usage`) never clobbers concurrent reservations.
-    pub(crate) quota_reserved: AtomicU64,
+    /// Committed and reserved quota bytes (see [`QuotaCounters`]). A leaf
+    /// lock: nothing else is taken while it is held, and it is never held
+    /// across an `.await` or I/O.
+    pub(crate) quota: Mutex<QuotaCounters>,
+    /// Held for a whole `rescan_usage` (walk, store, limit refresh), so
+    /// rescans run one at a time and each stores after every earlier one.
+    /// Rescans are serialized among themselves only: other code may refresh
+    /// the quota limit without it. Lock order is `rescan_lock` -> `quota`.
+    /// Taken on blocking threads only.
+    pub(crate) rescan_lock: Mutex<()>,
     /// Auto-detected or explicit quota state.
     pub(crate) quota_state: Arc<QuotaState>,
 
@@ -46,6 +99,12 @@ pub(crate) struct AppStateInner {
     /// place: lets a test pause a plan between its rename and its rollback.
     #[cfg(test)]
     pub(crate) repack_after_rename: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl AppStateInner {
+    fn lock_quota(&self) -> MutexGuard<'_, QuotaCounters> {
+        self.quota.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 pub(crate) fn read_unpoisoned<'a, T>(
@@ -160,8 +219,11 @@ impl AppState {
             inner: Arc::new(AppStateInner {
                 config,
                 data_dir,
-                quota_usage: AtomicU64::new(quota_usage),
-                quota_reserved: AtomicU64::new(0),
+                quota: Mutex::new(QuotaCounters {
+                    used: quota_usage,
+                    ..Default::default()
+                }),
+                rescan_lock: Mutex::new(()),
                 quota_state,
                 last_backup_at: RwLock::new(None),
                 part_uploads: PartUploads::default(),
@@ -248,13 +310,20 @@ impl AppState {
 
     /// Get current committed quota usage.
     pub(crate) fn quota_used(&self) -> u64 {
-        self.inner.quota_usage.load(Ordering::Relaxed)
+        self.inner.lock_quota().used
     }
 
     /// Get current in-flight reserved bytes (uploads/repacks not yet committed).
     #[cfg(test)]
     pub(crate) fn quota_reserved(&self) -> u64 {
-        self.inner.quota_reserved.load(Ordering::Relaxed)
+        self.inner.lock_quota().reserved
+    }
+
+    /// `(used, reserved)`, read under one lock.
+    #[cfg(test)]
+    pub(crate) fn quota_counts(&self) -> (u64, u64) {
+        let q = self.inner.lock_quota();
+        (q.used, q.reserved)
     }
 
     /// Reserve `bytes` of quota headroom for an in-flight write.
@@ -264,7 +333,9 @@ impl AppState {
     /// plus `bytes`. On success returns an RAII [`QuotaReservation`] whose
     /// `Drop` releases any bytes not committed — so every failure path (write
     /// error, Content-Length mismatch, checksum mismatch, rename failure,
-    /// panic) releases automatically without per-site cleanup.
+    /// panic) releases automatically without per-site cleanup. The check and
+    /// the update are one critical section with commits, so the predicate sees
+    /// a consistent `used + reserved`.
     ///
     /// # Errors
     ///
@@ -277,48 +348,26 @@ impl AppState {
     /// rather than admits).
     pub(crate) fn try_reserve_quota(&self, bytes: u64) -> Result<QuotaReservation, (u64, u64)> {
         let limit = self.quota_limit();
-        if limit == 0 {
-            // Unlimited: track reserved bytes for accounting symmetry.
-            self.inner
-                .quota_reserved
-                .fetch_add(bytes, Ordering::Relaxed);
-            return Ok(QuotaReservation {
-                state: self.clone(),
-                remaining: bytes,
-            });
-        }
-        let used = self.quota_used();
-        let result = self.inner.quota_reserved.try_update(
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-            |reserved| {
-                let after = reserved.checked_add(bytes)?;
-                (used.saturating_add(after) <= limit).then_some(after)
-            },
-        );
-        match result {
-            Ok(_) => Ok(QuotaReservation {
-                state: self.clone(),
-                remaining: bytes,
-            }),
-            Err(_) => Err((used, limit)),
-        }
+        self.inner
+            .lock_quota()
+            .try_reserve(bytes, limit)
+            .map_err(|used| (used, limit))?;
+        Ok(QuotaReservation {
+            state: self.clone(),
+            remaining: bytes,
+        })
     }
 
-    /// Update quota usage after a write.
+    /// Add `bytes` to committed usage without a reservation. Production writes
+    /// commit through [`QuotaReservation`]; tests use this to seed usage.
+    #[cfg(test)]
     pub(crate) fn add_quota_usage(&self, bytes: u64) {
-        self.inner.quota_usage.fetch_add(bytes, Ordering::Relaxed);
+        self.inner.lock_quota().add_used(bytes);
     }
 
     /// Update quota usage after a delete.
     pub(crate) fn sub_quota_usage(&self, bytes: u64) {
-        // Use fetch_update for saturating subtraction
-        let _ =
-            self.inner
-                .quota_usage
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
-                    Some(current.saturating_sub(bytes))
-                });
+        self.inner.lock_quota().sub_used(bytes);
     }
 
     /// Record that a new snapshot was written (backup completed).
@@ -340,12 +389,12 @@ impl AppState {
     }
 }
 
-/// RAII quota reservation: holds bytes reserved in `quota_reserved` and, on
+/// RAII quota reservation: holds reserved bytes in the quota counters and, on
 /// `Drop`, releases whatever has not been committed. Grown or committed as an
 /// upload streams; see [`AppState::try_reserve_quota`].
 pub(crate) struct QuotaReservation {
     state: AppState,
-    /// Reserved bytes not yet committed to `quota_usage`.
+    /// Reserved bytes not yet committed.
     remaining: u64,
 }
 
@@ -362,63 +411,42 @@ impl QuotaReservation {
     /// Returns `Err((used, limit))` when growing would exceed the quota.
     pub(crate) fn grow(&mut self, bytes: u64) -> Result<(), (u64, u64)> {
         let limit = self.state.quota_limit();
-        if limit == 0 {
-            self.state
-                .inner
-                .quota_reserved
-                .fetch_add(bytes, Ordering::Relaxed);
-            self.remaining = self.remaining.saturating_add(bytes);
-            return Ok(());
-        }
-        let used = self.state.quota_used();
-        let result = self.state.inner.quota_reserved.try_update(
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-            |reserved| {
-                let after = reserved.checked_add(bytes)?;
-                (used.saturating_add(after) <= limit).then_some(after)
-            },
-        );
-        match result {
-            Ok(_) => {
-                self.remaining = self.remaining.saturating_add(bytes);
-                Ok(())
-            }
-            Err(_) => Err((used, limit)),
-        }
+        self.state
+            .inner
+            .lock_quota()
+            .try_reserve(bytes, limit)
+            .map_err(|used| (used, limit))?;
+        self.remaining = self.remaining.saturating_add(bytes);
+        Ok(())
     }
 
     /// Commit `bytes` from the reservation into committed usage. Used for
     /// per-operation commits (repack) where the reservation outlives one unit.
     ///
-    /// Ordering invariant: add to `quota_usage` *before* releasing from
-    /// `quota_reserved`. The in-between state double-counts the bytes, so a
-    /// concurrent reservation can only be falsely rejected (safe direction).
-    /// The reverse order would leave the bytes invisible to both counters,
-    /// letting a concurrent reservation overrun the limit.
+    /// Moves the bytes from reserved to committed in one critical section, so
+    /// a concurrent reservation never sees them in neither counter or in both.
     pub(crate) fn commit_partial(&mut self, bytes: u64) {
         let bytes = bytes.min(self.remaining);
-        self.state.add_quota_usage(bytes);
-        self.release_reserved(bytes);
+        self.move_to_used(bytes);
         self.remaining -= bytes;
     }
 
-    /// Commit all remaining reserved bytes into committed usage.
-    /// Same ordering invariant as [`Self::commit_partial`].
+    /// Same as [`Self::commit_partial`] for all remaining bytes.
     pub(crate) fn commit(mut self) {
-        let bytes = self.remaining;
-        self.state.add_quota_usage(bytes);
-        self.release_reserved(bytes);
+        self.move_to_used(self.remaining);
         self.remaining = 0;
     }
 
-    /// Release `bytes` from `quota_reserved`, saturating at zero.
+    /// Move `bytes` from reserved to committed usage under one lock.
+    fn move_to_used(&self, bytes: u64) {
+        let mut q = self.state.inner.lock_quota();
+        q.add_used(bytes);
+        q.release(bytes);
+    }
+
+    /// Release `bytes` of reserved quota, saturating at zero.
     fn release_reserved(&self, bytes: u64) {
-        let _ = self.state.inner.quota_reserved.try_update(
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-            |reserved| Some(reserved.saturating_sub(bytes)),
-        );
+        self.state.inner.lock_quota().release(bytes);
     }
 }
 
@@ -431,14 +459,58 @@ impl Drop for QuotaReservation {
     }
 }
 
+/// A rescan in progress: holds `rescan_lock` and the counter readings taken
+/// when its walk started.
+struct RescanTicket<'a> {
+    _serial: MutexGuard<'a, ()>,
+    added_at_start: u64,
+    removed_at_start: u64,
+}
+
+/// Start a rescan: wait for any earlier one to finish, then record where the
+/// add/remove counters stand. Blocking.
+fn begin_rescan(inner: &AppStateInner) -> RescanTicket<'_> {
+    // Lock order: rescan_lock -> quota. Nothing takes rescan_lock while
+    // holding quota.
+    let serial = inner
+        .rescan_lock
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let q = inner.lock_quota();
+    RescanTicket {
+        _serial: serial,
+        added_at_start: q.added,
+        removed_at_start: q.removed,
+    }
+}
+
+/// Store `scanned` (the walk's total) as committed usage, replaying the
+/// commits and deletes recorded since `ticket` began. Returns the stored value.
+fn finish_rescan(inner: &AppStateInner, ticket: &RescanTicket<'_>, scanned: u64) -> u64 {
+    let mut q = inner.lock_quota();
+    let added = q.added.wrapping_sub(ticket.added_at_start);
+    let removed = q.removed.wrapping_sub(ticket.removed_at_start);
+    q.used = scanned.saturating_add(added).saturating_sub(removed);
+    q.used
+}
+
 /// Rescan committed usage from disk (sweeping aged temp debris) and refresh
-/// the quota limit. **Blocking** — call via `spawn_blocking`. In-flight
-/// reservations live in `quota_reserved`, so overwriting `quota_usage` here
-/// cannot clobber them.
+/// the quota limit. **Blocking** — call via `spawn_blocking`.
+///
+/// Rescans are serialized among themselves (`rescan_lock`), so an older scan
+/// never overwrites a newer one. The stored value is the walk's total plus
+/// the commits and minus the deletes recorded while it walked: the walk
+/// cannot tell which of those it saw, so the result can be off in either
+/// direction (a commit of a file the walk saw on disk over-counts, a delete
+/// of a file it had not reached yet under-counts), by at most the bytes
+/// changed during one walk. The next rescan corrects it. Reserved bytes are
+/// never touched.
 pub(crate) fn rescan_usage(inner: &AppStateInner) {
-    let (usage, _) = scan_usage(&inner.data_dir, Some(TEMP_DEBRIS_MAX_AGE));
-    inner.quota_usage.store(usage, Ordering::Relaxed);
+    let ticket = begin_rescan(inner);
+    let (scanned, _) = scan_usage(&inner.data_dir, Some(TEMP_DEBRIS_MAX_AGE));
+    let usage = finish_rescan(inner, &ticket, scanned);
     inner.quota_state.refresh(usage);
+    drop(ticket);
 }
 
 fn existing_ancestor_within(path: &Path, base: &Path) -> bool {
@@ -705,5 +777,131 @@ mod tests {
         };
         assert_eq!(err, (0, 1000), "second reservation exceeds limit");
         assert_eq!(state.quota_reserved(), 700, "failed reserve adds nothing");
+    }
+
+    /// A commit made while a rescan walks is added back to the walk's total
+    /// instead of being lost.
+    #[test]
+    fn rescan_replays_commit_during_walk() {
+        let (state, tmp) = test_state(0);
+        std::fs::write(tmp.path().join("config"), vec![0u8; 100]).unwrap();
+        rescan_usage(&state.inner);
+        assert_eq!(state.quota_used(), 100);
+
+        let ticket = begin_rescan(&state.inner);
+        state.try_reserve_quota(500).unwrap().commit();
+        assert_eq!(finish_rescan(&state.inner, &ticket, 100), 600);
+        drop(ticket);
+        assert_eq!(state.quota_used(), 600);
+    }
+
+    /// A delete made while a rescan walks is taken off the walk's total.
+    #[test]
+    fn rescan_replays_delete_during_walk() {
+        let (state, tmp) = test_state(0);
+        std::fs::write(tmp.path().join("config"), vec![0u8; 100]).unwrap();
+        rescan_usage(&state.inner);
+        state.add_quota_usage(1000);
+        assert_eq!(state.quota_used(), 1100);
+
+        let ticket = begin_rescan(&state.inner);
+        state.sub_quota_usage(1000);
+        // The walk saw the file before the delete.
+        assert_eq!(finish_rescan(&state.inner, &ticket, 1100), 100);
+        drop(ticket);
+        assert_eq!(state.quota_used(), 100);
+    }
+
+    /// The replay counts the bytes a delete requested, even when committed
+    /// usage had already saturated at zero.
+    #[test]
+    fn rescan_replay_counts_saturated_deletes() {
+        let (state, _tmp) = test_state(0);
+        assert_eq!(state.quota_used(), 0);
+
+        let ticket = begin_rescan(&state.inner);
+        state.sub_quota_usage(50);
+        assert_eq!(state.quota_used(), 0);
+        assert_eq!(finish_rescan(&state.inner, &ticket, 50), 0);
+    }
+
+    #[test]
+    fn rescan_leaves_reservations_alone() {
+        let (state, _tmp) = test_state(1000);
+        let res = state.try_reserve_quota(300).unwrap();
+        rescan_usage(&state.inner);
+        assert_eq!(state.quota_reserved(), 300);
+        drop(res);
+        assert_eq!(state.quota_reserved(), 0);
+    }
+
+    /// A rescan holds `rescan_lock` from its start until after it stores, so
+    /// a later rescan cannot begin (and store) before an earlier one ends.
+    #[test]
+    fn rescans_store_in_start_order() {
+        use std::sync::TryLockError;
+
+        let (state, tmp) = test_state(0);
+        std::fs::write(tmp.path().join("config"), vec![0u8; 100]).unwrap();
+
+        let ticket = begin_rescan(&state.inner);
+        assert!(matches!(
+            state.inner.rescan_lock.try_lock(),
+            Err(TryLockError::WouldBlock)
+        ));
+        // Smoke check: a concurrent rescan waits instead of deadlocking.
+        let s = state.clone();
+        let later = std::thread::spawn(move || rescan_usage(&s.inner));
+        finish_rescan(&state.inner, &ticket, 9999);
+        drop(ticket);
+        later.join().unwrap();
+
+        assert!(state.inner.rescan_lock.try_lock().is_ok());
+        assert_eq!(state.quota_used(), 100, "the later rescan stores last");
+    }
+
+    /// Concurrent reserve/grow/commit/delete never let `used + reserved`
+    /// exceed the limit, and leave nothing behind.
+    #[test]
+    fn reserve_and_commit_never_exceed_limit() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        const LIMIT: u64 = 1_000;
+        let (state, _tmp) = test_state(LIMIT);
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let observer = {
+            let state = state.clone();
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let (used, reserved) = state.quota_counts();
+                    assert!(used + reserved <= LIMIT, "{used} + {reserved} > {LIMIT}");
+                }
+            })
+        };
+        let workers: Vec<_> = (0..8u64)
+            .map(|t| {
+                let state = state.clone();
+                std::thread::spawn(move || {
+                    let k = 100 + t * 200 / 7;
+                    for _ in 0..2_000 {
+                        let Ok(mut res) = state.try_reserve_quota(k) else {
+                            continue;
+                        };
+                        let _ = res.grow(50);
+                        let committed = res.remaining();
+                        res.commit();
+                        state.sub_quota_usage(committed);
+                    }
+                })
+            })
+            .collect();
+        for w in workers {
+            w.join().unwrap();
+        }
+        stop.store(true, Ordering::Relaxed);
+        observer.join().unwrap();
+        assert_eq!(state.quota_counts(), (0, 0));
     }
 }

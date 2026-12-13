@@ -140,7 +140,7 @@ mod tests {
         symlink("..", tmp.path().join("packs/ab/loop")).unwrap();
         symlink("..", tmp.path().join("packs/ab/loop2")).unwrap();
 
-        // Built after the tree, so the startup scan sets `quota_usage`.
+        // Built after the tree, so the startup scan sets committed usage.
         let (router, _state, _tmp) = setup_app_in(tmp, 0, false);
         let resp = authed_get(router, "/?stats").await;
         assert_eq!(resp.status(), StatusCode::OK);

@@ -135,7 +135,7 @@ pub(crate) fn walk_files<F: FnMut(&std::fs::DirEntry)>(dir: &Path, visit: &mut F
 /// listings hide temps, so the client cannot name them. Only files in
 /// `data_dir` itself and under [`vykar_protocol::KNOWN_ROOT_DIRS`] are
 /// touched; symlinks are not followed. Quota is left alone because temp bytes
-/// never enter `quota_usage`.
+/// never enter committed usage.
 pub(crate) fn purge_temp_files(data_dir: &Path) -> Vec<PathBuf> {
     let mut removed = Vec::new();
     let Ok(entries) = std::fs::read_dir(data_dir) else {

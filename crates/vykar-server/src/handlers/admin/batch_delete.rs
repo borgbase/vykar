@@ -56,8 +56,8 @@ pub(super) async fn batch_delete(
                 return Err(ServerError::from(e));
             }
         } else if !vykar_protocol::is_temp_file(key) {
-            // Temp-file bytes were never committed to `quota_usage` (they live
-            // in `quota_reserved` while the upload runs), so subtracting them
+            // Temp-file bytes were never committed to usage (they are
+            // reserved bytes while the upload runs), so subtracting them
             // would drift usage low — same rationale as `delete_object`.
             state_clone.sub_quota_usage(old_size);
         }
@@ -79,7 +79,7 @@ pub(super) async fn batch_delete(
         //
         // Root files older versions left behind (`LEGACY_ROOT_FILES`) are
         // hidden from listings for the same reason and go with them. Unlike
-        // temp files their bytes are in `quota_usage`.
+        // temp files their bytes are in committed usage.
         let purged = if state_clone.inner.config.append_only {
             Vec::new()
         } else {

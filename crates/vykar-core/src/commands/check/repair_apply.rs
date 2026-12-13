@@ -406,7 +406,7 @@ pub(super) fn execute_repair(
     issues: &[IntegrityIssue],
     session_id: &str,
 ) -> Result<(Vec<RepairAction>, Vec<String>)> {
-    // Refuse to proceed if any snapshots had transient I/O failures during
+    // Refuse to proceed if any snapshots had storage read failures during
     // the scan — we can't safely sweep the index without enumerating every
     // surviving snapshot's chunks.
     for issue in issues {

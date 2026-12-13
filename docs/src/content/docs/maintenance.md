@@ -109,8 +109,16 @@ removes snapshots or drops files for what is still missing. It then scans the
 snapshots a second time, to plan on the re-indexed index. Run
 `vykar check --verify-data` afterwards, as after a rebuild.
 
-A storage error while reading the index or the packs is not treated as damage:
-repair changes nothing and reports the error. Neither is a pack trailer or pack
+A storage error while reading the index, the packs, a snapshot object or its
+listing is not treated as damage: repair changes nothing and reports the error.
+If the reads of one pack keep failing while the storage is otherwise healthy,
+every repair refuses the same way; remove the affected snapshots
+(`vykar snapshot delete`) or that pack by hand, and repair then treats the pack
+as missing.
+Only data that was read and does not decode, or a pack that is missing or shorter
+than the index says, counts as damage. Likewise `check --verify-data` reports a
+chunk whose read fails as a failed existence check of its pack, not as a corrupt
+chunk. Neither is a pack trailer or pack
 map written by a newer vykar: repair refuses, names the object and asks for an
 upgrade. If no newer vykar has written to the repository, an object under
 `packmaps/` that this vykar cannot attribute does not belong there and may be

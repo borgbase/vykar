@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use super::scan::{ScanResult, is_transient_io};
+use super::scan::ScanResult;
 use super::types::{IntegrityIssue, RepairIndexLoad};
 use crate::commands::list::for_each_decoded_item;
 use crate::commands::mark::{
@@ -122,12 +122,12 @@ pub(super) fn reindex_lost_entries(
                     // A storage error: the data chunks under this tree
                     // would be reported missing although the packs may
                     // hold them, so the repair fails instead.
-                    ChunkOutcome::ReadFailed(e) if is_transient_io(&e) => {
+                    ChunkOutcome::ReadFailed(e) => {
                         return Err(reindex_refusal(VykarError::Other(e.to_string())));
                     }
-                    // A tree still missing or unreadable: the second scan
+                    // A tree still missing or damaged: the second scan
                     // reports it.
-                    ChunkOutcome::NotInIndex | ChunkOutcome::ReadFailed(_) => {}
+                    ChunkOutcome::NotInIndex | ChunkOutcome::Damaged(_) => {}
                 }
                 Ok(())
             },

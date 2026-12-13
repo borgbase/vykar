@@ -2172,6 +2172,89 @@ fn repair_on(
     )
 }
 
+/// [`repair_on`], with `armed` set once the repository is open and its
+/// snapshot list refreshed (both read snapshot objects themselves).
+fn repair_on_armed(
+    storage: impl StorageBackend + 'static,
+    config: &crate::config::VykarConfig,
+    armed: &std::sync::atomic::AtomicBool,
+) -> Result<commands::check::RepairResult> {
+    repair_on_armed_in(storage, config, armed, RepairMode::Apply)
+}
+
+/// [`repair_on_armed`] in `mode`.
+fn repair_on_armed_in(
+    storage: impl StorageBackend + 'static,
+    config: &crate::config::VykarConfig,
+    armed: &std::sync::atomic::AtomicBool,
+    mode: RepairMode,
+) -> Result<commands::check::RepairResult> {
+    let mut repo = crate::repo::Repo::open(
+        Box::new(storage),
+        crate::testing::TEST_PASSPHRASE,
+        config.cache_dir.as_ref().map(std::path::PathBuf::from),
+        commands::check::repair_open_options(mode),
+    )?;
+    repo.refresh_snapshot_list()?;
+    armed.store(true, std::sync::atomic::Ordering::SeqCst);
+    commands::check::run_with_repair_on_repo(
+        &mut repo,
+        config,
+        false,
+        mode,
+        None,
+        &CancelToken::new(),
+    )
+}
+
+/// Fails, once `armed` is set, every range read of `keys` with the
+/// `Other` error REST, S3 and SFTP return after their retries.
+struct FailRanges {
+    inner: LocalBackend,
+    keys: std::collections::HashSet<String>,
+    armed: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl FailRanges {
+    fn check(&self, key: &str) -> Result<()> {
+        if self.armed.load(std::sync::atomic::Ordering::SeqCst) && self.keys.contains(key) {
+            return Err(VykarError::Other(format!("injected range failure: {key}")));
+        }
+        Ok(())
+    }
+}
+
+impl vykar_storage::InnerBackend for FailRanges {
+    fn inner_backend(&self) -> &dyn StorageBackend {
+        &self.inner
+    }
+}
+
+vykar_storage::delegate_storage_backend! {
+    for FailRanges;
+    except [get_range, get_range_into, open_range];
+
+    fn get_range(&self, key: &str, offset: u64, length: u64) -> Result<Option<Vec<u8>>> {
+        self.check(key)?;
+        self.inner.get_range(key, offset, length)
+    }
+
+    fn get_range_into(&self, key: &str, offset: u64, length: u64, buf: &mut Vec<u8>) -> Result<bool> {
+        self.check(key)?;
+        self.inner.get_range_into(key, offset, length, buf)
+    }
+
+    fn open_range<'a>(
+        &self,
+        key: &str,
+        offset: u64,
+        length: u64,
+        buf: &'a mut Vec<u8>,
+    ) -> Result<Option<Box<dyn vykar_storage::RangeReader + 'a>>> {
+        vykar_storage::buffered_range(self, key, offset, length, buf)
+    }
+}
+
 fn interrupted_item_repair() -> InterruptedRewrite {
     let tmp = tempfile::tempdir().unwrap();
     let repo_dir = tmp.path().join("repo");
@@ -2527,6 +2610,78 @@ fn a_repair_refuses_two_objects_of_one_name_it_did_not_leave() {
         assert_refused(&fx, &err, "{mode:?}");
         assert_eq!(snapshot_keys(&fx.repo_dir), keys, "{mode:?}");
     }
+}
+
+/// A failed GET of one object of a duplicated name (a backend's error, not
+/// an I/O one) refuses the repair, dry run included: the object is not
+/// removed, nor planned for removal, as unreadable.
+#[test]
+fn a_failed_get_of_a_duplicate_refuses() {
+    let fx = interrupted_item_repair();
+    let keys = snapshot_keys(&fx.repo_dir);
+    for mode in [RepairMode::PlanOnly, RepairMode::Apply] {
+        let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let key = fx.original.storage_key();
+        let flag = Arc::clone(&armed);
+        let storage = super::helpers::FailGet::new(
+            Arc::new(LocalBackend::new(fx.repo_dir.to_str().unwrap()).unwrap()),
+            move |k| flag.load(std::sync::atomic::Ordering::SeqCst) && k == key,
+            usize::MAX,
+        );
+        match repair_on_armed_in(storage, &fx.config, &armed, mode) {
+            Ok(shown) => panic!("{mode:?}: planned {:?}", shown.plan.actions),
+            Err(e) => {
+                let err = e.to_string();
+                assert!(
+                    err.contains("aborting repair: reading snapshot object")
+                        && err.contains("injected GET failure"),
+                    "{mode:?}: {err}"
+                );
+            }
+        }
+        assert_eq!(snapshot_keys(&fx.repo_dir), keys, "{mode:?}");
+    }
+}
+
+/// A failed range read of a tree chunk only the original's listing uses
+/// refuses the repair: the original is not removed as unreadable.
+#[test]
+fn a_failed_listing_read_of_a_duplicate_refuses() {
+    let fx = interrupted_item_repair();
+    let keys = snapshot_keys(&fx.repo_dir);
+    let repo = open_local_repo(&fx.repo_dir);
+    let packs = |id: vykar_types::snapshot_id::SnapshotId| -> std::collections::HashSet<String> {
+        fx.meta_of(id)
+            .item_ptrs
+            .iter()
+            .map(|c| repo.chunk_index().get(c).unwrap().pack_id.storage_key())
+            .collect()
+    };
+    let rewrite = packs(fx.rewrite);
+    let only_original: std::collections::HashSet<String> = packs(fx.original)
+        .into_iter()
+        .filter(|p| !rewrite.contains(p))
+        .collect();
+    assert!(
+        !only_original.is_empty(),
+        "the original has a tree pack of its own"
+    );
+    drop(repo);
+
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let storage = FailRanges {
+        inner: LocalBackend::new(fx.repo_dir.to_str().unwrap()).unwrap(),
+        keys: only_original,
+        armed: Arc::clone(&armed),
+    };
+    let err = repair_on_armed(storage, &fx.config, &armed)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("aborting repair") && err.contains("injected range failure"),
+        "{err}"
+    );
+    assert_eq!(snapshot_keys(&fx.repo_dir), keys);
 }
 
 /// The refusal names both objects, the one a delete by name removes (the

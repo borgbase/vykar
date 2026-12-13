@@ -500,18 +500,24 @@ fn a_failed_lookup_changes_nothing() {
     }
 }
 
-/// Fails every read of the packs in `keys` with an I/O error.
+/// Fails every read of the packs in `keys`: with `backend` the
+/// `VykarError::Other` REST, S3 and SFTP return after their retries, with an
+/// I/O error otherwise.
 struct FailPackReads {
     inner: Arc<dyn StorageBackend>,
     keys: HashSet<String>,
+    backend: bool,
 }
 
 impl FailPackReads {
     fn check(&self, key: &str) -> Result<()> {
         if self.keys.contains(key) {
-            return Err(VykarError::Io(std::io::Error::other(format!(
-                "injected read failure: {key}"
-            ))));
+            let msg = format!("injected read failure: {key}");
+            return Err(if self.backend {
+                VykarError::Other(msg)
+            } else {
+                VykarError::Io(std::io::Error::other(msg))
+            });
         }
         Ok(())
     }
@@ -558,8 +564,9 @@ delegate_storage_backend! {
 }
 
 /// The trees just re-indexed (from pack maps, so the lookup reads no pack)
-/// cannot be read: the repair fails before anything is written instead of
-/// reporting their data missing, and a later repair re-indexes them.
+/// cannot be read, with an I/O error or a backend's: the repair fails before
+/// anything is written instead of reporting their data missing, and a later
+/// repair re-indexes them.
 #[test]
 fn a_failed_read_of_a_reindexed_tree_changes_nothing() {
     let fx = fixture(false);
@@ -570,10 +577,16 @@ fn a_failed_read_of_a_reindexed_tree_changes_nothing() {
     commands::pack_maps::run(&fx.config, pass(&fx.config), &CancelToken::new()).unwrap();
     fx.lose_latest_head();
     let before = fx.repo_files();
-    for mode in [RepairMode::PlanOnly, RepairMode::Apply] {
+    for (backend, mode) in [
+        (false, RepairMode::PlanOnly),
+        (false, RepairMode::Apply),
+        (true, RepairMode::PlanOnly),
+        (true, RepairMode::Apply),
+    ] {
         let storage = FailPackReads {
             inner: Arc::from(fx.storage()),
             keys: s2_packs.iter().map(PackId::storage_key).collect(),
+            backend,
         };
         let cold = fx.client("cold");
         let cache = PathBuf::from(cold.cache_dir.as_ref().unwrap());
@@ -594,10 +607,16 @@ fn a_failed_read_of_a_reindexed_tree_changes_nothing() {
         )
         .unwrap_err()
         .to_string();
-        assert!(err.contains("re-indexing"), "{err}");
-        assert!(err.contains("injected read failure"), "{err}");
-        assert!(err.contains("Nothing was changed"), "{err}");
-        assert_eq!(fx.repo_files(), before, "{mode:?}");
+        assert!(err.contains("re-indexing"), "backend={backend}: {err}");
+        assert!(
+            err.contains("injected read failure"),
+            "backend={backend}: {err}"
+        );
+        assert!(
+            err.contains("Nothing was changed"),
+            "backend={backend}: {err}"
+        );
+        assert_eq!(fx.repo_files(), before, "backend={backend}, {mode:?}");
     }
 
     let cold = fx.client("cold");

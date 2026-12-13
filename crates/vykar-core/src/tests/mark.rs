@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -46,13 +47,15 @@ use crate::testing::TEST_PASSPHRASE;
 /// Range reads issued through a [`Probe`], by key and length.
 pub(super) type Reads = Arc<Mutex<Vec<(String, u64)>>>;
 
-/// Which range reads a [`Probe`] fails with an I/O error: those of `key`
-/// (only those covering byte `at` of it, when set), the first `times`
-/// times (`usize::MAX`: always).
+/// Which range reads a [`Probe`] fails: those of `key` (only those
+/// covering byte `at` of it, when set), the first `times` times
+/// (`usize::MAX`: always). With an I/O error, or with `backend` the
+/// `VykarError::Other` REST, S3 and SFTP return after their retries.
 struct Fail {
     key: String,
     at: Option<u64>,
     times: Mutex<usize>,
+    backend: bool,
 }
 
 /// `LocalBackend` that records every range read and can fail some.
@@ -76,9 +79,12 @@ impl Probe {
                 if *times != usize::MAX {
                     *times -= 1;
                 }
-                return Err(VykarError::Io(std::io::Error::other(format!(
-                    "injected range failure: {key}"
-                ))));
+                let msg = format!("injected range failure: {key}");
+                return Err(if fail.backend {
+                    VykarError::Other(msg)
+                } else {
+                    VykarError::Io(std::io::Error::other(msg))
+                });
             }
         }
         Ok(())
@@ -159,16 +165,23 @@ impl Fx {
             key,
             at: None,
             times: Mutex::new(times),
+            backend: false,
+        }))
+    }
+
+    /// [`Self::open_probe`] failing `key`'s range reads `times` times
+    /// with a backend error when `backend`, an I/O error otherwise.
+    fn open_probe_kind(&self, key: &str, times: usize, backend: bool) -> (Repo, Reads) {
+        self.open_probe_with(Some(Fail {
+            key: key.to_string(),
+            at: None,
+            times: Mutex::new(times),
+            backend,
         }))
     }
 
     fn open_probe_with(&self, fail: Option<Fail>) -> (Repo, Reads) {
-        let reads = Reads::default();
-        let backend = Probe {
-            inner: LocalBackend::new(self.repo_dir.to_str().unwrap()).unwrap(),
-            reads: Arc::clone(&reads),
-            fail,
-        };
+        let (backend, reads) = self.probe(fail);
         let repo = Repo::open(
             Box::new(backend),
             self.pass,
@@ -177,6 +190,17 @@ impl Fx {
         )
         .unwrap();
         (repo, reads)
+    }
+
+    /// A [`Probe`] over the repository and the range reads it records.
+    fn probe(&self, fail: Option<Fail>) -> (Probe, Reads) {
+        let reads = Reads::default();
+        let backend = Probe {
+            inner: LocalBackend::new(self.repo_dir.to_str().unwrap()).unwrap(),
+            reads: Arc::clone(&reads),
+            fail,
+        };
+        (backend, reads)
     }
 
     pub(super) fn open(&self) -> Repo {
@@ -1347,6 +1371,8 @@ fn stream_issue_names<'a>(
         .collect()
 }
 
+/// A range read of the pack failing with an I/O error, or with the
+/// `Other` error a network backend returns after its retries: the same.
 #[test]
 fn check_attributes_a_read_failure_only_when_it_recurs() {
     let fx = shared_trees();
@@ -1354,34 +1380,40 @@ fn check_attributes_a_read_failure_only_when_it_recurs() {
     let chunks = fx.item_ptrs("A").len();
     assert!(chunks >= 4);
 
-    // Persistent: attributed, with bounded reads.
-    let (mut repo, reads) = fx.open_probe(Some((key.clone(), usize::MAX)));
-    let scan = commands::check::scan_for_test(&mut repo, &fx.config, false).unwrap();
-    for i in &scan.issues {
-        if let IntegrityIssue::SnapshotReadFailed { detail, .. } = i {
-            assert!(detail.contains("injected range failure"), "{detail}");
+    for backend in [false, true] {
+        // Persistent: attributed, with bounded reads.
+        let (mut repo, reads) = fx.open_probe_kind(&key, usize::MAX, backend);
+        let scan = commands::check::scan_for_test(&mut repo, &fx.config, false).unwrap();
+        for i in &scan.issues {
+            if let IntegrityIssue::SnapshotReadFailed { detail, .. } = i {
+                assert!(detail.contains("injected range failure"), "{detail}");
+            }
         }
-    }
-    let names = stream_issue_names(&scan.issues, true, "load item stream: ");
-    assert_eq!(names, ["A", "B"]);
-    assert_eq!(scan.snapshots_checked, 1);
-    // The batch, the pack, and the first chunk of the pack.
-    let tries = reads_of(&reads, &key);
-    assert_eq!(
-        tries, 3,
-        "{tries} reads of the failing pack ({chunks} chunks)"
-    );
-    drop(repo);
+        let names = stream_issue_names(&scan.issues, true, "load item stream: ");
+        assert_eq!(names, ["A", "B"], "backend={backend}");
+        assert_eq!(scan.snapshots_checked, 1);
+        // The batch, the pack, and the first chunk of the pack.
+        let tries = reads_of(&reads, &key);
+        assert_eq!(
+            tries, 3,
+            "backend={backend}: {tries} reads of the failing pack ({chunks} chunks)"
+        );
+        drop(repo);
 
-    // Transient: nothing to report.
-    let (mut repo, _) = fx.open_probe(Some((key, 1)));
-    let scan = commands::check::scan_for_test(&mut repo, &fx.config, false).unwrap();
-    assert!(scan.issues.is_empty(), "{:?}", scan.issues);
-    assert_eq!(scan.snapshots_checked, 3);
+        // Transient: nothing to report.
+        let (mut repo, _) = fx.open_probe_kind(&key, 1, backend);
+        let scan = commands::check::scan_for_test(&mut repo, &fx.config, false).unwrap();
+        assert!(
+            scan.issues.is_empty(),
+            "backend={backend}: {:?}",
+            scan.issues
+        );
+        assert_eq!(scan.snapshots_checked, 3);
+    }
 }
 
 #[test]
-fn check_spreads_only_an_io_failure_to_the_rest_of_its_pack() {
+fn check_spreads_a_storage_failure_to_the_rest_of_its_pack() {
     // A, B and D back up the same source; then B keeps only the pack's
     // first tree chunk and D only its last.
     let fx = with_four_tree_chunks("A", |fx, dirs| {
@@ -1415,23 +1447,26 @@ fn check_spreads_only_an_io_failure_to_the_rest_of_its_pack() {
     edit_item_ptrs(&repo, "D", |ptrs| *ptrs = vec![last.0]);
     drop(repo);
 
-    // An I/O failure on the pack's second chunk: the first chunk is read,
-    // the second fails, and its error goes to the rest of the pack unread.
-    let (mut repo, reads) = fx.open_probe_with(Some(Fail {
-        key: key.clone(),
-        at: Some(target.1 + u64::from(target.2) / 2),
-        times: Mutex::new(usize::MAX),
-    }));
-    let scan = commands::check::scan_for_test(&mut repo, &fx.config, false).unwrap();
-    let names = stream_issue_names(&scan.issues, true, "load item stream: ");
-    assert_eq!(names, ["A", "D"]);
-    assert_eq!(scan.snapshots_checked, 1);
-    // The batch, the pack, the first chunk and the second.
-    assert_eq!(reads_of(&reads, &key), 4);
-    drop(repo);
+    // A storage failure on the pack's second chunk, an I/O error or a
+    // backend's: the first chunk is read, the second fails, and its error
+    // goes to the rest of the pack unread.
+    for backend in [false, true] {
+        let (mut repo, reads) = fx.open_probe_with(Some(Fail {
+            key: key.clone(),
+            at: Some(target.1 + u64::from(target.2) / 2),
+            times: Mutex::new(usize::MAX),
+            backend,
+        }));
+        let scan = commands::check::scan_for_test(&mut repo, &fx.config, false).unwrap();
+        let names = stream_issue_names(&scan.issues, true, "load item stream: ");
+        assert_eq!(names, ["A", "D"], "backend={backend}");
+        assert_eq!(scan.snapshots_checked, 1);
+        // The batch, the pack, the first chunk and the second.
+        assert_eq!(reads_of(&reads, &key), 4, "backend={backend}");
+    }
 
-    // Any other failure stays with its chunk: every chunk of the pack is
-    // re-read on its own, and only A, which uses the bad one, fails.
+    // Damage stays with its chunk: every chunk of the pack is re-read on
+    // its own, and only A, which uses the bad one, fails.
     flip_blob(&fx, &target.0);
     let (mut repo, reads) = fx.open_probe(None);
     let scan = commands::check::scan_for_test(&mut repo, &fx.config, false).unwrap();
@@ -1439,6 +1474,284 @@ fn check_spreads_only_an_io_failure_to_the_rest_of_its_pack() {
     assert_eq!(names, ["A"]);
     assert_eq!(scan.snapshots_checked, 2);
     assert_eq!(reads_of(&reads, &key), 2 + n);
+}
+
+/// A pack that ends inside a tree chunk is damage, though the local backend
+/// reports the short range read as a plain `Other` error: the pack's size
+/// proves the bytes are not stored.
+#[test]
+fn check_reports_a_truncated_tree_pack_as_damage() {
+    let fx = shared_trees();
+    let key = shared_tree_pack(&fx);
+    let repo = fx.open();
+    let last = fx
+        .item_ptrs("A")
+        .iter()
+        .map(|id| repo.chunk_index().get(id).unwrap().pack_offset)
+        .max()
+        .unwrap();
+    drop(repo);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(fx.repo_dir.join(&key))
+        .unwrap()
+        .set_len(last + 1)
+        .unwrap();
+
+    let mut repo = fx.open();
+    let scan = commands::check::scan_for_test(&mut repo, &fx.config, false).unwrap();
+    let names = stream_issue_names(&scan.issues, false, "load item stream: ");
+    assert_eq!(names, ["A", "B"]);
+    for i in &scan.issues {
+        if let IntegrityIssue::UnreadableSnapshot { detail, .. } = i {
+            assert!(detail.contains("short read from pack"), "{detail}");
+        }
+    }
+}
+
+/// A `helpers::FailGet` (a backend's `Other` error) on the object of snapshot
+/// `name`, armed once `armed` is set.
+fn fail_meta_get(fx: &Fx, name: &str, armed: &Arc<AtomicBool>) -> super::helpers::FailGet {
+    let key = fx
+        .open()
+        .manifest()
+        .find_snapshot(name)
+        .unwrap()
+        .id
+        .storage_key();
+    let armed = Arc::clone(armed);
+    super::helpers::FailGet::new(
+        Arc::new(LocalBackend::new(fx.repo_dir.to_str().unwrap()).unwrap()),
+        move |k| armed.load(Ordering::SeqCst) && k == key,
+        usize::MAX,
+    )
+}
+
+/// A failed GET of a snapshot object is a read failure, not corruption:
+/// check reports it as such, and repair neither plans nor applies a removal.
+/// The failure is armed after the open and the snapshot-list refresh, which
+/// read the object themselves (the refresh strictly, failing on its own).
+#[test]
+fn check_and_repair_treat_a_failed_metadata_get_as_a_read_failure() {
+    let fx = shared_trees();
+    let files = repo_files(&fx);
+
+    let armed = Arc::new(AtomicBool::new(false));
+    let mut repo = Repo::open(
+        Box::new(fail_meta_get(&fx, "A", &armed)),
+        fx.pass,
+        None,
+        OpenOptions::new().with_index(),
+    )
+    .unwrap();
+    armed.store(true, Ordering::SeqCst);
+    let scan = commands::check::scan_for_test(&mut repo, &fx.config, false).unwrap();
+    match scan.issues.as_slice() {
+        [
+            IntegrityIssue::SnapshotReadFailed {
+                snapshot_name,
+                detail,
+            },
+        ] => {
+            assert_eq!(snapshot_name, "A");
+            assert!(detail.starts_with("load metadata: "), "{detail}");
+            assert!(detail.contains("injected GET failure"), "{detail}");
+        }
+        other => panic!("unexpected issues {other:?}"),
+    }
+    drop(repo);
+
+    for mode in [RepairMode::PlanOnly, RepairMode::Apply] {
+        let armed = Arc::new(AtomicBool::new(false));
+        let mut repo = Repo::open(
+            Box::new(fail_meta_get(&fx, "A", &armed)),
+            fx.pass,
+            None,
+            commands::check::repair_open_options(mode),
+        )
+        .unwrap();
+        repo.refresh_snapshot_list().unwrap();
+        armed.store(true, Ordering::SeqCst);
+        let result = commands::check::run_with_repair_on_repo(
+            &mut repo,
+            &fx.config,
+            false,
+            mode,
+            None,
+            &CancelToken::new(),
+        );
+        match mode {
+            RepairMode::PlanOnly => {
+                let shown = result.unwrap();
+                assert!(
+                    !shown.plan.actions.iter().any(|a| matches!(
+                        a,
+                        commands::check::RepairAction::RemoveCorruptSnapshot { .. }
+                            | commands::check::RepairAction::RemoveDanglingSnapshot { .. }
+                    )),
+                    "{:?}",
+                    shown.plan.actions
+                );
+            }
+            _ => {
+                let err = result.unwrap_err().to_string();
+                assert!(
+                    err.contains("aborting repair: snapshot 'A' had a transient read failure")
+                        && err.contains("injected GET failure"),
+                    "{err}"
+                );
+            }
+        }
+        drop(repo);
+        assert_eq!(repo_files(&fx), files, "{mode:?}: nothing changed");
+    }
+}
+
+/// A tree chunk whose range reads keep failing with a backend's error makes
+/// repair refuse; it removes neither snapshot that uses the chunk.
+#[test]
+fn repair_refuses_when_a_tree_chunk_read_fails() {
+    let fx = shared_trees();
+    let key = shared_tree_pack(&fx);
+    let files = repo_files(&fx);
+    let (backend, _) = fx.probe(Some(Fail {
+        key,
+        at: None,
+        times: Mutex::new(usize::MAX),
+        backend: true,
+    }));
+    let mut repo = Repo::open(
+        Box::new(backend),
+        fx.pass,
+        None,
+        commands::check::repair_open_options(RepairMode::Apply),
+    )
+    .unwrap();
+    let err = commands::check::run_with_repair_on_repo(
+        &mut repo,
+        &fx.config,
+        false,
+        RepairMode::Apply,
+        None,
+        &CancelToken::new(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("aborting repair") && err.contains("injected range failure"),
+        "{err}"
+    );
+    drop(repo);
+    assert_eq!(repo_files(&fx), files, "nothing changed");
+    let repo = fx.open();
+    for name in ["A", "B", "C"] {
+        assert!(repo.manifest().find_snapshot(name).is_some(), "{name} kept");
+    }
+}
+
+/// A storage failure anywhere in a stream comes before damage, even damage
+/// earlier in it. A's first tree chunk is damaged, and a pointer added at its
+/// end names a tree chunk of C in another pack, whose range reads fail with a
+/// backend's error: A is not judged (a read failure, not an unreadable
+/// snapshot), B, which uses only A's own chunks, is unreadable, and C fails to
+/// read.
+#[test]
+fn check_puts_a_read_failure_before_earlier_damage() {
+    let fx = shared_trees();
+    let a_pack = shared_tree_pack(&fx);
+    let ptrs = fx.item_ptrs("A");
+    let c_ptr = fx.item_ptrs("C")[0];
+    let repo = fx.open();
+    let c_pack = repo
+        .chunk_index()
+        .get(&c_ptr)
+        .unwrap()
+        .pack_id
+        .storage_key();
+    assert_ne!(c_pack, a_pack);
+    edit_item_ptrs(&repo, "A", |p| p.push(c_ptr));
+    drop(repo);
+    flip_blob(&fx, &ptrs[0]);
+
+    let (mut repo, _) = fx.open_probe_kind(&c_pack, usize::MAX, true);
+    let scan = commands::check::scan_for_test(&mut repo, &fx.config, false).unwrap();
+    match scan.issues.as_slice() {
+        [
+            IntegrityIssue::SnapshotReadFailed {
+                snapshot_name: a,
+                detail: a_detail,
+            },
+            IntegrityIssue::UnreadableSnapshot {
+                snapshot_name: b, ..
+            },
+            IntegrityIssue::SnapshotReadFailed {
+                snapshot_name: c, ..
+            },
+        ] => {
+            assert_eq!([a, b, c], ["A", "B", "C"]);
+            assert!(
+                a_detail.starts_with("load item stream: ")
+                    && a_detail.contains("injected range failure"),
+                "{a_detail}"
+            );
+        }
+        other => panic!("unexpected issues {other:?}"),
+    }
+}
+
+/// A tree pack that is gone is damage, not a read failure: the lone read
+/// finds the pack missing and the latest head names no other place for its
+/// chunks. Every snapshot using it is unreadable (beside the missing pack),
+/// and repair plans their removal (their data is missing) instead of
+/// refusing.
+#[test]
+fn check_and_repair_treat_a_gone_tree_pack_as_damage() {
+    let fx = shared_trees();
+    let key = shared_tree_pack(&fx);
+    std::fs::remove_file(fx.repo_dir.join(&key)).unwrap();
+
+    let mut repo = fx.open();
+    let (missing, stream): (Vec<_>, Vec<_>) =
+        commands::check::scan_for_test(&mut repo, &fx.config, false)
+            .unwrap()
+            .issues
+            .into_iter()
+            .partition(|i| matches!(i, IntegrityIssue::MissingPack { .. }));
+    match missing.as_slice() {
+        [IntegrityIssue::MissingPack { pack_id }] => assert_eq!(pack_id.storage_key(), key),
+        other => panic!("unexpected issues {other:?}"),
+    }
+    let names = stream_issue_names(&stream, false, "load item stream: ");
+    assert_eq!(names, ["A", "B"]);
+    for i in &stream {
+        if let IntegrityIssue::UnreadableSnapshot { detail, .. } = i {
+            assert!(detail.contains("pack not found"), "{detail}");
+        }
+    }
+    drop(repo);
+
+    let shown = commands::check::run_with_repair(
+        &fx.config,
+        fx.pass,
+        false,
+        RepairMode::PlanOnly,
+        None,
+        &CancelToken::new(),
+    )
+    .unwrap();
+    let mut removed: Vec<&str> = shown
+        .plan
+        .actions
+        .iter()
+        .filter_map(|a| match a {
+            commands::check::RepairAction::RemoveDanglingSnapshot { snapshot_name, .. } => {
+                Some(snapshot_name.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    removed.sort_unstable();
+    assert_eq!(removed, ["A", "B"], "{:?}", shown.plan.actions);
 }
 
 #[test]

@@ -14,9 +14,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::compress::ChunkKind;
 use crate::index::hasher::ChunkIdHashMap;
 use crate::repo::control::CancelToken;
-use crate::repo::format::BlobLocation;
+use crate::repo::format::{BlobLocation, decode_chunk_into};
+use crate::repo::pack::{PackSizeProof, prove_pack_size, try_read_blob_from_pack};
 use crate::repo::{Repo, TreeChunkSource};
 use crate::snapshot::item::Item;
 use vykar_types::chunk_id::ChunkId;
@@ -130,9 +132,22 @@ pub(crate) enum ChunkOutcome<T> {
     Decoded(T),
     /// The index has no entry for it (`Record` only).
     NotInIndex,
-    /// Reading it failed (`Record` only); the chunk's own error, shared by
-    /// the chunks of a pack whose reads fail with an I/O error.
+    /// Storage did not deliver the chunk's stored bytes (`Record` only):
+    /// a range read failed while the pack is stored at full length, or its
+    /// size could not be read. Not evidence of damage. Shared by the chunks
+    /// of the pack after the one whose read failed.
     ReadFailed(Arc<VykarError>),
+    /// The stored bytes are damaged or not stored (`Record` only): they
+    /// were read and do not decode, the pack ends before them, or the pack
+    /// is gone (also after relocation: `PackNotFound`,
+    /// `ChunkRemovedDuringRead`).
+    Damaged(Arc<VykarError>),
+}
+
+/// Why a chunk of a failed batch has no plaintext (`Record` only).
+enum Failure {
+    Read(Arc<VykarError>),
+    Damaged(Arc<VykarError>),
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -221,7 +236,7 @@ pub(crate) fn push_spans(
 fn batch_outcomes<T>(
     len: usize,
     decoded: impl IntoIterator<Item = (usize, T)>,
-    failed: impl IntoIterator<Item = (usize, Arc<VykarError>)>,
+    failed: impl IntoIterator<Item = (usize, Failure)>,
 ) -> Result<Vec<ChunkOutcome<T>>> {
     let mut decoded = decoded.into_iter().peekable();
     let mut failed = failed.into_iter().peekable();
@@ -232,7 +247,8 @@ fn batch_outcomes<T>(
             failed.next_if(|(p, _)| *p == pos),
         ) {
             (Some((_, t)), None) => ChunkOutcome::Decoded(t),
-            (None, Some((_, e))) => ChunkOutcome::ReadFailed(e),
+            (None, Some((_, Failure::Read(e)))) => ChunkOutcome::ReadFailed(e),
+            (None, Some((_, Failure::Damaged(e)))) => ChunkOutcome::Damaged(e),
             (None, None) => {
                 return Err(VykarError::Other(format!(
                     "internal error: tree chunk at batch position {pos} has no outcome"
@@ -256,10 +272,12 @@ fn batch_outcomes<T>(
 
 /// Re-read the chunks of a batch whose read failed, to attribute the
 /// failure (`Record` mode): pack by pack first, chunk by chunk only inside
-/// a pack whose read fails. A chunk read failing with an I/O error is given
-/// to the pack's remaining chunks without reading them. Fills `buf` and
-/// `spans` (batch position, plaintext range) with what was read, and
-/// `failed` with (batch position, error).
+/// a pack whose read fails, each chunk read and decoded as two steps
+/// ([`read_lone_chunk`]). A chunk whose storage read fails
+/// ([`ChunkOutcome::ReadFailed`]) gives that failure to the pack's remaining
+/// chunks without reading them. Fills `buf` and `spans` (batch position,
+/// plaintext range) with what was read, and `failed` with (batch position,
+/// failure).
 #[allow(clippy::too_many_arguments)]
 fn reread_failed_batch(
     repo: &Repo,
@@ -269,7 +287,7 @@ fn reread_failed_batch(
     cancel: &CancelToken,
     buf: &mut Vec<u8>,
     spans: &mut Vec<(usize, Range<usize>)>,
-    failed: &mut Vec<(usize, Arc<VykarError>)>,
+    failed: &mut Vec<(usize, Failure)>,
 ) -> Result<()> {
     let mut ends = Vec::new();
     let mut start = 0;
@@ -293,21 +311,21 @@ fn reread_failed_batch(
                 while j < run.len() {
                     cancel.check()?;
                     let from = buf.len();
-                    match repo.read_tree_chunks_split(&locs[j..=j], buf, &mut ends, cancel, source)
-                    {
-                        Ok(()) => push_spans(spans, start + j, from, &ends, 1, buf.len())?,
-                        Err(e @ VykarError::Interrupted) => return Err(e),
-                        Err(e) => {
+                    match read_lone_chunk(repo, locs[j], source, cancel, buf, &mut ends)? {
+                        LoneRead::Read => push_spans(spans, start + j, from, &ends, 1, buf.len())?,
+                        // A storage failure is the pack's: the rest of it is
+                        // not read.
+                        LoneRead::StorageFailed(e) => {
                             buf.truncate(from);
-                            let io = e.io_error().is_some();
                             let e = Arc::new(e);
-                            if io {
-                                for k in j..run.len() {
-                                    failed.push((start + k, Arc::clone(&e)));
-                                }
-                                break;
+                            for k in j..run.len() {
+                                failed.push((start + k, Failure::Read(Arc::clone(&e))));
                             }
-                            failed.push((start + j, e));
+                            break;
+                        }
+                        LoneRead::Damaged(e) => {
+                            buf.truncate(from);
+                            failed.push((start + j, Failure::Damaged(Arc::new(e))));
                         }
                     }
                     j += 1;
@@ -332,6 +350,98 @@ fn reread_failed_batch(
         );
     }
     Ok(())
+}
+
+/// How a lone read of one tree chunk went.
+enum LoneRead {
+    /// Its plaintext was appended to the buffer, its end the only entry of
+    /// `ends`.
+    Read,
+    StorageFailed(VykarError),
+    Damaged(VykarError),
+}
+
+/// Read the chunk at `loc` on its own, the storage read and the decode as
+/// two steps, appending its plaintext to `buf` on success: a failed read
+/// is damage only when the pack's size proves the bytes are not stored
+/// ([`prove_pack_size`]); a pack that answers 404 is read through
+/// [`Repo::read_tree_chunks_split`], which re-resolves it. Bypasses the
+/// tree-chunk cache. Errs only with `Interrupted`.
+fn read_lone_chunk(
+    repo: &Repo,
+    loc: BlobLocation,
+    source: TreeChunkSource,
+    cancel: &CancelToken,
+    buf: &mut Vec<u8>,
+    ends: &mut Vec<usize>,
+) -> Result<LoneRead> {
+    let storage = repo.storage().as_ref();
+    let mut raw =
+        match try_read_blob_from_pack(storage, &loc.pack_id, loc.pack_offset, loc.stored_size) {
+            Ok(Some(raw)) => raw,
+            Ok(None) => return relocated(repo, loc, source, cancel, buf, ends),
+            Err(e @ VykarError::Interrupted) => return Err(e),
+            Err(e) => {
+                return match prove_pack_size(
+                    storage,
+                    &loc.pack_id,
+                    loc.pack_offset,
+                    loc.stored_size,
+                ) {
+                    PackSizeProof::Short(short) => Ok(LoneRead::Damaged(short)),
+                    PackSizeProof::Gone => relocated(repo, loc, source, cancel, buf, ends),
+                    PackSizeProof::Unproven => Ok(LoneRead::StorageFailed(e)),
+                };
+            }
+        };
+    let mut plain = Vec::new();
+    // Decoded as the coalesced tree read decodes (tree-chunk size limit, no
+    // ID check), its error converted the same way, so issue texts stay.
+    match decode_chunk_into(
+        &mut raw,
+        loc,
+        repo.crypto().as_ref(),
+        None,
+        ChunkKind::Tree,
+        false,
+        &mut plain,
+    ) {
+        Ok(()) => {
+            buf.extend_from_slice(&plain);
+            ends.clear();
+            ends.push(buf.len());
+            Ok(LoneRead::Read)
+        }
+        Err(e) => Ok(LoneRead::Damaged(VykarError::from(e))),
+    }
+}
+
+/// The chunk at `loc`, whose pack is gone, read where the latest head
+/// stores it. A pack still lost or a chunk removed is damage, as before;
+/// anything else failing on this path (a head or relocated read) is
+/// attributed to storage.
+fn relocated(
+    repo: &Repo,
+    loc: BlobLocation,
+    source: TreeChunkSource,
+    cancel: &CancelToken,
+    buf: &mut Vec<u8>,
+    ends: &mut Vec<usize>,
+) -> Result<LoneRead> {
+    let from = buf.len();
+    match repo.read_tree_chunks_split(&[loc], buf, ends, cancel, source) {
+        Ok(()) => Ok(LoneRead::Read),
+        Err(e @ VykarError::Interrupted) => Err(e),
+        Err(e) => {
+            buf.truncate(from);
+            Ok(match e {
+                VykarError::PackNotFound(_) | VykarError::ChunkRemovedDuringRead { .. } => {
+                    LoneRead::Damaged(e)
+                }
+                e => LoneRead::StorageFailed(e),
+            })
+        }
+    }
 }
 
 /// Run `decode` over `spans` of `buf` on up to `threads` scoped threads.
@@ -402,7 +512,9 @@ where
 /// the walk with [`VykarError::ChunkNotInIndex`]; with
 /// [`OnChunkError::Record`] unresolved chunks are handed to `collect` as
 /// [`ChunkOutcome::NotInIndex`] first, in set order, and the chunks of a
-/// batch whose read fails are re-read to attribute the failure.
+/// batch whose read fails are re-read to attribute the failure: to storage
+/// ([`ChunkOutcome::ReadFailed`]) or to the stored bytes
+/// ([`ChunkOutcome::Damaged`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn walk_tree_chunks<T, D, C>(
     repo: &Repo,
@@ -451,7 +563,7 @@ where
     let mut buf: Vec<u8> = Vec::new();
     let mut ends: Vec<usize> = Vec::new();
     let mut spans: Vec<(usize, Range<usize>)> = Vec::new();
-    let mut failed: Vec<(usize, Arc<VykarError>)> = Vec::new();
+    let mut failed: Vec<(usize, Failure)> = Vec::new();
     for batch in cut_batches(&located) {
         cancel.check()?;
         buf.clear();
@@ -626,17 +738,19 @@ mod tests {
 
     #[test]
     fn batch_outcomes_require_one_outcome_per_position() {
-        let err = || Arc::new(VykarError::Other("x".into()));
-        let got = batch_outcomes(4, [(0, 'a'), (2, 'c')], [(1, err()), (3, err())]).unwrap();
-        let kinds: Vec<Option<char>> = got
+        let err = || Failure::Read(Arc::new(VykarError::Other("x".into())));
+        let damaged = || Failure::Damaged(Arc::new(VykarError::Other("y".into())));
+        let got = batch_outcomes(4, [(0, 'a'), (2, 'c')], [(1, err()), (3, damaged())]).unwrap();
+        let kinds: Vec<char> = got
             .iter()
             .map(|o| match o {
-                ChunkOutcome::Decoded(c) => Some(*c),
-                ChunkOutcome::ReadFailed(_) => None,
+                ChunkOutcome::Decoded(c) => *c,
+                ChunkOutcome::ReadFailed(_) => 'R',
+                ChunkOutcome::Damaged(_) => 'D',
                 ChunkOutcome::NotInIndex => panic!("not produced here"),
             })
             .collect();
-        assert_eq!(kinds, [Some('a'), None, Some('c'), None]);
+        assert_eq!(kinds, ['a', 'R', 'c', 'D']);
         assert!(batch_outcomes::<char>(0, [], []).unwrap().is_empty());
 
         let internal = |r: Result<Vec<ChunkOutcome<char>>>| {

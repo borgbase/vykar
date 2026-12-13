@@ -635,7 +635,45 @@ pub(crate) fn try_read_blob_from_pack(
     Ok(Some(data))
 }
 
+/// What the size of a pack proves after a failed range read of
+/// `[offset, offset + length)` of it.
+pub(crate) enum PackSizeProof {
+    /// The pack ends before the range does: the bytes are not stored.
+    /// Carries a [`VykarError::PackShortRead`] for the range.
+    Short(VykarError),
+    /// The pack is not on storage.
+    Gone,
+    /// The pack is long enough, or its size could not be read: the failed
+    /// read proves nothing about the stored bytes.
+    Unproven,
+}
+
+/// Ask storage for `pack_id`'s size (one metadata request) to tell a
+/// truncated or vanished pack from a failed transfer. Every backend reports
+/// both as an error of the range read, so its type cannot.
+pub(crate) fn prove_pack_size(
+    storage: &dyn StorageBackend,
+    pack_id: &PackId,
+    offset: u64,
+    length: u32,
+) -> PackSizeProof {
+    match storage.size(&pack_id.storage_key()) {
+        Ok(None) => PackSizeProof::Gone,
+        Ok(Some(size)) if size < offset.saturating_add(u64::from(length)) => {
+            PackSizeProof::Short(VykarError::PackShortRead {
+                pack_id: *pack_id,
+                offset,
+                expected: u64::from(length),
+                actual: size.saturating_sub(offset),
+            })
+        }
+        // Includes Err(Interrupted): the caller's next cancel check raises it.
+        Ok(Some(_)) | Err(_) => PackSizeProof::Unproven,
+    }
+}
+
 /// Read a single blob from a pack file using a range read.
+#[cfg(test)]
 pub(crate) fn read_blob_from_pack(
     storage: &dyn StorageBackend,
     pack_id: &PackId,
@@ -1603,6 +1641,36 @@ mod tests {
             msg.contains("short read from pack") && msg.contains("expected 100 bytes, got 99"),
             "expected short read error, got: {msg}"
         );
+    }
+
+    #[test]
+    fn prove_pack_size_tells_short_and_gone_packs_from_a_failed_read() {
+        use crate::testutil::MemoryBackend;
+
+        let storage = MemoryBackend::new();
+        let pack_id = PackId::from_bytes([0xCE; 32]);
+        storage.put(&pack_id.storage_key(), &[0u8; 100]).unwrap();
+
+        assert!(matches!(
+            prove_pack_size(&storage, &pack_id, 0, 100),
+            PackSizeProof::Unproven
+        ));
+        match prove_pack_size(&storage, &pack_id, 50, 60) {
+            PackSizeProof::Short(VykarError::PackShortRead {
+                pack_id: id,
+                offset,
+                expected,
+                actual,
+            }) => {
+                assert_eq!((id, offset, expected, actual), (pack_id, 50, 60, 50));
+            }
+            _ => panic!("expected a short pack"),
+        }
+        let missing = PackId::from_bytes([0xCF; 32]);
+        assert!(matches!(
+            prove_pack_size(&storage, &missing, 0, 1),
+            PackSizeProof::Gone
+        ));
     }
 
     /// An unchecked `config` can hold `min_pack_size > max_pack_size`;

@@ -80,14 +80,16 @@ pub enum IntegrityIssue {
     /// its indexed location (--verify-data). The chunk data is not affected,
     /// and a pack map describing the pack in full makes the trailer moot.
     CorruptPackTrailer { pack_id: PackId, detail: String },
-    /// Pack existence check returned an I/O error (not confirmed missing).
+    /// A storage request for the pack failed (the existence check, or a
+    /// --verify-data read): not confirmed missing or damaged.
     PackExistenceCheckFailed { pack_id: PackId, detail: String },
     /// Snapshot items could not be loaded or decoded (proven corruption).
     UnreadableSnapshot {
         snapshot_name: String,
         detail: String,
     },
-    /// Snapshot meta or items failed to load due to I/O (not proven corrupt).
+    /// Snapshot meta or items could not be read from storage (not proven
+    /// corrupt).
     SnapshotReadFailed {
         snapshot_name: String,
         detail: String,

@@ -1,9 +1,13 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
-use super::scan::{ScanResult, is_transient_io};
+use super::scan::{MetaRead, ScanResult, read_snapshot_meta};
 use super::types::{IndexRecovery, IntegrityIssue, RepairAction, RepairPlan};
 use crate::commands::list::{
-    LISTING_BATCH_CHUNKS, LISTING_BATCH_STORED_BYTES, for_each_item_by_chunk, load_snapshot_meta_of,
+    LISTING_BATCH_CHUNKS, LISTING_BATCH_STORED_BYTES, for_each_decoded_item, for_each_item_by_chunk,
+};
+use crate::commands::mark::{
+    ChunkOutcome, OnChunkError, TreeChunkSet, default_decode_threads, walk_tree_chunks,
 };
 use crate::index::ChunkIndexEntry;
 use crate::repo::control::CancelToken;
@@ -588,14 +592,14 @@ impl Reconciled {
 /// plans its repair (an original is rewritten again).
 ///
 /// An object whose metadata or listing cannot be read for a reason that is
-/// not transient (an undecryptable object, a listing chunk missing, with
+/// not a storage failure (an undecryptable object, a listing chunk missing, with
 /// [`Judge::Final`], from the index) is removed by ID as data loss
 /// ([`RepairAction::RemoveUnreadableDuplicate`]), as repair removes a lone
 /// snapshot whose listing cannot be read, when another object of its name
 /// can be read and is kept.
 ///
 /// Any other name carried by more than one object refuses the repair, before
-/// anything is written, and so does a transient read failure or an object
+/// anything is written, and so does a storage read failure or an object
 /// written by a newer vykar. Reads the metadata and item streams of every
 /// object of every such name (through the loaded index), holding those of one
 /// name at once.
@@ -719,7 +723,7 @@ struct ReadObject {
 /// How reading one object of a duplicated name went.
 enum Read {
     Listing(Box<ReadObject>),
-    /// Not for a transient reason.
+    /// Damaged: read, and refused by the decode (not a storage failure).
     Unreadable(String),
     /// A listing chunk is not in the index (`ChunkNotInIndex`).
     Unindexed(String),
@@ -727,8 +731,11 @@ enum Read {
     Gone,
 }
 
-/// Read `entry`'s object. Errs (refusing the repair) on a transient failure
-/// and for an object a newer vykar wrote; passes `Interrupted` on.
+/// Read `entry`'s object. Errs (refusing the repair) on a storage read
+/// failure and for an object a newer vykar wrote; passes `Interrupted` on.
+/// A listing that fails to load is attributed by a second walk over its tree
+/// chunks ([`attribute_listing_failure`]): only damage makes it
+/// [`Read::Unreadable`].
 fn read_object(repo: &Repo, entry: &SnapshotEntry, cancel: &CancelToken) -> Result<Read> {
     let refuse_transient = |e: &VykarError| {
         VykarError::Other(format!(
@@ -737,11 +744,11 @@ fn read_object(repo: &Repo, entry: &SnapshotEntry, cancel: &CancelToken) -> Resu
             entry.id, entry.name
         ))
     };
-    let meta = match load_snapshot_meta_of(repo, entry) {
-        Ok(meta) => meta,
-        Err(e @ VykarError::Interrupted) => return Err(e),
-        Err(VykarError::SnapshotNotFound(_)) => return Ok(Read::Gone),
-        Err(
+    let meta = match read_snapshot_meta(repo, entry)? {
+        MetaRead::Loaded(meta) => *meta,
+        MetaRead::Gone => return Ok(Read::Gone),
+        MetaRead::ReadFailed(e) => return Err(refuse_transient(&e)),
+        MetaRead::Undecodable(
             e @ (VykarError::UnsupportedSnapshotVersion { .. }
             | VykarError::IncompatibleSnapshotEnvelope { .. }),
         ) => {
@@ -751,22 +758,97 @@ fn read_object(repo: &Repo, entry: &SnapshotEntry, cancel: &CancelToken) -> Resu
                 entry.id, entry.name
             )));
         }
-        Err(e) if is_transient_io(&e) => return Err(refuse_transient(&e)),
-        Err(e) => return Ok(Read::Unreadable(format!("load metadata: {e}"))),
+        MetaRead::Undecodable(e) => return Ok(Read::Unreadable(format!("load metadata: {e}"))),
     };
-    match items_of(repo, &meta, cancel) {
-        Ok(items) => Ok(Read::Listing(Box::new(ReadObject {
-            id: entry.id,
-            meta,
-            items,
-        }))),
-        Err(e @ VykarError::Interrupted) => Err(e),
+    let items = match items_of(repo, &meta, cancel) {
+        Ok(items) => items,
+        Err(e @ VykarError::Interrupted) => return Err(e),
         Err(e @ VykarError::ChunkNotInIndex(_)) => {
-            Ok(Read::Unindexed(format!("load item stream: {e}")))
+            return Ok(Read::Unindexed(format!("load item stream: {e}")));
         }
-        Err(e) if is_transient_io(&e) => Err(refuse_transient(&e)),
-        Err(e) => Ok(Read::Unreadable(format!("load item stream: {e}"))),
-    }
+        Err(e) => match attribute_listing_failure(repo, &meta.item_ptrs, cancel)? {
+            ListingFailure::Storage(read) => return Err(refuse_transient(&read)),
+            ListingFailure::Damage => {
+                return Ok(Read::Unreadable(format!("load item stream: {e}")));
+            }
+            // Every chunk read and decoded on its own the second time: the
+            // first failure did not recur. One more load decides; if it fails
+            // again, without a chunk to blame, nothing is removed.
+            ListingFailure::Cleared => match items_of(repo, &meta, cancel) {
+                Ok(items) => items,
+                Err(e @ VykarError::Interrupted) => return Err(e),
+                Err(e) => {
+                    return Err(VykarError::Other(format!(
+                        "aborting repair: the listing of snapshot object {} of '{}' fails to \
+                         load ({e}), though each of its tree chunks reads and decodes on its \
+                         own; nothing was changed",
+                        entry.id, entry.name
+                    )));
+                }
+            },
+        },
+    };
+    Ok(Read::Listing(Box::new(ReadObject {
+        id: entry.id,
+        meta,
+        items,
+    })))
+}
+
+/// Why the listing of an object failed to load, found by walking its tree
+/// chunks again in `Record` mode (only after a failed load).
+enum ListingFailure {
+    /// A tree chunk's storage read failed.
+    Storage(Arc<VykarError>),
+    /// A tree chunk is damaged, missing from the index, or does not decode
+    /// into items on its own.
+    Damage,
+    /// Every chunk read and decoded this time.
+    Cleared,
+}
+
+/// Walk `item_ptrs`' tree chunks from storage, each read and decoded on its
+/// own, to tell a storage failure from damage. A storage failure anywhere
+/// wins: the object is then not judged. Errs only with `Interrupted` (or an
+/// internal error of the walk).
+fn attribute_listing_failure(
+    repo: &Repo,
+    item_ptrs: &[ChunkId],
+    cancel: &CancelToken,
+) -> Result<ListingFailure> {
+    let set = TreeChunkSet::build(&[item_ptrs]);
+    let mut storage: Option<Arc<VykarError>> = None;
+    let mut damage = false;
+    walk_tree_chunks(
+        repo,
+        &set,
+        TreeChunkSource::Storage,
+        OnChunkError::Record,
+        default_decode_threads(),
+        cancel,
+        // Whether the chunk fails to decode into items on its own, the rule
+        // `items_of` applies.
+        |_, plain| for_each_decoded_item(plain, |_| Ok(())).is_err(),
+        |_, outcome| {
+            match outcome {
+                ChunkOutcome::ReadFailed(e) => {
+                    storage.get_or_insert(e);
+                }
+                ChunkOutcome::Decoded(true)
+                | ChunkOutcome::Damaged(_)
+                | ChunkOutcome::NotInIndex => {
+                    damage = true;
+                }
+                ChunkOutcome::Decoded(false) => {}
+            }
+            Ok(())
+        },
+    )?;
+    Ok(match (storage, damage) {
+        (Some(e), _) => ListingFailure::Storage(e),
+        (None, true) => ListingFailure::Damage,
+        (None, false) => ListingFailure::Cleared,
+    })
 }
 
 /// Of `objects`, the one every other is a rewrite of ([`is_rewrite_of`]),

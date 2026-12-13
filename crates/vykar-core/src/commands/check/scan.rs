@@ -16,11 +16,12 @@ use crate::index::{ChunkIndexEntry, LiveIndex};
 use crate::repo::control::{CancelToken, EventSink};
 use crate::repo::format::{BlobLocation, ChunkDecodeStage, decode_chunk_into};
 use crate::repo::manifest::SnapshotEntry;
-use crate::repo::pack::read_blob_from_pack;
+use crate::repo::pack::{PackSizeProof, prove_pack_size, try_read_blob_from_pack};
 use crate::repo::pack_trailer::{
     PackTrailer, TrailerRead, read_pack_trailer, read_trailer_from_pack_bytes,
 };
 use crate::repo::{Repo, TreeChunkSource};
+use crate::snapshot::SnapshotMeta;
 use crate::snapshot::item::ItemType;
 use crate::snapshot::listing::{ChunkPaths, ExtCheck, check_ext};
 use vykar_crypto::CryptoEngine;
@@ -35,11 +36,34 @@ use vykar_types::snapshot_id::SnapshotId;
 /// issuing individual range reads.
 const BATCH_THRESHOLD: usize = 3;
 
-/// Returns `true` if the error is a transient I/O failure (not proven
-/// corruption). Crypto, deserialization, format, and decompression errors are
-/// considered evidence of corruption.
-pub(super) fn is_transient_io(err: &VykarError) -> bool {
-    err.io_error().is_some()
+/// How reading one snapshot's metadata object went, the storage read kept
+/// apart from the decode: only bytes that were read and then refused can be
+/// damage.
+pub(super) enum MetaRead {
+    Loaded(Box<SnapshotMeta>),
+    /// Not on storage (any more).
+    Gone,
+    /// The GET failed. Not evidence of damage whatever the error's type:
+    /// REST, S3 and SFTP report exhausted retries as `VykarError::Other`.
+    ReadFailed(VykarError),
+    /// Read, and [`decode_snapshot_meta`] refused it.
+    Undecodable(VykarError),
+}
+
+/// Read and decode the object `entry` names (by ID, not by name). Errs
+/// only with `Interrupted`.
+pub(super) fn read_snapshot_meta(repo: &Repo, entry: &SnapshotEntry) -> Result<MetaRead> {
+    match repo.storage().get(&entry.id.storage_key()) {
+        Err(e @ VykarError::Interrupted) => Err(e),
+        Err(e) => Ok(MetaRead::ReadFailed(e)),
+        Ok(None) => Ok(MetaRead::Gone),
+        Ok(Some(blob)) => Ok(
+            match decode_snapshot_meta(&entry.id, &blob, repo.crypto().as_ref()) {
+                Ok(meta) => MetaRead::Loaded(Box::new(meta)),
+                Err(e) => MetaRead::Undecodable(e),
+            },
+        ),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -233,10 +257,9 @@ fn scan_key_copies(repo: &Repo) -> KeyScan {
     scan
 }
 
-/// The integrity issue for a snapshot whose metadata
-/// [`decode_snapshot_meta`] refused, other than a transient I/O
-/// failure (the caller reports that as
-/// [`IntegrityIssue::SnapshotReadFailed`]).
+/// The integrity issue for a snapshot whose metadata was read and
+/// [`decode_snapshot_meta`] refused; a failed read is
+/// [`IntegrityIssue::SnapshotReadFailed`].
 ///
 /// [`VykarError::UnsupportedSnapshotVersion`] and
 /// [`VykarError::IncompatibleSnapshotEnvelope`] are raised only after
@@ -597,34 +620,36 @@ pub(super) fn integrity_scan(
         let entry = &pass.entry;
 
         // By the entry's own object: several objects can carry one name.
-        let meta = match load_snapshot_meta_of(repo, entry) {
-            Ok(m) => m,
-            // A cancelled storage read is not corruption (see below).
-            Err(e @ VykarError::Interrupted) => return Err(e),
+        // A cancelled storage read is not corruption: `?` raises it.
+        let meta = match read_snapshot_meta(repo, entry)? {
+            MetaRead::Loaded(m) => *m,
             // Listed when the repository was opened, its object gone now:
             // a prune or delete removed it during the check (readers
             // register no marker). Skipped, as the orphan pass skips one;
             // an object that exists and does not decode stays corrupt.
-            Err(VykarError::SnapshotNotFound(_)) => {
+            MetaRead::Gone => {
                 tracing::warn!(
                     "snapshot {} was deleted during the check, skipping",
                     entry.name
                 );
                 continue;
             }
-            Err(e) => {
-                if is_transient_io(&e) {
-                    pass.issues.push(IntegrityIssue::SnapshotReadFailed {
-                        snapshot_name: entry.name.clone(),
-                        detail: format!("load metadata: {e}"),
-                    });
-                } else {
-                    // Too new or a foreign envelope: reported, never
-                    // repaired, and item_ptrs is not walked since a future
-                    // item layout can't be trusted. Anything else is corrupt.
-                    pass.issues
-                        .push(meta_issue(e, entry.id, Some(entry.name.clone())));
-                }
+            // A failed GET, whatever the error's type, proves nothing about
+            // the object: repair refuses on it.
+            MetaRead::ReadFailed(e) => {
+                pass.issues.push(IntegrityIssue::SnapshotReadFailed {
+                    snapshot_name: entry.name.clone(),
+                    detail: format!("load metadata: {e}"),
+                });
+                passes.push(pass);
+                continue;
+            }
+            // Too new or a foreign envelope: reported, never repaired, and
+            // item_ptrs is not walked since a future item layout can't be
+            // trusted. Anything else is corrupt.
+            MetaRead::Undecodable(e) => {
+                pass.issues
+                    .push(meta_issue(e, entry.id, Some(entry.name.clone())));
                 passes.push(pass);
                 continue;
             }
@@ -708,19 +733,21 @@ pub(super) fn integrity_scan(
                 }
             }
         }
+        // A storage failure anywhere in the stream comes first: the
+        // snapshot is then not judged, and repair refuses.
         for id in ptrs {
             if let Some(ChunkOutcome::ReadFailed(e)) = outcome(id) {
-                let detail = format!("load item stream: {e}");
-                return Ok(Some(if is_transient_io(e) {
-                    IntegrityIssue::SnapshotReadFailed {
-                        snapshot_name: String::new(),
-                        detail,
-                    }
-                } else {
-                    IntegrityIssue::UnreadableSnapshot {
-                        snapshot_name: String::new(),
-                        detail,
-                    }
+                return Ok(Some(IntegrityIssue::SnapshotReadFailed {
+                    snapshot_name: String::new(),
+                    detail: format!("load item stream: {e}"),
+                }));
+            }
+        }
+        for id in ptrs {
+            if let Some(ChunkOutcome::Damaged(e)) = outcome(id) {
+                return Ok(Some(IntegrityIssue::UnreadableSnapshot {
+                    snapshot_name: String::new(),
+                    detail: format!("load item stream: {e}"),
                 }));
             }
         }
@@ -1333,7 +1360,11 @@ pub(crate) fn verify_pack_full(
     count
 }
 
-/// Verify each chunk individually via range reads.
+/// Verify each chunk individually via range reads. A read that fails while
+/// the pack is stored at full length (or its size cannot be read) is a
+/// failed transfer, not damage: one [`IntegrityIssue::PackExistenceCheckFailed`]
+/// for the pack, and its remaining chunks are not read. A pack that is gone
+/// or ends before the chunk gives a [`IntegrityIssue::CorruptChunk`].
 fn verify_pack_individual(
     storage: &dyn StorageBackend,
     crypto: &dyn CryptoEngine,
@@ -1353,20 +1384,39 @@ fn verify_pack_individual(
         if cancel.is_cancelled() {
             break;
         }
-        let mut raw =
-            match read_blob_from_pack(storage, pack_id, entry.pack_offset, entry.stored_size) {
-                Ok(data) => data,
-                // A cancelled read is not damage; the caller's guard raises it.
-                Err(VykarError::Interrupted) => break,
-                Err(e) => {
-                    issues.push(IntegrityIssue::CorruptChunk {
-                        chunk_id: *chunk_id,
+        let read = try_read_blob_from_pack(storage, pack_id, entry.pack_offset, entry.stored_size);
+        let damage = match read {
+            Ok(Some(data)) => Ok(data),
+            // A cancelled read is not damage; the caller's guard raises it.
+            Err(VykarError::Interrupted) => break,
+            Ok(None) => Err(VykarError::PackNotFound(*pack_id)),
+            Err(e) => match prove_pack_size(storage, pack_id, entry.pack_offset, entry.stored_size)
+            {
+                PackSizeProof::Short(short) => Err(short),
+                PackSizeProof::Gone => Err(VykarError::PackNotFound(*pack_id)),
+                // A failed transfer, reported as verify_pack_full reports a
+                // failed GET: not damage, and the rest of the pack is not
+                // read.
+                PackSizeProof::Unproven => {
+                    issues.push(IntegrityIssue::PackExistenceCheckFailed {
                         pack_id: *pack_id,
-                        detail: format!("read failed: {e}"),
+                        detail: format!("range read of chunk {chunk_id} failed: {e}"),
                     });
-                    continue;
+                    break;
                 }
-            };
+            },
+        };
+        let mut raw = match damage {
+            Ok(data) => data,
+            Err(e) => {
+                issues.push(IntegrityIssue::CorruptChunk {
+                    chunk_id: *chunk_id,
+                    pack_id: *pack_id,
+                    detail: format!("read failed: {e}"),
+                });
+                continue;
+            }
+        };
         let at = BlobLocation {
             chunk_id: *chunk_id,
             pack_id: *pack_id,
@@ -1639,6 +1689,150 @@ mod tests {
             i,
             IntegrityIssue::PackExistenceCheckFailed { pack_id, .. } if *pack_id == errored
         )));
+    }
+
+    /// Range reads that all fail with a backend's error, and a scripted
+    /// answer to `size()`; records the offset of every range read.
+    struct FailingRangeBackend {
+        size: std::result::Result<Option<u64>, String>,
+        reads: std::sync::Mutex<Vec<u64>>,
+    }
+
+    impl StorageBackend for FailingRangeBackend {
+        fn get(&self, _key: &str) -> vykar_types::error::Result<Option<Vec<u8>>> {
+            Err(VykarError::Other("simulated transport failure".into()))
+        }
+        fn put(&self, _key: &str, _data: &[u8]) -> vykar_types::error::Result<()> {
+            Ok(())
+        }
+        fn delete(&self, _key: &str) -> vykar_types::error::Result<()> {
+            Ok(())
+        }
+        fn exists(&self, _key: &str) -> vykar_types::error::Result<bool> {
+            Ok(true)
+        }
+        fn list(&self, _prefix: &str) -> vykar_types::error::Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+        fn size(&self, _key: &str) -> vykar_types::error::Result<Option<u64>> {
+            self.size.clone().map_err(VykarError::Other)
+        }
+        fn get_range(
+            &self,
+            _key: &str,
+            offset: u64,
+            _length: u64,
+        ) -> vykar_types::error::Result<Option<Vec<u8>>> {
+            self.reads.lock().unwrap().push(offset);
+            Err(VykarError::Other("simulated transport failure".into()))
+        }
+        fn create_dir(&self, _key: &str) -> vykar_types::error::Result<()> {
+            Ok(())
+        }
+
+        fn profile(&self) -> vykar_storage::BackendProfile {
+            vykar_storage::BackendProfile {
+                local: false,
+                staged_put: false,
+                request_width: 1,
+                transfer_width: 1,
+                restore_width: 1,
+            }
+        }
+
+        vykar_storage::unsupported_server_ops!();
+    }
+
+    /// A failed range read of a chunk is damage only when the pack's size
+    /// proves the chunk is not stored; otherwise one failed existence check
+    /// for the pack, whose remaining chunks are not read.
+    #[test]
+    fn verify_pack_individual_reports_a_failed_read_as_a_failed_check() {
+        use vykar_crypto::testing::DeterministicEngine;
+        use vykar_types::chunk_id::ChunkHasher;
+        use vykar_types::hash::HashAlgorithm;
+
+        let engine = DeterministicEngine::new(ChunkHasher::new(HashAlgorithm::Blake3, [0x5A; 32]));
+        let pack_id = PackId::from_bytes([0x07; 32]);
+        let chunks: Vec<(ChunkId, ChunkIndexEntry)> = [(0x11u8, 100u64), (0x22, 300)]
+            .iter()
+            .map(|&(id, offset)| {
+                (
+                    ChunkId::from_bytes([id; 32]),
+                    ChunkIndexEntry {
+                        stored_size: 100,
+                        pack_id,
+                        pack_offset: offset,
+                    },
+                )
+            })
+            .collect();
+        let run = |size: std::result::Result<Option<u64>, String>| {
+            let backend = FailingRangeBackend {
+                size,
+                reads: std::sync::Mutex::new(Vec::new()),
+            };
+            let mut issues = Vec::new();
+            let verified = verify_pack_individual(
+                &backend,
+                &engine,
+                &pack_id,
+                &chunks,
+                &mut issues,
+                &CancelToken::new(),
+            );
+            assert_eq!(verified, 0);
+            let chunk_reads = backend
+                .reads
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|o| chunks.iter().any(|(_, e)| e.pack_offset == **o))
+                .count();
+            // The trailer read may add its own issue for a short pack.
+            issues.retain(|i| !matches!(i, IntegrityIssue::CorruptPackTrailer { .. }));
+            (issues, chunk_reads)
+        };
+
+        // Stored at full length, or its size unknown: a failed transfer.
+        for size in [Ok(Some(10_000)), Err("simulated HEAD failure".to_string())] {
+            let (issues, chunk_reads) = run(size.clone());
+            match issues.as_slice() {
+                [IntegrityIssue::PackExistenceCheckFailed { pack_id: p, detail }] => {
+                    assert_eq!(*p, pack_id);
+                    assert!(detail.contains("simulated transport failure"), "{detail}");
+                    assert!(detail.contains(&chunks[0].0.to_string()), "{detail}");
+                }
+                other => panic!("size {size:?}: {other:?}"),
+            }
+            assert_eq!(
+                chunk_reads, 1,
+                "size {size:?}: the second chunk is not read"
+            );
+        }
+
+        // A pack that ends before the chunks, or is gone: damage, per chunk.
+        for (size, prefix) in [
+            (Some(150), "read failed: short read from pack"),
+            (None, "read failed: pack not found"),
+        ] {
+            let (issues, chunk_reads) = run(Ok(size));
+            assert_eq!(issues.len(), 2, "size {size:?}: {issues:?}");
+            for (issue, (chunk_id, _)) in issues.iter().zip(&chunks) {
+                match issue {
+                    IntegrityIssue::CorruptChunk {
+                        chunk_id: c,
+                        detail,
+                        ..
+                    } => {
+                        assert_eq!(c, chunk_id);
+                        assert!(detail.starts_with(prefix), "size {size:?}: {detail}");
+                    }
+                    other => panic!("size {size:?}: {other:?}"),
+                }
+            }
+            assert_eq!(chunk_reads, 2, "size {size:?}");
+        }
     }
 
     /// A zstd frame restore rejects must also fail `check --verify-data`,

@@ -136,19 +136,46 @@ pub fn framed_offsets(lengths: impl IntoIterator<Item = u32>) -> impl Iterator<I
 /// pack order, each `(offset, stored_size)` starts at or after
 /// [`FIRST_BLOB_OFFSET`] and at least one length prefix after the end of the
 /// blob before it. Gaps and empty blobs are allowed; out-of-order blobs
-/// overlap. Err names the first blob that breaks it, and `blobs` is not
-/// consumed past that blob.
-pub(crate) fn check_blob_layout(
-    blobs: impl IntoIterator<Item = (u32, u32)>,
-) -> std::result::Result<(), String> {
-    let mut min_offset = FIRST_BLOB_OFFSET;
-    for (offset, stored_size) in blobs {
-        if u64::from(offset) < min_offset {
+/// overlap. Fed one blob at a time with [`Self::check_next`].
+pub(crate) struct BlobLayout {
+    /// Lowest offset the next blob may start at.
+    min_offset: u64,
+}
+
+impl Default for BlobLayout {
+    fn default() -> Self {
+        Self {
+            min_offset: FIRST_BLOB_OFFSET,
+        }
+    }
+}
+
+impl BlobLayout {
+    /// Checks the next blob in pack order. Err names it when it breaks the
+    /// rule; the state is then unspecified, so stop at the first Err.
+    pub(crate) fn check_next(
+        &mut self,
+        offset: u32,
+        stored_size: u32,
+    ) -> std::result::Result<(), String> {
+        if u64::from(offset) < self.min_offset {
             return Err(format!(
                 "blob at offset {offset} overlaps the header or the previous blob"
             ));
         }
-        min_offset = u64::from(offset) + u64::from(stored_size) + BLOB_LEN_PREFIX_SIZE;
+        self.min_offset = u64::from(offset) + u64::from(stored_size) + BLOB_LEN_PREFIX_SIZE;
+        Ok(())
+    }
+}
+
+/// [`BlobLayout`] over all of `blobs` in order. Err names the first blob
+/// that breaks it, and `blobs` is not consumed past that blob.
+pub(crate) fn check_blob_layout(
+    blobs: impl IntoIterator<Item = (u32, u32)>,
+) -> std::result::Result<(), String> {
+    let mut layout = BlobLayout::default();
+    for (offset, stored_size) in blobs {
+        layout.check_next(offset, stored_size)?;
     }
     Ok(())
 }
@@ -269,28 +296,16 @@ impl PackTrailer {
         let mut entries = Vec::with_capacity(count);
         // `rest` is exactly `count` entries long (checked above).
         let (raw_entries, _) = rest.as_chunks::<TRAILER_ENTRY_LEN>();
-        // Entries are parsed lazily as the layout check pulls them, so a
-        // parse error (an unknown kind) and a layout violation are reported
-        // in entry order: whichever comes first stops both.
-        let mut parse_error = None;
-        let parsed = raw_entries
-            .iter()
-            .map_while(|raw| match Self::parse_entry(raw) {
-                Ok(e) => Some(e),
-                Err(e) => {
-                    parse_error = Some(e);
-                    None
-                }
-            });
-        let layout = check_blob_layout(parsed.map(|e| {
+        // Each entry is parsed and then checked before the next, so a parse
+        // error (an unknown kind) and a layout violation are reported in
+        // entry order.
+        let mut layout = BlobLayout::default();
+        for raw in raw_entries {
+            let e = Self::parse_entry(raw)?;
+            layout
+                .check_next(e.offset, e.stored_size)
+                .map_err(invalid)?;
             entries.push(e);
-            (e.offset, e.stored_size)
-        }));
-        if let Err(why) = layout {
-            return Err(invalid(why));
-        }
-        if let Some(e) = parse_error {
-            return Err(e);
         }
         Ok(Self { pack_type, entries })
     }

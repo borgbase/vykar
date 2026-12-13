@@ -1,10 +1,12 @@
 use chrono::{DateTime, Utc};
 
 use crate::config::VykarConfig;
+use crate::repo::manifest::SnapshotEntry;
 use crate::repo::{EncryptionMode, Repo, RepoFormat, WriterMode};
+use crate::snapshot::SnapshotStats;
 use vykar_types::error::{Result, VykarError};
 
-use super::list::load_snapshot_meta_of;
+use super::list::{SnapshotListing, load_snapshot_meta_of};
 use super::util::open_repo;
 use crate::repo::OpenOptions;
 
@@ -107,12 +109,22 @@ pub(crate) struct SnapshotTotals {
 /// skipped with a warning, as find skips one, and left out of the count and
 /// the last snapshot time.
 pub(crate) fn snapshot_totals(repo: &Repo) -> Result<SnapshotTotals> {
+    visit_snapshot_totals(repo, |_, _| {})
+}
+
+/// [`snapshot_totals`], also handing `visit` each snapshot listed at open
+/// with its stats, `None` for one deleted since the open.
+fn visit_snapshot_totals(
+    repo: &Repo,
+    mut visit: impl FnMut(&SnapshotEntry, Option<SnapshotStats>),
+) -> Result<SnapshotTotals> {
     let mut totals = SnapshotTotals::default();
     for entry in &repo.manifest().snapshots {
         let meta = match load_snapshot_meta_of(repo, entry) {
             Ok(meta) => meta,
             Err(VykarError::SnapshotNotFound(_)) => {
                 tracing::warn!("snapshot {} was deleted during info, skipping", entry.name);
+                visit(entry, None);
                 continue;
             }
             Err(e) => return Err(e),
@@ -130,6 +142,7 @@ pub(crate) fn snapshot_totals(repo: &Repo) -> Result<SnapshotTotals> {
         totals.deduplicated_size = totals
             .deduplicated_size
             .saturating_add(meta.stats.deduplicated_size);
+        visit(entry, Some(meta.stats));
     }
     Ok(totals)
 }
@@ -142,9 +155,32 @@ pub fn run(config: &VykarConfig, passphrase: &str) -> Result<InfoStats> {
         OpenOptions::new().with_index(),
         &crate::repo::control::CancelToken::new(),
     )?;
-
     let totals = snapshot_totals(&repo)?;
+    Ok(stats_with_totals(&repo, totals))
+}
 
+/// [`run`] and [`list_snapshots_with_stats_on_repo`] on one open repository
+/// whose chunk index is loaded, reading each snapshot's object once.
+///
+/// Fails where [`run`] would, so a listing entry without stats is a snapshot
+/// deleted since the open (which the totals leave out), never an unreadable
+/// one.
+///
+/// [`list_snapshots_with_stats_on_repo`]: super::list::list_snapshots_with_stats_on_repo
+pub fn run_with_listing_on_repo(repo: &Repo) -> Result<(InfoStats, SnapshotListing)> {
+    let mut snapshots = Vec::with_capacity(repo.manifest().snapshots.len());
+    let totals = visit_snapshot_totals(repo, |entry, stats| {
+        snapshots.push((entry.clone(), stats));
+    })?;
+    let listing = SnapshotListing {
+        snapshots,
+        hidden: repo.skipped_snapshots().to_vec(),
+    };
+    Ok((stats_with_totals(repo, totals), listing))
+}
+
+/// The [`InfoStats`] of `repo` (chunk index loaded) with its snapshot totals.
+fn stats_with_totals(repo: &Repo, totals: SnapshotTotals) -> InfoStats {
     let mut unique_stored_size = 0u64;
     for (_chunk_id, chunk) in repo.chunk_index().iter() {
         unique_stored_size = unique_stored_size.saturating_add(chunk.stored_size as u64);
@@ -162,7 +198,7 @@ pub fn run(config: &VykarConfig, passphrase: &str) -> Result<InfoStats> {
         None => None,
     };
 
-    Ok(InfoStats {
+    InfoStats {
         snapshot_count: totals.count,
         last_snapshot_at: totals.last_at,
         original_size: totals.original_size,
@@ -184,5 +220,5 @@ pub fn run(config: &VykarConfig, passphrase: &str) -> Result<InfoStats> {
         writer_mode: repo.writer_mode(),
         put_if_absent_offered: repo.writer_mode() == WriterMode::Single
             && repo.storage_offers_put_if_absent(),
-    })
+    }
 }

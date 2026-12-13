@@ -19,8 +19,10 @@ use vykar_core::app::passphrase::{configured_passphrase, resolving_runs_command}
 use vykar_core::app::scheduler::repos_schedule_brief;
 use vykar_core::app::service::CycleReport;
 use vykar_core::app::views::{self, SnapshotRecord};
-use vykar_core::commands::list;
+use vykar_core::commands::util;
 use vykar_core::config::{ResolvedRepo, VykarConfig};
+use vykar_core::repo::OpenOptions;
+use vykar_core::repo::control::CancelToken;
 use vykar_types::error::{Result, VykarError};
 use zeroize::Zeroizing;
 
@@ -375,7 +377,16 @@ pub(crate) fn fetch_repo(
     let name = repo.label_or_url().to_string();
     let pass = status_passphrase(repo, accepted, configured_passphrase)?;
 
-    let stats = vykar_core::commands::info::run(&repo.config, &pass)?;
+    // One open and one read of each snapshot's object serve both the summary
+    // and the rows.
+    let open = util::open_repo(
+        &repo.config,
+        &pass,
+        OpenOptions::new().with_index(),
+        &CancelToken::new(),
+    )?;
+    let (stats, listing) = vykar_core::commands::info::run_with_listing_on_repo(&open)?;
+    drop(open);
     let info = RepoInfo {
         snapshot_count: Some(stats.snapshot_count),
         last_snapshot_at: stats.last_snapshot_at,
@@ -383,7 +394,6 @@ pub(crate) fn fetch_repo(
         ..RepoInfo::placeholder(repo)
     };
 
-    let listing = list::list_snapshots_with_stats(&repo.config, &pass)?;
     if let Some(msg) = vykar_core::repo::snapshot_cache::describe_skipped(&listing.hidden) {
         tracing::warn!(repo = %name, "status refresh: {msg}");
     }

@@ -143,7 +143,7 @@ pub(super) fn apply_dir_metadata(
     stats: &mut RestoreStats,
 ) {
     // Reverse by component count → deepest paths first.
-    dirs.sort_by_key(|d| std::cmp::Reverse(d.path.components().count()));
+    dirs.sort_by_cached_key(|d| std::cmp::Reverse(d.path.components().count()));
 
     for d in dirs.iter() {
         if restore_as_root {

@@ -1,4 +1,4 @@
-// pre_exec setpgid for shell child process group; SAFETY documented per block.
+// pre_exec setpgid for the shell child's process group (Unix) and job-object FFI (Windows); SAFETY documented per block.
 #![allow(unsafe_code)]
 
 use std::collections::HashSet;
@@ -305,31 +305,21 @@ pub fn run_script_status_with_timeout(
     run_command_status_with_timeout(&mut cmd, timeout)
 }
 
-/// Terminate a process group by PID.
-///
-/// On Unix: sends SIGTERM to the process group, waits 200ms, then SIGKILL.
-/// On Windows: this is a no-op (use `terminate_child` instead).
-pub fn terminate_process_group(pid: u32) {
-    #[cfg(unix)]
-    {
-        use nix::sys::signal::{Signal, killpg};
-        use nix::unistd::Pid;
+/// Terminate a process group by PID: SIGTERM to the group, 200 ms, then SIGKILL.
+#[cfg(unix)]
+fn terminate_process_group(pid: u32) {
+    use nix::sys::signal::{Signal, killpg};
+    use nix::unistd::Pid;
 
-        let Ok(pid) = i32::try_from(pid) else {
-            return;
-        };
-        let pgid = Pid::from_raw(pid);
-        // Try graceful termination of the entire process group first.
-        let _ = killpg(pgid, Signal::SIGTERM);
-        std::thread::sleep(Duration::from_millis(200));
-        // Force kill the process group.
-        let _ = killpg(pgid, Signal::SIGKILL);
-    }
-
-    #[cfg(windows)]
-    {
-        let _ = pid;
-    }
+    let Ok(pid) = i32::try_from(pid) else {
+        return;
+    };
+    let pgid = Pid::from_raw(pid);
+    // Try graceful termination of the entire process group first.
+    let _ = killpg(pgid, Signal::SIGTERM);
+    std::thread::sleep(Duration::from_millis(200));
+    // Force kill the process group.
+    let _ = killpg(pgid, Signal::SIGKILL);
 }
 
 /// Terminate a child process and its process group.
@@ -346,6 +336,132 @@ fn terminate_child(child: &mut std::process::Child) {
     {
         // On Windows we can only kill the direct child; grandchildren may survive.
         let _ = child.kill();
+    }
+}
+
+/// Every process a spawned child starts, so that they can be stopped together.
+///
+/// On Unix this is the child's process group (`command_for_script` makes the
+/// child a group leader), and `terminate` is SIGTERM, 200 ms, SIGKILL to that
+/// group. On Windows the child is put in a new job object right after spawn;
+/// processes it starts later join the job, and `terminate` kills the whole job
+/// at once. If the job cannot be set up, `terminate` kills only the child.
+///
+/// Create it with [`ProcessTree::track`] straight after `spawn`, before the
+/// child is waited on. It is `Send + Sync`, so it can be shared with a watchdog
+/// thread through an `Arc`.
+pub(crate) struct ProcessTree {
+    #[cfg(unix)]
+    pid: u32,
+    #[cfg(windows)]
+    target: WindowsTarget,
+}
+
+#[cfg(windows)]
+enum WindowsTarget {
+    /// A job holding the child and everything it starts.
+    Job(std::os::windows::io::OwnedHandle),
+    /// The job could not be set up: a duplicate of the child's process handle.
+    Process(std::os::windows::io::OwnedHandle),
+    /// Neither could be set up; `terminate` does nothing.
+    Untracked,
+}
+
+impl ProcessTree {
+    /// Track `child`, which has just been spawned through `command_for_script`.
+    pub(crate) fn track(child: &std::process::Child) -> Self {
+        #[cfg(unix)]
+        {
+            Self { pid: child.id() }
+        }
+        #[cfg(windows)]
+        {
+            Self {
+                target: windows_target(child),
+            }
+        }
+    }
+
+    /// Stop the child and every process it started. Safe to call after they
+    /// have exited, and more than once.
+    pub(crate) fn terminate(&self) {
+        #[cfg(unix)]
+        terminate_process_group(self.pid);
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            match &self.target {
+                WindowsTarget::Job(job) => {
+                    // SAFETY: `job` is an open job handle owned by `self` and
+                    // created with full access; TerminateJobObject only reads it.
+                    let _terminated = unsafe {
+                        windows_sys::Win32::System::JobObjects::TerminateJobObject(
+                            job.as_raw_handle(),
+                            1,
+                        )
+                    };
+                }
+                WindowsTarget::Process(process) => {
+                    // SAFETY: `process` is an open process handle owned by `self`
+                    // (a same-access duplicate of the child's handle).
+                    let _terminated = unsafe {
+                        windows_sys::Win32::System::Threading::TerminateProcess(
+                            process.as_raw_handle(),
+                            1,
+                        )
+                    };
+                }
+                WindowsTarget::Untracked => {}
+            }
+        }
+    }
+}
+
+/// Put `child` in a new job object; fall back to a duplicate of its process handle.
+#[cfg(windows)]
+fn windows_target(child: &std::process::Child) -> WindowsTarget {
+    use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+
+    // SAFETY: both pointers are null: no security attributes (the handle is
+    // not inheritable, so the child does not receive it) and no name (an
+    // anonymous job). Returns a new handle or null.
+    let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    let error = if raw.is_null() {
+        std::io::Error::last_os_error()
+    } else {
+        // SAFETY: `raw` is a valid handle that nothing else owns; the
+        // OwnedHandle closes it exactly once.
+        let job = unsafe { OwnedHandle::from_raw_handle(raw) };
+        // SAFETY: `job` is open, and `child` keeps its process handle open
+        // for the duration of the call.
+        let assigned =
+            unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) };
+        if assigned != 0 {
+            return WindowsTarget::Job(job);
+        }
+        // First call after the failing one: nothing may overwrite the error.
+        std::io::Error::last_os_error()
+    };
+    match child.as_handle().try_clone_to_owned() {
+        Ok(process) => {
+            tracing::warn!(
+                %error,
+                "cannot put the command in a job object (it may already have exited); \
+                 stopping it will not stop the processes it started"
+            );
+            WindowsTarget::Process(process)
+        }
+        Err(dup_error) => {
+            tracing::warn!(
+                %error,
+                %dup_error,
+                "cannot track the command's process (it may already have exited); \
+                 it cannot be stopped early"
+            );
+            WindowsTarget::Untracked
+        }
     }
 }
 

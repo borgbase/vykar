@@ -118,6 +118,7 @@ nix = { workspace = true, features = ["fs", "hostname", "signal", "process"] }
 xattr = "1"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Console"] }
+# Job objects (CreateJobObjectW needs Win32_Security) and TerminateProcess: platform::shell::ProcessTree.
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading"] }
 # Strips the verbatim \\?\ prefix in platform::fs::rootless_slash_path.
 dunce = { workspace = true }

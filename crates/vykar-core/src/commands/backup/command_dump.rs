@@ -1,5 +1,6 @@
 use std::io;
 use std::process::Child;
+use std::sync::Arc;
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -32,9 +33,9 @@ const CANCEL_POLL: Duration = Duration::from_millis(100);
 enum WatchdogOutcome {
     /// Woken by the guard: the child exited or the guard is dropping it.
     Released,
-    /// The timeout passed; the process group was terminated.
+    /// The timeout passed; the process tree was terminated.
     TimedOut,
-    /// The backup was cancelled; the process group was terminated.
+    /// The backup was cancelled; the process tree was terminated.
     Cancelled,
 }
 
@@ -42,10 +43,11 @@ enum WatchdogOutcome {
 const MAX_STDERR: usize = 1 << 20;
 
 /// RAII guard for a dump child process, its watchdog thread, and stderr reader.
-/// On drop, kills the child and joins all threads. Never panics.
+/// On drop, kills the child's process tree and joins all threads. Never panics.
 struct DumpProcessGuard {
     release_tx: Option<mpsc::Sender<()>>,
     watchdog: Option<JoinHandle<WatchdogOutcome>>,
+    tree: Arc<shell::ProcessTree>,
     child: Option<Child>,
     stderr_thread: Option<JoinHandle<io::Result<Vec<u8>>>>,
 }
@@ -88,7 +90,7 @@ impl Drop for DumpProcessGuard {
 
         // Kill child if still alive.
         if let Some(ref mut child) = self.child {
-            shell::terminate_process_group(child.id());
+            self.tree.terminate();
             let _ = child.wait();
         }
         self.child.take();
@@ -106,7 +108,8 @@ impl Drop for DumpProcessGuard {
 /// Stream a single command dump through the chunker. A failed dump fails the
 /// backup; its chunks stay in the session's packs and journal, where the next
 /// run can recover them or compact reclaims them. A cancel terminates the
-/// dump's process group and returns `Interrupted`.
+/// dump and every process it started (`shell::ProcessTree`) and returns
+/// `Interrupted`.
 #[allow(clippy::too_many_arguments)]
 fn stream_dump_command(
     repo: &Repo,
@@ -130,8 +133,8 @@ fn stream_dump_command(
                 dump.name, e
             ))
         })?;
+    let tree = Arc::new(shell::ProcessTree::track(&child));
 
-    let child_id = child.id();
     let stdout = child.stdout.take();
     let stderr_handle = child.stderr.take();
 
@@ -139,8 +142,9 @@ fn stream_dump_command(
     // does not poll.
     let (release_tx, release_rx) = mpsc::channel::<()>();
     let watchdog_cancel = cancel.clone();
+    let watchdog_tree = Arc::clone(&tree);
     let watchdog =
-        std::thread::spawn(move || watchdog(child_id, timeout, release_rx, watchdog_cancel));
+        std::thread::spawn(move || watchdog(&watchdog_tree, timeout, release_rx, watchdog_cancel));
 
     // Stderr reader with hard cap.
     let stderr_thread = std::thread::spawn(move || -> io::Result<Vec<u8>> {
@@ -155,6 +159,7 @@ fn stream_dump_command(
     let mut guard = DumpProcessGuard {
         release_tx: Some(release_tx),
         watchdog: Some(watchdog),
+        tree,
         child: Some(child),
         stderr_thread: Some(stderr_thread),
     };
@@ -234,9 +239,9 @@ fn stream_dump_command(
 }
 
 /// Waits until released, the timeout passes or `cancel` is raised; in the
-/// last two cases terminates the dump's process group.
+/// last two cases terminates the dump's process tree.
 fn watchdog(
-    child_id: u32,
+    tree: &shell::ProcessTree,
     timeout: Duration,
     release_rx: mpsc::Receiver<()>,
     cancel: CancelToken,
@@ -247,7 +252,7 @@ fn watchdog(
             Some(deadline) => {
                 let now = Instant::now();
                 if now >= deadline {
-                    shell::terminate_process_group(child_id);
+                    tree.terminate();
                     return WatchdogOutcome::TimedOut;
                 }
                 (deadline - now).min(CANCEL_POLL)
@@ -260,7 +265,7 @@ fn watchdog(
             _ => return WatchdogOutcome::Released,
         }
         if cancel.is_cancelled() {
-            shell::terminate_process_group(child_id);
+            tree.terminate();
             return WatchdogOutcome::Cancelled;
         }
     }
@@ -413,6 +418,78 @@ mod tests {
         "true"
     }
 
+    #[cfg(windows)]
+    fn shell_hang() -> &'static str {
+        "Start-Sleep -Seconds 60"
+    }
+
+    #[cfg(not(windows))]
+    fn shell_hang() -> &'static str {
+        "sleep 60"
+    }
+
+    /// A dump command that starts a background process appending a byte to `tick`
+    /// every 200 ms, then sleeps for 60 s itself.
+    #[cfg(not(windows))]
+    fn ticking_descendant(tick: &std::path::Path) -> String {
+        format!(
+            "(while :; do echo x >> '{}'; sleep 0.2; done) & sleep 60",
+            tick.display()
+        )
+    }
+
+    /// Same on Windows: a powershell started through CreateProcess (UseShellExecute
+    /// = false), so it is a plain child of the dump's powershell and joins its job.
+    /// No double quotes: the grandchild's -Command words are joined back by powershell.
+    #[cfg(windows)]
+    fn ticking_descendant(tick: &std::path::Path) -> String {
+        format!(
+            "$a = '-NoProfile -NonInteractive -Command while ($true) {{ Add-Content -LiteralPath ''{}'' -Value x; Start-Sleep -Milliseconds 200 }}'; \
+             $si = New-Object System.Diagnostics.ProcessStartInfo 'powershell.exe', $a; \
+             $si.UseShellExecute = $false; $si.CreateNoWindow = $true; \
+             [void][System.Diagnostics.Process]::Start($si); Start-Sleep -Seconds 60",
+            tick.display()
+        )
+    }
+
+    /// Runs `dump` on its own thread with a fresh repository and fails the test if
+    /// it does not return within 60 s: a descendant that survives holds stdout open,
+    /// and the read would otherwise block the test run.
+    fn run_dump_bounded(
+        dump: CommandDump,
+        timeout: Duration,
+        cancel: CancelToken,
+    ) -> Result<(Vec<ChunkRef>, u64)> {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (repo, mut ws) = setup_test_repo();
+            let mut stats = SnapshotStats::default();
+            let _ = tx.send(stream_dump_command(
+                &repo,
+                &mut ws,
+                &dump,
+                Compression::None,
+                &mut stats,
+                timeout,
+                &cancel,
+                None,
+            ));
+        });
+        rx.recv_timeout(Duration::from_secs(60))
+            .expect("command dump did not return")
+    }
+
+    /// Asserts that `tick` exists (the descendant ran) and stops growing.
+    fn assert_ticking_stopped(tick: &std::path::Path) {
+        assert!(tick.exists(), "the descendant never started");
+        // Kills are asynchronous: give the last write time to land.
+        std::thread::sleep(Duration::from_millis(500));
+        let before = std::fs::metadata(tick).unwrap().len();
+        std::thread::sleep(Duration::from_secs(1));
+        let after = std::fs::metadata(tick).unwrap().len();
+        assert_eq!(before, after, "a process the dump started is still running");
+    }
+
     /// Helper: set up a repo with a write session for streaming dump tests.
     fn setup_test_repo() -> (Repo, WriteSession) {
         crate::testutil::test_repo_with_session()
@@ -490,13 +567,12 @@ mod tests {
         assert_eq!(total_size, 0);
     }
 
-    #[cfg(unix)]
     #[test]
     fn streaming_dump_timeout_kills_child() {
         let (repo, mut ws) = setup_test_repo();
         let dump = CommandDump {
             name: "hang.txt".to_string(),
-            command: "sleep 60".to_string(),
+            command: shell_hang().to_string(),
         };
         let mut stats = SnapshotStats::default();
         let result = stream_dump_command(
@@ -515,6 +591,58 @@ mod tests {
             err.contains("timed out"),
             "expected timeout error, got: {err}"
         );
+    }
+
+    // On Windows the timeout covers two PowerShell start-ups on a CI runner.
+    #[cfg_attr(windows, ignore = "slow: runs in CI")]
+    #[test]
+    fn streaming_dump_timeout_kills_descendants() {
+        let dir = tempfile::tempdir().unwrap();
+        let tick = dir.path().join("tick");
+        let dump = CommandDump {
+            name: "tree.txt".into(),
+            command: ticking_descendant(&tick),
+        };
+        let timeout = if cfg!(windows) {
+            Duration::from_secs(20)
+        } else {
+            Duration::from_secs(1)
+        };
+        let err = run_dump_bounded(dump, timeout, CancelToken::new())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("timed out"),
+            "expected timeout error, got: {err}"
+        );
+        assert_ticking_stopped(&tick);
+    }
+
+    #[test]
+    fn streaming_dump_cancel_kills_descendants() {
+        let dir = tempfile::tempdir().unwrap();
+        let tick = dir.path().join("tick");
+        let dump = CommandDump {
+            name: "tree.txt".into(),
+            command: ticking_descendant(&tick),
+        };
+        let cancel = CancelToken::new();
+        let canceller = {
+            let cancel = cancel.clone();
+            let tick = tick.clone();
+            std::thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(30);
+                while !tick.exists() {
+                    assert!(Instant::now() < deadline, "the descendant never started");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                cancel.cancel();
+            })
+        };
+        let err = run_dump_bounded(dump, Duration::from_secs(60), cancel).unwrap_err();
+        canceller.join().unwrap();
+        assert!(matches!(err, VykarError::Interrupted), "{err}");
+        assert_ticking_stopped(&tick);
     }
 
     #[cfg(unix)]

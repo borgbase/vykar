@@ -1261,82 +1261,118 @@ mod tests {
         });
     }
 
-    /// Budget bytes must not leak when the consumer hits an error mid-stream.
+    /// An error from the consumer's `handle` ends `drive` with that error
+    /// and poisons the budget, which wakes a worker waiting in
+    /// `acquire_stream`; once the caller drops the inbox, every thread
+    /// exits and the scope returns. The failed run's charges stay held, as
+    /// in production (`end_pipeline(false)`). Runs under a 30 s hang guard.
     #[test]
-    fn pipeline_consumer_error_releases_budget() {
-        let cap = 1000usize;
-        let budget = MemoryBudget::for_pipeline(cap);
+    fn drive_consumer_error_poisons_and_every_thread_exits() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        /// Parts each item streams: more than the budget holds.
+        const PARTS: usize = 20;
+        const ITEMS: usize = 4;
+        const FAIL_SEQ: usize = 1;
+        let (done_tx, done_rx) = crossbeam_channel::bounded::<()>(1);
+        let guard = std::thread::spawn(move || {
+            let budget = MemoryBudget::new(1, 0, 0);
+            budget.configure(crate::repo::memory_budget::PackPolicy::CapAtTarget, true);
+            budget.begin_pipeline(STREAMED_CAP, STREAMED_MAX_BLOB);
+            let budget_ref: &MemoryBudget = &budget;
+            let clocks = PipelineClocks::default();
+            let clocks = &clocks;
+            let poisoned_wakes = AtomicUsize::new(0);
+            let poisoned_wakes_ref = &poisoned_wakes;
+            let result = std::thread::scope(|s| {
+                let (work_tx, work_rx) = crossbeam_channel::bounded::<(usize, (), usize)>(4);
+                let (result_tx, result_rx) = crossbeam_channel::bounded::<PipelineResult>(64);
+                let (walk_tx, walk_rx) =
+                    crossbeam_channel::bounded::<WalkResult>(WALK_BATCH_CHANNEL_CAP);
 
-        std::thread::scope(|s| {
-            let budget_ref = &*budget;
-            let num_workers = 2;
-            let (work_tx, work_rx) = crossbeam_channel::bounded::<(usize, usize)>(num_workers * 2);
-            let (result_tx, result_rx) =
-                crossbeam_channel::bounded::<(usize, usize)>(num_workers + 4);
-
-            // Walk thread: send 5 items, each 100 bytes.
-            s.spawn(move || {
-                for i in 0..5 {
-                    let acquired = budget_ref.acquire_pipeline(100).unwrap();
-                    if work_tx.send((i, acquired)).is_err() {
-                        budget_ref.release_pipeline(acquired);
-                        return;
-                    }
-                }
-            });
-
-            // Workers: passthrough.
-            for _ in 0..num_workers {
-                let rx = work_rx.clone();
-                let tx = result_tx.clone();
+                // Walk: work items only; a send fails once the workers are gone.
                 s.spawn(move || {
-                    for (idx, acquired) in rx {
-                        if tx.send((idx, acquired)).is_err() {
-                            budget_ref.release_pipeline(acquired);
+                    let _walk_tx = walk_tx;
+                    for i in 0..ITEMS {
+                        if work_tx.send((i, (), 0)).is_err() {
                             return;
                         }
                     }
                 });
-            }
-            drop(work_rx);
-            drop(result_tx);
 
-            // Consumer: fail on item 2, release budget for consumed items.
-            let mut next_expected = 0usize;
-            let mut pending: BTreeMap<usize, usize> = BTreeMap::new();
-
-            for (idx, acquired) in &result_rx {
-                pending.insert(idx, acquired);
-                while let Some(acq) = pending.remove(&next_expected) {
-                    if next_expected == 2 {
-                        // Simulate consumer error: poison + release this item.
-                        budget_ref.poison();
-                        budget_ref.release_pipeline(acq);
-                        next_expected += 1;
-                        break;
-                    }
-                    budget_ref.release_pipeline(acq);
-                    next_expected += 1;
+                // Workers: stream every item as charged parts, as
+                // `read_streamed`. Nothing outruns the budget but the head.
+                for _ in 0..2 {
+                    let rx = work_rx.clone();
+                    let tx = result_tx.clone();
+                    s.spawn(move || {
+                        run_worker(rx, tx, clocks, |idx, (), _, send_part| {
+                            for p in 0..PARTS {
+                                if let Err(e) = budget_ref.acquire_stream(idx, PART_CHARGE) {
+                                    poisoned_wakes_ref.fetch_add(1, Ordering::Relaxed);
+                                    return Err(e);
+                                }
+                                send_part(labelled(format!("p{idx}.{p}")))?;
+                            }
+                            Ok(labelled(format!("w{idx}")))
+                        });
+                    });
                 }
-                if budget_ref.is_poisoned() {
-                    // Release any remaining pending items.
-                    for acq in pending.values() {
-                        budget_ref.release_pipeline(*acq);
-                    }
-                    pending.clear();
-                    break;
-                }
-            }
+                drop(work_rx);
+                drop(result_tx);
 
-            // Drain remaining results and release their budget.
-            for (_, acquired) in &result_rx {
-                budget_ref.release_pipeline(acquired);
-            }
+                let mut inbox = Inbox::new(result_rx, walk_rx, budget_ref);
+                let mut reorder = ReorderBuffer::new();
+                let mut recv_wait = Duration::ZERO;
+                let result = drive(
+                    &mut inbox,
+                    &mut reorder,
+                    &CancelToken::new(),
+                    budget_ref,
+                    &mut recv_wait,
+                    |_| ControlFlow::Continue(()),
+                    |seq, entry| {
+                        let label = marker_index(entry);
+                        if seq == FAIL_SEQ {
+                            // Fail once a worker waits for budget: nothing is
+                            // released after this, so only poison wakes it.
+                            let start = Instant::now();
+                            while budget_ref.waiters() == 0 {
+                                assert!(
+                                    start.elapsed() < Duration::from_secs(10),
+                                    "no worker ever waited for budget"
+                                );
+                                std::thread::yield_now();
+                            }
+                            return Err(VykarError::Other("consumer failed".into()));
+                        }
+                        // As the consumer: return a streamed part's charge.
+                        if label.starts_with('p') {
+                            budget_ref.release_stream(seq, PART_CHARGE);
+                        }
+                        Ok(())
+                    },
+                );
+                // As in production, the caller drops the inbox.
+                drop(inbox);
+                result
+            });
+            let _ = done_tx.send(());
+            (
+                result.err().map(|e| e.to_string()),
+                budget.is_poisoned(),
+                poisoned_wakes.load(Ordering::Relaxed),
+            )
         });
-
-        // After all threads exit, nothing is held.
-        let held = budget.snapshot().pipeline;
-        assert_eq!(held, 0, "budget leaked: {held} bytes still held");
+        let (err, poisoned, poisoned_wakes) = match done_rx.recv_timeout(Duration::from_secs(30)) {
+            Ok(()) => guard.join().unwrap(),
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => panic!("deadlocked"),
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                std::panic::resume_unwind(guard.join().unwrap_err())
+            }
+        };
+        assert_eq!(err.as_deref(), Some("consumer failed"));
+        assert!(poisoned, "drive poisons on the consumer error");
+        assert!(poisoned_wakes >= 1, "a waiting worker woke to the poison");
     }
 
     /// PipelineGuard must release bytes when a worker panics.

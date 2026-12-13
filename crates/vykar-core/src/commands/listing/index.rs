@@ -458,7 +458,11 @@ impl RangeReader<'_> {
         } else {
             start
         };
-        let mut planned_end = if lo.is_empty() {
+        // A whole segment is read to its end, so it starts at the full
+        // window; every other range ramps up, because it may end early.
+        let mut planned_end = if matches!(range, Range::Whole) {
+            seg_end
+        } else if lo.is_empty() {
             seg_start + 1
         } else {
             (start / stride + 1) * stride
@@ -748,6 +752,8 @@ mod tests {
     struct MemSpans<'a> {
         chunks: &'a [Vec<u8>],
         max_width: usize,
+        /// Every `[first, end)` read, in order.
+        windows: Vec<(usize, usize)>,
     }
 
     impl SpanReader for MemSpans<'_> {
@@ -765,6 +771,7 @@ mod tests {
                 ends.push(out.len());
             }
             self.max_width = self.max_width.max(end - first);
+            self.windows.push((first, end));
             Ok(out.len() as u64)
         }
     }
@@ -792,6 +799,7 @@ mod tests {
             let mut spans = MemSpans {
                 chunks: &self.chunks,
                 max_width: 0,
+                windows: Vec::new(),
             };
             let mut stats = ListingRead::default();
             let mut got = Vec::new();
@@ -811,6 +819,27 @@ mod tests {
             (outcome, got, stats, spans.max_width)
         }
 
+        /// The windows the index path reads, in order.
+        fn index_windows(&self, q: Query<'_>) -> Vec<(usize, usize)> {
+            let mut spans = MemSpans {
+                chunks: &self.chunks,
+                max_width: 0,
+                windows: Vec::new(),
+            };
+            let outcome = query_index(
+                &self.index,
+                self.chunks.len(),
+                q,
+                &mut spans,
+                &CancelToken::new(),
+                &mut |_| Ok(()),
+                &mut ListingRead::default(),
+            )
+            .unwrap();
+            assert_eq!(outcome, Outcome::Done, "{q:?}");
+            spans.windows
+        }
+
         /// The index path and the fallback scan.
         fn run(
             &self,
@@ -820,6 +849,7 @@ mod tests {
             let mut spans = MemSpans {
                 chunks: &self.chunks,
                 max_width: 0,
+                windows: Vec::new(),
             };
             let chunks = &self.chunks;
             run_query(
@@ -1206,11 +1236,33 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_segment_reads_full_windows_an_empty_exact_ramps() {
+        // Segment "r": "r", then "r/f000".."r/f199", one entry per chunk.
+        let mut paths = vec![b"r".to_vec()];
+        paths.extend((0..200).map(|i| format!("r/f{i:03}").into_bytes()));
+        let listing = lay_out(&[(b"r".to_vec(), paths)], 16, &mut || true);
+        assert_eq!(listing.chunks.len(), 201);
+        // Subtree of the segment root: Range::Whole, MAX_WINDOW at a time.
+        let q = Query::Subtree(b"r");
+        assert_eq!(
+            listing.index_windows(q),
+            [(0, 64), (64, 128), (128, 192), (192, 201)]
+        );
+        assert_eq!(listing.index_path(q).1, listing.oracle(q));
+        // Entries of the root's parent: Range::Exact(&[]), whose lower bound
+        // is also empty, keeps the small first read and stops at its end.
+        let q = Query::DirEntries(b"");
+        assert_eq!(listing.index_windows(q), [(0, 1), (1, 2)]);
+        assert_eq!(listing.index_path(q).1, listing.oracle(q));
+    }
+
+    #[test]
     fn no_index_scans() {
         let listing = d_listing();
         let mut spans = MemSpans {
             chunks: &listing.chunks,
             max_width: 0,
+            windows: Vec::new(),
         };
         let chunks = &listing.chunks;
         let mut got = Vec::new();

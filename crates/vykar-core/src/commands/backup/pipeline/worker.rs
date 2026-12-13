@@ -116,7 +116,7 @@ impl ChunkJob<'_> {
             self.chunker_config,
             |data| {
                 let start = Instant::now();
-                let chunk_id = ChunkId::compute(self.chunk_hasher, &data);
+                let chunk_id = ChunkId::compute(self.chunk_hasher, data);
                 let classified = classify_chunk(
                     chunk_id,
                     data,
@@ -189,7 +189,7 @@ impl ChunkJob<'_> {
             self.chunker_config,
             |data| {
                 let start = Instant::now();
-                let chunk_id = ChunkId::compute(self.chunk_hasher, &data);
+                let chunk_id = ChunkId::compute(self.chunk_hasher, data);
                 let classified = classify_chunk(
                     chunk_id,
                     data,

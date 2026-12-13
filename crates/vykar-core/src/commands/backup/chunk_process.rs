@@ -1,5 +1,3 @@
-use std::borrow::Cow;
-
 use crate::compress::Compression;
 use crate::index::table::{DedupPrefilter, PrefilterVerdict};
 use crate::repo::pack_chunk_data;
@@ -11,14 +9,14 @@ use crate::repo::{ExistingAt, ExistingChunk, PreparedChunk, WorkerChunk};
 
 /// Classify a single chunk: hash → prefilter → transform, or data-less hit.
 ///
-/// `data` is usually a slice lent by the chunker's read buffer. Filter hits
-/// are confirmed against the table right here, so a worker holding a whole
-/// already-stored file keeps a few bytes per chunk instead of a raw copy, and
-/// a false positive is packed like any other new chunk. The transform path
-/// reads `data` in place.
+/// `data` is lent by the chunker's read buffer or, for a whole-file read, by
+/// the file buffer. Filter hits are confirmed against the table right here,
+/// so a worker holding a whole already-stored file keeps a few bytes per
+/// chunk instead of a raw copy, and a false positive is packed like any other
+/// new chunk. The transform path reads `data` in place.
 pub(super) fn classify_chunk(
     chunk_id: ChunkId,
-    data: Cow<'_, [u8]>,
+    data: &[u8],
     prefilter: Option<&DedupPrefilter>,
     compression: Compression,
     crypto: &dyn CryptoEngine,
@@ -48,7 +46,7 @@ pub(super) fn classify_chunk(
             }));
         }
     }
-    let mut packed = pack_chunk_data(&chunk_id, &data, compression, crypto)?;
+    let mut packed = pack_chunk_data(&chunk_id, data, compression, crypto)?;
     // Compression reserves for the worst case. These buffers can wait for
     // an entire segment in the pipeline, so retaining input-sized capacity
     // for compressible chunks wastes substantial memory. Only shrink when
@@ -92,7 +90,7 @@ mod tests {
         let (_dir, prefilter) = table_prefilter(&[(chunk_id, 77)]);
         let result = classify_chunk(
             chunk_id,
-            Cow::Borrowed(&payload),
+            &payload,
             Some(&prefilter),
             Compression::Lz4,
             &engine,
@@ -120,7 +118,7 @@ mod tests {
         let (_dir, prefilter) = table_prefilter(&[(colliding, 77)]);
         let result = classify_chunk(
             chunk_id,
-            Cow::Borrowed(&payload),
+            &payload,
             Some(&prefilter),
             Compression::Lz4,
             &engine,
@@ -139,14 +137,7 @@ mod tests {
         let payload = vec![0x42; 1024 * 1024];
         let chunk_id = ChunkId::compute(engine.chunk_hasher(), &payload);
         for compression in [Compression::Lz4, Compression::Zstd { level: 3 }] {
-            let chunk = classify_chunk(
-                chunk_id,
-                Cow::Borrowed(&payload),
-                None,
-                compression,
-                &engine,
-            )
-            .unwrap();
+            let chunk = classify_chunk(chunk_id, &payload, None, compression, &engine).unwrap();
             let WorkerChunk::Prepared(prepared) = chunk else {
                 panic!("no filter must prepare the chunk");
             };

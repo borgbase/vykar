@@ -13,7 +13,6 @@
 //! `is_soft_file_error()` classifies as skippable: callers turn it into a
 //! per-file warning instead of aborting the backup.
 
-use std::borrow::Cow;
 use std::io::Read;
 use std::path::Path;
 
@@ -74,7 +73,8 @@ pub(super) fn open_checked(
 ///
 /// Streaming plans lend chunks from a buffer owned by this read. That buffer
 /// is dropped before returning, so workers do not retain it while queueing
-/// results or processing cache hits. Whole-file plans transfer ownership.
+/// results or processing cache hits. Whole-file plans lend the file buffer,
+/// which is dropped when `on_chunk` returns.
 ///
 /// Streaming plans call `on_chunk` as chunks are produced. For a file of
 /// up to `STREAM_MIN_FILE_BYTES` the pipeline worker only collects them and
@@ -91,7 +91,7 @@ pub(super) fn read_range_drift_checked(
     pre_meta: &fs::MetadataSummary,
     plan: ReadPlan,
     chunker_config: &ChunkerParams,
-    mut on_chunk: impl FnMut(Cow<'_, [u8]>) -> Result<()>,
+    mut on_chunk: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<()> {
     // For whole-file plans the read is hard-capped at `size + 1`: an
     // intra-read append then trips the exact-byte-count check below instead
@@ -131,7 +131,7 @@ pub(super) fn read_range_drift_checked(
             let mut chunks = chunker::ChunkReader::new(reader, chunker_config);
             while let Some(chunk) = chunks.next_chunk().map_err(VykarError::Io)? {
                 total_bytes = total_bytes.saturating_add(chunk.len() as u64);
-                on_chunk(Cow::Borrowed(chunk))?;
+                on_chunk(chunk)?;
             }
         }
     }
@@ -146,7 +146,7 @@ pub(super) fn read_range_drift_checked(
     }
 
     if let Some(data) = whole_file {
-        on_chunk(Cow::Owned(data))?;
+        on_chunk(&data)?;
     }
 
     Ok(())
@@ -184,7 +184,7 @@ mod tests {
             ReadPlan::Segment { offset, len },
             &ChunkerParams::default(),
             |data| {
-                got.extend_from_slice(&data);
+                got.extend_from_slice(data);
                 Ok(())
             },
         )?;

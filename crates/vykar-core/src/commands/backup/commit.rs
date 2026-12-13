@@ -335,7 +335,6 @@ mod tests {
         use crate::index::ChunkIndex;
         use crate::index::table::chunk_id_to_u64;
         use crate::repo::WorkerChunk;
-        use std::borrow::Cow;
         use vykar_types::pack_id::PackId;
 
         /// An index holding `stored`.
@@ -355,7 +354,7 @@ mod tests {
             let id = ChunkId::compute(repo.crypto().chunk_hasher(), data);
             classify_chunk(
                 id,
-                Cow::Borrowed(data),
+                data,
                 Some(prefilter),
                 Compression::None,
                 repo.crypto().as_ref(),
@@ -501,7 +500,6 @@ mod tests {
         use super::*;
         use crate::commands::backup::chunk_process::classify_chunk;
         use crate::compress::Compression;
-        use std::borrow::Cow;
 
         fn plain(data: &[u8]) -> ChunkInput<'_> {
             ChunkInput::Plain {
@@ -513,14 +511,7 @@ mod tests {
         /// A worker chunk classified without a prefilter: always `Prepared`.
         fn prepared(repo: &Repo, data: &[u8]) -> WorkerChunk {
             let id = ChunkId::compute(repo.crypto().chunk_hasher(), data);
-            classify_chunk(
-                id,
-                Cow::Borrowed(data),
-                None,
-                Compression::None,
-                repo.crypto().as_ref(),
-            )
-            .unwrap()
+            classify_chunk(id, data, None, Compression::None, repo.crypto().as_ref()).unwrap()
         }
 
         #[test]

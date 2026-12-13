@@ -1,3 +1,4 @@
+import { Style } from "../components/style.slint";
 import { VerticalBox, HorizontalBox, Button, CheckBox, GroupBox, LineEdit, ScrollView } from "std-widgets.slint";
 import { SourceInfo } from "../components/types.slint";
 import { SourceDetails } from "../components/source_row.slint";
@@ -6,7 +7,7 @@ import { FormHeader, FormStatus } from "../components/form_header.slint";
 import { AdvancedNote } from "../components/advanced_note.slint";
 
 component Note inherits Text {
-    color: #888888;
+    color: Style.secondary;
     font-size: 12px;
     wrap: word-wrap;
 }
@@ -60,7 +61,7 @@ export component SourcePage inherits Rectangle {
         spacing: 8px;
 
         if root.found: FormHeader {
-            title: root.source.label;
+            title: root.source.label + " — Source";
             dirty: FormState.sf_dirty;
             can_save: self.dirty && root.editable && !root.editor_dirty && !FormState.any_saving;
             saving: FormState.sf_saving;
@@ -80,7 +81,7 @@ export component SourcePage inherits Rectangle {
 
         if root.found && root.unresolved: Text {
             text: "No repository backs up this source yet. The values below are as written in the configuration file.";
-            color: #888888;
+            color: Style.secondary;
             wrap: word-wrap;
         }
 
@@ -91,6 +92,7 @@ export component SourcePage inherits Rectangle {
         if root.found: ScrollView {
             vertical-stretch: 1;
             VerticalLayout {
+                padding-right: 10px;
                 alignment: start;
                 spacing: 10px;
 
@@ -129,6 +131,39 @@ export component SourcePage inherits Rectangle {
                         }
                         Note {
                             text: "Folders are written as shown; ~ and ${NAME} are expanded when the configuration loads.";
+                        }
+                    }
+                }
+
+                if root.form_on: GroupBox {
+                    title: "Repositories";
+                    VerticalLayout {
+                        spacing: 4px;
+                        CheckBox {
+                            text: "All repositories, including ones added later";
+                            checked <=> FormState.sf_repos_all;
+                            enabled: root.editable && FormState.sf_repos_readonly == ""
+                                && (!FormState.sf_repos_all || FormState.sf_repos_can_limit);
+                            toggled => { FormState.sf_repos_all_toggled(); }
+                        }
+                        for choice[i] in FormState.sf_repos: HorizontalLayout {
+                            alignment: start;
+                            spacing: 8px;
+                            CheckBox {
+                                text: choice.name;
+                                checked <=> choice.checked;
+                                enabled: root.editable && choice.enabled;
+                                toggled => { FormState.sf_repo_toggled(i); }
+                            }
+                            if choice.note != "": Note {
+                                text: choice.note;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Note { text: FormState.sf_repos_mode; }
+                        if FormState.sf_repos_readonly != "": AdvancedNote {
+                            text: FormState.sf_repos_readonly;
+                            open_advanced => { root.open_advanced(); }
                         }
                     }
                 }
@@ -217,46 +252,13 @@ export component SourcePage inherits Rectangle {
                 }
 
                 if root.form_on: GroupBox {
-                    title: "Repositories";
-                    VerticalLayout {
-                        spacing: 4px;
-                        CheckBox {
-                            text: "All repositories, including ones added later";
-                            checked <=> FormState.sf_repos_all;
-                            enabled: root.editable && FormState.sf_repos_readonly == ""
-                                && (!FormState.sf_repos_all || FormState.sf_repos_can_limit);
-                            toggled => { FormState.sf_repos_all_toggled(); }
-                        }
-                        for choice[i] in FormState.sf_repos: HorizontalLayout {
-                            alignment: start;
-                            spacing: 8px;
-                            CheckBox {
-                                text: choice.name;
-                                checked <=> choice.checked;
-                                enabled: root.editable && choice.enabled;
-                                toggled => { FormState.sf_repo_toggled(i); }
-                            }
-                            if choice.note != "": Note {
-                                text: choice.note;
-                                vertical-alignment: center;
-                            }
-                        }
-                        Note { text: FormState.sf_repos_mode; }
-                        if FormState.sf_repos_readonly != "": AdvancedNote {
-                            text: FormState.sf_repos_readonly;
-                            open_advanced => { root.open_advanced(); }
-                        }
-                    }
-                }
-
-                if root.form_on: GroupBox {
-                    title: "Set in Advanced";
+                    title: "Set in the Configuration editor";
                     VerticalLayout {
                         spacing: 6px;
                         GridLayout {
                             spacing: 8px;
                             Row {
-                                Text { text: "Label"; color: #888888; }
+                                Text { text: "Label"; color: Style.secondary; }
                                 Text {
                                     text: FormState.sf_label_text != "" ? FormState.sf_label_text
                                         : FormState.sf_convert_note != "" ? root.source.label + " (from the folders)"
@@ -266,21 +268,21 @@ export component SourcePage inherits Rectangle {
                                 }
                             }
                             Row {
-                                Text { text: "Hooks"; color: #888888; }
+                                Text { text: "Hooks"; color: Style.secondary; }
                                 Text {
                                     text: root.source.detail_hooks == "" ? "None" : root.source.detail_hooks;
                                     wrap: word-wrap;
                                 }
                             }
                             Row {
-                                Text { text: "Command dumps"; color: #888888; }
+                                Text { text: "Command dumps"; color: Style.secondary; }
                                 Text {
                                     text: root.source.detail_command_dumps == "" ? "None" : root.source.detail_command_dumps;
                                     wrap: word-wrap;
                                 }
                             }
                             Row {
-                                Text { text: "Retention"; color: #888888; }
+                                Text { text: "Snapshot retention"; color: Style.secondary; }
                                 Text {
                                     text: root.source.detail_retention == "" ? "None" : root.source.detail_retention;
                                     wrap: word-wrap;
@@ -288,7 +290,7 @@ export component SourcePage inherits Rectangle {
                             }
                         }
                         AdvancedNote {
-                            text: "The label names this source's snapshots. Renaming it, hooks, command dumps and per-source retention are edited in Advanced.";
+                            text: "The label names this source's snapshots. Renaming it, hooks, command dumps and per-source retention are edited in the Configuration editor.";
                             open_advanced => { root.open_advanced(); }
                         }
                     }
@@ -320,7 +322,7 @@ export component SourcePage inherits Rectangle {
 
         if !root.found && !FormState.loaded: Text {
             text: "Loading configuration...";
-            color: #888888;
+            color: Style.secondary;
         }
 
         if !root.found && FormState.loaded: VerticalLayout {
@@ -336,7 +338,7 @@ export component SourcePage inherits Rectangle {
                     clicked => { root.open_overview(); }
                     Text {
                         text: "Go to Overview";
-                        color: #4a90d9;
+                        color: Style.link;
                     }
                 }
             }

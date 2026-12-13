@@ -1,3 +1,4 @@
+import { PageTitle } from "../components/style.slint";
 import { VerticalBox, StandardTableView } from "std-widgets.slint";
 
 export component LogPage inherits Rectangle {
@@ -6,11 +7,7 @@ export component LogPage inherits Rectangle {
     VerticalBox {
         padding: 12px;
         spacing: 8px;
-        Text {
-            text: "Activity Log";
-            font-weight: 700;
-            font-size: 16px;
-        }
+        PageTitle { text: "Log"; }
         StandardTableView {
             vertical-stretch: 1;
             columns: [

@@ -1,4 +1,5 @@
-import { VerticalBox, HorizontalBox, Button, ScrollView, StandardTableView, ListView, Palette } from "std-widgets.slint";
+import { Style, PageTitle } from "../components/style.slint";
+import { VerticalBox, Button, ListView, Palette } from "std-widgets.slint";
 import { RepoInfo, SourceInfo } from "../components/types.slint";
 import { SourceRow } from "../components/source_row.slint";
 import { RepoErrorBanner } from "../components/repo_banner.slint";
@@ -9,8 +10,7 @@ component MetricCard inherits Rectangle {
     in property <bool> clickable: false;
     callback clicked();
 
-    border-width: 1px;
-    border-color: #cccccc;
+    background: Palette.alternate-background;
     border-radius: 6px;
     min-height: 70px;
     horizontal-stretch: 1;
@@ -30,21 +30,65 @@ component MetricCard inherits Rectangle {
         spacing: 4px;
         Text {
             text: root.caption;
-            font-size: 11px;
-            color: #888888;
+            color: Style.secondary;
         }
         Text {
-            text: root.value;
-            font-size: 18px;
+            text: root.value + (root.clickable ? " ›" : "");
+            color: root.clickable ? Style.link : Palette.foreground;
+            font-size: 16px;
             font-weight: 700;
             overflow: elide;
         }
     }
 }
 
+// A content-sized preview of up to three snapshots. The full table lives on Snapshots.
+component RecentRow inherits HorizontalLayout {
+    in property <bool> header;
+    in property <[StandardListViewItem]> cells;
+    spacing: 12px;
+    padding: 6px;
+    Text {
+        width: 19%;
+        text: root.header ? "ID" : root.cells[0].text;
+        font-weight: root.header ? 700 : 400;
+        overflow: elide;
+    }
+    Text {
+        horizontal-stretch: 1;
+        text: root.header ? "Time" : root.cells[1].text;
+        font-weight: root.header ? 700 : 400;
+        overflow: elide;
+    }
+    Text {
+        width: 16%;
+        text: root.header ? "Files" : root.cells[2].text;
+        font-weight: root.header ? 700 : 400;
+        horizontal-alignment: right;
+        overflow: elide;
+    }
+    Text {
+        width: 22%;
+        text: root.header ? "Original size" : root.cells[3].text;
+        font-weight: root.header ? 700 : 400;
+        horizontal-alignment: right;
+        overflow: elide;
+    }
+}
+
+component SummaryHeading inherits HorizontalLayout {
+    in property <string> title;
+    callback view_all();
+    Text { text: root.title; font-weight: 700; font-size: 16px; horizontal-stretch: 1; }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.view_all(); }
+        Text { text: "View all ›"; color: Style.link; vertical-alignment: center; }
+    }
+}
+
 export component SummaryPage inherits Rectangle {
     in property <RepoInfo> repo;
-    in property <string> schedule_brief;
     in property <[SourceInfo]> source_model;
     in property <[[StandardListViewItem]]> snapshot_rows;
     in property <bool> operation_busy;
@@ -69,15 +113,15 @@ export component SummaryPage inherits Rectangle {
             VerticalLayout {
                 horizontal-stretch: 1;
                 spacing: 2px;
-                Text { text: root.repo.name; font-weight: 700; font-size: 16px; }
-                Text { text: root.repo.url; color: #888888; font-size: 11px; overflow: elide; }
+                PageTitle { text: root.repo.name + " — Summary"; }
+                Text { text: root.repo.url; color: Style.secondary; overflow: elide; }
             }
             VerticalLayout {
                 alignment: center;
                 HorizontalLayout {
                     spacing: 8px;
                     Button {
-                        text: "Run Backup";
+                        text: "Back up";
                         primary: true;
                         // A repo that failed to load can't be backed up.
                         enabled: !root.operation_busy && !root.repo.has_error;
@@ -90,11 +134,11 @@ export component SummaryPage inherits Rectangle {
         if root.show_schedule_hint && !root.repo.has_error: HorizontalLayout {
             alignment: start;
             spacing: 6px;
-            Text { text: "Repository added."; color: #888888; }
+            Text { text: "Repository added."; color: Style.secondary; }
             TouchArea {
                 mouse-cursor: pointer;
                 clicked => { root.schedule_clicked(); }
-                Text { text: "Set up a schedule"; color: #4a90d9; }
+                Text { text: "Set up a schedule"; color: Style.link; }
             }
         }
 
@@ -118,9 +162,9 @@ export component SummaryPage inherits Rectangle {
                 spacing: 10px;
                 alignment: start;
                 Text {
-                    text: "Compact is refusing";
+                    text: "⚠  Compaction blocked";
                     font-weight: 700;
-                    color: #f9a825;
+                    color: Palette.foreground;
                 }
                 Text {
                     text: root.repo.warning;
@@ -134,60 +178,36 @@ export component SummaryPage inherits Rectangle {
         if !root.repo.has_error: HorizontalLayout {
             spacing: 10px;
             MetricCard { caption: "Snapshots"; value: root.repo.snapshots; }
-            MetricCard { caption: "Size"; value: root.repo.size; }
-            MetricCard { caption: "Last"; value: root.repo.last_snapshot; }
+            MetricCard { caption: "Stored data"; value: root.repo.size; }
+            MetricCard { caption: "Last snapshot"; value: root.repo.last_snapshot; }
             MetricCard {
                 caption: "Schedule";
-                value: root.schedule_brief;
+                value: root.repo.schedule;
                 clickable: true;
                 clicked => { root.schedule_clicked(); }
             }
         }
 
-        // Recent snapshots
         if !root.repo.has_error: VerticalLayout {
             spacing: 4px;
-            HorizontalLayout {
-                Text { text: "Recent snapshots"; font-weight: 700; horizontal-stretch: 1; }
-                TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.view_all_snapshots_clicked(); }
-                    Text {
-                        text: "View all";
-                        color: #4a90d9;
-                        font-size: 12px;
-                        vertical-alignment: center;
-                    }
-                }
+            vertical-stretch: 0;
+            SummaryHeading {
+                title: "Recent snapshots";
+                view_all => { root.view_all_snapshots_clicked(); }
             }
-            StandardTableView {
-                min-height: 140px;
-                columns: [
-                    { title: "ID" },
-                    { title: "Time" },
-                    { title: "Files" },
-                    { title: "Size" },
-                ];
-                rows: root.snapshot_rows;
+            RecentRow { header: true; }
+            for row[idx] in root.snapshot_rows: Rectangle {
+                background: mod(idx, 2) == 0 ? Palette.alternate-background : transparent;
+                RecentRow { cells: row; }
             }
         }
 
-        // Sources going into this repo
         if !root.repo.has_error: VerticalLayout {
-            spacing: 4px;
+            spacing: 6px;
             vertical-stretch: 1;
-            HorizontalLayout {
-                Text { text: "Sources"; font-weight: 700; horizontal-stretch: 1; }
-                TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.view_all_sources_clicked(); }
-                    Text {
-                        text: "View all";
-                        color: #4a90d9;
-                        font-size: 12px;
-                        vertical-alignment: center;
-                    }
-                }
+            SummaryHeading {
+                title: "Sources";
+                view_all => { root.view_all_sources_clicked(); }
             }
             ListView {
                 min-height: 100px;

@@ -1,3 +1,4 @@
+import { Style, PageTitle } from "../components/style.slint";
 import { VerticalBox, HorizontalBox, Button, LineEdit, ScrollView, Palette } from "std-widgets.slint";
 import { FindSnapshotGroup } from "../components/types.slint";
 
@@ -24,13 +25,7 @@ export component FindPage inherits Rectangle {
         HorizontalBox {
             padding: 0px;
             spacing: 8px;
-            Text {
-                text: root.repo_name != "" ? "Find Files: " + root.repo_name : "Find Files";
-                vertical-alignment: center;
-                font-weight: 700;
-                font-size: 16px;
-                horizontal-stretch: 1;
-            }
+            PageTitle { text: root.repo_name != "" ? root.repo_name + " — Find files" : "Find files"; }
         }
 
         HorizontalBox {
@@ -60,8 +55,8 @@ export component FindPage inherits Rectangle {
 
         Text {
             text: "Filename matches by default (case-insensitive). Use ** to span folders, * for one segment.";
-            color: #888888;
-            font-size: 11px;
+            color: Style.secondary;
+            font-size: 12px;
         }
 
         // Shared column header — sticky above the scrolling result groups.
@@ -105,7 +100,7 @@ export component FindPage inherits Rectangle {
                 spacing: 12px;
                 if root.groups.length == 0 && root.has_searched && !root.operation_busy: Text {
                     text: "No results.";
-                    color: #888888;
+                    color: Style.secondary;
                 }
                 for group in root.groups: VerticalLayout {
                     alignment: start;

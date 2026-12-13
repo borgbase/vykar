@@ -1,3 +1,4 @@
+import { Style } from "components/style.slint";
 import { VerticalBox, HorizontalBox, Button, ScrollView, Palette, StandardButton } from "std-widgets.slint";
 import { RepoInfo, SourceInfo, Page, SetupStep, FindSnapshotGroup, ConfigOverride } from "components/types.slint";
 import { SideBarSection, SideBarItem, SideBarSubItem, SideBarActionRow } from "components/side_bar.slint";
@@ -21,6 +22,7 @@ import { PasswordPrompt } from "password-prompt.slint";
 export { RepoInfo, SourceInfo, Page, SetupStep, FindSnapshotGroup, ConfigOverride }
 
 export component MainWindow inherits Window {
+    default-font-family: Style.ui_font;
     in-out property <string> config_path;
     in-out property <string> schedule_brief;
     in-out property <string> status_text;
@@ -29,10 +31,6 @@ export component MainWindow inherits Window {
     in-out property <bool> status_error: false;
     in-out property <string> version_text;
     in-out property <[[StandardListViewItem]]> log_rows: [];
-
-    // Clickable-link color, dark-mode aware. Shared by the mount-URL and
-    // update-availability links in the footer.
-    property <color> link_color: Palette.color-scheme == ColorScheme.dark ? #6cb6ff : #0066cc;
 
     // Operation busy state — disables all action buttons
     in-out property <bool> operation_busy: false;
@@ -66,7 +64,7 @@ export component MainWindow inherits Window {
     in-out property <[FindSnapshotGroup]> find_groups: [];
     in-out property <bool> find_has_searched: false;
 
-    // Editor state (Advanced page)
+    // Configuration editor state
     in-out property <string> editor_text: "";
     in-out property <string> editor_baseline: "";
     in-out property <string> editor_status: "";
@@ -95,7 +93,7 @@ export component MainWindow inherits Window {
         !FormState.loaded ? ""
         : FormState.unavailable != "" ? "The configuration file cannot be read."
         : FormState.sources_readonly != "" ? FormState.sources_readonly
-        : root.editor_dirty ? "The YAML editor has unsaved changes. Save or discard them in Advanced first."
+        : root.editor_dirty ? "Save or discard changes in the Configuration editor first."
         : "";
     property <bool> can_add_source: FormState.loaded && root.add_source_blocked == ""
         && !FormState.any_saving;
@@ -103,7 +101,7 @@ export component MainWindow inherits Window {
         !FormState.loaded ? ""
         : FormState.unavailable != "" ? "The configuration file cannot be read."
         : FormState.repositories_readonly != "" ? FormState.repositories_readonly
-        : root.editor_dirty ? "The YAML editor has unsaved changes. Save or discard them in Advanced first."
+        : root.editor_dirty ? "Save or discard changes in the Configuration editor first."
         : "";
     // A probe or commit never queues behind a running operation.
     property <string> add_repository_waiting:
@@ -199,25 +197,30 @@ export component MainWindow inherits Window {
     property <SourceInfo> active_source: root.active_source_found
         ? root.source_nav_model[root.current_source_index] : { label: "" };
 
-    property <string> active_repo_title_suffix:
-        root.active_repo.name != "" ? " - " + root.active_repo.name : "";
-
-    property <string> window_title:
-        root.setup_active ? (FormState.ar_first_run ? "Set Up Vykar" : FormState.ar_flow ? "Add Repository" : "Add Source") + " - Vykar Backup"
-        : root.home_shown ? "Overview - Vykar Backup"
-        : root.current_page == Page.summary ? "Summary" + root.active_repo_title_suffix + " - Vykar Backup"
-        : root.current_page == Page.snapshots ? "Snapshots" + root.active_repo_title_suffix + " - Vykar Backup"
-        : root.current_page == Page.find ? "Find Files" + root.active_repo_title_suffix + " - Vykar Backup"
-        : root.current_page == Page.source ? "Source" + (root.active_source_found ? " - " + root.active_source.label : "") + " - Vykar Backup"
-        : root.current_page == Page.advanced ? "Advanced Config - Vykar Backup"
-        : root.current_page == Page.log ? "Activity Log - Vykar Backup"
-        : root.current_page == Page.retention ? "Retention - Vykar Backup"
-        : root.current_page == Page.schedule ? "Schedule - Vykar Backup"
-        : root.current_page == Page.repo_settings ? "Repository Settings" + root.active_repo_title_suffix + " - Vykar Backup"
-        : "Settings - Vykar Backup";
+    property <string> schedule_description: root.schedule_brief == "per-repo"
+        ? "Varies by repository" : root.schedule_brief;
+    property <string> repo_prefix: root.active_repo.name != "" ? root.active_repo.name + " — " : "";
+    property <string> setup_title:
+        root.setup_step == SetupStep.sources ? (FormState.ar_first_run ? "What to back up" : "Add source")
+        : root.setup_step == SetupStep.repo_location ? (FormState.ar_first_run ? "Where to back up" : "Add repository")
+        : root.setup_step == SetupStep.repo_passphrase ? "Passphrase"
+        : "Add repository";
+    property <string> page_title:
+        root.setup_active ? root.setup_title
+        : root.home_shown ? "Overview"
+        : root.current_page == Page.summary ? root.repo_prefix + "Summary"
+        : root.current_page == Page.snapshots ? root.repo_prefix + "Snapshots"
+        : root.current_page == Page.find ? root.repo_prefix + "Find files"
+        : root.current_page == Page.source ? (root.active_source_found ? root.active_source.label + " — Source" : "Source")
+        : root.current_page == Page.advanced ? "Configuration editor"
+        : root.current_page == Page.log ? "Log"
+        : root.current_page == Page.retention ? "Snapshot retention"
+        : root.current_page == Page.schedule ? "Schedule"
+        : root.current_page == Page.repo_settings ? root.repo_prefix + "Repository settings"
+        : "App settings";
 
     release-focus => { focus-sink.focus(); }
-    title: root.window_title;
+    title: root.page_title + " — Vykar Backup";
     preferred-width: 1100px;
     preferred-height: 760px;
 
@@ -268,7 +271,8 @@ export component MainWindow inherits Window {
                     ScrollView {
                         vertical-stretch: 1;
                         VerticalLayout {
-                            spacing: 10px;
+                            spacing: 16px;
+                            padding-right: 8px;
                             alignment: start;
 
                             SideBarItem {
@@ -282,13 +286,13 @@ export component MainWindow inherits Window {
                                 title: "REPOSITORIES";
                                 if root.repo_loading: Text {
                                     text: "Loading...";
-                                    color: #888888;
-                                    font-size: 11px;
+                                    color: Style.secondary;
+                                    font-size: 12px;
                                 }
                                 if root.no_repos: Text {
                                     text: "No repositories configured";
-                                    color: #888888;
-                                    font-size: 11px;
+                                    color: Style.secondary;
+                                    font-size: 12px;
                                     wrap: word-wrap;
                                 }
                                 for repo[idx] in root.repo_model: VerticalLayout {
@@ -308,25 +312,21 @@ export component MainWindow inherits Window {
                                         spacing: 0px;
                                         SideBarSubItem {
                                             text: "Summary";
-                                            glyph: ">";
                                             selected: root.current_page == Page.summary;
                                             clicked => { root.select_repo_and_page(idx, Page.summary); }
                                         }
                                         SideBarSubItem {
                                             text: "Snapshots";
-                                            glyph: ">";
                                             selected: root.current_page == Page.snapshots;
                                             clicked => { root.select_repo_and_page(idx, Page.snapshots); }
                                         }
                                         SideBarSubItem {
-                                            text: "Find Files";
-                                            glyph: ">";
+                                            text: "Find files";
                                             selected: root.current_page == Page.find;
                                             clicked => { root.select_repo_and_page(idx, Page.find); }
                                         }
                                         SideBarSubItem {
-                                            text: "Settings";
-                                            glyph: ">";
+                                            text: "Repository settings";
                                             selected: root.current_page == Page.repo_settings;
                                             clicked => { root.select_repo_and_page(idx, Page.repo_settings); }
                                         }
@@ -343,12 +343,13 @@ export component MainWindow inherits Window {
                                 title: "SOURCES";
                                 if FormState.loaded && root.source_nav_model.length == 0: Text {
                                     text: "No sources configured";
-                                    color: #888888;
-                                    font-size: 11px;
+                                    color: Style.secondary;
+                                    font-size: 12px;
                                     wrap: word-wrap;
                                 }
                                 for source[idx] in root.source_nav_model: SideBarItem {
                                     text: source.label;
+                                    tooltip_text: source.label;
                                     selected: root.current_page == Page.source
                                         && root.current_source_index == idx;
                                     clicked => { root.select_source(idx); }
@@ -359,36 +360,36 @@ export component MainWindow inherits Window {
                                 }
                             }
 
-                            // CONFIG
+                            // AUTOMATION
                             SideBarSection {
-                                title: "CONFIG";
+                                title: "AUTOMATION";
                                 SideBarItem {
                                     text: "Schedule";
                                     selected: root.current_page == Page.schedule;
                                     clicked => { root.select_page(Page.schedule); }
                                 }
                                 SideBarItem {
-                                    text: "Retention";
+                                    text: "Snapshot retention";
                                     selected: root.current_page == Page.retention;
                                     clicked => { root.select_page(Page.retention); }
                                 }
+                            }
+
+                            Rectangle { height: 1px; background: Palette.foreground; opacity: 0.18; }
+                            VerticalLayout {
+                                spacing: 2px;
                                 SideBarItem {
-                                    text: "Advanced";
+                                    text: "Configuration editor";
                                     selected: root.current_page == Page.advanced;
                                     clicked => { root.select_page(Page.advanced); }
                                 }
-                            }
-
-                            // Standalone
-                            VerticalLayout {
-                                spacing: 2px;
                                 SideBarItem {
                                     text: "Log";
                                     selected: root.current_page == Page.log;
                                     clicked => { root.select_page(Page.log); }
                                 }
                                 SideBarItem {
-                                    text: "Settings";
+                                    text: "App settings";
                                     selected: root.current_page == Page.settings;
                                     clicked => { root.select_page(Page.settings); }
                                 }
@@ -404,7 +405,7 @@ export component MainWindow inherits Window {
                 }
             }
 
-            Rectangle { width: 1px; background: #d5d5d5; }
+            Rectangle { width: 1px; background: Palette.foreground; opacity: 0.18; }
 
             // Page area
             Rectangle {
@@ -418,17 +419,10 @@ export component MainWindow inherits Window {
                     source_model: root.source_model;
                     sources_pending: FormState.sources_pending;
                     config_path: root.config_path;
-                    can_add_source: root.can_add_source;
-                    add_source_blocked: root.add_source_blocked;
-                    can_add_repository: root.can_add_repository;
-                    add_repository_blocked: root.add_repository_blocked;
-                    add_repository_waiting: root.add_repository_waiting;
-                    schedule_brief: root.schedule_brief;
+                    schedule_brief: root.schedule_description;
                     operation_busy: root.operation_busy;
                     open_repo(i) => { root.select_repo_and_page(i, Page.summary); }
                     open_source(label) => { root.open_source(label); }
-                    add_repository => { root.add_repository_clicked(); }
-                    add_source => { root.add_source_clicked(); }
                     open_advanced => { root.select_page(Page.advanced); }
                     open_schedule => { root.select_page(Page.schedule); }
                     open_retention => { root.select_page(Page.retention); }
@@ -439,7 +433,6 @@ export component MainWindow inherits Window {
 
                 if !root.setup_active && !root.no_repos && root.current_page == Page.summary: SummaryPage {
                     repo: root.active_repo;
-                    schedule_brief: root.schedule_brief;
                     source_model: root.repo_source_model;
                     snapshot_rows: root.recent_snapshot_rows;
                     operation_busy: root.operation_busy;
@@ -524,13 +517,13 @@ export component MainWindow inherits Window {
 
                 if !root.setup_active && root.current_page == Page.schedule: SchedulePage {
                     editor_dirty: root.editor_dirty;
-                    schedule_brief: root.schedule_brief;
+                    schedule_brief: root.schedule_description;
                     scheduler_external: root.scheduler_external;
                     start_at_login: root.start_at_login;
                     open_advanced => { root.select_page(Page.advanced); }
                     open_settings => { root.select_page(Page.settings); }
-                    // Repository overrides open Advanced: the repository Settings page
-                    // does not edit per-repository schedules.
+                    // Overrides open the Configuration editor. Repository settings
+                    // do not include per-repository schedules.
                     override_clicked(is_source) => { root.select_page(Page.advanced); }
                 }
 
@@ -557,10 +550,7 @@ export component MainWindow inherits Window {
 
                 if root.setup_active: SetupShell {
                     property <SetupStep> step: root.setup_step;
-                    title: self.step == SetupStep.sources ? (FormState.ar_first_run ? "What to back up" : "Add source")
-                        : self.step == SetupStep.repo_location ? "Where to back up"
-                        : self.step == SetupStep.repo_passphrase ? "Passphrase"
-                        : "Add the repository";
+                    title: root.setup_title;
                     primary_text: self.step == SetupStep.sources && !FormState.ar_first_run ? "Save"
                         : self.step == SetupStep.repo_finish ? (FormState.ar_target == 2 ? "Add repository" : "Create repository")
                         : "Next";
@@ -592,12 +582,12 @@ export component MainWindow inherits Window {
                         TouchArea {
                             mouse-cursor: pointer;
                             clicked => { root.setup_open_existing(); }
-                            Text { text: "Open an existing config file"; color: root.link_color; }
+                            Text { text: "Open an existing configuration file"; color: Style.link; }
                         }
                         TouchArea {
                             mouse-cursor: pointer;
                             clicked => { root.setup_leave_for_advanced(); }
-                            Text { text: "Edit YAML instead"; color: root.link_color; }
+                            Text { text: "Open Configuration editor"; color: Style.link; }
                         }
                     }
                     if root.setup_step == SetupStep.repo_location: RepoLocationStep {
@@ -611,7 +601,7 @@ export component MainWindow inherits Window {
                     if root.add_repository_waiting != "" && root.setup_step != SetupStep.repo_location
                         && (root.setup_step != SetupStep.sources || FormState.ar_first_run): Text {
                         text: root.add_repository_waiting;
-                        color: #888888;
+                        color: Style.secondary;
                         wrap: word-wrap;
                     }
                 }
@@ -619,7 +609,7 @@ export component MainWindow inherits Window {
         }
 
         // ── Footer ──
-        Rectangle { height: 1px; background: #d5d5d5; }
+        Rectangle { height: 1px; background: Palette.foreground; opacity: 0.18; }
 
         if root.is_mount_active: Rectangle {
             property <bool> dark: Palette.color-scheme == ColorScheme.dark;
@@ -651,14 +641,14 @@ export component MainWindow inherits Window {
                             alignment: start;
                             Text {
                                 text: root.mount_url;
-                                color: root.link_color;
+                                color: Style.link;
                                 vertical-alignment: center;
                             }
                         }
                     }
                 }
                 Button {
-                    text: "Stop Mount";
+                    text: "Stop mount";
                     clicked => { root.stop_mount_clicked(); }
                 }
             }
@@ -677,7 +667,7 @@ export component MainWindow inherits Window {
                 vertical-alignment: center;
                 horizontal-stretch: 1;
             }
-            // Error: red, clickable → Activity Log (where the detail was logged).
+            // Error: red, clickable → Log (where the detail was logged).
             if root.status_error: TouchArea {
                 mouse-cursor: pointer;
                 horizontal-stretch: 1;
@@ -685,8 +675,9 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     alignment: start;
                     Text {
-                        text: root.status_text;
-                        color: #d32f2f;
+                        text: "⚠  " + root.status_text;
+                        wrap: word-wrap;
+                        color: Style.error;
                         vertical-alignment: center;
                     }
                 }
@@ -695,11 +686,11 @@ export component MainWindow inherits Window {
                 text: "Cancel";
                 clicked => { root.cancel_operation_clicked(); }
             }
-            Text { text: root.version_text; vertical-alignment: center; color: #888888; }
+            Text { text: root.version_text; vertical-alignment: center; color: Style.secondary; }
             if root.update_available: TouchArea {
                 mouse-cursor: pointer;
                 clicked => { Platform.open-url(root.update_url); }
-                Text { text: "(update)"; color: root.link_color; vertical-alignment: center; }
+                Text { text: "(update)"; color: Style.link; vertical-alignment: center; }
             }
         }
     }

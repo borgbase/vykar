@@ -1,4 +1,5 @@
-import { Button, GroupBox } from "std-widgets.slint";
+import { Style } from "style.slint";
+import { Button } from "std-widgets.slint";
 import { SourceInfo } from "types.slint";
 
 // What a source resolves to: folders, exclusions, options, targets, hooks.
@@ -7,51 +8,51 @@ export component SourceDetails inherits VerticalLayout {
     spacing: 6px;
     VerticalLayout {
         spacing: 2px;
-        Text { text: "Folders"; font-weight: 700; font-size: 11px; color: #888888; }
-        Text { text: root.source.detail_paths; font-size: 11px; wrap: word-wrap; }
+        Text { text: "Folders"; font-weight: 700; color: Style.secondary; }
+        Text { text: root.source.detail_paths; wrap: word-wrap; }
     }
     if root.source.detail_excludes != "": VerticalLayout {
         spacing: 2px;
-        Text { text: "Exclusions"; font-weight: 700; font-size: 11px; color: #888888; }
-        Text { text: root.source.detail_excludes; font-size: 11px; wrap: word-wrap; }
+        Text { text: "Exclusions"; font-weight: 700; color: Style.secondary; }
+        Text { text: root.source.detail_excludes; wrap: word-wrap; }
     }
     if root.source.detail_exclude_if_present != "": VerticalLayout {
         spacing: 2px;
-        Text { text: "Exclude If Present"; font-weight: 700; font-size: 11px; color: #888888; }
-        Text { text: root.source.detail_exclude_if_present; font-size: 11px; wrap: word-wrap; }
+        Text { text: "Exclude if present"; font-weight: 700; color: Style.secondary; }
+        Text { text: root.source.detail_exclude_if_present; wrap: word-wrap; }
     }
     if root.source.detail_flags != "": VerticalLayout {
         spacing: 2px;
-        Text { text: "Options"; font-weight: 700; font-size: 11px; color: #888888; }
-        Text { text: root.source.detail_flags; font-size: 11px; }
+        Text { text: "Options"; font-weight: 700; color: Style.secondary; }
+        Text { text: root.source.detail_flags; }
     }
     if root.source.target_repos != "": VerticalLayout {
         spacing: 2px;
-        Text { text: "Target Repositories"; font-weight: 700; font-size: 11px; color: #888888; }
-        Text { text: root.source.target_repos; font-size: 11px; }
+        Text { text: "Repositories"; font-weight: 700; color: Style.secondary; }
+        Text { text: root.source.target_repos == "(all)" ? "All repositories" : root.source.target_repos; wrap: word-wrap; }
     }
     if root.source.detail_command_dumps != "": VerticalLayout {
         spacing: 2px;
-        Text { text: "Command Dumps"; font-weight: 700; font-size: 11px; color: #888888; }
-        Text { text: root.source.detail_command_dumps; font-size: 11px; wrap: word-wrap; }
+        Text { text: "Command dumps"; font-weight: 700; color: Style.secondary; }
+        Text { text: root.source.detail_command_dumps; wrap: word-wrap; }
     }
     if root.source.detail_hooks != "": VerticalLayout {
         spacing: 2px;
-        Text { text: "Hooks"; font-weight: 700; font-size: 11px; color: #888888; }
-        Text { text: root.source.detail_hooks; font-size: 11px; wrap: word-wrap; }
+        Text { text: "Hooks"; font-weight: 700; color: Style.secondary; }
+        Text { text: root.source.detail_hooks; wrap: word-wrap; }
     }
     if root.source.detail_retention != "": VerticalLayout {
         spacing: 2px;
-        Text { text: "Retention"; font-weight: 700; font-size: 11px; color: #888888; }
-        Text { text: root.source.detail_retention; font-size: 11px; }
+        Text { text: "Snapshot retention"; font-weight: 700; color: Style.secondary; }
+        Text { text: root.source.detail_retention; }
     }
 }
 
-export component SourceRow inherits GroupBox {
+export component SourceRow inherits Rectangle {
     in property <SourceInfo> source;
     in property <bool> operation_busy;
     in property <bool> show_backup: true;
-    in property <string> backup_label: "Backup";
+    in property <string> backup_label: "Back up";
 
     callback toggle_expanded();
     callback backup_clicked();
@@ -69,37 +70,22 @@ export component SourceRow inherits GroupBox {
                 HorizontalLayout {
                     spacing: 12px;
                     Text {
-                        text: root.source.expanded ? "v" : ">";
+                        text: "›";
+                        horizontal-alignment: center;
+                        transform-rotation: root.source.expanded ? 90deg : 0deg;
                         vertical-alignment: center;
-                        font-size: 11px;
+                        font-size: 16px;
                         width: 14px;
-                        color: #888888;
+                        color: Style.secondary;
                     }
                     VerticalLayout {
                         horizontal-stretch: 1;
                         spacing: 4px;
-                        Text { text: root.source.label; font-weight: 700; }
+                        Text { text: root.source.label; font-weight: 700; wrap: word-wrap; }
                         if !root.source.expanded: Text {
                             text: root.source.paths;
-                            color: #888888;
-                            font-size: 11px;
+                            color: Style.secondary;
                             overflow: elide;
-                        }
-                    }
-                    if !root.source.expanded: VerticalLayout {
-                        horizontal-stretch: 0;
-                        min-width: 200px;
-                        max-width: 350px;
-                        spacing: 4px;
-                        Text {
-                            text: "Excludes: " + root.source.excludes;
-                            font-size: 11px;
-                            overflow: elide;
-                        }
-                        Text {
-                            text: "Repos: " + root.source.target_repos;
-                            font-size: 11px;
-                            color: #888888;
                         }
                     }
                 }
@@ -117,7 +103,7 @@ export component SourceRow inherits GroupBox {
         // Expanded detail section
         if root.source.expanded: SourceDetails {
             source: root.source;
-            padding-left: 42px;
+            padding-left: 34px;
             padding-right: 8px;
             padding-bottom: 8px;
         }

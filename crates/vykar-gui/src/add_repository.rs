@@ -75,7 +75,7 @@ impl fmt::Debug for LocationForm {
 pub(crate) fn placeholder_refusal(what: &str) -> String {
     format!(
         "The {what} contains a ${{...}} placeholder, which Vykar would replace from the \
-         environment. Set it in Advanced if that is intended."
+         environment. Set it in the Configuration editor if that is intended."
     )
 }
 

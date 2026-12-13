@@ -354,7 +354,11 @@ pub(crate) fn spawn(
                     UiEvent::ConfigInfo {
                         path,
                         schedule_brief,
-                    } => apply_config_info(&ctx, path, schedule_brief),
+                        repo_schedules,
+                    } => {
+                        ui_state::set_repo_schedules(repo_schedules);
+                        apply_config_info(&ctx, path, schedule_brief);
+                    }
                     UiEvent::RepoNames(names) => apply_repo_names(&ctx, names),
                     UiEvent::RepoModelData {
                         items,

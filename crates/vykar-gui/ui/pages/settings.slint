@@ -1,3 +1,4 @@
+import { PageTitle, Style } from "../components/style.slint";
 import { VerticalBox, CheckBox } from "std-widgets.slint";
 
 export component SettingsPage inherits Rectangle {
@@ -11,11 +12,7 @@ export component SettingsPage inherits Rectangle {
     VerticalBox {
         padding: 12px;
         spacing: 12px;
-        Text {
-            text: "Settings";
-            font-weight: 700;
-            font-size: 16px;
-        }
+        PageTitle { text: "App settings"; }
         Text {
             text: "Startup";
             font-weight: 700;
@@ -30,6 +27,11 @@ export component SettingsPage inherits Rectangle {
             checked <=> root.start_in_background;
             enabled: root.start_in_background_enabled;
             toggled => { root.start_in_background_toggled(self.checked); }
+        }
+        if root.start_at_login: Text {
+            text: "Starting at login always opens Vykar in the background.";
+            color: Style.secondary;
+            wrap: word-wrap;
         }
         Rectangle { vertical-stretch: 1; }
     }

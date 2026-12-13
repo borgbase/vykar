@@ -147,7 +147,7 @@ pub(super) fn handle_delete_snapshots(
         )
     };
     let confirmed = tinyfiledialogs::message_box_yes_no(
-        "Delete Snapshots",
+        "Delete snapshots",
         &prompt,
         tinyfiledialogs::MessageBoxIcon::Question,
         tinyfiledialogs::YesNo::No,

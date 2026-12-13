@@ -1,3 +1,4 @@
+import { Style } from "components/style.slint";
 import { VerticalBox, HorizontalBox, Button, ListView, Palette } from "std-widgets.slint";
 
 // check_state: 0=unchecked, 1=checked, 2=partial
@@ -14,6 +15,7 @@ export struct TreeRowData {
 }
 
 export component RestoreWindow inherits Window {
+    default-font-family: Style.ui_font;
     in-out property <string> snapshot_name;
     in-out property <string> repo_name;
     in-out property <string> source_root_text: "";
@@ -31,7 +33,7 @@ export component RestoreWindow inherits Window {
     callback restore_selected_clicked();
     callback cancel_clicked();
 
-    title: "Restore Snapshot";
+    title: "Restore snapshot";
     preferred-width: 900px;
     preferred-height: 600px;
 
@@ -70,10 +72,10 @@ export component RestoreWindow inherits Window {
         // Toolbar
         HorizontalBox {
             spacing: 8px;
-            Button { text: "Expand All"; enabled: !root.busy; clicked => { root.expand_all_clicked(); } }
-            Button { text: "Collapse All"; enabled: !root.busy; clicked => { root.collapse_all_clicked(); } }
-            Button { text: "Select All"; enabled: !root.busy; clicked => { root.select_all_clicked(); } }
-            Button { text: "Deselect All"; enabled: !root.busy; clicked => { root.deselect_all_clicked(); } }
+            Button { text: "Expand all"; enabled: !root.busy; clicked => { root.expand_all_clicked(); } }
+            Button { text: "Collapse all"; enabled: !root.busy; clicked => { root.collapse_all_clicked(); } }
+            Button { text: "Select all"; enabled: !root.busy; clicked => { root.select_all_clicked(); } }
+            Button { text: "Deselect all"; enabled: !root.busy; clicked => { root.deselect_all_clicked(); } }
             Rectangle { horizontal-stretch: 1; }
             Text { text: root.selection_text; vertical-alignment: center; color: Palette.foreground; }
         }
@@ -168,7 +170,7 @@ export component RestoreWindow inherits Window {
                         vertical-alignment: center;
                         width: 50px;
                         color: Palette.foreground.transparentize(40%);
-                        font-size: 11px;
+                        font-size: 12px;
                     }
 
                     // Permissions
@@ -177,7 +179,7 @@ export component RestoreWindow inherits Window {
                         vertical-alignment: center;
                         width: 70px;
                         color: Palette.foreground.transparentize(40%);
-                        font-size: 11px;
+                        font-size: 12px;
                     }
 
                     // Size
@@ -187,7 +189,7 @@ export component RestoreWindow inherits Window {
                         width: 80px;
                         horizontal-alignment: right;
                         color: Palette.foreground.transparentize(40%);
-                        font-size: 11px;
+                        font-size: 12px;
                     }
                 }
             }
@@ -207,7 +209,7 @@ export component RestoreWindow inherits Window {
                 clicked => { root.cancel_clicked(); }
             }
             Button {
-                text: "Restore Selected";
+                text: "Restore selected";
                 enabled: !root.busy;
                 clicked => { root.restore_selected_clicked(); }
             }

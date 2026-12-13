@@ -1,3 +1,4 @@
+import { Style, PageTitle } from "style.slint";
 import { HorizontalBox, Button } from "std-widgets.slint";
 
 // Title row of a config form page: Discard and Save.
@@ -10,16 +11,10 @@ export component FormHeader inherits HorizontalBox {
     callback discard();
     padding: 0px;
     spacing: 8px;
-    Text {
-        text: root.title;
-        font-weight: 700;
-        font-size: 16px;
-        vertical-alignment: center;
-        horizontal-stretch: 1;
-    }
-    if root.saving: Text {
-        text: "Saving...";
-        color: #888888;
+    PageTitle { text: root.title; }
+    if root.saving || root.dirty: Text {
+        text: root.saving ? "Saving..." : "Unsaved changes";
+        color: Style.secondary;
         vertical-alignment: center;
     }
     Button {
@@ -48,25 +43,25 @@ export component FormStatus inherits VerticalLayout {
 
     if !root.loaded: Text {
         text: "Loading configuration...";
-        color: #888888;
+        color: Style.secondary;
     }
     if root.loaded && root.unavailable != "": HorizontalLayout {
         spacing: 6px;
         Text {
             text: "The form cannot read the configuration: " + root.unavailable + ".";
-            color: #cc0000;
+            color: Style.error;
             wrap: word-wrap;
             horizontal-stretch: 1;
         }
         TouchArea {
             mouse-cursor: pointer;
             clicked => { root.open_advanced(); }
-            Text { text: "Fix the config in Advanced."; color: #4a90d9; }
+            Text { text: "Open Configuration editor"; color: Style.link; }
         }
     }
     if root.loaded && root.unavailable == "" && root.editor_dirty: Text {
-        text: "The YAML editor has unsaved changes. Save or discard them in Advanced first.";
-        color: #888888;
+        text: "Save or discard changes in the Configuration editor first.";
+        color: Style.secondary;
         wrap: word-wrap;
     }
     if root.loaded && root.unavailable == "" && root.readonly != "": VerticalLayout {
@@ -75,26 +70,26 @@ export component FormStatus inherits VerticalLayout {
             spacing: 6px;
             Text {
                 text: root.readonly;
-                color: #888888;
+                color: Style.secondary;
                 wrap: word-wrap;
                 horizontal-stretch: 1;
             }
             TouchArea {
                 mouse-cursor: pointer;
                 clicked => { root.open_advanced(); }
-                Text { text: "Edit it in Advanced."; color: #4a90d9; }
+                Text { text: "Open Configuration editor"; color: Style.link; }
             }
         }
         if root.raw != "": Text {
             text: root.raw;
-            color: #888888;
+            color: Style.secondary;
             font-size: 12px;
             wrap: word-wrap;
         }
     }
     if root.error != "": Text {
         text: root.error;
-        color: #cc0000;
+        color: Style.error;
         wrap: word-wrap;
     }
 }

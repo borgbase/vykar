@@ -21,17 +21,17 @@ use crate::{FormState, MainWindow, Page, RepoSettingsValues};
 pub(crate) const NO_SELECTION: &str = "No repository is selected.";
 pub(crate) const NOT_FOUND: &str = "This repository is no longer in the configuration file.";
 pub(crate) const DISAGREE: &str = "The configuration file and the loaded repositories disagree. \
-                                   Reload the configuration in Advanced.";
+                                   Reload the configuration in the Configuration editor.";
 pub(crate) const UNAVAILABLE: &str = "The configuration is not available.";
 pub(crate) const SELECTION_CHANGED: &str =
     "The selection changed; check the values and save again.";
-const SFTP_READ_ONLY: &str = "SFTP connection settings are edited in Advanced.";
+const SFTP_READ_ONLY: &str = "SFTP connection settings are edited in the Configuration editor.";
 const UNKNOWN_READ_ONLY: &str = "The repository URL could not be classified (it may come from an \
                                  environment variable), so its connection settings are edited in \
-                                 Advanced.";
+                                 the Configuration editor.";
 const ENTRY_READ_ONLY: &str = "This repository entry cannot be edited here.";
 const NOT_INHERITABLE: &str = "This repository's encryption block sets its own mode, so it \
-                               cannot use the global settings. Edit it in Advanced.";
+                               cannot use the global settings. Edit it in the Configuration editor.";
 
 /// Backend of a raw (unexpanded) repository URL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,7 +202,7 @@ fn source_index(kind: PassphraseSourceKind) -> i32 {
 fn source_text(kind: PassphraseSourceKind) -> &'static str {
     match kind {
         PassphraseSourceKind::Prompt => "Ask when needed",
-        PassphraseSourceKind::Stored => "Stored in the config file",
+        PassphraseSourceKind::Stored => "Stored in the configuration file",
         PassphraseSourceKind::Command => "From a command",
     }
 }
@@ -358,7 +358,7 @@ pub(crate) fn repo_seed(cfg: &EditableConfig, index: usize) -> Option<RepoSeed> 
     values.comp_level = form.zstd_level.unwrap_or(DEFAULT_ZSTD_LEVEL);
     page.comp_had_level = had_level;
     page.comp_inherited = top.map_or_else(
-        || "(see the config file)".to_string(),
+        || "(see the configuration file)".to_string(),
         |f| compression_text(&f),
     );
 
@@ -419,7 +419,7 @@ fn encryption_edit(
             if p != bs.passphrase && contains_placeholder(p) {
                 return Err(
                     "The passphrase contains a ${...} placeholder, which Vykar would \
-                            replace from the environment. Set it in Advanced if that is intended."
+                            replace from the environment. Set it in the Configuration editor if that is intended."
                         .into(),
                 );
             }
@@ -433,7 +433,7 @@ fn encryption_edit(
             if c != bs.passcommand && contains_placeholder(c) {
                 return Err(
                     "The command contains a ${...} placeholder, which Vykar would \
-                            replace from the environment. Set it in Advanced if that is intended."
+                            replace from the environment. Set it in the Configuration editor if that is intended."
                         .into(),
                 );
             }
@@ -833,7 +833,7 @@ repositories:
         assert_eq!(seed.values.enc_source, 1);
         assert_eq!(seed.secrets.passphrase, "");
         assert_eq!(seed.page.mode, "aes256gcm (global setting)");
-        assert_eq!(seed.page.enc_inherited, "Stored in the config file");
+        assert_eq!(seed.page.enc_inherited, "Stored in the configuration file");
         let form = form_with(&seed, |v, s| {
             v.enc_inherit = false;
             s.passphrase = "pw".into();

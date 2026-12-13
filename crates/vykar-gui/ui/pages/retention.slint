@@ -1,3 +1,4 @@
+import { Style } from "../components/style.slint";
 import { VerticalBox, HorizontalBox, CheckBox, SpinBox, LineEdit, ScrollView } from "std-widgets.slint";
 import { FormState } from "../components/config_forms.slint";
 import { FormHeader, FormStatus } from "../components/form_header.slint";
@@ -19,7 +20,7 @@ export component RetentionPage inherits Rectangle {
         spacing: 8px;
 
         FormHeader {
-            title: "Retention";
+            title: "Snapshot retention";
             dirty: FormState.retention != FormState.retention_baseline;
             can_save: self.dirty && root.editable && !root.editor_dirty && !FormState.any_saving;
             saving: FormState.retention_saving;
@@ -40,18 +41,22 @@ export component RetentionPage inherits Rectangle {
         if FormState.loaded && FormState.unavailable == "": ScrollView {
             vertical-stretch: 1;
             VerticalLayout {
+                padding-right: 10px;
                 spacing: 10px;
                 alignment: start;
 
+                Text { text: "Choose which snapshots to keep."; font-weight: 700; }
                 Text {
-                    text: "Retention rules decide which snapshots prune keeps; prune deletes every other snapshot. Prune runs when you click Prune on the Snapshots page and as a step of each full backup cycle (scheduled runs and Back up all in the tray). Backing up a single repository or source does not prune. A rule set to 0 keeps nothing for that period, and prune refuses to run when the rules would delete every snapshot.";
-                    color: #888888;
-                    font-size: 12px;
+                    text: "Pruning deletes snapshots outside these rules. It runs during scheduled cycles, Back up all and when you choose Prune on the Snapshots page. Backing up one source or repository skips pruning.";
                     wrap: word-wrap;
                 }
-
                 if root.no_rules: Text {
-                    text: "No rules are set: prune keeps every snapshot. The Prune button reports that no retention rules are configured, and backup cycles skip the prune step unless a source sets its own rules.";
+                    text: "Without rules, Vykar keeps all snapshots unless custom rules apply.";
+                    wrap: word-wrap;
+                }
+                if !root.no_rules: Text {
+                    text: "Zero keeps nothing for that period. Vykar refuses to prune if it would delete every snapshot.";
+                    color: Style.secondary;
                     wrap: word-wrap;
                 }
 
@@ -69,7 +74,7 @@ export component RetentionPage inherits Rectangle {
                             maximum: 2147483647;
                             enabled: root.editable && FormState.ret_last_on;
                         }
-                        Text { text: "snapshots"; color: #888888; vertical-alignment: center; }
+                        Text { text: "snapshots"; color: Style.secondary; vertical-alignment: center; }
                     }
                     Row {
                         CheckBox {
@@ -83,7 +88,7 @@ export component RetentionPage inherits Rectangle {
                             maximum: 2147483647;
                             enabled: root.editable && FormState.ret_hourly_on;
                         }
-                        Text { text: "hours"; color: #888888; vertical-alignment: center; }
+                        Text { text: "hours"; color: Style.secondary; vertical-alignment: center; }
                     }
                     Row {
                         CheckBox {
@@ -97,7 +102,7 @@ export component RetentionPage inherits Rectangle {
                             maximum: 2147483647;
                             enabled: root.editable && FormState.ret_daily_on;
                         }
-                        Text { text: "days"; color: #888888; vertical-alignment: center; }
+                        Text { text: "days"; color: Style.secondary; vertical-alignment: center; }
                     }
                     Row {
                         CheckBox {
@@ -111,7 +116,7 @@ export component RetentionPage inherits Rectangle {
                             maximum: 2147483647;
                             enabled: root.editable && FormState.ret_weekly_on;
                         }
-                        Text { text: "weeks"; color: #888888; vertical-alignment: center; }
+                        Text { text: "weeks"; color: Style.secondary; vertical-alignment: center; }
                     }
                     Row {
                         CheckBox {
@@ -125,7 +130,7 @@ export component RetentionPage inherits Rectangle {
                             maximum: 2147483647;
                             enabled: root.editable && FormState.ret_monthly_on;
                         }
-                        Text { text: "months"; color: #888888; vertical-alignment: center; }
+                        Text { text: "months"; color: Style.secondary; vertical-alignment: center; }
                     }
                     Row {
                         CheckBox {
@@ -139,7 +144,7 @@ export component RetentionPage inherits Rectangle {
                             maximum: 2147483647;
                             enabled: root.editable && FormState.ret_yearly_on;
                         }
-                        Text { text: "years"; color: #888888; vertical-alignment: center; }
+                        Text { text: "years"; color: Style.secondary; vertical-alignment: center; }
                     }
                     Row {
                         Text { text: "Keep everything within"; vertical-alignment: center; }
@@ -150,7 +155,7 @@ export component RetentionPage inherits Rectangle {
                         }
                         Text {
                             text: "h, d, w, m (months), y; a plain number means days.";
-                            color: #888888;
+                            color: Style.secondary;
                             vertical-alignment: center;
                         }
                     }
@@ -158,10 +163,10 @@ export component RetentionPage inherits Rectangle {
 
                 if FormState.retention_overrides.length > 0: VerticalLayout {
                     spacing: 4px;
-                    Text { text: "Overridden by"; font-weight: 700; }
+                    Text { text: "Custom retention rules"; font-weight: 700; }
                     Text {
                         text: "These use their own retention rules instead:";
-                        color: #888888;
+                        color: Style.secondary;
                         wrap: word-wrap;
                     }
                     for item in FormState.retention_overrides: HorizontalLayout {
@@ -171,7 +176,7 @@ export component RetentionPage inherits Rectangle {
                             clicked => { root.override_clicked(item.name, item.is_source); }
                             Text {
                                 text: item.name + (item.is_source ? " (source)" : " (repository)");
-                                color: #4a90d9;
+                                color: Style.link;
                             }
                         }
                     }

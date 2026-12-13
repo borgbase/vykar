@@ -1,3 +1,4 @@
+import { Style, PageTitle } from "../components/style.slint";
 import { VerticalBox, HorizontalBox, Button, TextEdit } from "std-widgets.slint";
 
 export component AdvancedPage inherits Rectangle {
@@ -24,12 +25,11 @@ export component AdvancedPage inherits Rectangle {
         HorizontalBox {
             padding: 0px;
             spacing: 8px;
-            Text {
-                text: "Advanced Config";
+            PageTitle { text: "Configuration editor"; }
+            if root.editor_dirty: Text {
+                text: "Unsaved changes";
+                color: Style.secondary;
                 vertical-alignment: center;
-                font-weight: 700;
-                font-size: 16px;
-                horizontal-stretch: 1;
             }
             // Config editing stays available even while an operation runs
             // (e.g. startup repo probing on an unreachable repo). Worker
@@ -41,12 +41,12 @@ export component AdvancedPage inherits Rectangle {
                 clicked => { root.reload_config_clicked(); }
             }
             Button {
-                text: "Discard Changes";
+                text: "Discard changes";
                 enabled: root.editor_dirty;
                 clicked => { root.discard_clicked(); }
             }
             Button {
-                text: "Save and Apply";
+                text: "Save and apply";
                 primary: true;
                 enabled: root.editor_dirty && !root.form_save_pending;
                 clicked => { root.save_clicked(); }
@@ -56,25 +56,25 @@ export component AdvancedPage inherits Rectangle {
         HorizontalBox {
             padding: 0px;
             spacing: 8px;
-            Text { text: "Config:"; vertical-alignment: center; font-weight: 700; }
+            Text { text: "Configuration:"; vertical-alignment: center; font-weight: 700; }
             TouchArea {
                 max-width: parent.width * 0.6;
                 mouse-cursor: pointer;
                 clicked => { root.open_config_clicked(); }
-                Text { text: root.config_path; color: #4a90d9; vertical-alignment: center; overflow: elide; }
+                Text { text: root.config_path; color: Style.link; vertical-alignment: center; overflow: elide; }
             }
             TouchArea {
                 mouse-cursor: pointer;
                 clicked => { root.switch_config_clicked(); }
-                Text { text: "(Change)"; color: #4a90d9; vertical-alignment: center; font-size: 12px; }
+                Text { text: "(Change)"; color: Style.link; vertical-alignment: center; font-size: 12px; }
             }
             Rectangle { horizontal-stretch: 1; }
         }
 
         Text {
-            text: "Edit Vykar's YAML config below for quick changes, or click the path above to open it in your system editor (recommended for larger edits — gives you syntax highlighting and search).";
+            text: "Edit the YAML here or click the path to open it in your system editor.";
             wrap: word-wrap;
-            color: #888888;
+            color: Style.secondary;
             font-size: 12px;
         }
         TextEdit {
@@ -90,12 +90,12 @@ export component AdvancedPage inherits Rectangle {
         }
         if root.form_save_pending: Text {
             text: "A form save is pending; the editor is read-only until it finishes.";
-            color: #888888;
+            color: Style.secondary;
             wrap: word-wrap;
         }
         if root.editor_status != "": Text {
             text: root.editor_status;
-            color: #cc0000;
+            color: Style.error;
             wrap: word-wrap;
         }
     }

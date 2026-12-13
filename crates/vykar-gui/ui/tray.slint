@@ -34,14 +34,14 @@ export component VykarTray inherits SystemTrayIcon {
         }
 
         MenuItem {
-            title: "Full Backup Cycle";
+            title: "Back up all";
             activated => {
                 run-all-clicked();
             }
         }
 
         Menu {
-            title: "Backup Source";
+            title: "Back up source";
             for label in source-labels: MenuItem {
                 title: label;
                 activated => {
@@ -52,7 +52,7 @@ export component VykarTray inherits SystemTrayIcon {
 
         // Hidden rather than disabled: macOS ignores `enabled` on tray menus.
         if operation-busy: MenuItem {
-            title: "Cancel Backup";
+            title: "Cancel backup";
             activated => {
                 cancel-clicked();
             }

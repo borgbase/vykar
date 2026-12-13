@@ -1,52 +1,89 @@
-import { VerticalBox, HorizontalBox, Button, ScrollView, Palette } from "std-widgets.slint";
+import { Style, PageTitle } from "../components/style.slint";
+import { VerticalBox, Button, ScrollView, Palette } from "std-widgets.slint";
 import { RepoInfo, SourceInfo } from "../components/types.slint";
-import { AdvancedNote } from "../components/advanced_note.slint";
 import { FormState } from "../components/config_forms.slint";
 
-// A clickable list row with hover and pressed feedback.
-component ClickRow inherits Rectangle {
-    callback clicked();
-
-    min-height: 40px;
-    border-radius: 4px;
-
-    states [
-        pressed when touch.pressed: {
-            state.opacity: 0.30;
-        }
-        hover when touch.has-hover: {
-            state.opacity: 0.12;
-        }
-    ]
-
-    state := Rectangle {
-        opacity: 0;
-        background: Palette.foreground;
-        border-radius: 4px;
-        animate opacity { duration: 120ms; }
-    }
-
-    @children
-
-    touch := TouchArea {
-        width: 100%;
-        height: 100%;
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
+component SectionHeader inherits Text {
+    font-weight: 700;
+    font-size: 16px;
 }
 
-component SectionHeader inherits HorizontalLayout {
-    in property <string> title;
-    spacing: 8px;
-    Text {
-        text: root.title;
-        font-weight: 700;
-        font-size: 16px;
-        vertical-alignment: center;
+// Keep the navigation and backup targets in separate layout cells.
+// Reserve the same trailing column in every section so values line up.
+component OverviewRow inherits HorizontalLayout {
+    in property <string> name;
+    in property <string> detail;
+    in property <string> status;
+    in property <string> note;
+    in property <bool> failed;
+    in property <bool> can_backup;
+    in property <bool> automation;
+    callback open();
+    callback backup();
+
+    min-height: 40px;
+    property <length> action_width: 92px;
+    spacing: root.automation ? 0px : 8px;
+    Rectangle {
         horizontal-stretch: 1;
+        Rectangle {
+            opacity: touch.pressed ? 0.30 : touch.has-hover ? 0.12 : 0;
+            background: Palette.foreground;
+            border-radius: 4px;
+            animate opacity { duration: 120ms; }
+        }
+        HorizontalLayout {
+            padding: 8px;
+            spacing: 12px;
+            VerticalLayout {
+                width: 45%;
+                spacing: 3px;
+                alignment: center;
+                Text {
+                    text: root.failed ? "⚠  " + root.name : root.name;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+                if root.detail != "": Text { text: root.detail; color: Style.secondary; overflow: elide; }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 3px;
+                Text {
+                    text: root.status;
+                    color: root.failed ? Style.error : Palette.foreground;
+                    wrap: word-wrap;
+                }
+                if root.note != "": Text { text: root.note; color: Style.secondary; wrap: word-wrap; }
+            }
+        }
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.open(); }
+        }
     }
-    @children
+    if root.automation: TouchArea {
+        width: root.action_width + 8px;
+        mouse-cursor: pointer;
+        clicked => { root.open(); }
+        Text {
+            text: "›";
+            color: Style.link;
+            font-size: 18px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+    if !root.automation: VerticalLayout {
+        width: root.action_width;
+        alignment: center;
+        Button {
+            text: "Back up";
+            enabled: root.can_backup;
+            clicked => { root.backup(); }
+        }
+    }
 }
 
 // The top-level Overview: every repository and source at a glance.
@@ -56,17 +93,10 @@ export component HomePage inherits Rectangle {
     in property <[SourceInfo]> source_model;
     in property <[string]> sources_pending;
     in property <string> config_path;
-    in property <bool> can_add_source;
-    in property <string> add_source_blocked;
-    in property <bool> can_add_repository;
-    in property <string> add_repository_blocked;
-    in property <string> add_repository_waiting;
     in property <string> schedule_brief;
     in property <bool> operation_busy;
     callback open_repo(int);
     callback open_source(/* label */ string);
-    callback add_repository();
-    callback add_source();
     callback open_advanced();
     callback open_schedule();
     callback open_retention();
@@ -78,10 +108,18 @@ export component HomePage inherits Rectangle {
         padding: 12px;
 
         HorizontalLayout {
-            alignment: end;
+            spacing: 12px;
+            PageTitle { text: "Overview"; min-width: 100px; }
+            if root.repo_model.length > 0: Text {
+                text: "This can also prune snapshots and compact repositories.";
+                color: Style.secondary;
+                vertical-alignment: center;
+                horizontal-alignment: right;
+                wrap: word-wrap;
+            }
             Button {
-                text: "Full Backup Cycle";
-                primary: true;
+                text: "Back up all";
+                primary: root.repo_model.length > 0;
                 enabled: !root.operation_busy && root.repo_model.length > 0;
                 clicked => { root.backup_all(); }
             }
@@ -92,30 +130,15 @@ export component HomePage inherits Rectangle {
             VerticalLayout {
                 alignment: start;
                 spacing: 16px;
+                padding-right: 10px; // Leave room for overlay scrollbars beside row actions.
 
                 // Repositories
                 VerticalLayout {
                     spacing: 6px;
-                    SectionHeader {
-                        title: "Repositories";
-                        Button {
-                            text: "Add repository";
-                            enabled: root.can_add_repository;
-                            clicked => { root.add_repository(); }
-                        }
-                    }
-                    if root.add_repository_blocked != "": AdvancedNote {
-                        text: root.add_repository_blocked;
-                        open_advanced => { root.open_advanced(); }
-                    }
-                    if root.add_repository_blocked == "" && root.add_repository_waiting != "": Text {
-                        text: root.add_repository_waiting;
-                        color: #888888;
-                        wrap: word-wrap;
-                    }
+                    SectionHeader { text: "Repositories"; }
                     if root.repo_loading: Text {
                         text: "Loading...";
-                        color: #888888;
+                        color: Style.secondary;
                     }
                     if !root.repo_loading && root.repo_model.length == 0: VerticalLayout {
                         spacing: 6px;
@@ -124,136 +147,48 @@ export component HomePage inherits Rectangle {
                             font-weight: 700;
                         }
                         Text {
-                            text: "Vykar backs up your files to one or more repositories.";
-                            color: #888888;
+                            text: "Choose + Add repository in the sidebar to select a backup destination.";
+                            color: Style.secondary;
                             wrap: word-wrap;
                         }
                         if root.config_path != "": Text {
                             text: "Configuration file:\n" + root.config_path;
                             font-size: 12px;
-                            color: #888888;
+                            color: Style.secondary;
                             wrap: word-wrap;
                         }
                         HorizontalLayout {
                             alignment: start;
-                            spacing: 8px;
                             Button {
-                                text: "Add repository";
-                                primary: true;
-                                enabled: root.can_add_repository;
-                                clicked => { root.add_repository(); }
-                            }
-                            Button {
-                                text: "Edit configuration";
+                                text: "Configuration editor";
                                 clicked => { root.open_advanced(); }
                             }
                         }
                     }
-                    for repo[idx] in root.repo_model: HorizontalLayout {
-                        spacing: 8px;
-                        VerticalLayout {
-                            alignment: center;
-                            Button {
-                                text: "Backup";
-                                enabled: !root.operation_busy && !repo.has_error;
-                                clicked => { root.backup_repo(idx); }
-                            }
-                        }
-                        ClickRow {
-                            horizontal-stretch: 1;
-                            clicked => { root.open_repo(idx); }
-                            HorizontalLayout {
-                                padding: 8px;
-                                spacing: 12px;
-                                VerticalLayout {
-                                    horizontal-stretch: 1;
-                                    Text {
-                                        text: repo.has_error ? "⚠  " + repo.name : repo.name;
-                                        font-weight: 700;
-                                        overflow: elide;
-                                    }
-                                    Text {
-                                        text: repo.url;
-                                        color: #888888;
-                                        font-size: 11px;
-                                        overflow: elide;
-                                    }
-                                }
-                                VerticalLayout {
-                                    horizontal-stretch: 0;
-                                    min-width: 160px;
-                                    max-width: 260px;
-                                    if repo.has_error: Text {
-                                        text: repo.error;
-                                        color: #cc0000;
-                                        font-size: 11px;
-                                        overflow: elide;
-                                    }
-                                    if !repo.has_error: Text {
-                                        text: repo.snapshots + " snapshots";
-                                        overflow: elide;
-                                    }
-                                    if !repo.has_error: Text {
-                                        text: "Last: " + repo.last_snapshot;
-                                        color: #888888;
-                                        font-size: 11px;
-                                        overflow: elide;
-                                    }
-                                }
-                            }
-                        }
+                    for repo[idx] in root.repo_model: OverviewRow {
+                        name: repo.name;
+                        detail: repo.url;
+                        failed: repo.has_error;
+                        status: repo.has_error ? repo.error
+                            : repo.snapshots == "1" ? "1 snapshot" : repo.snapshots + " snapshots";
+                        note: repo.has_error ? "" : "Last snapshot: " + repo.last_snapshot;
+                        can_backup: !root.operation_busy && !repo.has_error;
+                        open => { root.open_repo(idx); }
+                        backup => { root.backup_repo(idx); }
                     }
                 }
 
                 // Sources
                 VerticalLayout {
                     spacing: 6px;
-                    SectionHeader {
-                        title: "Sources";
-                        Button {
-                            text: "Add source";
-                            enabled: root.can_add_source;
-                            clicked => { root.add_source(); }
-                        }
-                    }
-                    if root.add_source_blocked != "": AdvancedNote {
-                        text: root.add_source_blocked;
-                        open_advanced => { root.open_advanced(); }
-                    }
-                    for source in root.source_model: HorizontalLayout {
-                        spacing: 8px;
-                        VerticalLayout {
-                            alignment: center;
-                            Button {
-                                text: "Backup";
-                                enabled: !root.operation_busy;
-                                clicked => { root.backup_source(source.label); }
-                            }
-                        }
-                        ClickRow {
-                            horizontal-stretch: 1;
-                            clicked => { root.open_source(source.label); }
-                            VerticalLayout {
-                                padding: 8px;
-                                Text {
-                                    text: source.label;
-                                    font-weight: 700;
-                                    overflow: elide;
-                                }
-                                Text {
-                                    text: source.paths;
-                                    color: #888888;
-                                    font-size: 11px;
-                                    overflow: elide;
-                                }
-                                Text {
-                                    text: "Repos: " + source.target_repos;
-                                    color: #888888;
-                                    font-size: 11px;
-                                    overflow: elide;
-                                }
-                            }
-                        }
+                    SectionHeader { text: "Sources"; }
+                    for source in root.source_model: OverviewRow {
+                        name: source.label;
+                        detail: source.paths;
+                        status: source.target_repos == "(all)" ? "All repositories" : source.target_repos;
+                        can_backup: !root.operation_busy;
+                        open => { root.open_source(source.label); }
+                        backup => { root.backup_source(source.label); }
                     }
                     if root.source_model.length == 0 && root.sources_pending.length == 0 && !root.repo_loading: VerticalLayout {
                         spacing: 4px;
@@ -262,72 +197,47 @@ export component HomePage inherits Rectangle {
                             font-weight: 700;
                         }
                         Text {
-                            text: "Add the folders you want to back up.";
-                            color: #888888;
+                            text: "Choose + Add source in the sidebar to select folders to back up.";
+                            color: Style.secondary;
                         }
                     }
                     if root.source_model.length == 0 && root.sources_pending.length > 0: VerticalLayout {
                         spacing: 4px;
                         Text {
                             text: "Sources take effect once a repository is added:";
-                            color: #888888;
+                            color: Style.secondary;
                             wrap: word-wrap;
                         }
                         for line in root.sources_pending: Text {
                             text: line;
-                            font-size: 11px;
+                            font-size: 12px;
                             overflow: elide;
                         }
                     }
                 }
 
-                // Schedule
                 VerticalLayout {
                     spacing: 6px;
-                    SectionHeader { title: "Schedule"; }
-                    ClickRow {
-                        clicked => { root.open_schedule(); }
-                        VerticalLayout {
-                            padding: 8px;
-                            Text {
-                                text: root.schedule_brief;
-                                overflow: elide;
-                            }
-                            if FormState.schedule_overrides.length > 0: Text {
-                                text: FormState.schedule_overrides.length == 1
-                                    ? "1 repository uses its own schedule"
-                                    : FormState.schedule_overrides.length + " repositories use their own schedule";
-                                color: #888888;
-                                font-size: 11px;
-                                overflow: elide;
-                            }
-                        }
+                    SectionHeader { text: "Automation"; }
+                    OverviewRow {
+                        automation: true;
+                        name: "Schedule";
+                        status: root.schedule_brief;
+                        note: FormState.schedule_overrides.length == 0 ? ""
+                            : FormState.schedule_overrides.length == 1 ? "1 repository uses a custom schedule"
+                            : FormState.schedule_overrides.length + " repositories use custom schedules";
+                        open => { root.open_schedule(); }
                     }
-                }
-
-                // Retention
-                VerticalLayout {
-                    spacing: 6px;
-                    SectionHeader { title: "Retention"; }
-                    ClickRow {
-                        clicked => { root.open_retention(); }
-                        VerticalLayout {
-                            padding: 8px;
-                            Text {
-                                text: !FormState.loaded ? "Loading..."
-                                    : FormState.unavailable != "" ? "The configuration could not be read."
-                                    : FormState.retention_brief;
-                                overflow: elide;
-                            }
-                            if FormState.retention_overrides.length > 0: Text {
-                                text: FormState.retention_overrides.length == 1
-                                    ? "1 repository or source uses its own rules"
-                                    : FormState.retention_overrides.length + " repositories or sources use their own rules";
-                                color: #888888;
-                                font-size: 11px;
-                                overflow: elide;
-                            }
-                        }
+                    OverviewRow {
+                        automation: true;
+                        name: "Snapshot retention";
+                        status: !FormState.loaded ? "Loading..."
+                            : FormState.unavailable != "" ? "The configuration could not be read."
+                            : FormState.retention_brief;
+                        note: FormState.retention_overrides.length == 0 ? ""
+                            : FormState.retention_overrides.length == 1 ? "1 repository or source uses custom rules"
+                            : FormState.retention_overrides.length + " repositories or sources use custom rules";
+                        open => { root.open_retention(); }
                     }
                 }
             }

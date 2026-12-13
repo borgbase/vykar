@@ -71,11 +71,7 @@ fn startup(ctx: &mut WorkerContext) {
         after_backup: false,
     });
 
-    let schedule_brief = rebuild_scheduler_state(ctx, true);
-    let _ = ctx.ui_tx.send(UiEvent::ConfigInfo {
-        path: ctx.config_display_path.display().to_string(),
-        schedule_brief,
-    });
+    rebuild_scheduler_state(ctx, true);
 
     send_structured_data(&ctx.ui_tx, &ctx.runtime.repos);
 
@@ -110,11 +106,9 @@ fn startup(ctx: &mut WorkerContext) {
     }
 }
 
-/// Rebuild the scheduler's per-repo entries from `ctx.runtime.repos` and return
-/// the brief for the Summary page's schedule card. Shared by startup and config
-/// reload so the two cannot drift apart. `honor_on_startup` is true only at startup: a
-/// reload must not re-trigger a repo's `on_startup` run.
-pub(super) fn rebuild_scheduler_state(ctx: &mut WorkerContext, honor_on_startup: bool) -> String {
+/// Refresh the scheduler and publish the same resolved configuration to the UI.
+/// A reload must not re-trigger a repository's on-startup run.
+fn rebuild_scheduler_state(ctx: &mut WorkerContext, honor_on_startup: bool) {
     let schedules: Vec<&vykar_core::config::ScheduleConfig> = ctx
         .runtime
         .repos
@@ -141,11 +135,21 @@ pub(super) fn rebuild_scheduler_state(ctx: &mut WorkerContext, honor_on_startup:
     scheduler::send_cadence_errors(&ctx.ui_tx, cadence_errors);
     let _ = ctx.sched_notify_tx.try_send(());
 
-    if ctx.scheduler_lock_held {
-        app::scheduler::repos_schedule_brief(&schedules, paused)
-    } else {
-        "Off".to_string()
-    }
+    // The configuration still applies when another process holds the scheduler lock.
+    let repo_schedules = ctx
+        .runtime
+        .repos
+        .iter()
+        .map(|repo| {
+            let brief = app::scheduler::schedule_brief(&repo.config.schedule, false);
+            (repo.label_or_url().to_string(), brief.into())
+        })
+        .collect();
+    let _ = ctx.ui_tx.send(UiEvent::ConfigInfo {
+        path: ctx.config_display_path.display().to_string(),
+        schedule_brief: app::scheduler::repos_schedule_brief(&schedules, false),
+        repo_schedules,
+    });
 }
 
 #[allow(clippy::too_many_arguments)]

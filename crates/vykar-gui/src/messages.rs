@@ -324,6 +324,8 @@ pub(crate) enum UiEvent {
     ConfigInfo {
         path: String,
         schedule_brief: String,
+        /// Resolved cadences by repository name, independent of probe order.
+        repo_schedules: std::collections::HashMap<String, SharedString>,
     },
     RepoNames(Vec<SharedString>),
     RepoModelData {

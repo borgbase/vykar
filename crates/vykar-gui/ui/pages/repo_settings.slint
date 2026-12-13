@@ -1,3 +1,4 @@
+import { Style } from "../components/style.slint";
 import { VerticalBox, HorizontalBox, Button, CheckBox, ComboBox, GroupBox, LineEdit, ScrollView, SpinBox } from "std-widgets.slint";
 import { RepoInfo } from "../components/types.slint";
 import { FormState } from "../components/config_forms.slint";
@@ -6,12 +7,12 @@ import { RepoErrorBanner } from "../components/repo_banner.slint";
 import { AdvancedNote } from "../components/advanced_note.slint";
 
 component Note inherits Text {
-    color: #888888;
+    color: Style.secondary;
     font-size: 12px;
     wrap: word-wrap;
 }
 
-// Settings of the selected repository's entry in the config file.
+// Settings of the selected repository's entry in the configuration file.
 export component RepoSettingsPage inherits Rectangle {
     in property <RepoInfo> repo;
     in property <bool> editor_dirty;
@@ -32,7 +33,7 @@ export component RepoSettingsPage inherits Rectangle {
         spacing: 8px;
 
         FormHeader {
-            title: "Settings";
+            title: root.repo.name + " — Repository settings";
             dirty: FormState.repo_settings_dirty;
             can_save: self.dirty && root.editable && !root.editor_dirty && !FormState.any_saving;
             saving: FormState.repo_settings_saving;
@@ -58,13 +59,14 @@ export component RepoSettingsPage inherits Rectangle {
 
         if FormState.rs_missing != "": Text {
             text: FormState.rs_missing;
-            color: #888888;
+            color: Style.secondary;
             wrap: word-wrap;
         }
 
         ScrollView {
             vertical-stretch: 1;
             VerticalLayout {
+                padding-right: 10px;
                 alignment: start;
                 spacing: 10px;
 
@@ -75,15 +77,15 @@ export component RepoSettingsPage inherits Rectangle {
                         GridLayout {
                             spacing: 8px;
                             Row {
-                                Text { text: "Type"; color: #888888; }
+                                Text { text: "Type"; color: Style.secondary; }
                                 Text { text: FormState.rs_backend; }
                             }
                             Row {
-                                Text { text: "URL"; color: #888888; }
+                                Text { text: "URL"; color: Style.secondary; }
                                 Text { text: FormState.rs_url; wrap: word-wrap; horizontal-stretch: 1; }
                             }
                             Row {
-                                Text { text: "Label"; color: #888888; }
+                                Text { text: "Label"; color: Style.secondary; }
                                 Text {
                                     text: FormState.rs_label == "" ? "(none: the URL is the name)" : FormState.rs_label;
                                     wrap: word-wrap;
@@ -91,7 +93,7 @@ export component RepoSettingsPage inherits Rectangle {
                             }
                         }
                         AdvancedNote {
-                            text: "The URL and label are changed in Advanced: a new URL is a different repository, and the label is how sources, the schedule and this window refer to it.";
+                            text: "The URL and label are changed in the Configuration editor: a new URL is a different repository, and the label is how sources, the schedule and this window refer to it.";
                             open_advanced => { root.open_advanced(); }
                         }
                     }
@@ -175,7 +177,7 @@ export component RepoSettingsPage inherits Rectangle {
                             alignment: start;
                             Text { text: "Passphrase"; vertical-alignment: center; }
                             ComboBox {
-                                model: ["Ask when needed", "Stored in config file", "Command"];
+                                model: ["Ask when needed", "Stored in the configuration file", "Command"];
                                 current-index <=> FormState.rs_enc_source;
                                 enabled: root.encryption_editable;
                             }
@@ -248,7 +250,7 @@ export component RepoSettingsPage inherits Rectangle {
                         HorizontalLayout {
                             spacing: 8px;
                             Button {
-                                text: "Clear Sessions";
+                                text: "Clear sessions";
                                 enabled: !root.operation_busy && root.repo.name != "";
                                 clicked => { root.clear_sessions_clicked(); }
                             }
@@ -258,6 +260,13 @@ export component RepoSettingsPage inherits Rectangle {
                                 horizontal-stretch: 1;
                             }
                         }
+                    }
+                }
+
+                GroupBox {
+                    title: "Repository removal";
+                    VerticalLayout {
+                        spacing: 6px;
                         HorizontalLayout {
                             spacing: 8px;
                             Button {
@@ -267,7 +276,7 @@ export component RepoSettingsPage inherits Rectangle {
                                 clicked => { FormState.remove_repository(); }
                             }
                             Note {
-                                text: "Removes this entry from the config file. No backup data is deleted.";
+                                text: "Removes this entry from the configuration file. No backup data is deleted.";
                                 vertical-alignment: center;
                                 horizontal-stretch: 1;
                             }

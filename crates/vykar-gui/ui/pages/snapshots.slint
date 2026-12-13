@@ -1,3 +1,4 @@
+import { PageTitle } from "../components/style.slint";
 import { VerticalBox, HorizontalBox, Button, StandardTableView, Palette } from "std-widgets.slint";
 
 export component SnapshotsPage inherits Rectangle {
@@ -24,13 +25,7 @@ export component SnapshotsPage inherits Rectangle {
         HorizontalBox {
             padding: 0px;
             spacing: 8px;
-            Text {
-                text: root.repo_name != "" ? "Snapshots: " + root.repo_name : "Snapshots";
-                vertical-alignment: center;
-                font-weight: 700;
-                font-size: 16px;
-                horizontal-stretch: 1;
-            }
+            PageTitle { text: root.repo_name != "" ? root.repo_name + " — Snapshots" : "Snapshots"; }
             Button {
                 text: "Refresh";
                 enabled: !root.operation_busy;
@@ -39,7 +34,6 @@ export component SnapshotsPage inherits Rectangle {
             }
             Button {
                 text: "Prune";
-                primary: true;
                 enabled: !root.operation_busy;
                 clicked => { root.prune_clicked(); }
                 Tooltip { text: @markdown("Delete snapshots that fall outside the retention rules."); }
@@ -83,7 +77,7 @@ export component SnapshotsPage inherits Rectangle {
                     { title: "Host" },
                     { title: "Label" },
                     { title: "Files" },
-                    { title: "Size" },
+                    { title: "Original size", min-width: 100px },
                     { title: "Added" },
                 ];
                 rows: root.snapshot_rows;
@@ -119,26 +113,28 @@ export component SnapshotsPage inherits Rectangle {
             padding: 0px;
             spacing: 8px;
             Button {
-                text: "Restore Selected Snapshot";
+                text: "Restore";
+                primary: true;
                 enabled: !root.operation_busy && root.selected_count == 1;
                 clicked => { root.restore_selected(); }
             }
             Button {
-                text: "Diff Selected";
+                text: "Diff";
                 enabled: !root.operation_busy && root.selected_count == 2;
                 clicked => { root.diff_selected(); }
             }
             Button {
-                text: root.selected_count > 0
-                    ? "Delete " + root.selected_count + " Selected"
-                    : "Delete Selected";
-                enabled: !root.operation_busy && root.selected_count > 0;
-                clicked => { root.delete_selected(); }
-            }
-            Button {
-                text: "Mount Selected";
+                text: "Mount";
                 enabled: !root.operation_busy && !root.is_mount_active && root.selected_count == 1;
                 clicked => { root.mount_selected(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Button {
+                text: root.selected_count > 0
+                    ? "Delete " + root.selected_count + " selected"
+                    : "Delete selected";
+                enabled: !root.operation_busy && root.selected_count > 0;
+                clicked => { root.delete_selected(); }
             }
         }
     }

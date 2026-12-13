@@ -1,6 +1,8 @@
+import { Style } from "components/style.slint";
 import { VerticalBox, HorizontalBox, Button, StandardTableView, Palette } from "std-widgets.slint";
 
 export component DiffWindow inherits Window {
+    default-font-family: Style.ui_font;
     in-out property <string> repo_name;
     in-out property <string> snapshot_a;
     in-out property <string> snapshot_b;
@@ -13,7 +15,7 @@ export component DiffWindow inherits Window {
     callback sort_ascending(int);
     callback sort_descending(int);
 
-    title: "Snapshot Diff";
+    title: "Snapshot diff";
     preferred-width: 950px;
     preferred-height: 600px;
 
@@ -64,8 +66,8 @@ export component DiffWindow inherits Window {
                 columns: [
                     { title: "Change", width: 110px },
                     { title: "Path", horizontal-stretch: 1 },
-                    { title: "Old Size", width: 130px },
-                    { title: "New Size", width: 130px },
+                    { title: "Old size", width: 130px },
+                    { title: "New size", width: 130px },
                     { title: "Delta", width: 130px },
                 ];
                 rows: root.diff_rows;

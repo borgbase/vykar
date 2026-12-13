@@ -137,7 +137,7 @@ pub(super) fn commit_staged(
 pub(super) const STALE_FORM: &str = "The configuration was reloaded while this form was open. \
                           Check the values and save again.";
 pub(super) const CHANGED_ON_DISK: &str = "The config file changed on disk since it was loaded. \
-                               Reload it (Advanced, Reload) and try again.";
+                               Reload it (Configuration editor, Reload) and try again.";
 
 /// Apply a form edit. Sends exactly one ConfigEditResult, whatever happens.
 pub(super) fn handle_edit_config(
@@ -234,7 +234,7 @@ pub(super) fn cleanup_tmp(ctx: &WorkerContext, path: &Path) {
     }
 }
 
-/// "Clear Sessions": the lock files vykar 0.24 or an interrupted upgrade
+/// "Clear sessions": the lock files vykar 0.24 or an interrupted upgrade
 /// left under `locks/`, then every session marker (the user confirmed).
 pub(super) fn handle_clear_repo_sessions(ctx: &mut WorkerContext, repo_name: String) {
     handle_repo_recovery_action(ctx, repo_name, "sessions", |storage| {
@@ -335,17 +335,9 @@ pub(super) fn apply_config(
         ctx.upgrade_offer_closed.clear();
     }
 
-    // A repo-less config (starter template) has no schedule; the scheduler is
-    // switched off and the Summary page shows "Off".
-    let schedule_brief = super::rebuild_scheduler_state(ctx, false);
-
     let canonical = dunce::canonicalize(&config_path).unwrap_or_else(|_| config_path.clone());
     ctx.config_display_path = canonical.clone();
-
-    let _ = ctx.ui_tx.send(UiEvent::ConfigInfo {
-        path: canonical.display().to_string(),
-        schedule_brief,
-    });
+    super::rebuild_scheduler_state(ctx, false);
     send_structured_data(&ctx.ui_tx, &ctx.runtime.repos);
     if scope == ApplyScope::Full {
         let _ = ctx.app_tx.send(AppCommand::FetchAllRepoInfo {
@@ -662,6 +654,43 @@ mod tests {
     }
 
     #[test]
+    fn mixed_schedules_report_each_resolved_cadence_even_with_an_external_scheduler() {
+        let mut h = custom_harness(
+            "repositories:
+  - url: '{repo}'
+    label: nas
+  - url: '{tmp}/usb'
+    label: usb
+    schedule: {enabled: false}
+  - url: '{tmp}/archive'
+    label: archive
+    schedule: {enabled: true, every: 12h}
+encryption: {mode: aes256gcm, passphrase: gui-test}
+schedule: {enabled: true, every: 1h}
+sources:
+  - path: '{tmp}'
+",
+        );
+        h.ctx.scheduler_lock_held = false;
+        super::super::rebuild_scheduler_state(&mut h.ctx, false);
+        let (brief, schedules) = events(&h)
+            .into_iter()
+            .find_map(|event| match event {
+                UiEvent::ConfigInfo {
+                    schedule_brief,
+                    repo_schedules,
+                    ..
+                } => Some((schedule_brief, repo_schedules)),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(brief, "per-repo");
+        assert_eq!(schedules.get("nas").unwrap().as_str(), "1h");
+        assert_eq!(schedules.get("usb").unwrap().as_str(), "Off");
+        assert_eq!(schedules.get("archive").unwrap().as_str(), "12h");
+    }
+
+    #[test]
     fn schedule_edit_wakes_scheduler_without_on_startup() {
         let mut h = base_harness();
         while h.sched_rx.try_recv().is_ok() {}
@@ -685,7 +714,14 @@ mod tests {
         let briefs: Vec<&str> = events
             .iter()
             .filter_map(|e| match e {
-                UiEvent::ConfigInfo { schedule_brief, .. } => Some(schedule_brief.as_str()),
+                UiEvent::ConfigInfo {
+                    schedule_brief,
+                    repo_schedules,
+                    ..
+                } => {
+                    assert_eq!(repo_schedules.get("nas").unwrap().as_str(), "2h");
+                    Some(schedule_brief.as_str())
+                }
                 _ => None,
             })
             .collect();

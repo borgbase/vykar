@@ -6,20 +6,18 @@ use vykar_core::config::ResolvedRepo;
 use crate::messages::{FindSnapshotGroup, RepoInfoData, SourceInfoData, UiEvent};
 use crate::{FindSnapshotGroup as UiFindSnapshotGroup, RepoInfo, SourceInfo};
 
-/// Sole conversion site for the repo-card DTO → Slint `RepoInfo`. Phase 2 adds
-/// `has_error` / `error` fields here.
-impl From<&RepoInfoData> for RepoInfo {
-    fn from(d: &RepoInfoData) -> Self {
-        RepoInfo {
-            name: d.name.clone(),
-            url: d.url.clone(),
-            snapshots: d.snapshots.clone(),
-            last_snapshot: d.last_snapshot.clone(),
-            size: d.size.clone(),
-            has_error: d.has_error,
-            error: d.error.clone(),
-            warning: d.warning.clone(),
-        }
+/// Combine the latest probe with the cadence from the current configuration.
+pub(crate) fn repo_card(d: &RepoInfoData, schedule: SharedString) -> RepoInfo {
+    RepoInfo {
+        name: d.name.clone(),
+        url: d.url.clone(),
+        snapshots: d.snapshots.clone(),
+        last_snapshot: d.last_snapshot.clone(),
+        size: d.size.clone(),
+        schedule,
+        has_error: d.has_error,
+        error: d.error.clone(),
+        warning: d.warning.clone(),
     }
 }
 

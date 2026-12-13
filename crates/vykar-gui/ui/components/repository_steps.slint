@@ -1,16 +1,17 @@
+import { Style } from "style.slint";
 import { Button, CheckBox, ComboBox, LineEdit } from "std-widgets.slint";
 import { FormState } from "config_forms.slint";
 import { AdvancedNote } from "advanced_note.slint";
 
 component Note inherits Text {
-    color: #888888;
+    color: Style.secondary;
     font-size: 12px;
     wrap: word-wrap;
 }
 
 component ErrorLine inherits Text {
     text: FormState.ar_error;
-    color: #cc0000;
+    color: Style.error;
     wrap: word-wrap;
 }
 

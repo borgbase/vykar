@@ -22,7 +22,7 @@ const UNAVAILABLE: &str = "The configuration is not available.";
 const UNMATCHED: &str = "its entry in the configuration file cannot be identified \
     (its label or first folder uses ${...}, or two entries have the same name)";
 const SEVERAL_PLAIN: &str = "This source is made of several plain folder entries; \
-    remove them in Advanced. Saving any change here first turns them into one entry, \
+    remove them in the Configuration editor. Saving any change here first turns them into one entry, \
     which can then be removed.";
 const NO_FOLDERS: &str = "Keep at least one folder.";
 const AT_LEAST_ONE_REPO: &str = "At least one repository must stay selected.";
@@ -35,7 +35,7 @@ const SOME_REPOS: &str = "Backed up only to the checked repositories. Repositori
 const NO_REPOS: &str = "No repository is configured yet. This source is backed up \
     to every repository you add, unless you limit it here later.";
 const UNLABELLED_NOTE: &str = "No label: backs up this source only when all \
-    repositories are selected. Add a label in Advanced to choose it on its own.";
+    repositories are selected. Add a label in the Configuration editor to choose it on its own.";
 const UNKNOWN_NOTE: &str = "Not in the configuration.";
 const OWN: &str = "Set for this source";
 const GLOBAL: &str = "Global setting";

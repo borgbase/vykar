@@ -183,7 +183,7 @@ fn wire_repo_settings(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
         ui,
         app_tx,
         |ui, cb| ui.on_clear_sessions_clicked(cb),
-        "Clear Sessions",
+        "Clear sessions",
         "Clear all session markers for {repo}?\n\nThis can interrupt backups and maintenance running on this or another machine, and also removes lock files left by vykar 0.24. Only continue if you are sure nothing is running.",
         |repo_name| AppCommand::ClearRepoSessions { repo_name },
     );
@@ -242,7 +242,7 @@ fn wire_repo_settings(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
             Err(msg) => return g.set_repo_settings_error(msg.into()),
         };
         let confirmed = tinyfiledialogs::message_box_yes_no(
-            "Remove Repository",
+            "Remove repository",
             &format!(
                 "Remove {name} from the configuration?\n\nNo data is deleted: the repository and its snapshots stay where they are, and you can add it again later with the same URL and passphrase."
             ),
@@ -504,7 +504,7 @@ fn wire_source_form(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
         };
         let revision = live.key.0;
         let confirmed = tinyfiledialogs::message_box_yes_no(
-            "Remove Source",
+            "Remove source",
             &source_form::remove_confirm_text(&label, removal.has_retention),
             tinyfiledialogs::MessageBoxIcon::Question,
             tinyfiledialogs::YesNo::No,
@@ -754,7 +754,7 @@ fn wire_snapshots(ui: &MainWindow, app_tx: &Sender<AppCommand>, ui_tx: &Sender<U
         };
         if let Some(name) = ui_state::current_repo_name(&ui) {
             let confirmed = tinyfiledialogs::message_box_yes_no(
-                "Prune Snapshots",
+                "Prune snapshots",
                 &format!(
                     "Run prune on {name}? This will delete snapshots that fall outside the retention rules for this repository."
                 ),

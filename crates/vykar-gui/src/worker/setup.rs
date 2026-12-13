@@ -35,7 +35,7 @@ const NOT_FOUND_AFTER_CHECK: &str =
 
 fn old_format(from: u32) -> String {
     format!(
-        "This repository uses an older format (v{from}). Add it in Advanced; Vykar then \
+        "This repository uses an older format (v{from}). Add it in the Configuration editor; Vykar then \
          offers to upgrade it."
     )
 }

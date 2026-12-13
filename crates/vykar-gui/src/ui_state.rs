@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use slint::{ComponentHandle, Model, ModelRc, SharedString, StandardListViewItem, VecModel};
@@ -9,7 +10,7 @@ use crate::messages::{
     FormsData, RepoInfoData, SnapshotRowData, SnapshotSelection, SourceInfoData,
 };
 use crate::state;
-use crate::view_models::build_repo_source_model;
+use crate::view_models::{build_repo_source_model, repo_card};
 use crate::{AppData, MainWindow, Page, RepoInfo, SourceInfo, source_form, source_page};
 
 /// Glyph prefixed onto the ID cell when a snapshot row is selected.
@@ -35,6 +36,7 @@ pub(crate) struct UiState {
     recent_snapshot_rows: Rc<VecModel<ModelRc<StandardListViewItem>>>,
     repo_labels: Rc<VecModel<SharedString>>,
     repo_model: Rc<VecModel<RepoInfo>>,
+    repo_schedules: HashMap<String, SharedString>,
     source_model: Rc<VecModel<SourceInfo>>,
     repo_source_model: Rc<VecModel<SourceInfo>>,
     /// The sidebar's sources (`source_page::nav_sources`).
@@ -76,6 +78,7 @@ impl UiState {
             recent_snapshot_rows: Rc::new(VecModel::default()),
             repo_labels: Rc::new(VecModel::default()),
             repo_model: Rc::new(VecModel::default()),
+            repo_schedules: HashMap::new(),
             source_model: Rc::new(VecModel::default()),
             repo_source_model: Rc::new(VecModel::default()),
             source_nav: Rc::new(VecModel::default()),
@@ -91,6 +94,26 @@ impl UiState {
             adding_source: None,
             setup_repo: None,
             auto_open_pending: true,
+        }
+    }
+
+    fn schedule_for(&self, name: &str) -> SharedString {
+        self.repo_schedules
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| "—".into())
+    }
+
+    // Schedule-only edits do not re-probe repositories. Refresh existing cards
+    // immediately and retain the values for future probes and retries.
+    fn update_schedules(&mut self, schedules: HashMap<String, SharedString>) {
+        self.repo_schedules = schedules;
+        for (index, mut row) in self.repo_model.iter().enumerate() {
+            let schedule = self.schedule_for(row.name.as_str());
+            if row.schedule != schedule {
+                row.schedule = schedule;
+                self.repo_model.set_row_data(index, row);
+            }
         }
     }
 
@@ -344,10 +367,17 @@ pub(crate) fn current_repo_name(ui: &MainWindow) -> Option<String> {
     repo_name_at(ui.get_current_repo_index())
 }
 
+pub(crate) fn set_repo_schedules(schedules: HashMap<String, SharedString>) {
+    with_state_mut(|state| state.update_schedules(schedules));
+}
+
 pub(crate) fn replace_repo_model(items: Vec<RepoInfoData>, labels: Vec<SharedString>) {
     with_state_mut(|state| {
         state.repo_labels.set_vec(labels);
-        let repo_rows: Vec<RepoInfo> = items.iter().map(RepoInfo::from).collect();
+        let repo_rows: Vec<RepoInfo> = items
+            .iter()
+            .map(|item| repo_card(item, state.schedule_for(item.name.as_str())))
+            .collect();
         state.repo_model.set_vec(repo_rows);
     });
 }
@@ -674,6 +704,30 @@ pub(crate) fn sort_snapshot_data(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schedule_updates_match_loaded_cards_by_name() {
+        let mut state = UiState::new(None, None);
+        state.repo_model.push(RepoInfo {
+            name: "usb".into(),
+            ..Default::default()
+        });
+        state.update_schedules(HashMap::from([
+            ("nas".to_owned(), "6h".into()),
+            ("usb".to_owned(), "Off".into()),
+        ]));
+        assert_eq!(
+            state.repo_model.row_data(0).unwrap().schedule.as_str(),
+            "Off"
+        );
+        assert_eq!(state.schedule_for("nas").as_str(), "6h");
+        state.update_schedules(HashMap::from([("usb".to_owned(), "2h".into())]));
+        assert_eq!(
+            state.repo_model.row_data(0).unwrap().schedule.as_str(),
+            "2h"
+        );
+        assert_eq!(state.schedule_for("nas").as_str(), "—");
+    }
 
     fn snapshot(
         id: &str,

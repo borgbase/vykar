@@ -1,0 +1,18 @@
+import { Palette } from "std-widgets.slint";
+
+export global Style {
+    // Use a family with distinct regular and bold faces on macOS.
+    out property <string> ui_font: Platform.os == OperatingSystemType.macos ? "Helvetica Neue" : "";
+    private property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> secondary: dark ? #bdc3cc : #505863;
+    out property <color> link: dark ? #82caff : #005b9c;
+    out property <color> error: dark ? #ff9999 : #aa2020;
+}
+
+export component PageTitle inherits Text {
+    font-weight: 700;
+    font-size: 20px;
+    horizontal-stretch: 1;
+    vertical-alignment: center;
+    overflow: elide;
+}

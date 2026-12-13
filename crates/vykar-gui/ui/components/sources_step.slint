@@ -1,3 +1,4 @@
+import { Style } from "style.slint";
 import { Button, LineEdit, ScrollView } from "std-widgets.slint";
 import { FormState } from "config_forms.slint";
 import { AdvancedNote } from "advanced_note.slint";
@@ -10,7 +11,7 @@ export component SourcesStep inherits VerticalLayout {
 
     Text {
         text: "Choose the folders to back up. They are added to the configuration file as one source with the name below.";
-        color: #888888;
+        color: Style.secondary;
         wrap: word-wrap;
     }
 
@@ -40,7 +41,7 @@ export component SourcesStep inherits VerticalLayout {
             }
             if FormState.src_new.length == 0: Text {
                 text: "No folders chosen yet.";
-                color: #888888;
+                color: Style.secondary;
             }
         }
     }
@@ -69,13 +70,13 @@ export component SourcesStep inherits VerticalLayout {
 
     Text {
         text: "Snapshots of this source carry this name. It cannot be changed here later.";
-        color: #888888;
+        color: Style.secondary;
         wrap: word-wrap;
     }
 
     if FormState.src_error != "": Text {
         text: FormState.src_error;
-        color: #cc0000;
+        color: Style.error;
         wrap: word-wrap;
     }
 }

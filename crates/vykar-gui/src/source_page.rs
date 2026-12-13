@@ -10,7 +10,7 @@ use crate::messages::SourceInfoData;
 
 /// Shown for hooks, retention and command dumps of a raw row: the view only
 /// knows that they are set.
-const SET_IN_FILE: &str = "Set in the configuration file (see Advanced).";
+const SET_IN_FILE: &str = "Set in the configuration file (see the Configuration editor).";
 
 /// Where a source lives in the raw `sources` list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -236,7 +236,8 @@ pub(crate) fn raw_source_infos(cfg: &EditableConfig) -> Vec<SourceInfoData> {
                     excludes: SharedString::default(),
                     target_repos: SharedString::default(),
                     target_repo_names: Vec::new(),
-                    detail_paths: "This entry cannot be shown here. See Advanced.".into(),
+                    detail_paths: "This entry cannot be shown here. See the Configuration editor."
+                        .into(),
                     detail_excludes: SharedString::default(),
                     detail_exclude_if_present: SharedString::default(),
                     detail_flags: SharedString::default(),

@@ -374,7 +374,9 @@ pub(super) fn execute_parallel_restore(
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .next();
                     let Some(group) = next else { break };
-                    if cancelled.load(Ordering::Acquire) {
+                    // The same test as `BlobCtx::stopping`: after a user
+                    // cancel the remaining groups are not entered at all.
+                    if cancelled.load(Ordering::Acquire) || cancel.is_cancelled() {
                         return Ok(());
                     }
                     if let Err(e) = process_read_group(

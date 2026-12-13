@@ -48,7 +48,9 @@ pub(crate) fn coalesce_pack_reads<T>(
             })?;
             if gap <= MAX_COALESCE_GAP && merged_size <= MAX_READ_SIZE {
                 *len += 1;
-                *read_end = blob_end;
+                // A blob nested in an earlier one (corrupt index) must
+                // not shrink the read below the blobs already in it.
+                *read_end = (*read_end).max(blob_end);
                 continue;
             }
         }
@@ -121,6 +123,19 @@ mod tests {
         assert_eq!(r.len(), 1);
         assert_eq!((r[0].0, r[0].1), (64, 96));
         assert_eq!(r[0].2.len(), 2);
+    }
+
+    #[test]
+    fn nested_blob_keeps_read_end() {
+        let r = reads(vec![(100, 1000), (200, 50)]).unwrap();
+        assert_eq!(r.len(), 1);
+        assert_eq!((r[0].0, r[0].1), (100, 1100));
+        assert_eq!(r[0].2, vec![(100, 1000), (200, 50)]);
+
+        // A blob after the nested one measures its gap from the outer end.
+        let r = reads(vec![(100, 1000), (200, 50), (1100 + MAX_COALESCE_GAP, 10)]).unwrap();
+        assert_eq!(r.len(), 1);
+        assert_eq!((r[0].0, r[0].1), (100, 1110 + MAX_COALESCE_GAP));
     }
 
     #[test]

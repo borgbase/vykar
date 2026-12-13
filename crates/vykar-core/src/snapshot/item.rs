@@ -151,7 +151,7 @@ impl Item {
 
     /// The symlink target as raw bytes, or `None` for non-symlinks / symlinks
     /// missing a target. Prefers the byte-faithful `raw_names.link_target`.
-    pub fn link_target_bytes(&self) -> Option<&[u8]> {
+    pub(crate) fn link_target_bytes(&self) -> Option<&[u8]> {
         if let Some(raw) = self
             .raw_names
             .as_ref()
@@ -164,7 +164,7 @@ impl Item {
 
     /// `true` when this item's path is stored byte-faithfully (non-UTF8 name).
     /// Used to bypass lossy-display-keyed parent reuse during backup.
-    pub fn has_raw_path(&self) -> bool {
+    pub(crate) fn has_raw_path(&self) -> bool {
         self.raw_names.as_ref().is_some_and(|r| r.path.is_some())
     }
 

@@ -248,7 +248,7 @@ where
 // ── Prompt, cache and the per-scope passphrase ─────────────────────────────
 
 /// The skip reason of an operation whose passphrase prompt was dismissed.
-pub const PASSPHRASE_PROMPT_CANCELED: &str = "passphrase prompt canceled";
+pub(crate) const PASSPHRASE_PROMPT_CANCELED: &str = "passphrase prompt canceled";
 
 /// What a prompt shows when the repository refused the previous entry.
 pub const INCORRECT_PASSPHRASE: &str = "Incorrect passphrase. Please try again.";
@@ -346,7 +346,7 @@ impl PassphraseCache {
     }
 
     /// The cached value under the current source, without removing a stale entry.
-    pub fn peek(&self, config: &VykarConfig) -> Option<Zeroizing<String>> {
+    pub(crate) fn peek(&self, config: &VykarConfig) -> Option<Zeroizing<String>> {
         self.entries
             .get(&config.repository.url)
             .filter(|e| e.source == SourceKey::of(config))
@@ -354,7 +354,7 @@ impl PassphraseCache {
     }
 
     /// Keep only entries of a repository in `repos` whose source is unchanged.
-    pub fn retain_for(&mut self, repos: &[ResolvedRepo]) {
+    pub(crate) fn retain_for(&mut self, repos: &[ResolvedRepo]) {
         self.entries.retain(|url, entry| {
             repos.iter().any(|r| {
                 r.config.repository.url == *url && SourceKey::of(&r.config) == entry.source

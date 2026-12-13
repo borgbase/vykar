@@ -90,7 +90,7 @@ pub(super) fn rel_path_from_abs(abs_source: &Path, abs_path: &Path) -> String {
         .unwrap_or(abs_path)
         .to_string_lossy()
         .to_string();
-    crate::commands::backup::normalize_rel_path(rel)
+    crate::platform::fs::normalize_rel_path(rel)
 }
 
 /// Byte-faithful counterpart to [`rel_path_from_abs`]: returns the raw relative

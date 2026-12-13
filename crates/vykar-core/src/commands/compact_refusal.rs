@@ -101,7 +101,7 @@ pub(crate) fn clear(dir: Option<&Path>) {
 }
 
 /// The record, if present and readable (a corrupt file reads as none).
-pub fn read(dir: Option<&Path>) -> Option<CompactRefusal> {
+pub(crate) fn read(dir: Option<&Path>) -> Option<CompactRefusal> {
     let bytes = std::fs::read(dir?.join(FILE)).ok()?;
     serde_json::from_slice(&bytes).ok()
 }

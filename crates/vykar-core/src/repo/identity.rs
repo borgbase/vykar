@@ -61,7 +61,7 @@ fn pin_file_path(url: &str, cache_dir: Option<&Path>) -> Option<PathBuf> {
 /// Returns `Ok(None)` when no pin exists or the cache directory is
 /// unavailable; a pin file that exists but cannot be read or parsed is an
 /// error, so a tampered pin fails closed rather than reading as "no pin".
-pub fn pinned_fingerprint(url: &str, cache_dir: Option<&Path>) -> Result<Option<String>> {
+pub(crate) fn pinned_fingerprint(url: &str, cache_dir: Option<&Path>) -> Result<Option<String>> {
     let Some(path) = pin_file_path(url, cache_dir) else {
         return Ok(None);
     };
@@ -106,7 +106,7 @@ pub enum KeyProof {
 
 impl KeyProof {
     /// Whether this is positive proof the candidate is the repository's key.
-    pub fn is_established(self) -> bool {
+    pub(crate) fn is_established(self) -> bool {
         matches!(self, Self::AuthenticatedData | Self::PinMatch)
     }
 }

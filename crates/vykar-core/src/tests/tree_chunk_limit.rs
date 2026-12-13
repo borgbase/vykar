@@ -7,7 +7,6 @@ use vykar_types::chunk_id::ChunkId;
 use vykar_types::error::VykarError;
 
 use crate::commands;
-use crate::commands::backup::ListingWriter;
 use crate::commands::check::{CheckRequest, IntegrityIssue};
 use crate::commands::list::{LazyItemStream, for_each_decoded_item, load_snapshot_items};
 use crate::compress::Compression;
@@ -15,6 +14,7 @@ use crate::repo::control::CancelToken;
 use crate::repo::format::BlobLocation;
 use crate::repo::{TreeChunkSource, WriteSessionOptions};
 use crate::snapshot::item::{ChunkRef, Item, ItemType};
+use crate::snapshot::listing_writer::ListingWriter;
 use crate::snapshot::listing_writer::override_max_tree_chunk_len;
 
 use super::helpers::{make_test_config, open_local_repo, pass, try_backup_single_source};

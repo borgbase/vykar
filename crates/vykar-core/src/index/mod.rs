@@ -121,7 +121,8 @@ impl ChunkIndex {
 
     /// Update the storage location of an existing chunk.
     /// Returns `true` if the chunk was found and updated.
-    pub fn update_location(
+    #[cfg(test)]
+    pub(crate) fn update_location(
         &mut self,
         id: &ChunkId,
         pack_id: PackId,
@@ -139,7 +140,8 @@ impl ChunkIndex {
     }
 
     /// Count distinct pack IDs across all entries.
-    pub fn count_distinct_packs(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn count_distinct_packs(&self) -> usize {
         // Insert one by one rather than `collect()`: collecting pre-sizes the
         // set to the *chunk* count (the iterator's exact size hint), while it
         // only ever holds the pack count — hundreds of times fewer.
@@ -156,7 +158,8 @@ impl ChunkIndex {
     }
 
     /// Remove all entries referencing the given pack. Returns the number of entries removed.
-    pub fn remove_by_pack(&mut self, pack_id: &PackId) -> usize {
+    #[cfg(test)]
+    pub(crate) fn remove_by_pack(&mut self, pack_id: &PackId) -> usize {
         let before = self.entries.len();
         self.entries.retain(|_, entry| entry.pack_id != *pack_id);
         before - self.entries.len()
@@ -411,6 +414,7 @@ impl PendingIndexJournal {
 
     /// Serialize to the wire format (`Vec<PendingPackEntry>`), in the order
     /// recorded.
+    #[cfg(any(test, feature = "fuzzing"))]
     pub fn to_wire(&self) -> Vec<PendingPackEntry> {
         self.packs
             .iter()
@@ -463,6 +467,7 @@ pub enum DecodedJournal {
 /// Serialize journal entries in the version-2 encoding older binaries
 /// write, msgpack `[2, [...]]`; kept for tests, the fuzz corpus and
 /// cross-version checks.
+#[cfg(any(test, feature = "fuzzing"))]
 pub fn encode_pending_journal_v2(
     entries: &[PendingPackEntry],
 ) -> Result<Vec<u8>, rmp_serde::encode::Error> {
@@ -539,7 +544,8 @@ impl IndexDelta {
     }
 
     /// A delta that records reuse of `table` by position.
-    pub fn with_table(table: Arc<ChunkTable>) -> Self {
+    #[cfg(test)]
+    pub(crate) fn with_table(table: Arc<ChunkTable>) -> Self {
         Self {
             reused: ReusedChunks::with_table(table),
             ..Self::default()
@@ -561,7 +567,7 @@ impl IndexDelta {
     }
 
     /// Reserve room for exactly `additional` more new entries.
-    pub fn reserve_new_entries(&mut self, additional: usize) {
+    pub(crate) fn reserve_new_entries(&mut self, additional: usize) {
         self.new_entries.reserve_exact(additional);
     }
 
@@ -572,7 +578,7 @@ impl IndexDelta {
     }
 
     /// Record a new chunk entry.
-    pub fn add_new_entry(
+    pub(crate) fn add_new_entry(
         &mut self,
         chunk_id: ChunkId,
         stored_size: u32,
@@ -600,7 +606,7 @@ impl IndexDelta {
     }
 
     /// The new entries in the order recorded, with their locations.
-    pub fn new_entries(&self) -> impl Iterator<Item = (ChunkId, Location)> + '_ {
+    pub(crate) fn new_entries(&self) -> impl Iterator<Item = (ChunkId, Location)> + '_ {
         self.new_entries
             .iter()
             .map(|e| (e.chunk_id, self.location(e)))
@@ -608,7 +614,7 @@ impl IndexDelta {
 
     /// Take the new entries out, in chunk-ID order and one per chunk: the
     /// first location recorded.
-    pub fn take_first_locations(&mut self) -> Vec<(ChunkId, Location)> {
+    pub(crate) fn take_first_locations(&mut self) -> Vec<(ChunkId, Location)> {
         let mut entries = std::mem::take(&mut self.new_entries);
         // Stable, so a chunk's entries stay in the order recorded and the
         // dedup keeps the first; in place, without a set of every chunk.
@@ -637,7 +643,7 @@ impl IndexDelta {
     /// that are not a backup commit). A new entry is added only when the
     /// index does not hold the chunk. Reuse is not persisted, so `reused`
     /// is ignored.
-    pub fn apply_to(self, index: &mut LiveIndex) {
+    pub(crate) fn apply_to(self, index: &mut LiveIndex) {
         for (pack, trailer_len) in &self.pack_trailers {
             index.set_pack_trailer(*pack, *trailer_len);
         }

@@ -249,7 +249,8 @@ impl Repo {
     }
 
     /// Replace the environment, e.g. on a handle from `Repo::init`.
-    pub fn set_host_env(&mut self, env: HostEnv) {
+    #[cfg(test)]
+    pub(crate) fn set_host_env(&mut self, env: HostEnv) {
         self.host_env = env;
     }
 
@@ -259,7 +260,7 @@ impl Repo {
     }
 
     /// Mark the file cache as needing persistence on the next `save_state()`.
-    pub fn mark_file_cache_dirty(&mut self) {
+    pub(crate) fn mark_file_cache_dirty(&mut self) {
         self.file_cache_dirty = true;
     }
 
@@ -308,7 +309,7 @@ impl Repo {
 
     /// The content-digest algorithm this repository's chunk IDs and pack IDs
     /// use. Implied by the format version and fixed for the repository's life.
-    pub fn content_hash(&self) -> HashAlgorithm {
+    pub(crate) fn content_hash(&self) -> HashAlgorithm {
         self.format.chunk_hash()
     }
 
@@ -340,7 +341,7 @@ impl Repo {
     }
 
     /// Mutable access to the manifest (in-memory only, never persisted to storage).
-    pub fn manifest_mut(&mut self) -> &mut Manifest {
+    pub(crate) fn manifest_mut(&mut self) -> &mut Manifest {
         &mut self.manifest
     }
 
@@ -370,7 +371,7 @@ impl Repo {
     /// Drop the chunk index (unmaps its table, frees its edits) and the
     /// index a relocation loaded (a later relocation loads one again).
     /// Does not mark dirty — intended for memory optimization (e.g. restore).
-    pub fn clear_chunk_index(&mut self) {
+    pub(crate) fn clear_chunk_index(&mut self) {
         self.chunk_index = LiveIndex::empty();
         self.relocation.clear();
     }
@@ -386,26 +387,19 @@ impl Repo {
     }
 
     /// Temporarily take the file cache out of the repository.
-    /// Does not mark dirty — use `restore_file_cache` to put it back,
-    /// or `set_file_cache` to replace it (which marks dirty).
-    pub fn take_file_cache(&mut self) -> FileCache {
+    /// Does not mark dirty — use `restore_file_cache` to put it back.
+    pub(crate) fn take_file_cache(&mut self) -> FileCache {
         std::mem::take(&mut self.file_cache)
     }
 
     /// Put a previously-taken file cache back without marking dirty.
-    pub fn restore_file_cache(&mut self, cache: FileCache) {
+    pub(crate) fn restore_file_cache(&mut self, cache: FileCache) {
         self.file_cache = cache;
-    }
-
-    /// Replace the file cache and mark it dirty.
-    pub fn set_file_cache(&mut self, cache: FileCache) {
-        self.file_cache = cache;
-        self.file_cache_dirty = true;
     }
 
     /// Forget the run's session state: its reading of the store's clock,
     /// the live sessions it found and the segment ages it listed.
-    pub fn clear_session_state(&mut self) {
+    pub(crate) fn clear_session_state(&mut self) {
         self.store_time = None;
         self.live_sessions = None;
         self.segment_ages = None;

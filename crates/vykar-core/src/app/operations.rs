@@ -148,7 +148,7 @@ impl StepOutcome {
         matches!(self, Self::Ok | Self::Partial)
     }
 
-    pub fn error_msg(&self) -> Option<&str> {
+    pub(crate) fn error_msg(&self) -> Option<&str> {
         match self {
             Self::Failed(e) => Some(e.message.as_str()),
             _ => None,
@@ -203,7 +203,7 @@ impl FullCycleResult {
     /// Why the backup step was skipped, if it was. Only a hook, a dismissed
     /// passphrase prompt or an unavailable local repository does this, and the
     /// rest of the cycle is skipped with it.
-    pub fn backup_skipped(&self) -> Option<&SkipReason> {
+    pub(crate) fn backup_skipped(&self) -> Option<&SkipReason> {
         self.steps.iter().find_map(|(step, o)| match (step, o) {
             (CycleStep::Backup, StepOutcome::Skipped(reason)) => Some(reason),
             _ => None,

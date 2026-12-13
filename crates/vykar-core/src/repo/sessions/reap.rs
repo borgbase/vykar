@@ -577,7 +577,7 @@ mod tests {
         assert_eq!(d.hostname, "host-a");
         assert_eq!(d.pid, 7);
         assert!(!d.age.is_empty() && d.age != "unknown");
-        assert!(!list.has_malformed());
+        assert!(!list.0.iter().any(|s| s.details.is_none()));
     }
 
     #[test]
@@ -590,7 +590,7 @@ mod tests {
         assert_eq!(list.0.len(), 1);
         assert_eq!(list.0[0].id, "corrupt");
         assert!(list.0[0].details.is_none(), "None must be preserved");
-        assert!(list.has_malformed());
+        assert!(list.0.iter().any(|s| s.details.is_none()));
     }
 
     #[test]
@@ -607,7 +607,7 @@ mod tests {
         assert_eq!(list.0.len(), 2);
         assert!(list.0[0].details.is_some());
         assert!(list.0[1].details.is_none());
-        assert!(list.has_malformed());
+        assert!(list.0.iter().any(|s| s.details.is_none()));
     }
 
     #[test]

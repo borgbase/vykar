@@ -29,7 +29,7 @@ pub const CURRENT_FORMAT_VERSION: u32 = 2;
 /// array still decodes (every field from `comment` on carries
 /// `#[serde(default)]`), so a length mismatch always means a *longer* array —
 /// i.e. a snapshot written by a newer vykar.
-pub const SNAPSHOT_META_FIELD_COUNT: u32 = 14;
+pub(crate) const SNAPSHOT_META_FIELD_COUNT: u32 = 14;
 
 /// Metadata for a single snapshot, stored at `snapshots/<id>`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -176,7 +176,7 @@ pub(crate) mod stats_json {
 }
 
 impl SnapshotStats {
-    pub fn snapshot_byte_counters(&self) -> ByteCounterSnapshot {
+    pub(crate) fn snapshot_byte_counters(&self) -> ByteCounterSnapshot {
         ByteCounterSnapshot {
             original_size: self.original_size,
             compressed_size: self.compressed_size,
@@ -184,7 +184,7 @@ impl SnapshotStats {
         }
     }
 
-    pub fn restore_byte_counters(&mut self, s: ByteCounterSnapshot) {
+    pub(crate) fn restore_byte_counters(&mut self, s: ByteCounterSnapshot) {
         self.original_size = s.original_size;
         self.compressed_size = s.compressed_size;
         self.deduplicated_size = s.deduplicated_size;

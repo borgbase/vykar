@@ -102,7 +102,7 @@ pub(crate) const REFRESH_INTERVAL: std::time::Duration = std::time::Duration::fr
 /// The cost: a backup waiting on a crashed session on another host waits
 /// until the session's marker is stale (same-host dead sessions are reaped
 /// at once) or this long, whichever comes first.
-pub const COMMIT_MAX_WAIT: std::time::Duration = std::time::Duration::from_secs(2 * 3600);
+pub(crate) const COMMIT_MAX_WAIT: std::time::Duration = std::time::Duration::from_secs(2 * 3600);
 
 /// Storage key of generation `generation` of a session's marker:
 /// `sessions/<id>.json` for 0 (written at registration, the shape every
@@ -254,7 +254,7 @@ impl SessionEntry {
 }
 
 /// Default stale session threshold.
-pub fn default_stale_session_duration() -> Duration {
+pub(crate) fn default_stale_session_duration() -> Duration {
     Duration::seconds(SESSION_STALE_SECS)
 }
 
@@ -274,7 +274,10 @@ pub fn format_age(now: &chrono::DateTime<Utc>, timestamp: &str) -> String {
 /// Sub-minute ages render in seconds: for session contention the difference
 /// between a few-second commit and a minutes-long compact is the whole signal,
 /// and flooring both to `"0m"` would erase it.
-pub fn format_age_since(now: &chrono::DateTime<Utc>, then: &chrono::DateTime<Utc>) -> String {
+pub(crate) fn format_age_since(
+    now: &chrono::DateTime<Utc>,
+    then: &chrono::DateTime<Utc>,
+) -> String {
     let dur = now.signed_duration_since(*then);
     let hours = dur.num_hours();
     if hours >= 24 {

@@ -154,7 +154,7 @@ impl ReusedPositions {
     }
 
     /// Whether the entry at `position` was recorded.
-    pub fn contains_position(&self, position: u32) -> bool {
+    pub(crate) fn contains_position(&self, position: u32) -> bool {
         self.bits.contains(position)
     }
 
@@ -185,7 +185,7 @@ impl ReusedPositions {
     }
 
     /// Keep what was recorded since `checkpoint()` and disarm it.
-    pub fn discard_checkpoint(&mut self) {
+    pub(crate) fn discard_checkpoint(&mut self) {
         self.bits.discard_checkpoint();
     }
 }
@@ -215,7 +215,7 @@ pub struct ReusedChunks {
 
 impl ReusedChunks {
     /// A record that keeps reuse of `table` by position.
-    pub fn with_table(table: Arc<ChunkTable>) -> Self {
+    pub(crate) fn with_table(table: Arc<ChunkTable>) -> Self {
         Self {
             positional: Some(ReusedPositions::new(table)),
             ..Self::default()
@@ -239,7 +239,7 @@ impl ReusedChunks {
     }
 
     /// Record reuse of `id` by key.
-    pub fn insert_key(&mut self, id: &ChunkId) {
+    pub(crate) fn insert_key(&mut self, id: &ChunkId) {
         if self.keyed.insert(*id)
             && let Some(journal) = self.keyed_journal.as_mut()
         {
@@ -250,7 +250,7 @@ impl ReusedChunks {
     /// Record reuse of `id`, found at `position` in the session's table:
     /// positional when this record has a table and the position holds `id`,
     /// else by key. The recorded set is the same either way.
-    pub fn insert_position(&mut self, id: &ChunkId, position: u32) {
+    pub(crate) fn insert_position(&mut self, id: &ChunkId, position: u32) {
         if let Some(positional) = self.positional.as_mut()
             && positional.insert(position, id)
         {
@@ -398,7 +398,7 @@ impl ReusedChunks {
     }
 
     /// Keep what was recorded since `checkpoint()` and disarm it.
-    pub fn discard_checkpoint(&mut self) {
+    pub(crate) fn discard_checkpoint(&mut self) {
         self.keyed_journal = None;
         if let Some(positional) = self.positional.as_mut() {
             positional.discard_checkpoint();
@@ -415,7 +415,7 @@ impl ReusedChunks {
     }
 
     /// Whether a checkpoint is armed.
-    pub fn is_armed(&self) -> bool {
+    pub(crate) fn is_armed(&self) -> bool {
         self.keyed_journal.is_some()
     }
 }

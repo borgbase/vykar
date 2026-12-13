@@ -7,12 +7,12 @@
 
 use std::sync::Arc;
 
-use crate::commands::backup::ListingWriter;
 use crate::commands::list::for_each_decoded_item;
 use crate::compress::Compression;
 use crate::repo::{Repo, WriteSession, WriteSessionOptions};
 use crate::snapshot::CURRENT_FORMAT_VERSION;
 use crate::snapshot::item::{ChunkRef, Item, ItemType, v1_wire};
+use crate::snapshot::listing_writer::ListingWriter;
 use crate::testutil::{test_chunk_hasher, test_repo};
 use vykar_types::chunk_id::ChunkId;
 

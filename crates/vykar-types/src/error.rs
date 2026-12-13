@@ -34,13 +34,6 @@ pub struct ActiveSessionInfo {
 #[derive(Debug, Clone)]
 pub struct ActiveSessionList(pub Vec<ActiveSessionInfo>);
 
-impl ActiveSessionList {
-    /// Returns true if any entry has an unparseable marker.
-    pub fn has_malformed(&self) -> bool {
-        self.0.iter().any(|s| s.details.is_none())
-    }
-}
-
 impl fmt::Display for ActiveSessionList {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(

@@ -24,7 +24,7 @@ pub(crate) fn enrich_repo_not_found(err: VykarError, url: &str) -> VykarError {
 }
 
 /// The open request `config` describes.
-pub fn open_request(config: &VykarConfig) -> OpenRequest {
+pub(crate) fn open_request(config: &VykarConfig) -> OpenRequest {
     OpenRequest {
         url: config.repository.url.clone(),
         cache_dir: cache_dir_from_config(config),

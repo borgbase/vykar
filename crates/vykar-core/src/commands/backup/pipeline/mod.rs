@@ -35,10 +35,12 @@ use crate::snapshot::SnapshotStats;
 use vykar_crypto::CryptoEngine;
 use vykar_types::error::{Result, VykarError};
 
+use super::BackupProgressEvent;
 use super::instrument::{PipelineClocks, PipelineTimings};
 use super::source::ResolvedSource;
 use super::walk::{DatalessKind, WalkEntry, WalkOptions, build_walk_iter, reserve_budget};
-use super::{BackupProgressEvent, ListingWriter};
+use crate::repo::WorkerChunk;
+use crate::snapshot::listing_writer::ListingWriter;
 
 mod consumer;
 mod segmentation;
@@ -59,7 +61,7 @@ pub(super) enum ProcessedEntry {
         /// Pre-read fstat taken in the worker. Replaces walk-time `metadata`
         /// for item/cache fields so drift-checked values flow to disk.
         pre_meta: fs::MetadataSummary,
-        chunks: Vec<super::WorkerChunk>,
+        chunks: Vec<WorkerChunk>,
         /// Pipeline bytes acquired from the MemoryBudget; consumer must release after committing.
         acquired_bytes: usize,
     },
@@ -78,7 +80,7 @@ pub(super) enum ProcessedEntry {
         /// segment's worker already verified its own `pre_meta` against the
         /// walker's metadata, so by transitivity every segment agrees).
         pre_meta: Option<fs::MetadataSummary>,
-        chunks: Vec<super::WorkerChunk>,
+        chunks: Vec<WorkerChunk>,
         /// Streamed bytes this part holds (`MemoryBudget::acquire_stream`).
         acquired_bytes: usize,
         segment_index: usize,

@@ -18,8 +18,6 @@ mod walk;
 
 pub(crate) mod read_source;
 
-pub(crate) use chunk_process::WorkerChunk;
-
 use std::sync::Arc;
 
 use tracing::{debug, warn};
@@ -38,13 +36,10 @@ use crate::storage;
 use vykar_storage::StorageBackend;
 use vykar_types::error::{Result, VykarError};
 
-pub(crate) use crate::snapshot::listing_writer::ListingWriter;
 pub use progress::{BackupProgressEvent, FileStatus};
 pub(crate) use progress::{
     emit_dataless_summary, emit_progress, emit_stats_progress, emit_warning,
 };
-
-pub(crate) use crate::platform::fs::normalize_rel_path;
 
 /// Run-local tally of cloud-only (macOS `FileProvider`) content that could not
 /// be captured, accumulated across all sources of one backup run.

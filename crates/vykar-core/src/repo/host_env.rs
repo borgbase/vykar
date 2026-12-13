@@ -61,7 +61,7 @@ impl Clock for SystemClock {
     }
 }
 
-/// Called after [`StopSignal::signal`]; see [`StopSignal::add_waker`].
+/// Called after [`StopSignal::signal`]; see `StopSignal::add_waker` (tests).
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
 /// A one-shot stop flag a thread can block on.
@@ -102,7 +102,8 @@ impl StopSignal {
     /// Call `waker` on every later [`Self::signal`], once per distinct
     /// `Arc`. For a clock whose [`Clock::wait_timeout`] blocks on its own
     /// condition variable instead of this signal's.
-    pub fn add_waker(&self, waker: &Waker) {
+    #[cfg(test)]
+    pub(crate) fn add_waker(&self, waker: &Waker) {
         let mut wakers = self.wakers.lock().expect("StopSignal wakers not poisoned");
         if !wakers.iter().any(|w| Arc::ptr_eq(w, waker)) {
             wakers.push(Arc::clone(waker));
@@ -110,13 +111,14 @@ impl StopSignal {
     }
 
     /// Whether [`Self::signal`] has been called.
-    pub fn is_signalled(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn is_signalled(&self) -> bool {
         *self.mutex.lock().expect("StopSignal mutex not poisoned")
     }
 
     /// Block up to `timeout` of real time. Returns true, at once, if
     /// signalled.
-    pub fn wait_real(&self, timeout: Duration) -> bool {
+    pub(crate) fn wait_real(&self, timeout: Duration) -> bool {
         let guard = self.mutex.lock().expect("StopSignal mutex not poisoned");
         let (guard, _) = self
             .condvar
@@ -219,30 +221,33 @@ impl HostEnv {
     }
 
     /// Replace the clock.
-    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+    #[cfg(test)]
+    pub(crate) fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
         self
     }
 
     /// Replace the identity.
-    pub fn with_host(mut self, host: HostIdentity) -> Self {
+    #[cfg(test)]
+    pub(crate) fn with_host(mut self, host: HostIdentity) -> Self {
         self.host = host;
         self
     }
 
     /// Replace the liveness check.
-    pub fn with_pid_alive(mut self, f: Arc<PidAliveFn>) -> Self {
+    #[cfg(test)]
+    pub(crate) fn with_pid_alive(mut self, f: Arc<PidAliveFn>) -> Self {
         self.pid_alive = f;
         self
     }
 
     /// Wall-clock time on this client's clock.
-    pub fn now_utc(&self) -> DateTime<Utc> {
+    pub(crate) fn now_utc(&self) -> DateTime<Utc> {
         self.clock.now_utc()
     }
 
     /// Whether `pid` is alive on this client's machine.
-    pub fn is_pid_alive(&self, pid: u32) -> bool {
+    pub(crate) fn is_pid_alive(&self, pid: u32) -> bool {
         (self.pid_alive)(&self.host, pid)
     }
 }

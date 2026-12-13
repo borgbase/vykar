@@ -17,9 +17,9 @@ pub mod local_backend;
 #[doc(hidden)]
 pub mod probe;
 pub mod rest_backend;
-pub mod s3_backend;
+pub(crate) mod s3_backend;
 #[cfg(feature = "backend-sftp")]
-pub mod sftp_backend;
+pub(crate) mod sftp_backend;
 
 mod conditional;
 mod config;
@@ -38,14 +38,13 @@ pub use delegate::InnerBackend;
 
 pub use conditional::{
     ConditionalSupport, ConditionalWrite, Created, IGNORES_CONDITION, INIT_RACE_ROUNDS,
-    INIT_RACE_WRITERS, MAX_PUT_IF_ABSENT_BYTES, PROBE_DIR, PUT_IF_ABSENT_PROBE_KEY_PREFIX, RawPut,
+    INIT_RACE_WRITERS, MAX_PUT_IF_ABSENT_BYTES, PROBE_DIR, PUT_IF_ABSENT_PROBE_KEY_PREFIX,
     Verifier, put_if_absent_unavailable,
 };
 pub use config::{
     ParsedUrl, RetryConfig, S3ConditionalWrites, StorageConfig, backend_from_config,
     compose_repo_url, parse_repo_url,
 };
-pub use s3_backend::services::{S3_SERVICES, S3Service, ServiceStatus, s3_service_of};
 
 #[cfg(feature = "backend-sftp")]
 pub(crate) mod runtime;
@@ -446,7 +445,7 @@ pub fn buffered_range<'a, B: StorageBackend + ?Sized>(
 /// Position of a [`RangeReader`] inside its opened range; enforces the
 /// in-range, forward-only contract of [`RangeReader::read_at`].
 #[derive(Debug, Clone, Copy)]
-pub struct RangeCursor {
+pub(crate) struct RangeCursor {
     start: u64,
     end: u64,
     pos: u64,
@@ -458,7 +457,7 @@ impl RangeCursor {
     /// # Errors
     ///
     /// When the range end overflows `u64`.
-    pub fn new(offset: u64, length: u64) -> Result<Self> {
+    pub(crate) fn new(offset: u64, length: u64) -> Result<Self> {
         let end = offset
             .checked_add(length)
             .ok_or_else(|| VykarError::Other(format!("range overflows: {offset}+{length}")))?;
@@ -475,7 +474,7 @@ impl RangeCursor {
     /// # Errors
     ///
     /// When the piece goes backwards or leaves the range.
-    pub fn advance(&mut self, offset: u64, len: usize) -> Result<u64> {
+    pub(crate) fn advance(&mut self, offset: u64, len: usize) -> Result<u64> {
         let piece_end = u64::try_from(len)
             .ok()
             .and_then(|l| offset.checked_add(l))

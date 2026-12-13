@@ -127,7 +127,7 @@ pub fn zstd_level_range() -> std::ops::RangeInclusive<i32> {
 }
 
 /// The reason `level` is refused (out of [`zstd_level_range`]), or `None`.
-pub fn zstd_level_error(level: i32) -> Option<String> {
+pub(crate) fn zstd_level_error(level: i32) -> Option<String> {
     let range = zstd_level_range();
     (!range.contains(&level)).then(|| {
         format!(
@@ -158,7 +158,11 @@ pub fn compressed_size_bound(compression: Compression, data_len: usize) -> usize
 /// `compressed_size_bound`) to avoid reallocation. `Auto` writes the none
 /// or zstd tag as its entropy probe decides, without the raw fallback of
 /// [`compress_chunk_append`].
-pub fn compress_append(compression: Compression, data: &[u8], buf: &mut Vec<u8>) -> Result<()> {
+pub(crate) fn compress_append(
+    compression: Compression,
+    data: &[u8],
+    buf: &mut Vec<u8>,
+) -> Result<()> {
     match compression {
         Compression::Auto { level } => compress_append(auto_codec(level, data), data, buf),
         Compression::None => {

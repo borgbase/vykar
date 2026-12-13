@@ -134,7 +134,10 @@ fn msgpack_array_len(bytes: &[u8]) -> Option<u32> {
 /// Callers must only use this once the AEAD decrypt has succeeded — that is
 /// what makes [`SkipReason::IncompatibleEnvelope`] a sound conclusion rather
 /// than a guess about possibly-corrupt bytes.
-pub fn classify_decode_error(err: &rmp_serde::decode::Error, meta_bytes: &[u8]) -> SkipReason {
+pub(crate) fn classify_decode_error(
+    err: &rmp_serde::decode::Error,
+    meta_bytes: &[u8],
+) -> SkipReason {
     match err {
         rmp_serde::decode::Error::LengthMismatch(_) => SkipReason::IncompatibleEnvelope {
             stored_fields: msgpack_array_len(meta_bytes),
@@ -239,7 +242,7 @@ impl SnapshotListCache {
     /// objects of one name an interrupted `check --repair` rewrite leaves)
     /// come in the same order on every open, not in hash-map order, so a
     /// lookup by name finds the same one.
-    pub fn to_entries(&self) -> Vec<SnapshotEntry> {
+    pub(crate) fn to_entries(&self) -> Vec<SnapshotEntry> {
         let mut entries: Vec<SnapshotEntry> = self.entries.values().cloned().collect();
         entries.sort_by(|a, b| {
             a.time
@@ -262,7 +265,7 @@ impl SnapshotListCache {
 /// treated as hard errors. Use this in the commit path where a transient failure
 /// could hide an existing snapshot name and allow a duplicate.
 /// When `strict_io` is false, I/O errors are warned and skipped (resilient open).
-pub fn refresh_snapshot_cache(
+pub(crate) fn refresh_snapshot_cache(
     storage: &dyn StorageBackend,
     crypto: &dyn CryptoEngine,
     repo_id: &[u8],

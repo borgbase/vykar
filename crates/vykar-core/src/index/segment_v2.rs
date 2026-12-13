@@ -41,7 +41,7 @@ use vykar_types::pack_id::PackId;
 use super::base_v2::offset_u32;
 use super::head::SegmentKind;
 
-pub const SEGMENT_V2_VERSION: u8 = 2;
+pub(crate) const SEGMENT_V2_VERSION: u8 = 2;
 const HEADER_LEN: usize = 20;
 const PACK_LEN: usize = 36;
 const LOCATED_LEN: usize = 44;
@@ -218,7 +218,7 @@ impl SegmentBody {
     }
 
     /// The length of the canonical body.
-    pub fn encoded_len(&self) -> usize {
+    pub(crate) fn encoded_len(&self) -> usize {
         HEADER_LEN
             + PACK_LEN * self.pack_trailers.len()
             + LOCATED_LEN * (self.additions.len() + self.relocations.len())
@@ -234,7 +234,7 @@ impl SegmentBody {
 
     /// [`Self::encode`] into `w`, so a writer that compresses as it goes
     /// needs no copy of the whole body.
-    pub fn encode_to(&self, w: &mut impl std::io::Write) -> Result<()> {
+    pub(crate) fn encode_to(&self, w: &mut impl std::io::Write) -> Result<()> {
         self.validate()?;
         let count = |n: usize| u32::try_from(n).map_err(|_| invalid("section too large"));
         let mut header = [0u8; HEADER_LEN];
@@ -416,7 +416,7 @@ impl<B: AsRef<[u8]>> SegmentBytes<B> {
     }
 
     /// The decoded body.
-    pub fn to_body(&self) -> SegmentBody {
+    pub(crate) fn to_body(&self) -> SegmentBody {
         SegmentBody {
             kind: self.kind,
             additions: self.iter_additions().collect(),

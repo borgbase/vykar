@@ -274,7 +274,7 @@ pub(crate) fn sweep_stale_cache_temps(repo_id: &[u8], cache_dir: Option<&Path>) 
 
 /// The local filesystem path of the raw index blob copy that vykar 0.24 kept
 /// for its conditional GET. Only the upgrade removes it.
-pub fn index_blob_cache_path(repo_id: &[u8], cache_dir: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn index_blob_cache_path(repo_id: &[u8], cache_dir: Option<&Path>) -> Option<PathBuf> {
     repo_cache_dir(repo_id, cache_dir).map(|d| d.join(INDEX_BLOB_CACHE_FILE))
 }
 

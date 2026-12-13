@@ -10,8 +10,8 @@ use tracing::{debug, info, warn};
 use super::instrument::{BackupInstrumentation, PipelineTimings};
 use super::walk::WalkOptions;
 use super::{
-    BackupProgressEvent, BackupRequest, DatalessTally, ListingWriter, Prepared, command_dump,
-    emit_progress, pipeline, source,
+    BackupProgressEvent, BackupRequest, DatalessTally, Prepared, command_dump, emit_progress,
+    pipeline, source,
 };
 use crate::commands::list::{
     LISTING_BATCH_CHUNKS, LISTING_BATCH_STORED_BYTES, for_each_item_by_chunk, load_snapshot_meta,
@@ -23,6 +23,7 @@ use crate::repo::format::{ObjectType, pack_object_with_context};
 use crate::repo::manifest::SnapshotEntry;
 use crate::repo::sessions;
 use crate::repo::{Repo, TreeChunkSource, WriteSession};
+use crate::snapshot::listing_writer::ListingWriter;
 use crate::snapshot::{SnapshotMeta, SnapshotStats};
 use vykar_types::error::{Result, VykarError};
 use vykar_types::snapshot_id::SnapshotId;

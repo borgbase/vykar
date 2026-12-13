@@ -50,7 +50,7 @@ pub(crate) fn layout_writer(layout: u32) -> &'static str {
 }
 
 /// The error for a head whose layout this binary does not read.
-pub fn unsupported_layout(layout: u32) -> VykarError {
+pub(crate) fn unsupported_layout(layout: u32) -> VykarError {
     VykarError::InvalidFormat(format!(
         "unsupported index head layout {layout} (this version reads {HEAD_LAYOUT_VERSION}); {}",
         layout_writer(layout)
@@ -58,7 +58,7 @@ pub fn unsupported_layout(layout: u32) -> VykarError {
 }
 
 /// The error for a head that names features this binary does not know.
-pub fn unknown_features(names: &[String]) -> VykarError {
+pub(crate) fn unknown_features(names: &[String]) -> VykarError {
     VykarError::InvalidFormat(format!(
         "index head uses feature(s) {} that this vykar does not know; \
          it was written by a newer vykar. Upgrade vykar",
@@ -116,7 +116,7 @@ pub fn peek_features(bytes: &[u8]) -> Option<Vec<String>> {
 
 /// Of `features`, the names this binary does not know
 /// ([`KNOWN_HEAD_FEATURES`]), in their order.
-pub fn unknown_head_features(features: &[String]) -> Vec<String> {
+pub(crate) fn unknown_head_features(features: &[String]) -> Vec<String> {
     features
         .iter()
         .filter(|f| !KNOWN_HEAD_FEATURES.contains(&f.as_str()))
@@ -310,7 +310,7 @@ impl IndexHead {
     }
 
     /// Names of the objects this head references as live: base and segments.
-    pub fn live_objects(&self) -> impl Iterator<Item = ObjectName> + '_ {
+    pub(crate) fn live_objects(&self) -> impl Iterator<Item = ObjectName> + '_ {
         self.base
             .iter()
             .map(|b| b.name)
@@ -326,7 +326,7 @@ impl IndexHead {
     }
 
     /// The features this head names that this binary does not know.
-    pub fn unknown_features(&self) -> Vec<String> {
+    pub(crate) fn unknown_features(&self) -> Vec<String> {
         unknown_head_features(&self.features)
     }
 
@@ -374,7 +374,7 @@ impl IndexHead {
     }
 
     /// Deserialize without validating.
-    pub fn decode_unchecked(bytes: &[u8]) -> Result<Self> {
+    pub(crate) fn decode_unchecked(bytes: &[u8]) -> Result<Self> {
         Ok(rmp_serde::from_slice(bytes)?)
     }
 

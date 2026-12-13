@@ -35,10 +35,10 @@ use vykar_types::chunk_id::ChunkId;
 use vykar_types::error::{Result, VykarError};
 use vykar_types::pack_id::PackId;
 
-pub const BASE_V2_VERSION: u8 = 2;
-pub const BASE_V2_HEADER_LEN: usize = 12;
-pub const BASE_V2_PACK_LEN: usize = 36;
-pub const BASE_V2_RECORD_LEN: usize = 44;
+pub(crate) const BASE_V2_VERSION: u8 = 2;
+pub(crate) const BASE_V2_HEADER_LEN: usize = 12;
+pub(crate) const BASE_V2_PACK_LEN: usize = 36;
+pub(crate) const BASE_V2_RECORD_LEN: usize = 44;
 
 fn invalid(msg: impl Into<String>) -> VykarError {
     VykarError::InvalidFormat(format!("index base: {}", msg.into()))

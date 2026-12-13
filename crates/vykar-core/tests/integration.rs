@@ -2906,7 +2906,7 @@ fn maintenance_refuses_beside_a_young_malformed_session_marker() {
     let mut repo2 = open_local_repo_cached(&repo_dir, common::TEST_PASSPHRASE);
     match with_exclusive_session(&mut repo2, |_| Ok(())) {
         Err(VykarError::ActiveSessions(list)) => {
-            assert!(list.has_malformed(), "{list}");
+            assert!(list.0.iter().any(|s| s.details.is_none()), "{list}");
             assert!(list.to_string().contains("corrupt-session"), "{list}");
         }
         other => panic!("expected ActiveSessions, got {:?}", other.err()),

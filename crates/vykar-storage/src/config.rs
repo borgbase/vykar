@@ -231,7 +231,7 @@ Use HTTPS, or set repository.allow_insecure_http: true to permit plaintext HTTP 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum S3ConditionalWrites {
-    /// Only on hosts of a tested or documented service in [`S3_SERVICES`](crate::S3_SERVICES)
+    /// Only on hosts of a tested or documented service in `S3_SERVICES`
     /// (today AWS: host under `amazonaws.com` or `amazonaws.com.cn`), and
     /// only once the sequential check passes. Every other endpoint: off.
     #[default]

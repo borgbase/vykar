@@ -43,7 +43,7 @@ impl Manifest {
     }
 
     /// Build a manifest from a pre-loaded list of snapshot entries.
-    pub fn from_snapshot_entries(entries: Vec<SnapshotEntry>) -> Self {
+    pub(crate) fn from_snapshot_entries(entries: Vec<SnapshotEntry>) -> Self {
         Self { snapshots: entries }
     }
 
@@ -71,7 +71,7 @@ impl Manifest {
     }
 
     /// Remove a snapshot by name. Returns the removed entry, or None if not found.
-    pub fn remove_snapshot(&mut self, name: &str) -> Option<SnapshotEntry> {
+    pub(crate) fn remove_snapshot(&mut self, name: &str) -> Option<SnapshotEntry> {
         if let Some(pos) = self.snapshots.iter().position(|a| a.name == name) {
             Some(self.snapshots.remove(pos))
         } else {

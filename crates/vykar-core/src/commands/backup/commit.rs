@@ -11,12 +11,12 @@ use crate::snapshot::item::{ChunkRef, Item};
 use crate::snapshot::{ByteCounterSnapshot, SnapshotStats};
 use vykar_types::error::Result;
 
-use super::chunk_process::WorkerChunk;
 use super::{
-    BackupProgressEvent, FileStatus, ListingWriter, emit_progress, emit_stats_progress,
-    stamp_item_metadata,
+    BackupProgressEvent, FileStatus, emit_progress, emit_stats_progress, stamp_item_metadata,
 };
+use crate::repo::WorkerChunk;
 use crate::repo::control::EventSink;
+use crate::snapshot::listing_writer::ListingWriter;
 
 /// Store one content chunk of a file or a command dump and account for it:
 /// its reference goes to `chunks`, its sizes to `stats` (`deduplicated_size`
@@ -330,10 +330,11 @@ mod tests {
 
     mod prefilter {
         use super::*;
-        use crate::commands::backup::chunk_process::{WorkerChunk, classify_chunk};
+        use crate::commands::backup::chunk_process::classify_chunk;
         use crate::compress::Compression;
         use crate::index::ChunkIndex;
         use crate::index::table::chunk_id_to_u64;
+        use crate::repo::WorkerChunk;
         use std::borrow::Cow;
         use vykar_types::pack_id::PackId;
 
@@ -413,10 +414,7 @@ mod tests {
             let WorkerChunk::Existing(existing) = &chunk else {
                 panic!("an applied addition must be a data-less hit");
             };
-            assert!(matches!(
-                existing.at,
-                crate::commands::backup::chunk_process::ExistingAt::Added(_)
-            ));
+            assert!(matches!(existing.at, crate::repo::ExistingAt::Added(_)));
             let mut item = empty_item();
             let mut stats = SnapshotStats::default();
             process_worker_chunks(

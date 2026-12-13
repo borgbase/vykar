@@ -270,7 +270,8 @@ pub fn apply_mode_fd(file: &std::fs::File, mode: u32) -> std::io::Result<()> {
 
 /// Set file mtime via an open file descriptor (avoids path lookup). Atime is
 /// left untouched.
-pub fn set_file_mtime_fd(file: &std::fs::File, secs: i64, nanos: u32) -> std::io::Result<()> {
+#[cfg(any(unix, test))]
+fn set_file_mtime_fd(file: &std::fs::File, secs: i64, nanos: u32) -> std::io::Result<()> {
     file.set_times(mtime_only(secs, nanos)?)
 }
 

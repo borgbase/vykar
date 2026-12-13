@@ -32,7 +32,7 @@ pub const MAX_BLOBS_PER_PACK: usize = 10_000;
 /// Maximum age of a pack writer before it should be flushed (in seconds).
 /// Forces periodic flushes even if the pack isn't full, preventing stale data
 /// from sitting in memory indefinitely during long backups.
-pub const PACK_MAX_AGE_SECS: u64 = 300;
+pub(crate) const PACK_MAX_AGE_SECS: u64 = 300;
 
 /// One chunk's location in a closed or sealed pack. In-memory only: never
 /// serialized (the pending journal stores `PendingChunkEntry`).
@@ -144,7 +144,7 @@ impl PackTail {
     /// for a heap pack the bytes it will occupy once finished, trailer
     /// included (capacity beyond them is untouched, so not resident); 0 for
     /// a staged one.
-    pub fn heap_bytes(&self) -> usize {
+    pub(crate) fn heap_bytes(&self) -> usize {
         match &self.buffer {
             ClosedBuffer::Memory(_) => usize::try_from(self.len).unwrap_or(usize::MAX),
             ClosedBuffer::Staged { .. } => 0,
@@ -224,7 +224,7 @@ impl SealedData {
     /// Upload pack data: `put_pack` for a heap buffer, `commit` for a staged
     /// one. `on_release` runs once the heap bytes are freed (immediately after
     /// the commit for a staged pack, which holds none).
-    pub fn put_to(
+    pub(crate) fn put_to(
         self,
         storage: &dyn StorageBackend,
         key: &str,
@@ -309,7 +309,7 @@ impl PackWriter {
     /// Compact's output writer: a data-sized pack whose trailer says
     /// `Repacked`, because compact does not know whether its sources held
     /// file or tree chunks.
-    pub fn new_repack(target_size: usize, hash_algo: HashAlgorithm) -> Self {
+    pub(crate) fn new_repack(target_size: usize, hash_algo: HashAlgorithm) -> Self {
         Self::with_trailer_type(TrailerPackType::Repacked, target_size, hash_algo)
     }
 
@@ -431,7 +431,7 @@ impl PackWriter {
     }
 
     /// Get stored size for a pending chunk.
-    pub fn get_pending_stored_size(&self, chunk_id: &ChunkId) -> Option<u32> {
+    pub(crate) fn get_pending_stored_size(&self, chunk_id: &ChunkId) -> Option<u32> {
         self.pending.get(chunk_id).copied()
     }
 
@@ -441,7 +441,7 @@ impl PackWriter {
     /// - Pack has reached its target byte size
     /// - Pack has reached the maximum blob count (10,000)
     /// - Pack has been open longer than the max age (300 seconds)
-    pub fn should_flush(&self) -> bool {
+    pub(crate) fn should_flush(&self) -> bool {
         if self.blob_meta.is_empty() {
             return false;
         }
@@ -460,7 +460,7 @@ impl PackWriter {
     }
 
     /// Whether there are any pending blobs.
-    pub fn has_pending(&self) -> bool {
+    pub(crate) fn has_pending(&self) -> bool {
         !self.blob_meta.is_empty()
     }
 
@@ -468,7 +468,7 @@ impl PackWriter {
     /// it would get if closed now: 0 before
     /// the first blob, and for a staged pack, whose bytes are in the
     /// backend's temp file.
-    pub fn heap_len(&self) -> usize {
+    pub(crate) fn heap_len(&self) -> usize {
         match &self.buffer {
             Some(PackBuffer::Memory(_)) => PACK_HEADER_SIZE
                 .saturating_add(self.current_size)
@@ -488,7 +488,8 @@ impl PackWriter {
     }
 
     /// The target pack size in bytes.
-    pub fn target_size(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn target_size(&self) -> usize {
         self.target_size
     }
 
@@ -635,7 +636,7 @@ pub(crate) fn try_read_blob_from_pack(
 }
 
 /// Read a single blob from a pack file using a range read.
-pub fn read_blob_from_pack(
+pub(crate) fn read_blob_from_pack(
     storage: &dyn StorageBackend,
     pack_id: &PackId,
     offset: u64,

@@ -33,14 +33,14 @@ use crate::repo::format::{
 /// Last 8 bytes of a pack that ends in a trailer.
 pub const TRAILER_MAGIC: &[u8; 8] = b"VYKTRLR1";
 /// `[L u32 LE][TRAILER_MAGIC]`.
-pub const TRAILER_FOOTER_LEN: usize = 12;
+pub(crate) const TRAILER_FOOTER_LEN: usize = 12;
 /// AEAD object context of a trailer.
 // Wire-format constant — DO NOT rename.
 pub const TRAILER_CONTEXT: &[u8] = b"pack-trailer";
 /// The body version this binary writes and reads.
 pub const TRAILER_BODY_VERSION: u8 = 1;
 /// Bytes per entry in the body.
-pub const TRAILER_ENTRY_LEN: usize = 41;
+pub(crate) const TRAILER_ENTRY_LEN: usize = 41;
 /// `[version][pack_type][count u32]`.
 const BODY_HEADER_LEN: usize = 6;
 /// Reader bound: ~16 MiB of entries, the largest trailer a server repack
@@ -48,7 +48,7 @@ const BODY_HEADER_LEN: usize = 6;
 /// [`crate::repo::pack::MAX_BLOBS_PER_PACK`] per backup pack.
 pub const MAX_TRAILER_ENTRIES: usize = 400_000;
 /// One tail read finds the trailer of a pack with up to ~1 500 blobs.
-pub const TRAILER_TAIL_READ: u64 = 64 * 1024;
+pub(crate) const TRAILER_TAIL_READ: u64 = 64 * 1024;
 
 /// Smallest `L` a footer may claim: the footer plus the object's tag.
 const MIN_TRAILER_BLOB_LEN: u32 = 13;
@@ -183,7 +183,7 @@ impl PackTrailer {
     /// blobs in order (offsets from [`framed_offsets`]). Err
     /// (`InvalidFormat`) when there are no blobs, more than
     /// [`MAX_TRAILER_ENTRIES`], or an offset does not fit u32.
-    pub fn for_blobs(
+    pub(crate) fn for_blobs(
         pack_type: TrailerPackType,
         blobs: impl IntoIterator<Item = (ChunkId, u32)>,
     ) -> Result<Self> {
@@ -399,7 +399,7 @@ pub fn parse_footer(last: &[u8]) -> Option<u32> {
 /// Start of the trailer frame of a `pack_len`-byte pack whose footer says
 /// `L`: `pack_len - 4 - L`. `None` unless `L >= 13` and the frame starts
 /// at or after `PACK_HEADER_SIZE`.
-pub fn trailer_frame_start(pack_len: u64, trailer_blob_len: u32) -> Option<u64> {
+pub(crate) fn trailer_frame_start(pack_len: u64, trailer_blob_len: u32) -> Option<u64> {
     if trailer_blob_len < MIN_TRAILER_BLOB_LEN {
         return None;
     }
@@ -540,7 +540,7 @@ pub fn read_pack_trailer(
 /// number of blobs.
 ///
 /// `Err` only for a failed request or a short read.
-pub fn read_pack_trailer_frame(
+pub(crate) fn read_pack_trailer_frame(
     storage: &dyn StorageBackend,
     pack_key: &str,
     pack_len: u64,

@@ -1475,9 +1475,9 @@ fn known_bad_service_refuses_on_without_a_request() {
         calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         ("200 OK", String::new())
     });
-    let idrive = crate::S3_SERVICES
+    let idrive = super::services::S3_SERVICES
         .iter()
-        .find(|s| s.status == crate::ServiceStatus::KnownBad)
+        .find(|s| s.status == super::services::ServiceStatus::KnownBad)
         .expect("a known-bad entry");
     let bad = |mode| {
         let mut b = s3_backend(port, no_retry(), true).with_conditional_writes(mode);
@@ -1532,9 +1532,9 @@ fn known_bad_host_bad_args_do_not_cache_refusal() {
         calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         ("200 OK", String::new())
     });
-    let idrive = crate::S3_SERVICES
+    let idrive = super::services::S3_SERVICES
         .iter()
-        .find(|s| s.status == crate::ServiceStatus::KnownBad)
+        .find(|s| s.status == super::services::ServiceStatus::KnownBad)
         .expect("a known-bad entry");
     let mut backend =
         s3_backend(port, no_retry(), true).with_conditional_writes(S3ConditionalWrites::On);

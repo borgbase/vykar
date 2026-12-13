@@ -7,7 +7,7 @@ use vykar_crypto::CryptoEngine;
 use vykar_types::chunk_id::ChunkId;
 use vykar_types::error::Result;
 
-pub(crate) use crate::repo::{ExistingAt, ExistingChunk, PreparedChunk, WorkerChunk};
+use crate::repo::{ExistingAt, ExistingChunk, PreparedChunk, WorkerChunk};
 
 /// Classify a single chunk: hash → prefilter → transform, or data-less hit.
 ///

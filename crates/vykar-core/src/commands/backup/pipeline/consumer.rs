@@ -30,13 +30,14 @@ use super::super::commit::{
 };
 use super::super::walk::DatalessKind;
 use super::super::{
-    BackupProgressEvent, DatalessTally, ListingWriter, emit_dataless_summary, emit_progress,
-    emit_stats_progress, emit_warning,
+    BackupProgressEvent, DatalessTally, emit_dataless_summary, emit_progress, emit_stats_progress,
+    emit_warning,
 };
 use super::segmentation::{
     LargeFileAccum, skip_large_file, validate_segment_accum, validate_segment_part,
 };
 use super::{PipelineBuffers, PipelineCtx, ProcessedEntry};
+use crate::snapshot::listing_writer::ListingWriter;
 
 /// The consumer's per-entry handling, in walk order: the borrowed context
 /// of the run plus the state carried from one entry to the next.

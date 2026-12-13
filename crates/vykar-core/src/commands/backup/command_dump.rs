@@ -18,7 +18,8 @@ use crate::snapshot::item::{ChunkRef, Item, ItemType};
 use vykar_types::error::{Result, VykarError};
 
 use super::commit::{FileKind, FileOutcome, commit_file_chunk, finish_file, start_file};
-use super::{BackupProgressEvent, ListingWriter, emit_stats_progress};
+use super::{BackupProgressEvent, emit_stats_progress};
+use crate::snapshot::listing_writer::ListingWriter;
 
 /// Default timeout for command_dump execution (1 hour).
 pub(super) const COMMAND_DUMP_TIMEOUT: Duration = Duration::from_secs(3600);

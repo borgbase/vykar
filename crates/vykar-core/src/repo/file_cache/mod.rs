@@ -426,7 +426,7 @@ impl FileCache {
 
     /// Finalize all active sections with a snapshot ID.
     /// Called on the **write** cache after the snapshot ID is generated.
-    pub fn finalize_sections(&mut self, snapshot_id: SnapshotId) {
+    pub(crate) fn finalize_sections(&mut self, snapshot_id: SnapshotId) {
         for key in &self.active_keys {
             let section = self
                 .sections
@@ -437,7 +437,7 @@ impl FileCache {
     }
 
     /// Extract all finalized active sections for merging into the persistent cache.
-    pub fn take_active_sections(&mut self) -> Vec<(String, CacheSection)> {
+    pub(crate) fn take_active_sections(&mut self) -> Vec<(String, CacheSection)> {
         debug_assert!(
             self.retained_hits.values().all(|r| r.hashes.is_empty()),
             "take_active_sections: retained hits were never absorbed"
@@ -449,7 +449,7 @@ impl FileCache {
     }
 
     /// Replace one section in the persistent cache, leaving others untouched.
-    pub fn merge_section(&mut self, label: &str, section: CacheSection) {
+    pub(crate) fn merge_section(&mut self, label: &str, section: CacheSection) {
         self.sections.insert(label.to_string(), section);
     }
 
@@ -512,7 +512,7 @@ impl FileCache {
 
     /// Return a human-readable reason why sections are missing for some roots.
     /// Returns `None` if all canonicalized roots have matching sections.
-    pub fn diagnose_sections(&self, roots: &[String]) -> Option<String> {
+    pub(crate) fn diagnose_sections(&self, roots: &[String]) -> Option<String> {
         let missing: Vec<&str> = roots
             .iter()
             .filter(|root| !self.sections.contains_key(root.as_str()))
@@ -530,7 +530,7 @@ impl FileCache {
     }
 
     /// Entry count for the section matching `root`, or 0 if absent.
-    pub fn section_len(&self, root: &str) -> usize {
+    pub(crate) fn section_len(&self, root: &str) -> usize {
         self.sections.get(root).map_or(0, CacheSection::len)
     }
 

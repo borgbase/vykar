@@ -546,7 +546,7 @@ impl ChunkTable {
 
     /// The base object this table is the body of; `None` for the empty
     /// table and unnamed scratch tables.
-    pub fn base_name(&self) -> Option<ObjectName> {
+    pub(crate) fn base_name(&self) -> Option<ObjectName> {
         self.name
     }
 
@@ -576,7 +576,7 @@ impl ChunkTable {
     }
 
     /// The record at `position`. Panics when `position >= len()`.
-    pub fn entry_at(&self, position: u32) -> TableEntry {
+    pub(crate) fn entry_at(&self, position: u32) -> TableEntry {
         self.entry_of(&self.view(), position)
     }
 
@@ -712,13 +712,13 @@ pub(crate) fn base_body_from_chunk_index(
 }
 
 /// The live entries of `legacy` (refcount above 0, see
-/// [`LegacyChunkIndex::live`]) as a base body, like
+/// [`LegacyIndexEntry::is_live`]) as a base body, like
 /// [`base_body_from_chunk_index`]: what the upgrade writes.
 pub(crate) fn base_body_from_legacy(
     legacy: &LegacyChunkIndex,
     anchor: &Path,
 ) -> Result<(TempPath, u64)> {
-    let entries = legacy.iter().filter(|(_, e)| e.refcount > 0).collect();
+    let entries = legacy.iter().filter(|(_, e)| e.is_live()).collect();
     base_body_from_entries(
         entries,
         |e: &LegacyIndexEntry| ChunkIndexEntry {

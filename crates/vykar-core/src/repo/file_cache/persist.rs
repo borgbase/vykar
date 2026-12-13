@@ -265,6 +265,7 @@ impl FileCache {
     /// Thin wrapper over the private `decode_from_plaintext_outcome` helper
     /// for callers that only need a `FileCache` and can treat rejected and
     /// malformed input alike as "start fresh".
+    #[cfg(any(test, feature = "fuzzing"))]
     pub fn decode_from_plaintext(plaintext: &[u8]) -> Result<Self> {
         Ok(match Self::decode_from_plaintext_outcome(plaintext) {
             CacheDecode::Loaded(cache) => cache,
@@ -274,6 +275,7 @@ impl FileCache {
 
     /// [`Self::decode_from_plaintext`] without building the sections named in
     /// `skip` (the decode of a merged save); exposed for the fuzz target.
+    #[cfg(feature = "fuzzing")]
     #[doc(hidden)]
     pub fn decode_from_plaintext_skipping(plaintext: &[u8], skip: &BTreeSet<String>) -> Self {
         match Self::decode_from_plaintext_outcome_except(plaintext, Some(skip)) {

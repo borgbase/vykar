@@ -10,8 +10,11 @@ pub fn run(config: &VykarConfig, passphrase: &str) -> Result<Repo> {
 }
 
 /// [`run`] at an explicit format, for tests of formats `init` no longer creates.
-#[doc(hidden)]
-pub fn run_at_format(config: &VykarConfig, passphrase: &str, format: RepoFormat) -> Result<Repo> {
+pub(crate) fn run_at_format(
+    config: &VykarConfig,
+    passphrase: &str,
+    format: RepoFormat,
+) -> Result<Repo> {
     let backend =
         storage::backend_from_config(&config.repository.storage_config(config.limits.connections))?;
 

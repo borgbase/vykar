@@ -24,11 +24,12 @@ use vykar_types::error::{Result, VykarError};
 
 use crate::repo::memory_budget::{MemoryBudget, PipelineGuard};
 
-use super::super::chunk_process::{WorkerChunk, classify_chunk};
+use super::super::chunk_process::classify_chunk;
 use super::super::drift::{ReadPlan, open_checked, read_range_drift_checked};
 use super::super::instrument::StageClock;
 use super::super::walk::{WalkEntry, into_lossy_string, streams_whole_file};
 use super::ProcessedEntry;
+use crate::repo::WorkerChunk;
 
 /// Hands one part of a streamed read to the consumer; Err once the
 /// consumer is gone.

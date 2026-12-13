@@ -43,8 +43,8 @@ pub fn list_snapshot_items(
 /// without holding the listing in memory: tree chunks are read in bounded
 /// batches (the local tree-chunk cache first) and each is decoded on its own.
 /// Resolves the item stream through the local chunk table where there is one.
-#[cfg(any(test, feature = "testing"))]
-pub fn for_each_listed_item(
+#[cfg(test)]
+pub(crate) fn for_each_listed_item(
     config: &VykarConfig,
     passphrase: &str,
     snapshot_name: &str,

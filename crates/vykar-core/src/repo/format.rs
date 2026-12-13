@@ -160,7 +160,7 @@ where
 }
 
 /// Deserialize and decrypt a repo object bound to `context`.
-pub fn unpack_object_with_context(
+pub(crate) fn unpack_object_with_context(
     data: &[u8],
     context: &[u8],
     crypto: &dyn CryptoEngine,

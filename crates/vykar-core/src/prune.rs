@@ -146,7 +146,7 @@ fn apply_bucket_rule<K: Eq + std::hash::Hash>(
 
 /// Apply the retention policy to a list of snapshot entries.
 /// Returns a PruneEntry for each snapshot, sorted newest-first.
-pub fn apply_policy(
+pub(crate) fn apply_policy(
     snapshots: &[SnapshotEntry],
     policy: &RetentionConfig,
     now: DateTime<Utc>,
@@ -281,7 +281,7 @@ pub fn apply_policy(
 /// source-specific retention policy (from `source_retentions`) or the
 /// `default_retention` if none is defined. Snapshots with an empty
 /// source_label are grouped under "".
-pub fn apply_policy_by_label(
+pub(crate) fn apply_policy_by_label(
     snapshots: &[SnapshotEntry],
     default_retention: &RetentionConfig,
     source_retentions: &HashMap<String, RetentionConfig>,

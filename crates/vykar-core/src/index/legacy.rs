@@ -11,6 +11,7 @@ use vykar_types::pack_id::PackId;
 
 #[cfg(any(test, feature = "testing", feature = "fuzzing"))]
 use super::ChunkIndex;
+#[cfg(any(test, feature = "testing", feature = "fuzzing"))]
 use super::ChunkIndexEntry;
 use super::hasher::ChunkIdHashMap;
 
@@ -35,6 +36,14 @@ pub struct LegacyIndexEntry {
     pub stored_size: u32,
     pub pack_id: PackId,
     pub pack_offset: u64,
+}
+
+impl LegacyIndexEntry {
+    /// Whether the upgrade carries this entry over: refcount above 0. A
+    /// refcount-0 entry was garbage the old release had not removed yet.
+    pub(crate) fn is_live(&self) -> bool {
+        self.refcount > 0
+    }
 }
 
 /// Pre-size the entry table from the msgpack length prefix so a large index
@@ -78,13 +87,13 @@ impl LegacyChunkIndex {
         self.entries.iter()
     }
 
-    /// The entries the upgrade carries over: refcount above 0, as
-    /// `ChunkIndexEntry`, in no particular order. A refcount-0 entry was
-    /// garbage the old release had not removed yet.
+    /// The entries the upgrade carries over (see `LegacyIndexEntry::is_live`),
+    /// as `ChunkIndexEntry`, in no particular order.
+    #[cfg(any(test, feature = "testing", feature = "fuzzing"))]
     pub fn live(&self) -> impl Iterator<Item = (ChunkId, ChunkIndexEntry)> + '_ {
         self.entries
             .iter()
-            .filter(|(_, e)| e.refcount > 0)
+            .filter(|(_, e)| e.is_live())
             .map(|(id, e)| {
                 (
                     *id,
@@ -249,6 +258,19 @@ mod tests {
             restored.chunks.get(&make_chunk_id(2)),
             Some(&entry(1, 200, 20, 100))
         );
+    }
+
+    #[test]
+    fn is_live_is_refcount_above_zero() {
+        let entry = |refcount| LegacyIndexEntry {
+            refcount,
+            stored_size: 10,
+            pack_id: make_pack_id(9),
+            pack_offset: 0,
+        };
+        assert!(!entry(0).is_live());
+        assert!(entry(1).is_live());
+        assert!(entry(u32::MAX).is_live());
     }
 
     /// `live()` drops refcount-0 entries and keeps every other entry with

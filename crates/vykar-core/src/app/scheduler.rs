@@ -26,7 +26,7 @@ impl SchedulerLock {
     }
 
     /// Like [`SchedulerLock::try_acquire`] but allows overriding the lock file path (for tests).
-    pub fn try_acquire_at(path_override: Option<&std::path::Path>) -> Option<Self> {
+    pub(crate) fn try_acquire_at(path_override: Option<&std::path::Path>) -> Option<Self> {
         let path = match path_override {
             Some(p) => p.to_path_buf(),
             None => {
@@ -69,7 +69,7 @@ impl SchedulerLock {
     }
 }
 
-pub fn random_jitter(jitter_seconds: u64) -> Duration {
+pub(crate) fn random_jitter(jitter_seconds: u64) -> Duration {
     if jitter_seconds == 0 {
         return Duration::ZERO;
     }
@@ -107,7 +107,7 @@ pub fn next_run_delay(schedule: &ScheduleConfig) -> Result<Duration> {
 }
 
 /// [`next_run_delay`] measured from `now` (cron is evaluated in local time).
-pub fn next_run_delay_at(schedule: &ScheduleConfig, now: SystemTime) -> Result<Duration> {
+pub(crate) fn next_run_delay_at(schedule: &ScheduleConfig, now: SystemTime) -> Result<Duration> {
     if schedule.is_cron() {
         next_cron_delay(schedule, now)
     } else {
@@ -505,7 +505,8 @@ impl Scheduler {
     }
 
     /// Whether any work (handed out or started) is running.
-    pub fn is_running(&self) -> bool {
+    #[cfg(test)]
+    fn is_running(&self) -> bool {
         !self.running.is_empty()
     }
 

@@ -44,11 +44,11 @@ pub const PACK_MAP_CONTEXT: &[u8] = b"packmap";
 /// The body version this binary writes and reads.
 pub const PACK_MAP_BODY_VERSION: u8 = 1;
 /// Bytes per entry in the body.
-pub const PACK_MAP_ENTRY_LEN: usize = 40;
+pub(crate) const PACK_MAP_ENTRY_LEN: usize = 40;
 /// Reader bound on the entries of one map object.
 pub const MAX_PACK_MAP_ENTRIES: usize = 400_000;
 /// Writer: entries per map before a new one is started (whole packs only).
-pub const PACK_MAP_TARGET_ENTRIES: usize = 65_536;
+pub(crate) const PACK_MAP_TARGET_ENTRIES: usize = 65_536;
 /// Directory of the maps.
 pub(crate) const PACK_MAP_PREFIX: &str = "packmaps/";
 

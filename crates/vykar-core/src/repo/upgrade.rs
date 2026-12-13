@@ -434,6 +434,7 @@ impl Repo {
     /// The v2/v3 index at `index`, on a handle opened with
     /// [`super::OpenOptions::legacy_format`]. Errors on any other format, and
     /// on a segmented head at `index` (written by a development build).
+    #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     pub fn legacy_index(&self) -> Result<LegacyChunkIndex> {
         if !self.format.is_upgrade_only() {

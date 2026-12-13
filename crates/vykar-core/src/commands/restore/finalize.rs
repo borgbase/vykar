@@ -12,7 +12,8 @@ use vykar_types::error::{Result, VykarError};
 
 use super::plan::{PendingLink, PlannedFile, PlannedNode, RepInfo};
 use super::{
-    RestoreStats, apply_item_xattrs, push_damaged, push_metadata_warning, warn_metadata_err,
+    RestoreStats, apply_item_xattrs, apply_item_xattrs_with, push_damaged, push_metadata_warning,
+    warn_metadata_err,
 };
 use crate::snapshot::item::HardlinkId;
 use std::collections::{HashMap, HashSet};
@@ -24,7 +25,7 @@ use std::cell::{Cell, RefCell};
 /// while they still live inside `temp_root`.  Doing this before the final
 /// rename closes a path-based reopen window — the inode keeps its metadata
 /// after `move_temp_to_dest` because `rename(2)` only changes directory
-/// entries, not inodes.  On Unix, mode and mtime go through the fd only — a
+/// entries, not inodes.  On Unix, mode, mtime and xattrs go through the fd only — a
 /// path-based retry would follow a symlink at the leaf and adds nothing for the
 /// regular file already open.
 ///
@@ -100,9 +101,12 @@ fn finalize_one_file(
         record_op("chown", pf.uid, pf.gid);
     }
 
-    // xattrs remain path-based (no fd-based xattr API in std).
+    // xattrs go through the same fd, so they land on the file opened above
+    // even if the path changes underneath.
     if xattrs_enabled {
-        apply_item_xattrs(&target_path, pf.xattrs.as_deref(), stats);
+        apply_item_xattrs_with(&target_path, pf.xattrs.as_deref(), stats, |name, value| {
+            fs::xattr_set_fd(&file, name, value)
+        });
     }
     #[cfg(test)]
     record_op("xattr", 0, 0);

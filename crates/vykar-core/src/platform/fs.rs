@@ -731,6 +731,22 @@ pub(crate) fn xattr_set(path: &Path, name: &str, value: &[u8]) -> io::Result<()>
     }
 }
 
+/// Set one attribute on an open file (`xattr::FileExt::set_xattr`:
+/// `fsetxattr` on Linux and macOS, `extattr_set_fd` on FreeBSD and NetBSD).
+/// The fd's access mode does not matter, so a write-only fd works. Off Unix:
+/// a no-op `Ok(())`.
+pub(crate) fn xattr_set_fd(file: &File, name: &str, value: &[u8]) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        ::xattr::FileExt::set_xattr(file, name, value)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (file, name, value);
+        Ok(())
+    }
+}
+
 // ---- Backup reads -------------------------------------------------------
 
 /// Open a backup source file for reading. On Linux, with `O_NOATIME` when
@@ -924,6 +940,32 @@ mod tests {
         }
         let err = open_backup_source(&dir.path().join("missing"), owner).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    }
+
+    /// The attribute lands on the open file, not on whatever the path names
+    /// now: the file is renamed away after the open. Skipped where the
+    /// filesystem refuses `user.*` attributes.
+    #[cfg(unix)]
+    #[test]
+    fn xattr_set_fd_writes_to_the_open_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f");
+        std::fs::write(&path, b"x").unwrap();
+        if ::xattr::set(&path, "user.vykar.probe", b"1").is_err() {
+            return;
+        }
+        let file = OpenOptions::new().write(true).open(&path).unwrap();
+        let moved = dir.path().join("moved");
+        std::fs::rename(&path, &moved).unwrap();
+        std::fs::write(&path, b"decoy").unwrap();
+
+        xattr_set_fd(&file, "user.vykar.test", b"v").unwrap();
+
+        assert_eq!(
+            ::xattr::get(&moved, "user.vykar.test").unwrap(),
+            Some(b"v".to_vec())
+        );
+        assert_eq!(::xattr::get(&path, "user.vykar.test").unwrap(), None);
     }
 
     #[cfg(target_os = "linux")]

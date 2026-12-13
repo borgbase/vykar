@@ -1174,10 +1174,25 @@ pub(super) fn push_metadata_warning(stats: &mut RestoreStats, msg: String) {
     }
 }
 
+/// Apply `xattrs` to `target` by path (directories and symlinks; the path
+/// call does not follow a symlink at the leaf). A failure becomes a warning.
 pub(super) fn apply_item_xattrs(
     target: &Path,
     xattrs: Option<&HashMap<String, Vec<u8>>>,
     stats: &mut RestoreStats,
+) {
+    apply_item_xattrs_with(target, xattrs, stats, |name, value| {
+        fs::xattr_set(target, name, value)
+    });
+}
+
+/// Apply `xattrs` in name order through `set`; `target` only names the file
+/// in a warning. A failure becomes a warning, never an error.
+pub(super) fn apply_item_xattrs_with(
+    target: &Path,
+    xattrs: Option<&HashMap<String, Vec<u8>>>,
+    stats: &mut RestoreStats,
+    mut set: impl FnMut(&str, &[u8]) -> std::io::Result<()>,
 ) {
     let Some(xattrs) = xattrs else {
         return;
@@ -1191,7 +1206,7 @@ pub(super) fn apply_item_xattrs(
             continue;
         };
 
-        if let Err(e) = fs::xattr_set(target, name, value) {
+        if let Err(e) = set(name, value) {
             push_metadata_warning(
                 stats,
                 format!("failed to apply xattr {name} on {}: {e}", target.display()),

@@ -777,10 +777,16 @@ fn write_targets(
             // Flush any active pending write first.
             flush_pending(pw, file_handles, files, counters, root)?;
 
-            if contiguous || decompress_buf.len() >= MAX_WRITE_BATCH {
-                // Contiguous overflow or standalone large chunk — write
-                // directly from decompress_buf so no data lingers in the
-                // accumulator.
+            // A chunk that ends its file can never be appended to, so
+            // copying it into the accumulator (every small single-chunk
+            // file) would only delay its write.
+            let ends_file = files.get(target.file_idx).is_some_and(|f| {
+                target.file_offset.checked_add(decompress_buf.len() as u64) == Some(f.total_size)
+            });
+            if contiguous || ends_file || decompress_buf.len() >= MAX_WRITE_BATCH {
+                // Contiguous overflow, file-ending or standalone large
+                // chunk — write directly from decompress_buf so no data
+                // lingers in the accumulator.
                 write_buf(
                     decompress_buf,
                     target.file_idx,

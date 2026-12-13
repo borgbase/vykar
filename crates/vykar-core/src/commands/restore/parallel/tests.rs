@@ -341,6 +341,87 @@ fn process_read_group_cross_file_switch() {
     assert_eq!(std::fs::read(&out_b).unwrap(), data_b);
 }
 
+/// A chunk that ends its file and does not continue the accumulator is
+/// written at once; chunks that do not end their file are still batched.
+/// Single-chunk files interleave with a three-chunk file.
+#[test]
+fn write_targets_writes_a_file_ending_chunk_directly() {
+    let temp = tempdir().unwrap();
+    let singles: Vec<Vec<u8>> = (0..3u8)
+        .map(|i| vec![0x10 + i; 100 + usize::from(i)])
+        .collect();
+    let multi: Vec<Vec<u8>> = (0..3u8)
+        .map(|i| vec![0x20 + i; 300 + usize::from(i)])
+        .collect();
+    let multi_len: usize = multi.iter().map(Vec::len).sum();
+    let mut files: Vec<PlannedFile> = singles
+        .iter()
+        .enumerate()
+        .map(|(i, p)| file(&format!("s{i}.bin"), p.len() as u64))
+        .collect();
+    files.push(file("m.bin", multi_len as u64));
+    stage_files(temp.path(), &files);
+    let counters = WriteCounters::tracking(&files);
+    let mut pw = PendingWrite::new();
+    let mut handles = LruHandles::new();
+
+    let m0 = multi[0].len() as u64;
+    let m1 = m0 + multi[1].len() as u64;
+    // Payload, file_idx, file_offset, and the accumulator's (file, start)
+    // after the call.
+    type Step<'a> = (&'a [u8], usize, u64, Option<(usize, u64)>);
+    let steps: [Step<'_>; 6] = [
+        (&singles[0], 0, 0, None),
+        (&multi[0], 3, 0, Some((3, 0))),
+        (&multi[1], 3, m0, Some((3, 0))),
+        (&singles[1], 1, 0, None),
+        (&multi[2], 3, m1, None),
+        (&singles[2], 2, 0, None),
+    ];
+    for (i, (payload, file_idx, file_offset, held)) in steps.into_iter().enumerate() {
+        let blob = PlannedBlob {
+            chunk_id: chunk_id_of(payload),
+            pack_offset: 0,
+            stored_size: 0,
+            expected_size: payload.len() as u32,
+            targets: smallvec::smallvec![WriteTarget {
+                file_idx,
+                file_offset,
+            }],
+        };
+        write_targets(
+            &blob,
+            payload,
+            &mut pw,
+            &mut handles,
+            &files,
+            &counters,
+            temp.path(),
+        )
+        .unwrap();
+        let state = pw.is_active().then_some((pw.file_idx, pw.start));
+        assert_eq!(state, held, "accumulator after step {i}");
+    }
+    flush_pending(&mut pw, &mut handles, &files, &counters, temp.path()).unwrap();
+
+    assert_eq!(counters.files_done(), files.len() as u64);
+    assert_eq!(
+        counters.bytes(),
+        files.iter().map(|f| f.total_size).sum::<u64>()
+    );
+    for (i, p) in singles.iter().enumerate() {
+        assert_eq!(
+            std::fs::read(temp.path().join(format!("s{i}.bin"))).unwrap(),
+            *p,
+            "s{i}"
+        );
+    }
+    assert_eq!(
+        std::fs::read(temp.path().join("m.bin")).unwrap(),
+        multi.concat()
+    );
+}
+
 #[test]
 fn process_read_group_contiguous_batching() {
     // Multiple small contiguous blobs to the same file should be batched

@@ -27,6 +27,26 @@ pub fn range_header(label: &str, key: &str, offset: u64, length: u64) -> Result<
     Ok(format!("bytes={offset}-{end}"))
 }
 
+/// Check a `Content-Range: bytes {start}-{end}/{total}` header against the
+/// requested `offset` and `length`.
+///
+/// Returns the detail without a backend/op/key prefix; the caller adds its own.
+pub(crate) fn check_content_range(
+    header: &str,
+    offset: u64,
+    length: u64,
+) -> std::result::Result<(), String> {
+    let (start, range_len, total) =
+        vykar_protocol::parse_content_range(header).map_err(|e| format!("{e}: {header}"))?;
+    if start != offset || range_len != length {
+        return Err(format!(
+            "Content-Range mismatch: got {header}, expected bytes {offset}-{}/{total}",
+            offset + length - 1,
+        ));
+    }
+    Ok(())
+}
+
 /// Read the body of a range response, requiring exactly `length` bytes.
 ///
 /// A short read is an error, not a silent truncation — it surfaces as
@@ -51,9 +71,7 @@ pub fn read_range_body(
     length: u64,
 ) -> std::result::Result<Vec<u8>, HttpRetryError> {
     let cap = usize::try_from(length).map_err(|_| {
-        HttpRetryError::Permanent(format!(
-            "{label} GET_RANGE {key}: length {length} exceeds platform usize"
-        ))
+        HttpRetryError::Permanent(format!("length {length} exceeds platform usize"))
     })?;
     // Read before borrowing the body: ureq keeps Content-Length unless it
     // decompresses.
@@ -127,14 +145,20 @@ fn finish_body(reader: &mut impl Read) -> std::io::Result<bool> {
 
 /// Extract and parse the `Content-Length` header from HTTP response headers.
 pub fn extract_content_length(headers: &http::HeaderMap, context: &str) -> Result<u64> {
-    let header = headers.get(http::header::CONTENT_LENGTH).ok_or_else(|| {
-        VykarError::Other(format!("{context}: response missing Content-Length header"))
-    })?;
+    content_length(headers).map_err(|e| VykarError::Other(format!("{context}: {e}")))
+}
+
+/// [`extract_content_length`] without the context prefix: the error is the
+/// bare detail, for a caller whose error wrapper adds its own prefix.
+pub(crate) fn content_length(headers: &http::HeaderMap) -> std::result::Result<u64, String> {
+    let header = headers
+        .get(http::header::CONTENT_LENGTH)
+        .ok_or_else(|| "response missing Content-Length header".to_string())?;
     let val = header
         .to_str()
-        .map_err(|_| VykarError::Other(format!("{context}: non-ASCII Content-Length header")))?;
+        .map_err(|_| "non-ASCII Content-Length header".to_string())?;
     val.parse::<u64>()
-        .map_err(|_| VykarError::Other(format!("{context}: invalid Content-Length header: {val}")))
+        .map_err(|_| format!("invalid Content-Length header: {val}"))
 }
 
 /// Counting semaphore bounding the in-flight part uploads across every

@@ -417,16 +417,8 @@ impl RestBackend {
         expected_length: u64,
         key: &str,
     ) -> Result<()> {
-        let (start, range_len, total) = vykar_protocol::parse_content_range(header)
-            .map_err(|e| VykarError::Other(format!("REST GET_RANGE {key}: {e}: {header}")))?;
-        if start != expected_offset || range_len != expected_length {
-            return Err(VykarError::Other(format!(
-                "REST GET_RANGE {key}: Content-Range mismatch: got {header}, \
-                 expected bytes {expected_offset}-{}/{total}",
-                expected_offset + expected_length - 1,
-            )));
-        }
-        Ok(())
+        crate::http_util::check_content_range(header, expected_offset, expected_length)
+            .map_err(|e| VykarError::Other(format!("REST GET_RANGE {key}: {e}")))
     }
 
     /// Extract the 64-char hex pack ID from a storage key like `packs/ab/<hex>`.

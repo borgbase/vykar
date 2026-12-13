@@ -342,11 +342,8 @@ impl StorageBackend for S3Backend {
                 }
                 s3_check_status(&mut resp, "HEAD", key)?;
                 if soft_delete {
-                    let len = crate::http_util::extract_content_length(
-                        resp.headers(),
-                        &format!("S3 HEAD {key}"),
-                    )
-                    .map_err(|e| HttpRetryError::Permanent(e.to_string()))?;
+                    let len = crate::http_util::content_length(resp.headers())
+                        .map_err(HttpRetryError::Permanent)?;
                     Ok(len > 0)
                 } else {
                     Ok(true)
@@ -373,11 +370,8 @@ impl StorageBackend for S3Backend {
                     return Ok(None);
                 }
                 s3_check_status(&mut resp, "HEAD", key)?;
-                let len = crate::http_util::extract_content_length(
-                    resp.headers(),
-                    &format!("S3 HEAD {key}"),
-                )
-                .map_err(|e| HttpRetryError::Permanent(e.to_string()))?;
+                let len = crate::http_util::content_length(resp.headers())
+                    .map_err(HttpRetryError::Permanent)?;
                 // Treat zero-byte objects as tombstones (soft-deleted).
                 if soft_delete && len == 0 {
                     return Ok(None);
@@ -440,14 +434,25 @@ impl StorageBackend for S3Backend {
                     s3_check_status(&mut resp, "GET_RANGE", key)?;
                 }
                 if status == 200 {
-                    return Err(HttpRetryError::Permanent(format!(
-                        "S3 GET_RANGE {key}: server returned 200 instead of 206 (Range header ignored)"
-                    )));
+                    return Err(HttpRetryError::Permanent(
+                        "server returned 200 instead of 206 (Range header ignored)".to_string(),
+                    ));
                 }
                 if status != 206 {
                     return Err(HttpRetryError::Permanent(format!(
-                        "S3 GET_RANGE {key}: unexpected status {status}"
+                        "unexpected status {status}"
                     )));
+                }
+                // Unlike REST, a 206 without Content-Range is accepted: some
+                // S3-compatible endpoints omit it, and the body length is
+                // still checked. A present header must name the requested
+                // range; a mismatch is permanent, as in REST.
+                if let Some(value) = resp.headers().get("Content-Range") {
+                    let header = value.to_str().map_err(|_| {
+                        HttpRetryError::Permanent("non-ASCII Content-Range header".to_string())
+                    })?;
+                    crate::http_util::check_content_range(header, offset, length)
+                        .map_err(HttpRetryError::Permanent)?;
                 }
                 crate::http_util::read_range_body(&mut resp, "S3", key, offset, length).map(Some)
             },
@@ -547,14 +552,10 @@ impl S3Backend {
                             .map_err(HttpRetryError::BodyIo)?;
                         // rusty-s3 (instant-xml) parses from &str.
                         let body = std::str::from_utf8(&body).map_err(|e| {
-                            HttpRetryError::Permanent(format!(
-                                "S3 LIST {prefix}: response was not valid UTF-8: {e}"
-                            ))
+                            HttpRetryError::Permanent(format!("response was not valid UTF-8: {e}"))
                         })?;
                         ListObjectsV2::parse_response(body).map_err(|e| {
-                            HttpRetryError::Permanent(format!(
-                                "S3 LIST {prefix}: failed to parse response: {e}"
-                            ))
+                            HttpRetryError::Permanent(format!("failed to parse response: {e}"))
                         })
                     },
                 )

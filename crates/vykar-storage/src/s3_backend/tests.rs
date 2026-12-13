@@ -348,6 +348,11 @@ fn get_range_200_is_permanent_error() {
     let backend = s3_backend(port, no_retry(), false);
     let err = backend.get_range("testkey", 0, 10).unwrap_err().to_string();
     assert!(err.contains("200 instead of 206"), "got: {err}");
+    assert_eq!(
+        err.matches("S3 GET_RANGE testkey: ").count(),
+        1,
+        "got: {err}"
+    );
     handle.join().unwrap();
 }
 
@@ -384,6 +389,61 @@ fn get_range_overflow_errors() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("overflows u64"), "got: {err}");
+}
+
+/// A 206 whose body is `len` bytes, with `content_range` as its header when given.
+fn partial_response(content_range: Option<&str>, len: usize) -> String {
+    let range = content_range.map_or(String::new(), |r| format!("Content-Range: {r}\r\n"));
+    format!(
+        "HTTP/1.1 206 Partial Content\r\n{range}Content-Length: {len}\r\nConnection: close\r\n\r\n{}",
+        "x".repeat(len)
+    )
+}
+
+#[test]
+fn get_range_rejects_mismatched_content_range() {
+    // Requested bytes 10-59; the server answers for bytes 0-49.
+    let (port, handle) = mock_server(&partial_response(Some("bytes 0-49/1000"), 50));
+    // fast_retry: a permanent error is not retried, so one request suffices.
+    let backend = s3_backend(port, fast_retry(), false);
+    let err = backend
+        .get_range("testkey", 10, 50)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("Content-Range mismatch"), "got: {err}");
+    assert_eq!(
+        err.matches("S3 GET_RANGE testkey: ").count(),
+        1,
+        "got: {err}"
+    );
+    handle.join().unwrap();
+}
+
+#[test]
+fn get_range_rejects_malformed_content_range() {
+    let (port, handle) = mock_server(&partial_response(Some("0-49/1000"), 50));
+    let backend = s3_backend(port, no_retry(), false);
+    let err = backend.get_range("testkey", 0, 50).unwrap_err().to_string();
+    assert!(err.contains("malformed Content-Range"), "got: {err}");
+    handle.join().unwrap();
+}
+
+#[test]
+fn get_range_accepts_matching_content_range() {
+    let (port, handle) = mock_server(&partial_response(Some("bytes 10-59/1000"), 50));
+    let backend = s3_backend(port, no_retry(), false);
+    let got = backend.get_range("testkey", 10, 50).unwrap().unwrap();
+    assert_eq!(got.len(), 50);
+    handle.join().unwrap();
+}
+
+#[test]
+fn get_range_accepts_absent_content_range() {
+    let (port, handle) = mock_server(&partial_response(None, 50));
+    let backend = s3_backend(port, no_retry(), false);
+    let got = backend.get_range("testkey", 10, 50).unwrap().unwrap();
+    assert_eq!(got.len(), 50);
+    handle.join().unwrap();
 }
 
 // ── 4. HEAD: exists() and size() ────────────────────────────────

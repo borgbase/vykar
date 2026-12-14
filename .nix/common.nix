@@ -11,7 +11,7 @@ let
     src = craneLib.path ./..;
     filter =
       path: type:
-      (builtins.match ".*\\.(slint|png)$" path != null)
+      (builtins.match ".*\\.(slint|png|svg)$" path != null)
       || (builtins.match ".*/tests/fixtures/[^/]*\\.tar\\.gz$" path != null)
       || (craneLib.filterCargoSources path type);
   };

@@ -309,7 +309,7 @@ pub(crate) fn summary(
         "A new repository will be created.".to_string()
     });
     lines.push(if inherit {
-        "This repository will use the passphrase settings from Backup defaults.".to_string()
+        "This repository will use the passphrase settings from Defaults.".to_string()
     } else {
         "The passphrase will be stored in the configuration file.".to_string()
     });
@@ -983,7 +983,7 @@ mod tests {
         assert!(text.contains("Name: backup"), "{text}");
         assert!(text.contains("A new repository will be created."), "{text}");
         let inherited = summary(&repo, None, true, true);
-        assert!(inherited.contains("Backup defaults"));
+        assert!(inherited.contains("Defaults"));
         assert!(!inherited.contains("will be stored"));
         let text = summary(&repo, None, true, false);
         assert!(!text.contains("Source:"), "{text}");

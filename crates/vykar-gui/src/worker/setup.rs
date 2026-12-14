@@ -138,7 +138,7 @@ fn setup_passphrase(
         vykar_core::app::passphrase::configured_passphrase(&repo.config)
             .ok()
             .flatten()
-            .ok_or("Could not obtain the default passphrase. Check the command in Backup defaults or go back and enter a passphrase.")?
+            .ok_or("Could not obtain the default passphrase. Check the command in Defaults or go back and enter a passphrase.")?
     };
     if pass.is_empty() {
         return Err("The passphrase is empty. Go back and enter a passphrase.".into());

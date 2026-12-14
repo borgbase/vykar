@@ -215,10 +215,10 @@ export component MainWindow inherits Window {
         : root.current_page == Page.summary ? root.repo_prefix + "Summary"
         : root.current_page == Page.snapshots ? root.repo_prefix + "Snapshots"
         : root.current_page == Page.find ? root.repo_prefix + "Find files"
-        : root.current_page == Page.source ? (root.active_source_found ? root.active_source.label + " — Source" : "Source")
+        : root.current_page == Page.source ? (root.active_source_found ? root.active_source.label + " — Source settings" : "Source settings")
         : root.current_page == Page.advanced ? "Configuration editor"
         : root.current_page == Page.log ? "Log"
-        : root.current_page == Page.defaults ? "Backup defaults"
+        : root.current_page == Page.defaults ? "Defaults"
         : root.current_page == Page.retention ? "Snapshot retention"
         : root.current_page == Page.schedule ? "Schedule"
         : root.current_page == Page.repo_settings ? root.repo_prefix + "Repository settings"
@@ -428,11 +428,11 @@ export component MainWindow inherits Window {
                                 }
                             }
 
-                            // BACKUP POLICY
+                            // GLOBAL SETTINGS
                             SideBarSection {
-                                title: "BACKUP POLICY";
+                                title: "GLOBAL SETTINGS";
                                 SideBarItem {
-                                    text: "Backup defaults";
+                                    text: "Defaults";
                                     selected: root.current_page == Page.defaults;
                                     clicked => { root.select_page(Page.defaults); }
                                 }

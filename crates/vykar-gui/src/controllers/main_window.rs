@@ -136,7 +136,7 @@ fn wire_config_editor(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
     });
 }
 
-/// Backup defaults, Retention and Schedule pages: build the typed edit and send it to the worker.
+/// Defaults, Retention and Schedule pages: build the typed edit and send it to the worker.
 fn wire_config_forms(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
     let tx = app_tx.clone();
     let ui_weak = ui.as_weak();

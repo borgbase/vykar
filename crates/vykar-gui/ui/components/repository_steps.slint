@@ -71,7 +71,7 @@ export component RepoLocationStep inherits VerticalLayout {
             horizontal-stretch: 1;
         }
         Button {
-            text: "Browse...";
+            text: "Browse…";
             enabled: !FormState.ar_picking && root.inputs_enabled;
             clicked => { FormState.ar_browse(); }
         }
@@ -187,7 +187,7 @@ export component RepoLocationStep inherits VerticalLayout {
     }
 
     if FormState.ar_kind == 3: Note {
-        text: "Without an SSH key, Vykar uses the keys held by the SSH agent, then ~/.ssh/id_ed25519, id_rsa and id_ecdsa. Passphrase-protected keys work only through the agent. The server's host key is trusted on first connect and recorded in your known_hosts file.";
+        text: "Without an SSH key, Vykar uses the keys held by the SSH agent, then ~/.ssh/id_ed25519, id_rsa and id_ecdsa. Passphrase-protected keys work only through the agent. The server’s host key is trusted on first connect and recorded in your known_hosts file.";
     }
 
     if FormState.ar_kind == 1 || FormState.ar_kind == 2: CheckBox {
@@ -218,8 +218,8 @@ export component PassphraseStep inherits VerticalLayout {
     }
     if FormState.ar_inherit_passphrase: Note {
         text: (FormState.saved_passphrase_source == 2
-            ? "Vykar will run the command saved in Backup defaults."
-            : "Vykar will use the passphrase saved in Backup defaults.")
+            ? "Vykar will run the command saved in Defaults."
+            : "Vykar will use the passphrase saved in Defaults.")
             + (FormState.ar_target == 1 ? " Keep a separate copy of the passphrase somewhere safe." : "");
     }
     if !FormState.ar_inherit_passphrase: HorizontalLayout {

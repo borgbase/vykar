@@ -49,7 +49,7 @@ export component SourcesStep inherits VerticalLayout {
     HorizontalLayout {
         alignment: start;
         Button {
-            text: "Add folder...";
+            text: "Add folder…";
             enabled: !FormState.src_picking && !FormState.src_saving && root.blocked == "";
             clicked => { FormState.src_add_folder(); }
         }

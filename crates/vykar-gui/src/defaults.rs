@@ -1,4 +1,4 @@
-//! Backup defaults share the configuration revision and save path with the other forms.
+//! The Defaults form shares the configuration revision and save path with the other forms.
 use slint::{Model, ModelRc, SharedString};
 use vykar_core::compress::DEFAULT_ZSTD_LEVEL;
 use vykar_core::config::edit::{

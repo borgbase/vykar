@@ -15,7 +15,7 @@ deserves space and which action, if any, deserves emphasis.
 | Repository summary | What does this repository contain, and how recent are its snapshots? |
 | Snapshots and Find files | Which snapshot or file do I want to recover? |
 | Source and Repository settings | What am I backing up, and where does it go? |
-| Backup defaults | Which settings apply across sources and repositories, and who overrides them? |
+| Defaults | Which settings apply across sources and repositories, and who overrides them? |
 | Schedule and Snapshot retention | When do backups run, and which snapshots do I keep? |
 | Configuration editor | How do I inspect or edit the full configuration? |
 | Log | What happened during an operation? |
@@ -34,8 +34,9 @@ prevents a likely mistake.
 - Show the effective value and where it comes from. For example, “Every 6 hours
   · Default” or “Every 12 hours · Custom”. Explain which
   repositories or sources override a global rule.
-- Keep inherited values visible while editing a custom setting. Use **Default**
-  to resume inheritance, including when a custom value matches the default.
+- Keep inherited values visible while editing a custom setting. Use a
+  **Use default …** checkbox to resume inheritance, including when a custom
+  value matches the default.
   Link each exception to its source or repository and summarize its effect.
   For credentials, describe only the method.
 - Use **Back up** for a single repository or source. Explain that a source

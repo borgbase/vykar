@@ -15,10 +15,11 @@ component Note inherits Text {
     wrap: word-wrap;
 }
 
-component CustomOption inherits Note {
-    in property <string> label;
-    in property <int> value;
-    text: root.label + (root.value == 1 ? " · On" : " · Off");
+// Keep the box in sync on Discard and when switching sources.
+component SyncedCheckBox inherits CheckBox {
+    in property <bool> on;
+    checked: root.on;
+    changed on => { self.checked = self.on; }
 }
 
 // Keep the picker in sync on Discard and when switching sources.
@@ -45,7 +46,9 @@ export component SourcePage inherits Rectangle {
     property <bool> form_on: root.found && root.forms_ok && FormState.sf_present;
     property <bool> editable: root.form_on && !FormState.any_saving;
 
+    // Unchecked "Use default backup options" while every option is still at its default.
     property <bool> options_open;
+    property <bool> options_default: !root.options_open && !root.custom_options;
     property <bool> custom_options: FormState.sf_values.one_file_system != 0
         || FormState.sf_values.git_ignore != 0 || FormState.sf_values.xattrs != 0;
 
@@ -54,12 +57,12 @@ export component SourcePage inherits Rectangle {
         spacing: 8px;
 
         if root.found: FormHeader {
-            title: root.source.label + " — Source";
+            title: root.source.label + " — Source settings";
             dirty: FormState.sf_dirty;
             can_save: self.dirty && root.editable && !root.editor_dirty;
             saving: FormState.sf_saving;
             save => { FormState.save_source_form(); }
-            discard => { FormState.discard_source_form(); }
+            discard => { FormState.discard_source_form(); root.options_open = false; }
         }
 
         if root.found: FormStatus {
@@ -129,7 +132,7 @@ export component SourcePage inherits Rectangle {
                     HorizontalLayout {
                         alignment: start;
                         Button {
-                            text: "Add folder...";
+                            text: "Add folder…";
                             enabled: root.editable && !FormState.sf_picking;
                             clicked => { FormState.sf_add_folder(); }
                         }
@@ -192,7 +195,7 @@ export component SourcePage inherits Rectangle {
                         }
                         HorizontalLayout {
                             Note { text: FormState.default_pattern_summary; horizontal-stretch: 1; }
-                            Button { text: "Backup defaults ›"; clicked => { root.open_defaults(); } }
+                            Button { text: "Defaults ›"; clicked => { root.open_defaults(); } }
                         }
                     }
                 }
@@ -213,13 +216,12 @@ export component SourcePage inherits Rectangle {
                         HorizontalLayout {
                             spacing: 8px;
                             alignment: start;
-                            ModePicker {
-                                accessible-label: "Folder skip list";
-                                first: FormState.sf_values.eip_inherit;
+                            CheckBox {
+                                text: "Use default skip list";
+                                checked <=> FormState.sf_values.eip_inherit;
                                 enabled: root.editable;
-                                selected(_) => { FormState.sf_values.eip_inherit = self.current-index == 0; }
                             }
-                            Button { text: "Backup defaults ›"; clicked => { root.open_defaults(); } }
+                            Button { text: "Defaults ›"; clicked => { root.open_defaults(); } }
                         }
                         Note {
                             text: FormState.sf_eip_global;
@@ -244,31 +246,22 @@ export component SourcePage inherits Rectangle {
                         HorizontalLayout {
                             alignment: start;
                             spacing: 10px;
-                            Button {
-                                text: root.options_open ? "Hide options" : "Show options";
-                                clicked => { root.options_open = !root.options_open; }
-                            }
-                            if !root.options_open && !root.custom_options && FormState.sf_options_readonly == "": Note {
-                                vertical-alignment: center;
-                                text: "Using backup defaults";
-                            }
-                            if !root.options_open && root.custom_options: VerticalLayout {
-                                alignment: center;
-                                if FormState.sf_values.one_file_system != 0: CustomOption {
-                                    label: "Stay on one file system";
-                                    value: FormState.sf_values.one_file_system;
-                                }
-                                if FormState.sf_values.git_ignore != 0: CustomOption {
-                                    label: "Respect .gitignore files";
-                                    value: FormState.sf_values.git_ignore;
-                                }
-                                if FormState.sf_values.xattrs != 0: CustomOption {
-                                    label: "Back up extended attributes";
-                                    value: FormState.sf_values.xattrs;
+                            SyncedCheckBox {
+                                text: "Use default backup options";
+                                on: root.options_default;
+                                enabled: root.editable && FormState.sf_options_readonly == "";
+                                toggled => {
+                                    if self.checked {
+                                        FormState.sf_values.one_file_system = 0;
+                                        FormState.sf_values.git_ignore = 0;
+                                        FormState.sf_values.xattrs = 0;
+                                    }
+                                    root.options_open = !self.checked;
                                 }
                             }
+                            Button { text: "Defaults ›"; clicked => { root.open_defaults(); } }
                         }
-                        if root.options_open: GridLayout {
+                        if !root.options_default: GridLayout {
                             spacing: 8px;
                             Row {
                                 Text { text: "Stay on one file system"; vertical-alignment: center; }
@@ -295,10 +288,6 @@ export component SourcePage inherits Rectangle {
                                 }
                             }
                         }
-                        if root.options_open: HorizontalLayout {
-                            alignment: start;
-                            Button { text: "Backup defaults ›"; clicked => { root.open_defaults(); } }
-                        }
                         if FormState.sf_options_readonly != "": AdvancedNote {
                             text: FormState.sf_options_readonly;
                             open_advanced => { root.open_advanced(); }
@@ -321,11 +310,10 @@ export component SourcePage inherits Rectangle {
                         HorizontalLayout {
                             alignment: start;
                             spacing: 8px;
-                            ModePicker {
-                                accessible-label: "Snapshot retention rules";
-                                first: FormState.sf_retention.inherit;
+                            CheckBox {
+                                text: "Use default retention rules";
+                                checked <=> FormState.sf_retention.inherit;
                                 enabled: root.editable && FormState.sf_retention.readonly == "";
-                                selected(_) => { FormState.sf_retention.inherit = self.current-index == 0; }
                             }
                             Button { text: "Snapshot retention ›"; clicked => { root.open_retention(); } }
                         }

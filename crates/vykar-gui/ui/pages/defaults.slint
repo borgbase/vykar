@@ -22,7 +22,7 @@ export component DefaultsPage inherits Rectangle {
         padding: 12px;
         spacing: 8px;
         FormHeader {
-            title: "Backup defaults";
+            title: "Defaults";
             dirty: FormState.defaults_dirty;
             can_save: self.dirty && !root.editor_dirty && !FormState.any_saving;
             saving: FormState.defaults_saving;
@@ -112,7 +112,7 @@ export component DefaultsPage inherits Rectangle {
                         Hint { text: "Existing data keeps its current compression."; }
                         Text { text: "Passphrase"; font-weight: 700; }
                         Hint {
-                            text: FormState.default_passphrase_scope + " Changing this setting does not change any repository’s actual passphrase.";
+                            text: FormState.default_passphrase_scope + " This changes how Vykar obtains the passphrase, not the passphrase itself.";
                         }
                         if FormState.defaults_passphrase_readonly != "": AdvancedNote {
                             text: FormState.defaults_passphrase_readonly;

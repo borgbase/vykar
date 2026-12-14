@@ -24,7 +24,7 @@ export component SchedulePage inherits Rectangle {
         spacing: 8px;
 
         FormHeader {
-            title: "Schedule";
+            title: "GLOBAL: Schedule";
             dirty: FormState.schedule_dirty;
             can_save: self.dirty && root.valid && root.editable && !root.editor_dirty;
             saving: FormState.schedule_saving;
@@ -50,6 +50,7 @@ export component SchedulePage inherits Rectangle {
                 alignment: start;
 
                 ScheduleFields {
+                    padding-bottom: 6px;
                     values <=> FormState.schedule;
                     editable: root.editable;
                 }

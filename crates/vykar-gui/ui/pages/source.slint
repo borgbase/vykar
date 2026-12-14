@@ -1,3 +1,4 @@
+import { TextLink } from "../components/text_link.slint";
 import { PatternList } from "../components/pattern_list.slint";
 import { RetentionFields } from "../components/policy.slint";
 import { Page } from "../components/types.slint";
@@ -46,6 +47,8 @@ export component SourcePage inherits Rectangle {
     property <bool> form_on: root.found && root.forms_ok && FormState.sf_present;
     property <bool> editable: root.form_on && !FormState.any_saving;
 
+    property <bool> excludes_open;
+
     // Unchecked "Use default backup options" while every option is still at its default.
     property <bool> options_open;
     property <bool> options_default: !root.options_open && !root.custom_options;
@@ -87,7 +90,11 @@ export component SourcePage inherits Rectangle {
 
         if root.found: scroll := ScrollView {
             property <string> identity: root.source.label;
-            changed identity => { self.content-y = 0px; root.options_open = false; }
+            changed identity => {
+                self.content-y = 0px;
+                root.options_open = false;
+                root.excludes_open = false;
+            }
             vertical-stretch: 1;
             VerticalLayout {
                 x: 0px;
@@ -186,7 +193,15 @@ export component SourcePage inherits Rectangle {
                     VerticalLayout {
                         spacing: 4px;
                         Note { text: "Exclude files and folders by name or pattern."; }
-                        PatternList {
+                        if !root.excludes_open: HorizontalLayout {
+                            alignment: start;
+                            TextLink {
+                                text: FormState.sf_excludes.length == 0 ? "Add exclude patterns"
+                                    : "Show exclude patterns (" + FormState.sf_excludes.length + ")";
+                                clicked => { root.excludes_open = true; }
+                            }
+                        }
+                        if root.excludes_open: PatternList {
                             items: FormState.sf_excludes;
                             enabled: root.editable;
                             placeholder: "e.g. *.tmp";
@@ -194,8 +209,15 @@ export component SourcePage inherits Rectangle {
                             remove(i) => { FormState.sf_remove_exclude(i); }
                         }
                         HorizontalLayout {
-                            Note { text: FormState.default_pattern_summary; horizontal-stretch: 1; }
-                            Button { text: "Defaults ›"; clicked => { root.open_defaults(); } }
+                            spacing: 8px;
+                            alignment: start;
+                            Note {
+                                text: !root.excludes_open && FormState.default_patterns.length > 0
+                                    ? "Default patterns also apply (" + FormState.default_patterns.length + ")"
+                                    : FormState.default_pattern_summary;
+                                vertical-alignment: center;
+                            }
+                            TextLink { text: "Defaults"; clicked => { root.open_defaults(); } }
                         }
                     }
                 }
@@ -221,7 +243,7 @@ export component SourcePage inherits Rectangle {
                                 checked <=> FormState.sf_values.eip_inherit;
                                 enabled: root.editable;
                             }
-                            Button { text: "Defaults ›"; clicked => { root.open_defaults(); } }
+                            TextLink { text: "Defaults"; clicked => { root.open_defaults(); } }
                         }
                         Note {
                             text: FormState.sf_eip_global;
@@ -259,7 +281,7 @@ export component SourcePage inherits Rectangle {
                                     root.options_open = !self.checked;
                                 }
                             }
-                            Button { text: "Defaults ›"; clicked => { root.open_defaults(); } }
+                            TextLink { text: "Defaults"; clicked => { root.open_defaults(); } }
                         }
                         if !root.options_default: GridLayout {
                             spacing: 8px;
@@ -315,7 +337,7 @@ export component SourcePage inherits Rectangle {
                                 checked <=> FormState.sf_retention.inherit;
                                 enabled: root.editable && FormState.sf_retention.readonly == "";
                             }
-                            Button { text: "Snapshot retention ›"; clicked => { root.open_retention(); } }
+                            TextLink { text: "Snapshot retention"; clicked => { root.open_retention(); } }
                         }
                         Note { text: "Default · " + FormState.sf_retention_summary; }
                         if FormState.sf_retention.readonly != "": AdvancedNote {

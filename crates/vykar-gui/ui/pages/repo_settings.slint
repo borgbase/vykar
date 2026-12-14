@@ -1,3 +1,4 @@
+import { TextLink } from "../components/text_link.slint";
 import { CompressionFields, PassphraseSourceBox } from "../components/compression.slint";
 import { RetentionFields, ScheduleFields } from "../components/policy.slint";
 import { Page } from "../components/types.slint";
@@ -188,7 +189,7 @@ export component RepoSettingsPage inherits Rectangle {
                                 enabled: root.encryption_editable
                                     && (FormState.rs_enc_inheritable || FormState.repo_settings.enc_inherit);
                             }
-                            Button { text: "Defaults ›"; clicked => { root.open_defaults(); } }
+                            TextLink { text: "Defaults"; clicked => { root.open_defaults(); } }
                         }
                         Note {
                             text: "Default · " + FormState.rs_enc_inherited;
@@ -237,7 +238,7 @@ export component RepoSettingsPage inherits Rectangle {
                                 checked <=> FormState.repo_settings.comp_inherit;
                                 enabled: root.compression_editable;
                             }
-                            Button { text: "Defaults ›"; clicked => { root.open_defaults(); } }
+                            TextLink { text: "Defaults"; clicked => { root.open_defaults(); } }
                         }
                         Note {
                             text: "Default · " + FormState.rs_comp_inherited;
@@ -277,7 +278,7 @@ export component RepoSettingsPage inherits Rectangle {
                                 checked <=> FormState.rs_schedule.inherit;
                                 enabled: root.editable && FormState.rs_schedule.readonly == "";
                             }
-                            Button { text: "Schedule ›"; clicked => { root.open_schedule(); } }
+                            TextLink { text: "Schedule"; clicked => { root.open_schedule(); } }
                         }
                         Note { text: "Default · " + FormState.default_schedule_brief; }
                         if FormState.rs_schedule.readonly != "": AdvancedNote {
@@ -311,7 +312,7 @@ export component RepoSettingsPage inherits Rectangle {
                                 checked <=> FormState.rs_retention.inherit;
                                 enabled: root.editable && FormState.rs_retention.readonly == "";
                             }
-                            Button { text: "Snapshot retention ›"; clicked => { root.open_retention(); } }
+                            TextLink { text: "Snapshot retention"; clicked => { root.open_retention(); } }
                         }
                         Note { text: "Default · " + FormState.retention_brief; }
                         if FormState.rs_retention.readonly != "": AdvancedNote {

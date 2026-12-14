@@ -1,3 +1,4 @@
+import { TextLink } from "../components/text_link.slint";
 import { VerticalBox, Button, CheckBox, LineEdit, GroupBox, ScrollView } from "std-widgets.slint";
 import { FormState } from "../components/config_forms.slint";
 import { FormHeader, FormStatus } from "../components/form_header.slint";
@@ -16,6 +17,7 @@ export component DefaultsPage inherits Rectangle {
     in property <bool> editor_dirty;
     callback open_advanced();
     callback override_clicked(string, bool);
+    property <bool> excludes_open;
     property <bool> ready: FormState.loaded && FormState.unavailable == "";
 
     VerticalBox {
@@ -59,13 +61,22 @@ export component DefaultsPage inherits Rectangle {
                             spacing: 8px;
                             Text { text: "Exclude patterns"; font-weight: 700; }
                             Hint { text: "These patterns apply to every source. You can add more patterns for individual sources."; }
-                            PatternList {
+                            if !root.excludes_open: HorizontalLayout {
+                                alignment: start;
+                                TextLink {
+                                    text: FormState.default_patterns.length == 0 ? "Add exclude patterns"
+                                        : "Show exclude patterns (" + FormState.default_patterns.length + ")";
+                                    clicked => { root.excludes_open = true; }
+                                }
+                            }
+                            if root.excludes_open: PatternList {
                                 items: FormState.default_patterns;
                                 enabled: !FormState.any_saving;
                                 placeholder: "e.g. *.tmp";
                                 add(t) => { FormState.add_default_pattern(false, t); }
                                 remove(i) => { FormState.remove_default_pattern(false, i); }
                             }
+                            Rectangle { height: 4px; }
                             Text { text: "Skip folders containing"; font-weight: 700; }
                             Hint { text: "Skip a folder if it contains any of these files. A source’s own list replaces this list."; }
                             PatternList {
@@ -75,6 +86,7 @@ export component DefaultsPage inherits Rectangle {
                                 add(t) => { FormState.add_default_pattern(true, t); }
                                 remove(i) => { FormState.remove_default_pattern(true, i); }
                             }
+                            Rectangle { height: 4px; }
                             CheckBox {
                                 text: "Stay on one file system";
                                 checked <=> FormState.defaults.one_file_system;
@@ -110,6 +122,7 @@ export component DefaultsPage inherits Rectangle {
                             enabled: !FormState.any_saving;
                         }
                         Hint { text: "Existing data keeps its current compression."; }
+                        Rectangle { height: 4px; }
                         Text { text: "Passphrase"; font-weight: 700; }
                         Hint {
                             text: FormState.default_passphrase_scope + " This changes how Vykar obtains the passphrase, not the passphrase itself.";

@@ -1,0 +1,28 @@
+import { Style } from "style.slint";
+
+export component TextLink inherits FocusScope {
+    in property <string> text;
+    callback clicked();
+    horizontal-stretch: 0;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    key-pressed(event) => {
+        if (event.text == Key.Return || event.text == " ") {
+            root.clicked();
+            return accept;
+        }
+        return reject;
+    }
+    Text {
+        text: root.text;
+        color: Style.link;
+        vertical-alignment: center;
+        opacity: touch.has-hover ? 0.8 : 1;
+        font-weight: root.has-focus ? 700 : 400;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}

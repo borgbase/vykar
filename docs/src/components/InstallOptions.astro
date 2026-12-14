@@ -1,0 +1,34 @@
+---
+import { LinkCard } from '@astrojs/starlight/components';
+---
+
+<div class="install-options" id="install">
+	<LinkCard
+		title="Desktop App"
+		href="/install/gui"
+		description="Use the setup wizard and browse snapshots on macOS, Windows or Linux."
+	/>
+	<LinkCard
+		id="pre-built-binaries"
+		title="Command Line"
+		href="/install/cli"
+		description="Run backups in a terminal or on a headless server. Supports Linux, macOS and Windows."
+	/>
+	<LinkCard
+		id="docker"
+		title="Docker"
+		href="/install/docker"
+		description="Run scheduled backups in a container with Docker Compose or docker run."
+	/>
+</div>
+
+<style>
+	.install-options {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+		gap: 1rem;
+	}
+	.install-options > :global(*) {
+		margin-top: 0;
+	}
+</style>

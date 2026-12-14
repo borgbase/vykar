@@ -102,6 +102,16 @@ figcaption {
 	overflow-x: auto;
 }
 
+.install-screenshot {
+	display: block;
+	width: 75%;
+	margin-inline: auto;
+}
+.install-screenshot img {
+	width: 100%;
+	height: auto;
+}
+
 /* Transparent-background window screenshots. */
 .hero-shot,
 img[src$='gui-screenshot.webp'] {

@@ -17,18 +17,20 @@ hero:
     Centered around a simple YAML config format, with a desktop GUI and WebDAV server to browse snapshots.</p>
     <p class="hero-warning">⚠️ Do not use for production backups yet, but do test it along other backup tools.</p>
   image:
-    html: '<a href="/gui"><img class="hero-shot" src="/images/gui-screenshot.webp" width="1714" height="1416" alt="Vykar desktop GUI: repository summary with sizes, recent snapshots and sources" /></a>'
+    html: '<a href="/install/gui"><img class="hero-shot" src="/images/gui-screenshot.webp" width="1714" height="1416" alt="Vykar desktop GUI: repository summary with sizes, recent snapshots and sources" /></a>'
   actions:
-    - text: Quick Start
-      link: /quickstart
-      icon: right-arrow
-    - text: Install
+    - text: Get Started
       link: /install
+      icon: right-arrow
+    - text: Download
+      link: https://github.com/borgbase/vykar/releases
       variant: minimal
     - text: Design goals
       link: /goals
       variant: minimal
 ---
+
+import InstallOptions from '../../components/InstallOptions.astro';
 
 <div class="home-cols">
 <div>
@@ -58,11 +60,7 @@ On a 49 GiB / 367k-file corpus, Vykar backs up 1.4x faster than the next-fastest
 
 ## Get Started
 
-```bash
-curl -fsSL https://vykar.borgbase.com/install.sh | sh
-```
-
-Then follow the **[Quick Start guide](/quickstart)** to create a config and run your first backup in under 5 minutes. Other install methods (pre-built binaries, Docker, Ansible) are covered in [Install](/install).
+<InstallOptions />
 
 Once you're up and running:
 

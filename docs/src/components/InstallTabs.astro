@@ -1,0 +1,26 @@
+---
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+---
+
+<div class="install-tabs">
+	<span id="macos"></span><span id="linux"></span><span id="windows"></span>
+	<Tabs syncKey="install-os">
+		<TabItem label="macOS" icon="apple"><slot name="macos" /></TabItem>
+		<TabItem label="Linux" icon="linux"><slot name="linux" /></TabItem>
+		<TabItem label="Windows" icon="seti:windows"><slot name="windows" /></TabItem>
+	</Tabs>
+</div>
+
+<script>
+	// Platform links from the homepage take precedence over a previously selected OS.
+	function selectLinkedOS() {
+		const os = location.hash.slice(1);
+		const tabs = document.querySelectorAll<HTMLAnchorElement>('.install-tabs [role="tab"]');
+		for (const tab of tabs) {
+			if (tab.textContent?.trim().toLowerCase() === os) tab.click();
+		}
+	}
+
+	customElements.whenDefined('starlight-tabs').then(selectLinkedOS);
+	window.addEventListener('hashchange', selectLinkedOS);
+</script>

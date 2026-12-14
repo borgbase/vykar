@@ -6,10 +6,10 @@ import { Icon, LinkButton } from '@astrojs/starlight/components';
 // Copy of Starlight 0.43.1's Hero with a row of supported platforms under the actions.
 const PAGE_TITLE_ID = '_top';
 const platforms = [
-	{ name: 'Linux', icon: 'linux', href: '/install#pre-built-binaries' },
-	{ name: 'macOS', icon: 'apple', href: '/gui#macos' },
-	{ name: 'Windows', icon: 'seti:windows', href: '/gui#windows' },
-	{ name: 'Docker', icon: 'seti:docker', href: '/install#docker' },
+	{ name: 'Linux', icon: 'linux', href: '/install' },
+	{ name: 'macOS', icon: 'apple', href: '/install/gui#macos' },
+	{ name: 'Windows', icon: 'seti:windows', href: '/install/gui#windows' },
+	{ name: 'Docker', icon: 'seti:docker', href: '/install/docker' },
 ] as const;
 
 const { data } = Astro.locals.starlightRoute.entry;

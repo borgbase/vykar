@@ -465,7 +465,7 @@ Install it with:
 pip install apprise
 ```
 
-If you use the Docker image, the `apprise` variant has it pre-installed — use the `latest-apprise` tag (or e.g. `0.12.6-apprise`). See [Docker installation](/install#docker).
+If you use the Docker image, the `apprise` variant has it pre-installed — use the `latest-apprise` tag (or e.g. `0.12.6-apprise`). See [Docker installation](/install/docker).
 
 ```yaml
 hooks:

@@ -1,0 +1,26 @@
+---
+title: Quick Start
+description: Choose the desktop app, command line or Docker to make and restore your first Vykar backup.
+tableOfContents: false
+next: false
+---
+
+import InstallOptions from '../../../components/InstallOptions.astro';
+
+Choose how you want to run Vykar. Each guide takes you from installation to opening a restored file.
+
+<InstallOptions />
+
+:::caution
+Vykar is still in development. Keep your existing backups and use test data while you try it out.
+:::
+
+## Before you start
+
+- Pick a small folder with a file you can recognize. Vykar calls this folder a **source**.
+- Choose where to store the backups. This is your **repository**. For a test, use an empty folder outside the source. A copy on the same disk won't protect you if that disk fails.
+- Save your encryption passphrase somewhere safe. After setup, [back up the repository key](/init-setup#back-up-your-repository-key) separately.
+
+## Already installed?
+
+[Connect remote storage](/backends), [schedule automatic backups](/daemon), [restore files](/restore) or [maintain your repository](/maintenance).

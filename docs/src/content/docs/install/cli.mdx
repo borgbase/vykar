@@ -1,0 +1,132 @@
+---
+title: Command Line
+description: Install the Vykar CLI, back up a local folder and verify your first restore.
+---
+
+import InstallTabs from '../../../components/InstallTabs.astro';
+import UnixInstall from '../../../components/UnixInstall.mdx';
+
+## Install
+
+<InstallTabs>
+<div slot="macos">
+
+<UnixInstall />
+
+</div>
+<div slot="linux">
+
+<UnixInstall />
+
+</div>
+<div slot="windows">
+
+Download the Windows ZIP from the [releases page](https://github.com/borgbase/vykar/releases). Open PowerShell in the download directory and run these commands.
+
+```powershell
+New-Item -ItemType Directory -Force "$env:USERPROFILE\bin"
+Expand-Archive vykar-*.zip -DestinationPath .
+Move-Item .\vykar.exe "$env:USERPROFILE\bin\vykar.exe"
+```
+
+Add your chosen directory (for example, `%USERPROFILE%\bin`) to `PATH` if needed, then reopen PowerShell. For the configuration below, use Windows paths such as `C:/Users/Alex/Documents/Test`.
+
+</div>
+</InstallTabs>
+
+## Verify installation
+
+```sh
+vykar --version
+```
+
+## Configure a test backup
+
+If the installer didn't create a starter configuration, run `vykar config`. Open the [configuration file](/configuration#config-file-locations) and set the repository and source paths.
+
+For a new configuration, use this minimal example. Replace both paths with absolute paths on your machine. Use a small folder with a test file as the source and a separate empty folder as the repository.
+
+```yaml
+repositories:
+  - url: /home/alex/vykar-repo
+sources:
+  - /home/alex/test-files
+```
+
+## Run your first backup
+
+Initialize the new repository once. Choose a passphrase when prompted and save it somewhere safe.
+
+```sh
+vykar init
+vykar backup
+vykar list
+```
+
+Look for your new snapshot in the list. To inspect its files, use `latest` or the snapshot ID from the list.
+
+```sh
+vykar snapshot list latest
+```
+
+## Restore a test file
+
+From a writable directory outside the source, restore the snapshot to a new folder.
+
+```sh
+vykar restore latest ./restored
+```
+
+Open your test file under `restored` and compare it with the original. See [Restore](/restore) to search across snapshots or recover specific files.
+
+## Run unattended
+
+[Back up the repository key](/init-setup#back-up-your-repository-key). On a headless server, [configure a passphrase source](/init-setup#encryption) so backups can run without a prompt, then [set up the scheduler](/daemon#deployment).
+
+## Ansible
+
+An official Ansible role is available for automated deployment on Linux servers:
+
+```bash
+ansible-galaxy role install borgbase.vykar
+```
+
+The `vykar_config` variable accepts your vykar configuration directly as a YAML dict — since both Ansible and vykar use YAML, the config maps one-to-one:
+
+```yaml
+- hosts: myserver
+  roles:
+    - role: vykar
+      vars:
+        vykar_config:
+          repositories:
+            - url: "/backup/repo"
+          encryption:
+            passphrase: "mysuperduperpassword"
+          sources:
+            - "/home"
+            - "/etc"
+          schedule:
+            enabled: true
+            every: "24h"
+```
+
+See the [borgbase.vykar role](https://github.com/borgbase/ansible-role-vykar) for all available variables.
+
+## Build from source
+
+Requires Rust 1.100 or later.
+
+```bash
+git clone https://github.com/borgbase/vykar.git
+cd vykar
+cargo build --release -p vykar-cli
+```
+
+This builds only the command-line tool. A bare `cargo build --release` builds the whole workspace, including the desktop GUI, which needs extra development packages on Linux — see **Linux requirements and troubleshooting** on the Linux tab of [Desktop App](/install/gui#install). Use `-p vykar-server` for the [REST server](/server-setup).
+
+The binary is at `target/release/vykar`. Copy it to a directory on your `PATH`:
+
+```bash
+cp target/release/vykar /usr/local/bin/
+```

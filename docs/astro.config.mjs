@@ -51,18 +51,19 @@ export default defineConfig({
 			plugins: [starlightLinksValidator()],
 			sidebar: [
 				{ label: 'Home', link: '/' },
-				'quickstart',
+				{
+					label: 'Getting Started',
+					items: ['install', 'install/gui', 'install/cli', 'install/docker'],
+				},
 				{
 					label: 'Usage',
 					items: [
-						'install',
 						'init-setup',
 						'backends',
 						'backup',
 						'restore',
 						'daemon',
 						'maintenance',
-						'gui',
 						'recipes',
 					],
 				},

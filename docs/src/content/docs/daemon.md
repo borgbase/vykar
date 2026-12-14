@@ -17,7 +17,7 @@ schedule:
   # cron: "0 3 * * *"         # OR 5-field cron (mutually exclusive with every)
 ```
 
-The [desktop GUI](/gui) uses the same `schedule` block when it runs in the tray.
+The [desktop GUI](/install/gui) uses the same `schedule` block when it runs in the tray.
 
 ## Per-repository cadence
 
@@ -309,7 +309,7 @@ directories; see [Cloud-only content on macOS](/backup#cloud-only-content-on-mac
 
 ### Docker
 
-The default Docker entrypoint runs `vykar daemon`. See [Installing — Docker](/install#docker) for container setup, volume mounts, and Docker Compose examples.
+The default Docker entrypoint runs `vykar daemon`. See [Installing — Docker](/install/docker) for container setup, volume mounts, and Docker Compose examples.
 
 To enable the read-only status page in Docker, set `VYKAR_HTTP_LISTEN` (and `VYKAR_HTTP_ALLOW_PUBLIC=1` if binding to `0.0.0.0`) and publish port 7575 — the entrypoint and CMD do not need to change:
 

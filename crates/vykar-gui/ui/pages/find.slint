@@ -11,6 +11,7 @@ export component FindPage inherits Rectangle {
     in property <bool> has_searched;
 
     callback search_clicked();
+    callback restore_clicked(string);
 
     // Column widths shared between the header row and per-result rows so they line up.
     property <length> col_modified_width: 150px;
@@ -105,10 +106,21 @@ export component FindPage inherits Rectangle {
                 for group in root.groups: VerticalLayout {
                     alignment: start;
                     spacing: 0px;
-                    Text {
-                        text: "Snapshot " + group.snapshot_id + " — " + group.snapshot_time
-                            + " (" + group.row_count + " match" + (group.row_count == 1 ? "" : "es") + ")";
-                        font-weight: 700;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "Snapshot " + group.snapshot_id + " — " + group.snapshot_time
+                                + " (" + group.row_count + " match" + (group.row_count == 1 ? "" : "es") + ")";
+                            font-weight: 700;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Button {
+                            text: "Restore…";
+                            enabled: !root.operation_busy;
+                            clicked => { root.restore_clicked(group.snapshot_id); }
+                        }
                     }
                     for row[i] in group.rows: Rectangle {
                         background: mod(i, 2) == 0 ? transparent : Palette.alternate-background;

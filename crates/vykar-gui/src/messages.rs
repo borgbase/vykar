@@ -371,6 +371,7 @@ pub(crate) enum UiEvent {
         error: Option<String>,
     },
     FindResultsData {
+        repo_name: String,
         groups: Vec<FindSnapshotGroup>,
     },
     ConfigText(String),

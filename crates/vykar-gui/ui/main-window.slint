@@ -60,6 +60,7 @@ export component MainWindow inherits Window {
 
     // Find state (embedded page)
     in-out property <string> find_name_pattern;
+    in-out property <string> find_results_repo;
     in-out property <string> find_status_text: "Enter a name pattern and click Search.";
     in-out property <[FindSnapshotGroup]> find_groups: [];
     in-out property <bool> find_has_searched: false;
@@ -172,6 +173,7 @@ export component MainWindow inherits Window {
     callback snapshot_sort_ascending(/* column */ int);
     callback snapshot_sort_descending(/* column */ int);
     callback find_search_clicked();
+    callback find_restore_clicked(string, string);
     callback select_page(Page);
     callback select_source(/* index */ int);
     callback open_repo_settings(string);
@@ -548,7 +550,9 @@ export component MainWindow inherits Window {
                     repo_name: root.active_repo.name;
                     operation_busy: root.operation_busy;
                     name_pattern <=> root.find_name_pattern;
-                    status_text: root.find_status_text;
+                    status_text: root.find_has_searched && root.find_results_repo != root.active_repo.name
+                        ? root.find_results_repo + " — " + root.find_status_text : root.find_status_text;
+                    restore_clicked(snapshot) => { root.find_restore_clicked(root.find_results_repo, snapshot); }
                     groups: root.find_groups;
                     has_searched: root.find_has_searched;
                     search_clicked => { root.find_search_clicked(); }

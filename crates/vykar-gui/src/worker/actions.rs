@@ -372,7 +372,9 @@ pub(super) fn handle_find_files(ctx: &mut WorkerContext, repo_name: String, name
             groups.len(),
         ),
     );
-    let _ = ctx.ui_tx.send(UiEvent::FindResultsData { groups });
+    let _ = ctx
+        .ui_tx
+        .send(UiEvent::FindResultsData { repo_name, groups });
 }
 
 #[cfg(test)]

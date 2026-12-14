@@ -438,7 +438,10 @@ pub(crate) fn spawn(
                             );
                         });
                     }
-                    UiEvent::FindResultsData { groups } => apply_find_results(&ctx, groups),
+                    UiEvent::FindResultsData { repo_name, groups } => {
+                        ctx.ui.set_find_results_repo(repo_name.into());
+                        apply_find_results(&ctx, groups);
+                    }
                     UiEvent::ConfigText(text) => {
                         ui.set_editor_baseline(text.clone().into());
                         if ui.get_editor_dirty()

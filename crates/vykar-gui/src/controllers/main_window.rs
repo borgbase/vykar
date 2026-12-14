@@ -1,5 +1,5 @@
 use crossbeam_channel::Sender;
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, SharedString};
 
 use super::navigation::{self, Destination};
 use crate::add_repository;
@@ -13,7 +13,7 @@ use crate::repo_settings;
 use crate::source_form;
 use crate::ui_state;
 use crate::view_models::to_find_groups_model;
-use crate::{FormState, MainWindow, Page, TreeRowData};
+use crate::{FormState, MainWindow, Page};
 use vykar_core::config::edit::ConfigEdit;
 
 fn wire_recovery_button(
@@ -912,23 +912,7 @@ fn wire_snapshots(ui: &MainWindow, app_tx: &Sender<AppCommand>, ui_tx: &Sender<U
             return;
         };
 
-        // Clear stale tree data before showing the window for a new snapshot.
-        controllers::restore::clear_file_tree();
-
-        if let Some(rw) = controllers::restore::ensure_window(&tx) {
-            rw.set_snapshot_name(snapshot.snapshot_id.clone().into());
-            rw.set_repo_name(snapshot.repo_name.clone().into());
-            rw.set_status_text("Loading contents...".into());
-            rw.set_tree_rows(ModelRc::new(VecModel::<TreeRowData>::default()));
-            rw.set_selection_text("".into());
-            rw.set_source_root_text("".into());
-            let _ = rw.show();
-        }
-
-        let _ = tx.send(AppCommand::FetchSnapshotContents {
-            repo_name: snapshot.repo_name,
-            snapshot_name: snapshot.snapshot_id,
-        });
+        controllers::restore::open(&tx, snapshot.repo_name, snapshot.snapshot_id);
     });
 
     let tx = app_tx.clone();
@@ -994,8 +978,13 @@ fn wire_snapshots(ui: &MainWindow, app_tx: &Sender<AppCommand>, ui_tx: &Sender<U
     });
 }
 
-/// Find page search callback.
+/// Find page search and restore callbacks.
 fn wire_find(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
+    let tx = app_tx.clone();
+    ui.on_find_restore_clicked(move |repo, snapshot| {
+        controllers::restore::open(&tx, repo.to_string(), snapshot.to_string());
+    });
+
     let tx = app_tx.clone();
     let ui_weak = ui.as_weak();
     ui.on_find_search_clicked(move || {

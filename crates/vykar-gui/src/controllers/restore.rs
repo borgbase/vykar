@@ -17,7 +17,7 @@ thread_local! {
 
 /// Return the existing RestoreWindow or lazily create and wire one.
 /// Must be called on the main (UI) thread.
-pub(crate) fn ensure_window(app_tx: &Sender<AppCommand>) -> Option<RestoreWindow> {
+fn ensure_window(app_tx: &Sender<AppCommand>) -> Option<RestoreWindow> {
     RESTORE_HANDLE.with(|cell| {
         let mut borrow = cell.borrow_mut();
         if let Some(ref rw) = *borrow {
@@ -40,11 +40,18 @@ pub(crate) fn with_window(f: impl FnOnce(&RestoreWindow)) {
     });
 }
 
-/// Clear only the FILE_TREE backing data (not the UI).
-/// Called when switching snapshots to prevent stale tree access.
-pub(crate) fn clear_file_tree() {
-    FILE_TREE.with(|cell| {
-        *cell.borrow_mut() = None;
+pub(crate) fn open(tx: &Sender<AppCommand>, repo_name: String, snapshot_name: String) {
+    let Some(rw) = ensure_window(tx) else {
+        return;
+    };
+    clear_tree(&rw);
+    rw.set_snapshot_name(snapshot_name.clone().into());
+    rw.set_repo_name(repo_name.clone().into());
+    rw.set_status_text("Loading contents...".into());
+    let _ = rw.show();
+    let _ = tx.send(AppCommand::FetchSnapshotContents {
+        repo_name,
+        snapshot_name,
     });
 }
 

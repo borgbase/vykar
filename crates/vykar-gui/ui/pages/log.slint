@@ -1,5 +1,31 @@
 import { PageTitle } from "../components/style.slint";
-import { VerticalBox, StandardTableView } from "std-widgets.slint";
+import { VerticalBox, ListView, Palette } from "std-widgets.slint";
+
+component LogRow inherits HorizontalLayout {
+    in property <bool> header;
+    in property <[StandardListViewItem]> cells;
+    spacing: 12px;
+    padding: 6px;
+    Text {
+        width: 70px;
+        text: root.header ? "Date" : root.cells[0].text;
+        font-weight: root.header ? 700 : 400;
+        overflow: elide;
+    }
+    Text {
+        width: 70px;
+        text: root.header ? "Time" : root.cells[1].text;
+        font-weight: root.header ? 700 : 400;
+        overflow: elide;
+    }
+    // Wrap so long entries (paths, error chains) stay readable.
+    Text {
+        horizontal-stretch: 1;
+        text: root.header ? "Event" : root.cells[2].text;
+        font-weight: root.header ? 700 : 400;
+        wrap: word-wrap;
+    }
+}
 
 export component LogPage inherits Rectangle {
     in property <[[StandardListViewItem]]> log_rows;
@@ -8,14 +34,17 @@ export component LogPage inherits Rectangle {
         padding: 12px;
         spacing: 8px;
         PageTitle { text: "Log"; }
-        StandardTableView {
+        VerticalLayout {
             vertical-stretch: 1;
-            columns: [
-                { title: "Date", width: 70px },
-                { title: "Time", width: 90px },
-                { title: "Event", horizontal-stretch: 1 },
-            ];
-            rows: root.log_rows;
+            spacing: 0px;
+            LogRow { header: true; }
+            ListView {
+                vertical-stretch: 1;
+                for row[idx] in root.log_rows: Rectangle {
+                    background: mod(idx, 2) == 0 ? Palette.alternate-background : transparent;
+                    LogRow { cells: row; }
+                }
+            }
         }
     }
 }

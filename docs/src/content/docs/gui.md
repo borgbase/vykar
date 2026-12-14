@@ -21,13 +21,37 @@ On first run without a configuration file, Vykar creates one and opens a setup w
 - **Overview** shows repositories, sources, schedules and snapshot retention. **Back up all & prune** runs the full cycle, including pruning and compaction when applicable, just like **Back up all & prune** in the tray. **Back up** on an individual row skips pruning and compaction.
 - **Repositories** lists each repository with its own **Summary**, **Snapshots**, **Find files** and **Repository settings** pages. Choose **+ Add repository** to create or connect a local, S3, REST or SFTP repository.
 - **Sources** lists each source and offers **+ Add source**.
-- **Automation** groups **Schedule** and **Snapshot retention**.
+- **Global settings** holds **Defaults**, **Schedule** and **Snapshot retention**: the values every repository and source uses unless it has its own. See [Defaults and overrides](#defaults-and-overrides).
 - **Configuration editor** lets you edit the complete YAML configuration.
 - **Log** shows activity. **App settings** controls startup and background preferences. **Start at login** always starts Vykar in the background. Turn it off to choose the background preference independently.
 
-**Summary** shows the selected repository's schedule, including any override. **Overview** shows “Varies by repository” when schedules differ. The **Schedule** page indicates when another window or the daemon handles scheduling.
+**Summary** shows the selected repository's schedule and retention rules, marked **Default** when they come from the global settings. **Overview** shows “Varies by repository” when schedules differ. The **Schedule** page indicates when another window or the daemon handles scheduling.
 
-In **Summary**, **Stored data** counts stored chunks once across the repository, including unreferenced chunks until compaction. **Original size** is the size of the data in a single snapshot before compression and deduplication.
+In **Summary**, **Stored data** counts stored chunks once across the repository, including unreferenced chunks until compaction. **Original size** and **Compressed size** on the cards are summed across the repository's snapshots, so data shared between snapshots is counted once per snapshot. In the snapshot tables, **Original size** is the size of that one snapshot before compression and deduplication.
+
+## Defaults and overrides
+
+The pages under **Global settings** edit the top-level sections of the configuration file:
+
+| Page | Keys | Notes |
+|------|------|-------|
+| Defaults, **Source defaults** | `exclude_patterns`, `exclude_if_present`, `one_file_system`, `git_ignore`, `xattrs` | Apply to every source. |
+| Defaults, **Repository defaults** | `compression`, `encryption` | The passphrase setting changes how Vykar obtains the passphrase, not the passphrase of any repository. Existing data keeps its current compression. |
+| Schedule | `schedule` | Scheduled backups only run while Vykar is running. |
+| Snapshot retention | `retention` | Which snapshots pruning keeps. |
+
+A repository or source uses these values until it gets its own. Each setting that can be overridden has a **Use default …** checkbox on the **Repository settings** or source page, with the current default shown below it and a button that opens the page where the default is set. Unchecking it shows the fields for an own value, which is written into that repository's or source's entry; checking it again returns to the default.
+
+| Page | Can override |
+|------|--------------|
+| Repository settings | Passphrase, compression, schedule, snapshot retention |
+| Source | Skip list, backup options, snapshot retention |
+
+A repository's own section replaces the global one as a whole, as described for [per-repository schedules](/configuration#per-repository-schedules).
+
+**Repository settings** also holds connection settings such as S3 keys or the REST access token, **Clear sessions** and **Remove from configuration**, which removes the entry from the configuration file without deleting backup data. The URL and label of a repository are changed in the **Configuration editor**.
+
+Pruning runs during scheduled backups, with **Back up all & prune**, and when you choose **Prune** on a repository's **Snapshots** page. Backing up one source or repository does not prune.
 
 ## Sources
 
@@ -48,14 +72,15 @@ Selecting a source opens its page. The form edits these keys of the source's ent
 | Group | Key | Notes |
 |-------|-----|-------|
 | Folders | `path` / `paths` | At least one folder stays. |
-| Exclusions | `exclude` | The global `exclude_patterns` also apply. |
-| Exclude if present | `exclude_if_present` | Either the global list, or an own list that replaces it. An empty own list skips nothing. |
-| Options | `one_file_system`, `git_ignore`, `xattrs` | Each shows whether it is set for this source or comes from the global setting. |
 | Repositories | `repos` | See below. |
+| Exclude patterns | `exclude` | The global `exclude_patterns` also apply. |
+| Skip folders containing | `exclude_if_present` | **Use default skip list**, or an own list that replaces it. An empty own list skips nothing. |
+| Backup options | `one_file_system`, `git_ignore`, `xattrs` | **Use default backup options**, or set each one to on, off or its default. |
+| Snapshot retention | `retention` | **Use default retention rules**, or own rules for this source's snapshots. |
 
-The label, hooks, command dumps and per-source retention are shown but edited in the **Configuration editor**. The **Back up** button on the source's Overview row backs it up to every repository that includes it.
+The label, hooks and command dumps are shown but edited in the **Configuration editor**. The **Back up** button on the source's Overview row backs it up to every repository that includes it.
 
-**Repositories.** With **All repositories, including ones added later** checked, the entry has no `repos` list, so the source is backed up to every repository, also ones added later. Unchecked, the source goes only to the repositories ticked below it, written as a `repos` list; a repository added later does not back it up until you tick it. At least one repository stays ticked. A repository without a `label` cannot be chosen on its own, and a `repos` name that matches no repository is shown as not in the configuration.
+**Repositories.** With **All repositories** selected, the entry has no `repos` list, so the source is backed up to every repository, also ones added later. With **Selected repositories**, the source goes only to the repositories ticked below it, written as a `repos` list; a repository added later does not back it up until you tick it. At least one repository stays ticked. A repository without a `label` cannot be chosen on its own, and a `repos` name that matches no repository is shown as not in the configuration.
 
 **Plain entries.** Sources written as plain paths (`- /home/user/Documents`) form one source, named after the folder, or `default` for several (see [Sources](/configuration#sources)). The first save on its page rewrites all plain entries as one labelled entry with that name, so existing snapshots and retention rules keep matching. Likewise, changing the folders of an entry without `label` writes its current label into the entry. Several plain entries cannot be removed in one step: save any change first, which converts them, or remove them in the **Configuration editor**.
 

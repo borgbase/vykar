@@ -10,13 +10,10 @@ export component SettingsPage inherits Rectangle {
     callback start_in_background_toggled(bool);
 
     VerticalBox {
-        padding: 12px;
-        spacing: 12px;
+        padding: Style.page_padding;
+        spacing: Style.section_gap;
         PageTitle { text: "App settings"; }
-        Text {
-            text: "Startup";
-            font-weight: 700;
-        }
+        Text { text: "Changes take effect immediately."; color: Style.secondary; }
         CheckBox {
             text: "Start at login";
             checked <=> root.start_at_login;

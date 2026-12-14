@@ -47,7 +47,7 @@ pub(crate) fn open(tx: &Sender<AppCommand>, repo_name: String, snapshot_name: St
     clear_tree(&rw);
     rw.set_snapshot_name(snapshot_name.clone().into());
     rw.set_repo_name(repo_name.clone().into());
-    rw.set_status_text("Loading contents...".into());
+    rw.set_status_text("Loading contents…".into());
     let _ = rw.show();
     let _ = tx.send(AppCommand::FetchSnapshotContents {
         repo_name,
@@ -279,7 +279,7 @@ pub(crate) fn wire_callbacks(restore_win: &RestoreWindow, app_tx: Sender<AppComm
                 return;
             }
 
-            rw.set_status_text("Pick a destination folder...".into());
+            rw.set_status_text("Pick a destination folder…".into());
 
             let tx = tx.clone();
             let rw_weak = rw.as_weak();
@@ -300,7 +300,7 @@ pub(crate) fn wire_callbacks(restore_win: &RestoreWindow, app_tx: Sender<AppComm
                     move || {
                         if let Some(rw) = rw_weak.upgrade() {
                             rw.set_busy(true);
-                            rw.set_status_text("Restoring...".into());
+                            rw.set_status_text("Restoring…".into());
                         }
                     }
                 });

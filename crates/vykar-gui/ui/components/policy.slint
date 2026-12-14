@@ -1,13 +1,13 @@
-import { Style } from "style.slint";
+import { Style, SectionCard } from "style.slint";
 import { RetentionValues, ScheduleValues } from "config_forms.slint";
 import { Button, CheckBox, SpinBox, LineEdit, Switch, ComboBox } from "std-widgets.slint";
 import { ConfigOverride } from "types.slint";
 
-export component OverrideList inherits VerticalLayout {
+export component OverrideList inherits SectionCard {
     in property <[ConfigOverride]> items;
     callback open(string, bool);
-    spacing: 6px;
-    Text { text: "Custom settings"; font-weight: 700; }
+    title: "Custom settings";
+    icon: @image-url("../icons/defaults.svg");
     for item in root.items: HorizontalLayout {
         spacing: 10px;
         Button {
@@ -123,7 +123,7 @@ export component RetentionFields inherits VerticalLayout {
             }
             Text {
                 wrap: word-wrap;
-                text: "h, d, w, m (months), y; a plain number means days.";
+                text: "Use h, d, w, m (months) or y. A number alone means days.";
                 color: Style.secondary;
                 vertical-alignment: center;
             }
@@ -138,7 +138,7 @@ export component ScheduleFields inherits VerticalLayout {
     spacing: 16px;
     property <bool> timing_editable: root.editable && root.values.enabled;
     Switch {
-        text: "Run full backup cycle and prune on a schedule";
+        text: "Back up and prune on a schedule";
         checked <=> root.values.enabled;
         enabled: root.editable;
     }
@@ -189,7 +189,7 @@ export component ScheduleFields inherits VerticalLayout {
     }
 
     CheckBox {
-        text: "Always run full backup cycle when app starts.";
+        text: "Always back up and prune when Vykar starts";
         checked <=> root.values.on_startup;
         enabled: root.timing_editable;
     }

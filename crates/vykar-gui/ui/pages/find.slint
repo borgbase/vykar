@@ -1,4 +1,4 @@
-import { Style, PageTitle } from "../components/style.slint";
+import { Style, PageTitle, SectionCard, ContentCard } from "../components/style.slint";
 import { VerticalBox, HorizontalBox, Button, LineEdit, ScrollView, Palette } from "std-widgets.slint";
 import { FindSnapshotGroup } from "../components/types.slint";
 
@@ -8,7 +8,6 @@ export component FindPage inherits Rectangle {
     in-out property <string> name_pattern;
     in property <string> status_text;
     in property <[FindSnapshotGroup]> groups;
-    in property <bool> has_searched;
 
     callback search_clicked();
     callback restore_clicked(string);
@@ -20,8 +19,8 @@ export component FindPage inherits Rectangle {
     property <length> row_h_padding: 8px;
 
     VerticalBox {
-        padding: 12px;
-        spacing: 8px;
+        padding: Style.page_padding;
+        spacing: Style.section_gap;
 
         HorizontalBox {
             padding: 0px;
@@ -29,130 +28,134 @@ export component FindPage inherits Rectangle {
             PageTitle { text: root.repo_name != "" ? root.repo_name + " — Find files" : "Find files"; }
         }
 
-        HorizontalBox {
-            padding: 0px;
-            spacing: 8px;
-            Text {
-                text: "Name pattern";
-                vertical-alignment: center;
-            }
-            LineEdit {
-                horizontal-stretch: 1;
-                text <=> root.name_pattern;
-                placeholder-text: "*.dng   IMG_*.jpg   **/cyberpunk/**   **/portraits/*.dng";
-                accepted => {
-                    if (!root.operation_busy) {
-                        root.search_clicked();
-                    }
-                }
-            }
-            Button {
-                text: "Search";
-                primary: true;
-                enabled: !root.operation_busy;
-                clicked => { root.search_clicked(); }
-            }
-        }
-
-        Text {
-            text: "Filename matches by default (case-insensitive). Use ** to span folders, * for one segment.";
-            color: Style.secondary;
-            font-size: 12px;
-        }
-
-        // Shared column header — sticky above the scrolling result groups.
-        if root.groups.length > 0: Rectangle {
-            background: Palette.alternate-background;
-            border-radius: 4px;
+        SectionCard {
+            title: "File name";
+            icon: @image-url("../icons/search.svg");
             HorizontalLayout {
-                padding-left: root.row_h_padding;
-                padding-right: root.row_h_padding;
-                padding-top: 6px;
-                padding-bottom: 6px;
                 spacing: 8px;
-                Text {
-                    text: "Path";
-                    font-weight: 700;
+                LineEdit {
                     horizontal-stretch: 1;
+                    text <=> root.name_pattern;
+                    placeholder-text: "e.g. *.jpg or **/Photos/*.jpg";
+                    accepted => {
+                        if (!root.operation_busy) {
+                            root.search_clicked();
+                        }
+                    }
                 }
-                Text {
-                    text: "Modified";
-                    font-weight: 700;
-                    width: root.col_modified_width;
+                Button {
+                    text: "Search";
+                    primary: true;
+                    enabled: !root.operation_busy;
+                    clicked => { root.search_clicked(); }
                 }
-                Text {
-                    text: "Size";
-                    font-weight: 700;
-                    width: root.col_size_width;
-                    horizontal-alignment: right;
-                }
-                Text {
-                    text: "Status";
-                    font-weight: 700;
-                    width: root.col_status_width;
-                }
+            }
+
+            Text {
+                text: "Names match regardless of case. Use * within a name or ** across folders.";
+                wrap: word-wrap;
+                color: Style.secondary;
+                font-size: 12px;
             }
         }
 
-        ScrollView {
+        ContentCard {
             vertical-stretch: 1;
-            VerticalLayout {
-                alignment: start;
-                spacing: 12px;
-                if root.groups.length == 0 && root.has_searched && !root.operation_busy: Text {
-                    text: "No results.";
-                    color: Style.secondary;
-                }
-                for group in root.groups: VerticalLayout {
-                    alignment: start;
-                    spacing: 0px;
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Text {
-                            text: "Snapshot " + group.snapshot_id + " — " + group.snapshot_time
-                                + " (" + group.row_count + " match" + (group.row_count == 1 ? "" : "es") + ")";
-                            font-weight: 700;
-                            horizontal-stretch: 1;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-                        Button {
-                            text: "Restore…";
-                            enabled: !root.operation_busy;
-                            clicked => { root.restore_clicked(group.snapshot_id); }
-                        }
+            if root.groups.length == 0: Text {
+                text: root.status_text;
+                color: Style.secondary;
+                wrap: word-wrap;
+            }
+            // Shared column header — sticky above the scrolling result groups.
+            if root.groups.length > 0: Rectangle {
+                background: Palette.alternate-background;
+                border-radius: 4px;
+                HorizontalLayout {
+                    padding-left: root.row_h_padding;
+                    padding-right: root.row_h_padding;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    spacing: 8px;
+                    Text {
+                        text: "Path";
+                        font-weight: 700;
+                        horizontal-stretch: 1;
                     }
-                    for row[i] in group.rows: Rectangle {
-                        background: mod(i, 2) == 0 ? transparent : Palette.alternate-background;
-                        border-radius: 2px;
+                    Text {
+                        text: "Modified";
+                        font-weight: 700;
+                        width: root.col_modified_width;
+                    }
+                    Text {
+                        text: "Size";
+                        font-weight: 700;
+                        width: root.col_size_width;
+                        horizontal-alignment: right;
+                    }
+                    Text {
+                        text: "Status";
+                        font-weight: 700;
+                        width: root.col_status_width;
+                    }
+                }
+            }
+
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: Style.section_gap;
+                    for group in root.groups: VerticalLayout {
+                        alignment: start;
+                        spacing: 0px;
                         HorizontalLayout {
-                            padding-left: root.row_h_padding;
-                            padding-right: root.row_h_padding;
-                            padding-top: 4px;
-                            padding-bottom: 4px;
                             spacing: 8px;
                             Text {
-                                text: row[0].text;
-                                font-family: "monospace";
+                                text: "Snapshot " + group.snapshot_id + " — " + group.snapshot_time
+                                    + " (" + group.row_count + " match" + (group.row_count == 1 ? "" : "es") + ")";
+                                font-weight: 700;
                                 horizontal-stretch: 1;
+                                vertical-alignment: center;
                                 overflow: elide;
-                                vertical-alignment: center;
                             }
-                            Text {
-                                text: row[1].text;
-                                width: root.col_modified_width;
-                                vertical-alignment: center;
+                            Button {
+                                text: "Restore…";
+                                enabled: !root.operation_busy;
+                                clicked => { root.restore_clicked(group.snapshot_id); }
                             }
-                            Text {
-                                text: row[2].text;
-                                width: root.col_size_width;
-                                horizontal-alignment: right;
-                                vertical-alignment: center;
-                            }
-                            Text {
-                                text: row[3].text;
-                                width: root.col_status_width;
-                                vertical-alignment: center;
+                        }
+                        for row[i] in group.rows: Rectangle {
+                            background: mod(i, 2) == 0 ? transparent : Palette.alternate-background;
+                            border-radius: 2px;
+                            HorizontalLayout {
+                                padding-left: root.row_h_padding;
+                                padding-right: root.row_h_padding;
+                                padding-top: 4px;
+                                padding-bottom: 4px;
+                                spacing: 8px;
+                                Text {
+                                    text: row[0].text;
+                                    font-family: "monospace";
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: row[1].text;
+                                    width: root.col_modified_width;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: row[2].text;
+                                    width: root.col_size_width;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: row[3].text;
+                                    width: root.col_status_width;
+                                    vertical-alignment: center;
+                                }
                             }
                         }
                     }
@@ -160,13 +163,13 @@ export component FindPage inherits Rectangle {
             }
         }
 
-        HorizontalBox {
+        if root.groups.length > 0: HorizontalBox {
             padding: 0px;
             spacing: 8px;
             Text {
                 vertical-alignment: center;
                 text: root.status_text;
-                color: #666666;
+                color: Style.secondary;
                 horizontal-stretch: 1;
             }
         }

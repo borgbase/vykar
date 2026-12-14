@@ -1,16 +1,17 @@
-import { Style, PageTitle } from "../components/style.slint";
-import { VerticalBox, Button, ScrollView, Palette } from "std-widgets.slint";
+import { Style, PageScroll, PageTitle, SectionCard, Icon, Badge } from "../components/style.slint";
+import { VerticalBox, Button, Palette } from "std-widgets.slint";
 import { RepoInfo, SourceInfo } from "../components/types.slint";
 import { FormState } from "../components/config_forms.slint";
 
-component SectionHeader inherits Text {
-    font-weight: 700;
-    font-size: 16px;
+component Divider inherits Rectangle {
+    height: 1px;
+    background: Palette.foreground.transparentize(90%);
 }
 
 // Keep the navigation and backup targets in separate layout cells.
 // Reserve the same trailing column in every section so values line up.
 component OverviewRow inherits HorizontalLayout {
+    in property <image> icon;
     in property <string> name;
     in property <string> detail;
     in property <string> status;
@@ -21,7 +22,7 @@ component OverviewRow inherits HorizontalLayout {
     callback open();
     callback backup();
 
-    min-height: 40px;
+    min-height: 52px;
     property <length> action_width: 92px;
     spacing: root.automation ? 0px : 8px;
     Rectangle {
@@ -33,49 +34,41 @@ component OverviewRow inherits HorizontalLayout {
             animate opacity { duration: 120ms; }
         }
         HorizontalLayout {
-            padding: 8px;
+            padding-top: 8px;
+            padding-bottom: 8px;
             spacing: 12px;
+            Icon {
+                source: root.failed ? @image-url("../icons/warning.svg") : root.icon;
+                colorize: root.failed ? Style.error : Style.secondary;
+            }
             VerticalLayout {
                 horizontal-stretch: 1;
+                preferred-width: 220px;
                 min-width: 90px;
                 spacing: 3px;
                 alignment: center;
                 Text {
-                    text: root.failed ? "⚠  " + root.name : root.name;
+                    text: root.name;
                     font-weight: 700;
                     wrap: word-wrap;
                 }
-                if root.detail != "": Rectangle {
-                    min-height: full.preferred-height;
-                    clip: true;
-                    full := Text {
-                        x: 0px;
-                        horizontal-alignment: left;
-                        text: root.detail;
-                        color: Style.secondary;
-                        visible: self.preferred-width <= parent.width;
-                    }
-                    if !full.visible: HorizontalLayout {
-                        Text { text: root.detail; overflow: elide; color: Style.secondary; width: 40%; }
-                        Rectangle {
-                            clip: true;
-                            Text {
-                                text: root.detail;
-                                width: self.preferred-width;
-                                x: parent.width - self.width;
-                                color: Style.secondary;
-                            }
-                        }
-                    }
+                if root.detail != "": Text {
+                    text: root.detail;
+                    color: Style.secondary;
+                    overflow: elide;
                 }
             }
             VerticalLayout {
-                preferred-width: 250px;
+                preferred-width: 220px;
                 min-width: 135px;
-                max-width: 270px;
-                horizontal-stretch: 0;
+                max-width: 350px;
+                horizontal-stretch: 1;
                 alignment: center;
                 spacing: 3px;
+                if root.failed: HorizontalLayout {
+                    alignment: start;
+                    Badge { text: "Unavailable"; tone: Style.error; }
+                }
                 Text {
                     text: root.status;
                     color: root.failed ? Style.error : Palette.foreground;
@@ -96,6 +89,7 @@ component OverviewRow inherits HorizontalLayout {
         clicked => { root.open(); }
         Text {
             text: "›";
+            width: 100%;
             color: Style.link;
             font-size: 18px;
             horizontal-alignment: right;
@@ -132,7 +126,8 @@ export component HomePage inherits Rectangle {
     callback backup_source(/* label */ string);
 
     VerticalBox {
-        padding: 12px;
+        padding: Style.page_padding;
+        spacing: Style.section_gap;
 
         HorizontalLayout {
             spacing: 12px;
@@ -152,103 +147,111 @@ export component HomePage inherits Rectangle {
             }
         }
 
-        ScrollView {
-            vertical-stretch: 1;
-            VerticalLayout {
-                alignment: start;
-                spacing: 16px;
-                padding-right: 10px; // Leave room for overlay scrollbars beside row actions.
-
-                // Repositories
-                VerticalLayout {
+        PageScroll {
+            // Repositories
+            SectionCard {
+                title: "Repositories";
+                hint: "Where your backups are stored";
+                if root.repo_loading: Text {
+                    text: "Loading…";
+                    color: Style.secondary;
+                }
+                if !root.repo_loading && root.repo_model.length == 0: VerticalLayout {
                     spacing: 6px;
-                    SectionHeader { text: "Repositories"; }
-                    if root.repo_loading: Text {
-                        text: "Loading...";
+                    Text {
+                        text: "No repositories yet";
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: "Choose Add repository in the sidebar to set up your first repository.";
+                        color: Style.secondary;
+                        wrap: word-wrap;
+                    }
+                    if root.config_path != "": Text {
+                        text: "Configuration file:\n" + root.config_path;
+                        font-size: 12px;
+                        color: Style.secondary;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        Button {
+                            text: "Configuration editor";
+                            clicked => { root.open_advanced(); }
+                        }
+                    }
+                }
+                if root.repo_model.length > 0: VerticalLayout {
+                    for repo[idx] in root.repo_model: VerticalLayout {
+                        if idx > 0: Divider { }
+                        OverviewRow {
+                            icon: @image-url("../icons/drive.svg");
+                            name: repo.name;
+                            detail: repo.url;
+                            failed: repo.has_error;
+                            status: repo.has_error ? repo.error : repo.snapshots == "0"
+                                ? "No snapshots yet" : "Last snapshot: " + repo.last_snapshot;
+                            note: repo.has_error ? "" : (repo.snapshots == "1" ? "1 snapshot" : repo.snapshots + " snapshots")
+                                    + " · " + repo.size + " stored";
+                            can_backup: !root.operation_busy && !repo.has_error;
+                            open => { root.open_repo(idx); }
+                            backup => { root.backup_repo(idx); }
+                        }
+                    }
+                }
+            }
+
+            // Sources
+            SectionCard {
+                title: "Sources";
+                hint: "Files and folders to back up";
+                if root.source_model.length > 0: VerticalLayout {
+                    for source[idx] in root.source_model: VerticalLayout {
+                        if idx > 0: Divider { }
+                        OverviewRow {
+                            icon: @image-url("../icons/folder.svg");
+                            name: source.label;
+                            detail: source.paths;
+                            status: root.repo_loading ? "Loading snapshots…" : source.observation;
+                            note: source.target_repos == "(all)" ? "All repositories" : source.target_repos;
+                            can_backup: !root.operation_busy;
+                            open => { root.open_source(source.label); }
+                            backup => { root.backup_source(source.label); }
+                        }
+                    }
+                }
+                if root.source_model.length == 0 && root.sources_pending.length == 0 && !root.repo_loading: VerticalLayout {
+                    spacing: 4px;
+                    Text {
+                        text: "No sources yet";
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: "Choose Add source in the sidebar to select folders to back up.";
                         color: Style.secondary;
                     }
-                    if !root.repo_loading && root.repo_model.length == 0: VerticalLayout {
-                        spacing: 6px;
-                        Text {
-                            text: "No repositories yet";
-                            font-weight: 700;
-                        }
-                        Text {
-                            text: "Choose + Add repository in the sidebar to set up your first repository.";
-                            color: Style.secondary;
-                            wrap: word-wrap;
-                        }
-                        if root.config_path != "": Text {
-                            text: "Configuration file:\n" + root.config_path;
-                            font-size: 12px;
-                            color: Style.secondary;
-                            wrap: word-wrap;
-                        }
-                        HorizontalLayout {
-                            alignment: start;
-                            Button {
-                                text: "Configuration editor";
-                                clicked => { root.open_advanced(); }
-                            }
-                        }
+                }
+                if root.source_model.length == 0 && root.sources_pending.length > 0: VerticalLayout {
+                    spacing: 4px;
+                    Text {
+                        text: "Sources take effect once a repository is added:";
+                        color: Style.secondary;
+                        wrap: word-wrap;
                     }
-                    for repo[idx] in root.repo_model: OverviewRow {
-                        name: repo.name;
-                        detail: repo.url;
-                        failed: repo.has_error;
-                        status: repo.has_error ? repo.error
-                            : (repo.snapshots == "1" ? "1 snapshot" : repo.snapshots + " snapshots")
-                                + " · " + repo.size + " stored";
-                        note: repo.has_error ? "" : "Last snapshot: " + repo.last_snapshot;
-                        can_backup: !root.operation_busy && !repo.has_error;
-                        open => { root.open_repo(idx); }
-                        backup => { root.backup_repo(idx); }
+                    for line in root.sources_pending: Text {
+                        text: line;
+                        font-size: 12px;
+                        overflow: elide;
                     }
                 }
+            }
 
-                // Sources
+            SectionCard {
+                title: "Automation";
+                hint: "When backups run and which snapshots to keep";
                 VerticalLayout {
-                    spacing: 6px;
-                    SectionHeader { text: "Sources"; }
-                    for source in root.source_model: OverviewRow {
-                        name: source.label;
-                        detail: source.paths;
-                        note: root.repo_loading ? "Loading snapshots…" : source.observation;
-                        status: source.target_repos == "(all)" ? "All repositories" : source.target_repos;
-                        can_backup: !root.operation_busy;
-                        open => { root.open_source(source.label); }
-                        backup => { root.backup_source(source.label); }
-                    }
-                    if root.source_model.length == 0 && root.sources_pending.length == 0 && !root.repo_loading: VerticalLayout {
-                        spacing: 4px;
-                        Text {
-                            text: "No sources yet";
-                            font-weight: 700;
-                        }
-                        Text {
-                            text: "Choose + Add source in the sidebar to select folders to back up.";
-                            color: Style.secondary;
-                        }
-                    }
-                    if root.source_model.length == 0 && root.sources_pending.length > 0: VerticalLayout {
-                        spacing: 4px;
-                        Text {
-                            text: "Sources take effect once a repository is added:";
-                            color: Style.secondary;
-                            wrap: word-wrap;
-                        }
-                        for line in root.sources_pending: Text {
-                            text: line;
-                            font-size: 12px;
-                            overflow: elide;
-                        }
-                    }
-                }
-
-                VerticalLayout {
-                    spacing: 6px;
-                    SectionHeader { text: "Automation"; }
                     OverviewRow {
+                        icon: @image-url("../icons/calendar.svg");
                         automation: true;
                         name: "Schedule";
                         status: root.schedule_brief;
@@ -257,10 +260,12 @@ export component HomePage inherits Rectangle {
                             : FormState.schedule_overrides.length + " repositories use custom schedules";
                         open => { root.open_schedule(); }
                     }
+                    Divider { }
                     OverviewRow {
+                        icon: @image-url("../icons/archive.svg");
                         automation: true;
                         name: "Snapshot retention";
-                        status: !FormState.loaded ? "Loading..."
+                        status: !FormState.loaded ? "Loading…"
                             : FormState.unavailable != "" ? "The configuration could not be read."
                             : FormState.retention_brief;
                         note: FormState.retention_overrides.length == 0 ? ""

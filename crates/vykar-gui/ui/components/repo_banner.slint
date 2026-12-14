@@ -1,22 +1,17 @@
-import { Style } from "style.slint";
+import { Style, Banner } from "style.slint";
 import { Button, Palette } from "std-widgets.slint";
 
 // Error state of a repository card: the load error and a Retry button.
-export component RepoErrorBanner inherits Rectangle {
+export component RepoErrorBanner inherits Banner {
     in property <string> error;
     in property <bool> operation_busy;
     callback view_log();
-    vertical-stretch: 0;
     callback retry_clicked();
 
-    property <bool> dark: Palette.color-scheme == ColorScheme.dark;
-    border-width: 1px;
-    border-color: Style.error;
-    border-radius: 6px;
-    background: dark ? #3a1f1f : #fdecea;
+    tone: Style.error;
     VerticalLayout {
-        padding: 16px;
-        spacing: 10px;
+        padding: Style.card_padding;
+        spacing: Style.section_gap;
         alignment: start;
         Text {
             text: "This repository could not be loaded.";

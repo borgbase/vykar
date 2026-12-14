@@ -1,4 +1,4 @@
-import { Style, PageTitle } from "../components/style.slint";
+import { Style, PageTitle, SectionCard } from "../components/style.slint";
 import { VerticalBox, HorizontalBox, Button, TextEdit } from "std-widgets.slint";
 
 export component AdvancedPage inherits Rectangle {
@@ -19,18 +19,13 @@ export component AdvancedPage inherits Rectangle {
     callback text_edited(string);
 
     VerticalBox {
-        padding: 12px;
-        spacing: 8px;
+        padding: Style.page_padding;
+        spacing: Style.section_gap;
 
         HorizontalBox {
             padding: 0px;
             spacing: 8px;
             PageTitle { text: "Configuration editor"; }
-            if root.editor_dirty: Text {
-                text: "Unsaved changes";
-                color: Style.secondary;
-                vertical-alignment: center;
-            }
             // Config editing stays available even while an operation runs
             // (e.g. startup repo probing on an unreachable repo). Worker
             // commands are processed serially, so a queued reload/save applies
@@ -41,7 +36,7 @@ export component AdvancedPage inherits Rectangle {
                 clicked => { root.reload_config_clicked(); }
             }
             Button {
-                text: "Discard changes";
+                text: "Discard";
                 enabled: root.editor_dirty && !root.form_save_pending;
                 clicked => { root.discard_clicked(); }
             }
@@ -53,30 +48,33 @@ export component AdvancedPage inherits Rectangle {
             }
         }
 
-        HorizontalBox {
-            padding: 0px;
-            spacing: 8px;
-            Text { text: "Configuration:"; vertical-alignment: center; font-weight: 700; }
-            TouchArea {
-                max-width: parent.width * 0.6;
-                mouse-cursor: pointer;
-                clicked => { root.open_config_clicked(); }
-                Text { text: root.config_path; color: Style.link; vertical-alignment: center; overflow: elide; }
+        SectionCard {
+            title: "Configuration file";
+            icon: @image-url("../icons/code.svg");
+            badge: root.editor_dirty ? "Unsaved changes" : "";
+            HorizontalLayout {
+                spacing: 8px;
+                TouchArea {
+                    horizontal-stretch: 1;
+                    mouse-cursor: pointer;
+                    clicked => { root.open_config_clicked(); }
+                    Text { text: root.config_path; width: 100%; horizontal-alignment: left; color: Style.link; vertical-alignment: center; overflow: elide; }
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.switch_config_clicked(); }
+                    Text { text: "Change…"; color: Style.link; vertical-alignment: center; font-size: 12px; }
+                }
             }
-            TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.switch_config_clicked(); }
-                Text { text: "(Change)"; color: Style.link; vertical-alignment: center; font-size: 12px; }
+
+            Text {
+                text: "Edit the YAML here or click the path to open it in your system editor.";
+                wrap: word-wrap;
+                color: Style.secondary;
+                font-size: 12px;
             }
-            Rectangle { horizontal-stretch: 1; }
         }
 
-        Text {
-            text: "Edit the YAML here or click the path to open it in your system editor.";
-            wrap: word-wrap;
-            color: Style.secondary;
-            font-size: 12px;
-        }
         TextEdit {
             vertical-stretch: 1;
             text <=> root.editor_text;

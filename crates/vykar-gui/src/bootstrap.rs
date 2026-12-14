@@ -38,7 +38,7 @@ pub(crate) fn init_main_window(
         gui_state.last_repo_name.clone(),
         gui_state.last_source_label.clone(),
     );
-    ui.set_config_path("(loading...)".into());
+    ui.set_config_path("(loading…)".into());
     ui.set_editor_font_family(
         if cfg!(target_os = "macos") {
             "Menlo"

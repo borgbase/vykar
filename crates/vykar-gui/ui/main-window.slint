@@ -1,4 +1,4 @@
-import { Style } from "components/style.slint";
+import { Style, Card, Banner, Icon } from "components/style.slint";
 import { VerticalBox, HorizontalBox, Button, ScrollView, Palette, StandardButton } from "std-widgets.slint";
 import { RepoInfo, SourceInfo, Page, SetupStep, FindSnapshotGroup, ConfigOverride } from "components/types.slint";
 import { SideBarSection, SideBarItem, SideBarSubItem, SideBarActionRow } from "components/side_bar.slint";
@@ -270,19 +270,22 @@ export component MainWindow inherits Window {
         close-policy: PopupClosePolicy.no-auto-close;
         Rectangle {
             background: #00000080;
-            Rectangle {
+            Card {
                 width: min(460px, root.width - 32px);
                 height: dialog.preferred-height;
                 x: (parent.width - self.width)/2;
                 y: (parent.height - self.height)/2;
-                background: Palette.background;
-                border-radius: 8px;
                 dialog := VerticalBox {
-                    padding: 18px;
-                    spacing: 14px;
-                    Text { text: "Unsaved changes"; font-weight: 700; }
+                    padding: Style.page_padding;
+                    spacing: Style.section_gap;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Icon { source: @image-url("icons/warning.svg"); colorize: Style.warning; }
+                        Text { text: "Unsaved changes"; font-size: 16px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
+                    }
                     Text { text: "Save changes to " + root.page_title + "?"; wrap: word-wrap; }
                     HorizontalBox {
+                        padding: 0px;
                         Button { text: "Cancel"; clicked => { unsaved.close(); root.policy_target = Page.home; root.cancel_navigation(); } }
                         Button { text: "Discard"; clicked => { unsaved.close(); root.resolve_navigation(false); } }
                         Button { text: "Save"; primary: true; enabled: !FormState.any_saving; clicked => { unsaved.close(); root.resolve_navigation(true); } }
@@ -345,15 +348,16 @@ export component MainWindow inherits Window {
 
                             SideBarItem {
                                 text: "Overview";
+                                icon: @image-url("icons/overview.svg");
                                 selected: root.home_shown;
                                 clicked => { root.select_page(Page.home); }
                             }
 
                             // REPOSITORIES
                             SideBarSection {
-                                title: "REPOSITORIES";
+                                title: "Repositories";
                                 if root.repo_loading: Text {
-                                    text: "Loading...";
+                                    text: "Loading…";
                                     color: Style.secondary;
                                     font-size: 12px;
                                 }
@@ -366,8 +370,9 @@ export component MainWindow inherits Window {
                                 for repo[idx] in root.repo_model: VerticalLayout {
                                     spacing: 0px;
                                     SideBarItem {
-                                        // Prefix a warning glyph when the repo failed to load.
-                                        text: repo.has_error ? "⚠  " + repo.name : repo.name;
+                                        text: repo.name;
+                                        failed: repo.has_error;
+                                        icon: repo.has_error ? @image-url("icons/warning.svg") : @image-url("icons/drive.svg");
                                         // Hover shows the error (if any) or the full repository URL.
                                         tooltip_text: repo.has_error ? repo.error : repo.url;
                                         clicked => {
@@ -401,14 +406,14 @@ export component MainWindow inherits Window {
                                     }
                                 }
                                 SideBarActionRow {
-                                    text: "+ Add repository";
+                                    text: "Add repository";
                                     clicked => { root.add_repository_clicked(); }
                                 }
                             }
 
                             // SOURCES
                             SideBarSection {
-                                title: "SOURCES";
+                                title: "Sources";
                                 if FormState.loaded && root.source_nav_model.length == 0: Text {
                                     text: "No sources configured";
                                     color: Style.secondary;
@@ -417,32 +422,36 @@ export component MainWindow inherits Window {
                                 }
                                 for source[idx] in root.source_nav_model: SideBarItem {
                                     text: source.label;
+                                    icon: @image-url("icons/folder.svg");
                                     tooltip_text: source.label;
                                     selected: root.current_page == Page.source
                                         && root.current_source_index == idx;
                                     clicked => { root.select_source(idx); }
                                 }
                                 SideBarActionRow {
-                                    text: "+ Add source";
+                                    text: "Add source";
                                     clicked => { root.add_source_clicked(); }
                                 }
                             }
 
                             // GLOBAL SETTINGS
                             SideBarSection {
-                                title: "GLOBAL SETTINGS";
+                                title: "Global settings";
                                 SideBarItem {
                                     text: "Defaults";
+                                    icon: @image-url("icons/defaults.svg");
                                     selected: root.current_page == Page.defaults;
                                     clicked => { root.select_page(Page.defaults); }
                                 }
                                 SideBarItem {
                                     text: "Schedule";
+                                    icon: @image-url("icons/calendar.svg");
                                     selected: root.current_page == Page.schedule;
                                     clicked => { root.select_page(Page.schedule); }
                                 }
                                 SideBarItem {
                                     text: "Snapshot retention";
+                                    icon: @image-url("icons/archive.svg");
                                     selected: root.current_page == Page.retention;
                                     clicked => { root.select_page(Page.retention); }
                                 }
@@ -453,16 +462,19 @@ export component MainWindow inherits Window {
                                 spacing: 2px;
                                 SideBarItem {
                                     text: "Configuration editor";
+                                    icon: @image-url("icons/code.svg");
                                     selected: root.current_page == Page.advanced;
                                     clicked => { root.select_page(Page.advanced); }
                                 }
                                 SideBarItem {
                                     text: "Log";
+                                    icon: @image-url("icons/log.svg");
                                     selected: root.current_page == Page.log;
                                     clicked => { root.select_page(Page.log); }
                                 }
                                 SideBarItem {
                                     text: "App settings";
+                                    icon: @image-url("icons/settings.svg");
                                     selected: root.current_page == Page.settings;
                                     clicked => { root.select_page(Page.settings); }
                                 }
@@ -554,7 +566,6 @@ export component MainWindow inherits Window {
                         ? root.find_results_repo + " — " + root.find_status_text : root.find_status_text;
                     restore_clicked(snapshot) => { root.find_restore_clicked(root.find_results_repo, snapshot); }
                     groups: root.find_groups;
-                    has_searched: root.find_has_searched;
                     search_clicked => { root.find_search_clicked(); }
                 }
 
@@ -657,6 +668,12 @@ export component MainWindow inherits Window {
                 if root.setup_active: SetupShell {
                     property <SetupStep> step: root.setup_step;
                     title: root.setup_title;
+                    section: self.step == SetupStep.sources ? "Folders"
+                        : self.step == SetupStep.repo_location ? "Location"
+                        : self.step == SetupStep.repo_passphrase ? "Repository access" : "Review your settings";
+                    icon: self.step == SetupStep.sources ? @image-url("icons/folder.svg")
+                        : self.step == SetupStep.repo_location ? @image-url("icons/drive.svg")
+                        : self.step == SetupStep.repo_passphrase ? @image-url("icons/lock.svg") : @image-url("icons/log.svg");
                     primary_text: self.step == SetupStep.sources && !FormState.ar_first_run ? "Save"
                         : self.step == SetupStep.repo_finish ? (FormState.ar_target == 2 ? "Add repository" : "Create repository")
                         : "Next";
@@ -667,8 +684,8 @@ export component MainWindow inherits Window {
                     back_enabled: self.step == SetupStep.repo_passphrase || self.step == SetupStep.repo_finish
                         || (self.step == SetupStep.repo_location && FormState.ar_first_run);
                     busy: FormState.src_saving || FormState.ar_busy;
-                    busy_text: !FormState.ar_busy ? "Saving..."
-                        : self.step == SetupStep.repo_finish ? "Adding repository..." : "Checking location...";
+                    busy_text: !FormState.ar_busy ? "Saving…"
+                        : self.step == SetupStep.repo_finish ? "Adding repository…" : "Checking location…";
                     cancel => { root.setup_cancel(); }
                     back => { FormState.ar_back(); }
                     primary => {
@@ -717,12 +734,11 @@ export component MainWindow inherits Window {
         // ── Footer ──
         Rectangle { height: 1px; background: Palette.foreground; opacity: 0.18; }
 
-        if root.is_mount_active: Rectangle {
-            property <bool> dark: Palette.color-scheme == ColorScheme.dark;
-            background: dark ? #1f3a5f : #e8f4fd;
+        if root.is_mount_active: Banner {
+            tone: Style.link;
             HorizontalBox {
-                padding-left: 12px;
-                padding-right: 12px;
+                padding-left: Style.card_padding;
+                padding-right: Style.card_padding;
                 padding-top: 6px;
                 padding-bottom: 6px;
                 spacing: 8px;
@@ -730,7 +746,7 @@ export component MainWindow inherits Window {
                     horizontal-stretch: 1;
                     spacing: 4px;
                     if root.mount_url == "": Text {
-                        text: "Loading...";
+                        text: "Loading…";
                         vertical-alignment: center;
                         color: Palette.foreground;
                     }
@@ -789,8 +805,10 @@ export component MainWindow inherits Window {
                 clicked => { root.select_page(Page.log); }
                 HorizontalLayout {
                     alignment: start;
+                    spacing: 6px;
+                    Icon { source: @image-url("icons/warning.svg"); colorize: Style.error; }
                     Text {
-                        text: "⚠  " + root.status_text;
+                        text: root.status_text;
                         wrap: word-wrap;
                         color: Style.error;
                         vertical-alignment: center;

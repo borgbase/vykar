@@ -1,5 +1,5 @@
 import { Style } from "style.slint";
-import { Button, LineEdit, ScrollView } from "std-widgets.slint";
+import { Button, LineEdit } from "std-widgets.slint";
 import { FormState } from "config_forms.slint";
 import { AdvancedNote } from "advanced_note.slint";
 
@@ -10,7 +10,7 @@ export component SourcesStep inherits VerticalLayout {
     spacing: 8px;
 
     Text {
-        text: "Choose the folders to back up. They are added to the configuration file as one source with the name below.";
+        text: "Choose folders to back up together as one source.";
         color: Style.secondary;
         wrap: word-wrap;
     }
@@ -20,29 +20,26 @@ export component SourcesStep inherits VerticalLayout {
         open_advanced => { root.open_advanced(); }
     }
 
-    ScrollView {
-        vertical-stretch: 1;
-        VerticalLayout {
-            alignment: start;
-            spacing: 4px;
-            for path[i] in FormState.src_new: HorizontalLayout {
-                spacing: 8px;
-                Text {
-                    text: path;
-                    overflow: elide;
-                    vertical-alignment: center;
-                    horizontal-stretch: 1;
-                }
-                Button {
-                    text: "Remove";
-                    enabled: !FormState.src_saving;
-                    clicked => { FormState.src_remove_folder(i); }
-                }
+    VerticalLayout {
+        alignment: start;
+        spacing: 4px;
+        for path[i] in FormState.src_new: HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: path;
+                overflow: elide;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
             }
-            if FormState.src_new.length == 0: Text {
-                text: "No folders chosen yet.";
-                color: Style.secondary;
+            Button {
+                text: "Remove";
+                enabled: !FormState.src_saving;
+                clicked => { FormState.src_remove_folder(i); }
             }
+        }
+        if FormState.src_new.length == 0: Text {
+            text: "No folders chosen yet.";
+            color: Style.secondary;
         }
     }
 

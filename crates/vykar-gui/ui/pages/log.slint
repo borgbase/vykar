@@ -1,4 +1,4 @@
-import { PageTitle } from "../components/style.slint";
+import { PageTitle, ContentCard, Style } from "../components/style.slint";
 import { VerticalBox, ListView, Palette } from "std-widgets.slint";
 
 component LogRow inherits HorizontalLayout {
@@ -7,7 +7,7 @@ component LogRow inherits HorizontalLayout {
     spacing: 12px;
     padding: 6px;
     Text {
-        width: 70px;
+        width: 88px;
         text: root.header ? "Date" : root.cells[0].text;
         font-weight: root.header ? 700 : 400;
         overflow: elide;
@@ -31,12 +31,16 @@ export component LogPage inherits Rectangle {
     in property <[[StandardListViewItem]]> log_rows;
 
     VerticalBox {
-        padding: 12px;
-        spacing: 8px;
+        padding: Style.page_padding;
+        spacing: Style.section_gap;
         PageTitle { text: "Log"; }
-        VerticalLayout {
+        ContentCard {
             vertical-stretch: 1;
-            spacing: 0px;
+            if root.log_rows.length == 0: Text {
+                text: "Activity will appear here when Vykar runs a task.";
+                color: Style.secondary;
+                wrap: word-wrap;
+            }
             LogRow { header: true; }
             ListView {
                 vertical-stretch: 1;

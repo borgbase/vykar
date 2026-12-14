@@ -45,7 +45,7 @@ pub(super) fn handle_start_mount(
         &ctx.ui_tx,
         &ctx.cancel_requested,
         &ctx.operation_running,
-        "Starting mount...",
+        "Starting mount…",
     );
 
     // The mount thread stops when this token is cancelled; the storage

@@ -66,7 +66,7 @@ fn probe(ctx: &WorkerContext, request: &SetupRequest) -> SetupTarget {
         &ctx.ui_tx,
         &ctx.cancel_requested,
         &ctx.operation_running,
-        "Checking repository location...",
+        "Checking repository location…",
     );
     let staged = read_for_edit(ctx, request.revision)
         .and_then(|on_disk| candidate_text(ctx, &on_disk, &request.repo, request.source.as_ref()))
@@ -96,7 +96,7 @@ fn commit(
         &ui_tx,
         &ctx.cancel_requested,
         &running,
-        format!("Adding repository [{label}]..."),
+        format!("Adding repository [{label}]…"),
     );
     let on_disk = read_for_edit(ctx, request.revision)?;
     let with_pass = NewRepository {

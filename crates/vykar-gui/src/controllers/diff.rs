@@ -56,7 +56,7 @@ pub(crate) fn prepare_loading(
     dw.set_snapshot_b(snapshot_b.into());
     dw.set_base_snapshot("".into());
     dw.set_target_snapshot("".into());
-    dw.set_status_text("Loading diff...".into());
+    dw.set_status_text("Comparing snapshots…".into());
     dw.set_diff_rows(ModelRc::new(
         VecModel::<ModelRc<StandardListViewItem>>::default(),
     ));
@@ -78,7 +78,7 @@ pub(crate) fn handle_diff_results(dw: &DiffWindow, result: DiffResultsView) {
         dw.set_diff_rows(ModelRc::new(
             VecModel::<ModelRc<StandardListViewItem>>::default(),
         ));
-        dw.set_status_text(format!("Diff failed: {error}").into());
+        dw.set_status_text(format!("Comparison failed: {error}").into());
         DIFF_ROWS.with(|cell| cell.borrow_mut().clear());
         return;
     }

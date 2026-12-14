@@ -29,7 +29,7 @@ impl BackupStatusTracker {
             BackupProgressEvent::SourceStarted { source_path } => {
                 self.last_update = Instant::now();
                 Some(format!(
-                    "[{}] backing up {}...",
+                    "[{}] backing up {}…",
                     self.repo_name, source_path
                 ))
             }
@@ -74,7 +74,7 @@ impl BackupStatusTracker {
             BackupProgressEvent::CommitStage { stage } => {
                 self.current_file = None;
                 self.last_update = Instant::now();
-                Some(format!("[{}] committing: {}...", self.repo_name, stage))
+                Some(format!("[{}] committing: {}…", self.repo_name, stage))
             }
             _ => None,
         }
@@ -87,9 +87,9 @@ pub fn format_check_status(repo_name: &str, event: &CheckProgressEvent) -> Strin
             current,
             total,
             name,
-        } => format!("[{repo_name}] checking snapshot {current}/{total}: {name}..."),
+        } => format!("[{repo_name}] checking snapshot {current}/{total}: {name}…"),
         CheckProgressEvent::PacksExistencePhaseStarted { total_packs } => {
-            format!("[{repo_name}] verifying packs (0/{total_packs})...")
+            format!("[{repo_name}] verifying packs (0/{total_packs})…")
         }
         CheckProgressEvent::PacksExistenceProgress {
             checked,
@@ -98,26 +98,26 @@ pub fn format_check_status(repo_name: &str, event: &CheckProgressEvent) -> Strin
         } => {
             if *missing > 0 {
                 format!(
-                    "[{repo_name}] verifying packs ({checked}/{total_packs}, {missing} missing)..."
+                    "[{repo_name}] verifying packs ({checked}/{total_packs}, {missing} missing)…"
                 )
             } else {
-                format!("[{repo_name}] verifying packs ({checked}/{total_packs})...")
+                format!("[{repo_name}] verifying packs ({checked}/{total_packs})…")
             }
         }
         CheckProgressEvent::ChunksDataPhaseStarted { total_chunks } => {
-            format!("[{repo_name}] verifying data (0/{total_chunks})...")
+            format!("[{repo_name}] verifying data (0/{total_chunks})…")
         }
         CheckProgressEvent::ChunksDataProgress {
             verified,
             total_chunks,
-        } => format!("[{repo_name}] verifying data ({verified}/{total_chunks})..."),
+        } => format!("[{repo_name}] verifying data ({verified}/{total_chunks})…"),
         CheckProgressEvent::ServerVerifyPhaseStarted { total_packs } => {
-            format!("[{repo_name}] verifying server packs (0/{total_packs})...")
+            format!("[{repo_name}] verifying server packs (0/{total_packs})…")
         }
         CheckProgressEvent::ServerVerifyProgress {
             verified,
             total_packs,
-        } => format!("[{repo_name}] verifying server packs ({verified}/{total_packs})..."),
+        } => format!("[{repo_name}] verifying server packs ({verified}/{total_packs})…"),
     }
 }
 

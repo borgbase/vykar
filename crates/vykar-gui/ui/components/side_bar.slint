@@ -1,4 +1,4 @@
-import { Style } from "style.slint";
+import { Style, Icon } from "style.slint";
 import { Palette } from "std-widgets.slint";
 
 export component SideBarSection inherits VerticalLayout {
@@ -18,6 +18,8 @@ export component SideBarSection inherits VerticalLayout {
 }
 
 export component SideBarItem inherits Rectangle {
+    in property <image> icon;
+    in property <bool> failed;
     in property <bool> selected;
     in property <bool> nested;
     in property <string> text;
@@ -38,10 +40,10 @@ export component SideBarItem inherits Rectangle {
             state.opacity: 0.35;
         }
         selected when root.selected: {
-            state.opacity: 0.28;
+            state.opacity: 0.14;
         }
         hover when touch.has-hover: {
-            state.opacity: 0.15;
+            state.opacity: 0.08;
         }
     ]
 
@@ -53,9 +55,14 @@ export component SideBarItem inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: root.nested ? 26px : 10px;
+        padding-left: root.nested ? 34px : 10px;
         padding-right: 10px;
-        spacing: 6px;
+        spacing: 8px;
+        if !root.nested: Icon {
+            width: 16px;
+            source: root.icon;
+            colorize: root.failed ? Style.error : Palette.foreground;
+        }
 
         Text {
             text: root.text;
@@ -90,7 +97,7 @@ export component SideBarActionRow inherits Rectangle {
             state.opacity: 0.30;
         }
         hover when touch.has-hover: {
-            state.opacity: 0.15;
+            state.opacity: 0.08;
         }
     ]
 
@@ -104,7 +111,8 @@ export component SideBarActionRow inherits Rectangle {
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 10px;
-
+        spacing: 8px;
+        Icon { width: 16px; source: @image-url("../icons/plus.svg"); colorize: Style.link; }
         Text {
             text: root.text;
             vertical-alignment: center;

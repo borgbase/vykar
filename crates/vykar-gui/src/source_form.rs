@@ -786,7 +786,7 @@ pub(crate) fn seed(ui: &MainWindow, force: bool) {
         Seeded::Found { seed, remove } => (Some(*seed), remove, String::new()),
     };
     let remove_readonly = match (&seed, &readonly, &remove) {
-        // FormStatus reports unavailability itself.
+        // FormHeader reports unavailability itself.
         (None, r, _) if r.is_empty() => String::new(),
         (_, _, Err(msg)) => msg.clone(),
         _ => String::new(),

@@ -223,11 +223,11 @@ pub(super) fn upgrade_repo_interactive(
     }
 
     let _ = ui_tx.send(UiEvent::Status(format!(
-        "Upgrading [{repo_name}] to format v{to}..."
+        "Upgrading [{repo_name}] to format v{to}…"
     )));
     send_log(
         ui_tx,
-        format!("[{repo_name}] Upgrading repository from format v{from} to v{to}..."),
+        format!("[{repo_name}] Upgrading repository from format v{from} to v{to}…"),
     );
 
     // The probe refused before the key check, so the passphrase it resolved

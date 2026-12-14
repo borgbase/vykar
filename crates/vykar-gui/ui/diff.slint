@@ -1,4 +1,4 @@
-import { Style } from "components/style.slint";
+import { Style, ContentCard } from "components/style.slint";
 import { VerticalBox, HorizontalBox, Button, StandardTableView, Palette } from "std-widgets.slint";
 
 export component DiffWindow inherits Window {
@@ -15,45 +15,41 @@ export component DiffWindow inherits Window {
     callback sort_ascending(int);
     callback sort_descending(int);
 
-    title: "Snapshot diff";
+    title: "Compare snapshots";
     preferred-width: 950px;
     preferred-height: 600px;
 
     VerticalBox {
-        padding: 12px;
-        spacing: 8px;
+        padding: Style.page_padding;
+        spacing: Style.section_gap;
 
-        HorizontalLayout {
-            spacing: 24px;
+        ContentCard {
             HorizontalLayout {
-                spacing: 4px;
-                Text { text: "Repository:"; vertical-alignment: center; font-weight: 700; }
-                Text { text: root.repo_name; vertical-alignment: center; overflow: elide; }
-            }
-            HorizontalLayout {
-                spacing: 4px;
-                Text { text: "Snapshots:"; vertical-alignment: center; font-weight: 700; }
-                Text {
-                    text: root.base_snapshot != "" && root.target_snapshot != ""
-                        ? root.base_snapshot + " -> " + root.target_snapshot
-                        : root.snapshot_a + " -> " + root.snapshot_b;
-                    vertical-alignment: center;
-                    overflow: elide;
+                spacing: 12px;
+                HorizontalLayout {
+                    spacing: 4px;
+                    Text { text: "Repository:"; vertical-alignment: center; font-weight: 700; }
+                    Text { text: root.repo_name; vertical-alignment: center; overflow: elide; }
                 }
+                HorizontalLayout {
+                    spacing: 4px;
+                    Text { text: "Snapshots:"; vertical-alignment: center; font-weight: 700; }
+                    Text {
+                        text: root.base_snapshot != "" && root.target_snapshot != ""
+                            ? root.base_snapshot + " → " + root.target_snapshot
+                            : root.snapshot_a + " → " + root.snapshot_b;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
             }
-            Rectangle { horizontal-stretch: 1; }
         }
 
-        Rectangle {
+        ContentCard {
             vertical-stretch: 1;
-            border-width: 1px;
-            border-color: Palette.border;
-            border-radius: 4px;
-            background: Palette.alternate-background;
-
             if root.diff_rows.length == 0: Text {
-                width: parent.width;
-                height: parent.height;
+                vertical-stretch: 1;
                 text: root.status_text;
                 color: Palette.foreground;
                 horizontal-alignment: center;
@@ -61,8 +57,7 @@ export component DiffWindow inherits Window {
             }
 
             if root.diff_rows.length > 0: StandardTableView {
-                width: parent.width;
-                height: parent.height;
+                vertical-stretch: 1;
                 columns: [
                     { title: "Change", width: 110px },
                     { title: "Path", horizontal-stretch: 1 },
@@ -77,6 +72,7 @@ export component DiffWindow inherits Window {
         }
 
         HorizontalBox {
+            padding: 0px;
             spacing: 8px;
             Text {
                 vertical-alignment: center;

@@ -1,17 +1,12 @@
 import { TextLink } from "../components/text_link.slint";
-import { VerticalBox, Button, CheckBox, LineEdit, GroupBox, ScrollView } from "std-widgets.slint";
+import { VerticalBox, Button, CheckBox, LineEdit } from "std-widgets.slint";
 import { FormState } from "../components/config_forms.slint";
-import { FormHeader, FormStatus } from "../components/form_header.slint";
+import { FormHeader } from "../components/form_header.slint";
 import { AdvancedNote } from "../components/advanced_note.slint";
 import { CompressionFields, PassphraseSourceBox } from "../components/compression.slint";
 import { OverrideList } from "../components/policy.slint";
-import { Style } from "../components/style.slint";
+import { Note, Style, PageScroll, SectionCard } from "../components/style.slint";
 import { PatternList } from "../components/pattern_list.slint";
-
-component Hint inherits Text {
-    color: Style.secondary;
-    wrap: word-wrap;
-}
 
 export component DefaultsPage inherits Rectangle {
     in property <bool> editor_dirty;
@@ -21,8 +16,8 @@ export component DefaultsPage inherits Rectangle {
     property <bool> ready: FormState.loaded && FormState.unavailable == "";
 
     VerticalBox {
-        padding: 12px;
-        spacing: 8px;
+        padding: Style.page_padding;
+        spacing: Style.section_gap;
         FormHeader {
             title: "Defaults";
             dirty: FormState.defaults_dirty;
@@ -30,145 +25,128 @@ export component DefaultsPage inherits Rectangle {
             saving: FormState.defaults_saving;
             save => { FormState.save_defaults(); }
             discard => { FormState.discard_defaults(); }
-        }
-        FormStatus {
-            loaded: FormState.loaded;
-            unavailable: FormState.unavailable;
             editor_dirty: root.editor_dirty;
             error: FormState.defaults_error;
             open_advanced => { root.open_advanced(); }
         }
-        if root.ready: ScrollView {
-            vertical-stretch: 1;
-            VerticalLayout {
-                padding-right: 10px;
-                spacing: 12px;
-                alignment: start;
-                Text {
-                    text: "These settings apply to future backups unless a source or repository has its own settings.";
-                    wrap: word-wrap;
+        if root.ready: PageScroll {
+            Text {
+                text: "These settings apply to future backups unless a source or repository has its own settings.";
+                wrap: word-wrap;
+            }
+            SectionCard {
+                title: "Source defaults";
+                icon: @image-url("../icons/folder.svg");
+                if FormState.defaults_source_readonly != "": AdvancedNote {
+                    text: FormState.defaults_source_readonly;
+                    open_advanced => { root.open_advanced(); }
                 }
-                VerticalLayout {
-                    spacing: 10px;
-                    Text { text: "Source defaults"; font-size: 17px; font-weight: 700; }
-                    VerticalLayout {
-                        spacing: 8px;
-                        if FormState.defaults_source_readonly != "": AdvancedNote {
-                            text: FormState.defaults_source_readonly;
-                            open_advanced => { root.open_advanced(); }
-                        }
-                        if FormState.defaults_source_readonly == "": VerticalLayout {
-                            spacing: 8px;
-                            Text { text: "Exclude patterns"; font-weight: 700; }
-                            Hint { text: "These patterns apply to every source. You can add more patterns for individual sources."; }
-                            if !root.excludes_open: HorizontalLayout {
-                                alignment: start;
-                                TextLink {
-                                    text: FormState.default_patterns.length == 0 ? "Add exclude patterns"
-                                        : "Show exclude patterns (" + FormState.default_patterns.length + ")";
-                                    clicked => { root.excludes_open = true; }
-                                }
-                            }
-                            if root.excludes_open: PatternList {
-                                items: FormState.default_patterns;
-                                enabled: !FormState.any_saving;
-                                placeholder: "e.g. *.tmp";
-                                add(t) => { FormState.add_default_pattern(false, t); }
-                                remove(i) => { FormState.remove_default_pattern(false, i); }
-                            }
-                            Rectangle { height: 4px; }
-                            Text { text: "Skip folders containing"; font-weight: 700; }
-                            Hint { text: "Skip a folder if it contains any of these files. A source’s own list replaces this list."; }
-                            PatternList {
-                                items: FormState.default_markers;
-                                enabled: !FormState.any_saving;
-                                placeholder: "e.g. .nobackup";
-                                add(t) => { FormState.add_default_pattern(true, t); }
-                                remove(i) => { FormState.remove_default_pattern(true, i); }
-                            }
-                            Rectangle { height: 4px; }
-                            CheckBox {
-                                text: "Stay on one file system";
-                                checked <=> FormState.defaults.one_file_system;
-                                enabled: !FormState.any_saving;
-                            }
-                            CheckBox {
-                                text: "Respect .gitignore files";
-                                checked <=> FormState.defaults.git_ignore;
-                                enabled: !FormState.any_saving;
-                            }
-                            CheckBox {
-                                text: "Back up extended attributes";
-                                checked <=> FormState.defaults.xattrs;
-                                enabled: !FormState.any_saving;
-                            }
+                if FormState.defaults_source_readonly == "": VerticalLayout {
+                    spacing: 8px;
+                    Text { text: "Exclude patterns"; font-weight: 700; }
+                    Note { text: "These patterns apply to every source. You can add more patterns for individual sources."; }
+                    if !root.excludes_open: HorizontalLayout {
+                        alignment: start;
+                        TextLink {
+                            text: FormState.default_patterns.length == 0 ? "Add exclude patterns"
+                                : "Show exclude patterns (" + FormState.default_patterns.length + ")";
+                            clicked => { root.excludes_open = true; }
                         }
                     }
+                    if root.excludes_open: PatternList {
+                        items: FormState.default_patterns;
+                        enabled: !FormState.any_saving;
+                        placeholder: "e.g. *.tmp";
+                        add(t) => { FormState.add_default_pattern(false, t); }
+                        remove(i) => { FormState.remove_default_pattern(false, i); }
+                    }
+                    Rectangle { height: 4px; }
+                    Text { text: "Skip folders containing"; font-weight: 700; }
+                    Note { text: "Skip a folder if it contains any of these files. A source’s own list replaces this list."; }
+                    PatternList {
+                        items: FormState.default_markers;
+                        enabled: !FormState.any_saving;
+                        placeholder: "e.g. .nobackup";
+                        add(t) => { FormState.add_default_pattern(true, t); }
+                        remove(i) => { FormState.remove_default_pattern(true, i); }
+                    }
+                    Rectangle { height: 4px; }
+                    CheckBox {
+                        text: "Stay on one file system";
+                        checked <=> FormState.defaults.one_file_system;
+                        enabled: !FormState.any_saving;
+                    }
+                    CheckBox {
+                        text: "Respect .gitignore files";
+                        checked <=> FormState.defaults.git_ignore;
+                        enabled: !FormState.any_saving;
+                    }
+                    CheckBox {
+                        text: "Back up extended attributes";
+                        checked <=> FormState.defaults.xattrs;
+                        enabled: !FormState.any_saving;
+                    }
                 }
-                VerticalLayout {
-                    padding-top: 12px;
-                    spacing: 10px;
-                    Text { text: "Repository defaults"; font-size: 17px; font-weight: 700; }
-                    VerticalLayout {
-                        spacing: 8px;
-                        Text { text: "Compression"; font-weight: 700; }
-                        if FormState.defaults_compression_readonly != "": AdvancedNote {
-                            text: FormState.defaults_compression_readonly;
-                            open_advanced => { root.open_advanced(); }
-                        }
-                        if FormState.defaults_compression_readonly == "": CompressionFields {
-                            algorithm <=> FormState.defaults.algorithm;
-                            level <=> FormState.defaults.level;
+            }
+            SectionCard {
+                title: "Repository defaults";
+                icon: @image-url("../icons/drive.svg");
+                Text { text: "Compression"; font-weight: 700; }
+                if FormState.defaults_compression_readonly != "": AdvancedNote {
+                    text: FormState.defaults_compression_readonly;
+                    open_advanced => { root.open_advanced(); }
+                }
+                if FormState.defaults_compression_readonly == "": CompressionFields {
+                    algorithm <=> FormState.defaults.algorithm;
+                    level <=> FormState.defaults.level;
+                    enabled: !FormState.any_saving;
+                }
+                Note { text: "Existing data keeps its current compression."; }
+                Rectangle { height: 4px; }
+                Text { text: "Passphrase"; font-weight: 700; }
+                Note {
+                    text: FormState.default_passphrase_scope + " This changes how Vykar obtains the passphrase, not the passphrase itself.";
+                }
+                if FormState.defaults_passphrase_readonly != "": AdvancedNote {
+                    text: FormState.defaults_passphrase_readonly;
+                    open_advanced => { root.open_advanced(); }
+                }
+                if FormState.defaults_passphrase_readonly == "": VerticalLayout {
+                    spacing: 6px;
+                    HorizontalLayout {
+                        alignment: start;
+                        PassphraseSourceBox {
+                            current-index <=> FormState.default_passphrase_source;
                             enabled: !FormState.any_saving;
                         }
-                        Hint { text: "Existing data keeps its current compression."; }
-                        Rectangle { height: 4px; }
-                        Text { text: "Passphrase"; font-weight: 700; }
-                        Hint {
-                            text: FormState.default_passphrase_scope + " This changes how Vykar obtains the passphrase, not the passphrase itself.";
-                        }
-                        if FormState.defaults_passphrase_readonly != "": AdvancedNote {
-                            text: FormState.defaults_passphrase_readonly;
-                            open_advanced => { root.open_advanced(); }
-                        }
-                        if FormState.defaults_passphrase_readonly == "": VerticalLayout {
-                            spacing: 6px;
-                            HorizontalLayout {
-                                alignment: start;
-                                PassphraseSourceBox {
-                                    current-index <=> FormState.default_passphrase_source;
-                                    enabled: !FormState.any_saving;
-                                }
-                            }
-                            if FormState.default_passphrase_source == 1: VerticalLayout {
-                                spacing: 6px;
-                                Hint { text: "The configuration file stores this passphrase in plain text. Keep a separate copy somewhere safe."; }
-                                LineEdit {
-                                    input-type: password;
-                                    text <=> FormState.default_passphrase;
-                                    placeholder-text: FormState.saved_passphrase_source == 1 ? "Leave blank to keep the saved passphrase" : "Passphrase";
-                                    enabled: !FormState.any_saving;
-                                }
-                            }
-                            if FormState.default_passphrase_source == 2: VerticalLayout {
-                                spacing: 6px;
-                                Hint { text: "Enter a trusted shell command that prints the passphrase. Vykar may run it when you save and when it opens a repository."; }
-                                LineEdit {
-                                    text <=> FormState.default_passcommand;
-                                    placeholder-text: FormState.saved_passphrase_source == 2 ? "Leave blank to keep the saved command" : "e.g. pass show vykar";
-                                    enabled: !FormState.any_saving;
-                                }
-                            }
-                            if FormState.default_passphrase_dirty && FormState.saved_passphrase_source != 0: Hint {
-                                text: "Saving replaces the current passphrase settings. Make sure you can still unlock your repositories.";
-                            }
+                    }
+                    if FormState.default_passphrase_source == 1: VerticalLayout {
+                        spacing: 6px;
+                        Note { text: "The configuration file stores this passphrase in plain text. Keep a separate copy somewhere safe."; }
+                        LineEdit {
+                            input-type: password;
+                            text <=> FormState.default_passphrase;
+                            placeholder-text: FormState.saved_passphrase_source == 1 ? "Leave blank to keep the saved passphrase" : "Passphrase";
+                            enabled: !FormState.any_saving;
                         }
                     }
+                    if FormState.default_passphrase_source == 2: VerticalLayout {
+                        spacing: 6px;
+                        Note { text: "Enter a trusted shell command that prints the passphrase. Vykar may run it when you save and when it opens a repository."; }
+                        LineEdit {
+                            text <=> FormState.default_passcommand;
+                            placeholder-text: FormState.saved_passphrase_source == 2 ? "Leave blank to keep the saved command" : "e.g. pass show vykar";
+                            enabled: !FormState.any_saving;
+                        }
+                    }
+                    if FormState.default_passphrase_dirty && FormState.saved_passphrase_source != 0: Note {
+                        text: "Saving replaces the current passphrase settings. Make sure you can still unlock your repositories.";
+                    }
                 }
-                if FormState.defaults_overrides.length > 0: OverrideList {
-                    items: FormState.defaults_overrides;
-                    open(name, source) => { root.override_clicked(name, source); }
-                }
+            }
+            if FormState.defaults_overrides.length > 0: OverrideList {
+                items: FormState.defaults_overrides;
+                open(name, source) => { root.override_clicked(name, source); }
             }
         }
     }

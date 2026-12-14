@@ -1,8 +1,8 @@
 import { OverrideList, RetentionFields } from "../components/policy.slint";
-import { Style } from "../components/style.slint";
-import { VerticalBox, HorizontalBox, CheckBox, SpinBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { Style, PageScroll } from "../components/style.slint";
+import { VerticalBox } from "std-widgets.slint";
 import { FormState } from "../components/config_forms.slint";
-import { FormHeader, FormStatus } from "../components/form_header.slint";
+import { FormHeader } from "../components/form_header.slint";
 
 export component RetentionPage inherits Rectangle {
     in property <bool> editor_dirty;
@@ -17,8 +17,8 @@ export component RetentionPage inherits Rectangle {
         && FormState.retention.keep_within == "";
 
     VerticalBox {
-        padding: 12px;
-        spacing: 8px;
+        padding: Style.page_padding;
+        spacing: Style.section_gap;
 
         FormHeader {
             title: "Snapshot retention";
@@ -27,11 +27,6 @@ export component RetentionPage inherits Rectangle {
             saving: FormState.retention_saving;
             save => { FormState.save_retention(); }
             discard => { FormState.discard_retention(); }
-        }
-
-        FormStatus {
-            loaded: FormState.loaded;
-            unavailable: FormState.unavailable;
             editor_dirty: root.editor_dirty;
             readonly: FormState.retention_readonly;
             raw: FormState.retention_raw;
@@ -39,37 +34,29 @@ export component RetentionPage inherits Rectangle {
             open_advanced => { root.open_advanced(); }
         }
 
-        if FormState.loaded && FormState.unavailable == "": ScrollView {
-            vertical-stretch: 1;
-            VerticalLayout {
-                padding-right: 10px;
-                spacing: 10px;
-                alignment: start;
+        if FormState.loaded && FormState.unavailable == "": PageScroll {
+            Text {
+                text: "Pruning deletes snapshots outside these rules. It runs during scheduled backups, with Back up all & prune and when you choose Prune on the Snapshots page. Backing up one source or repository skips pruning.";
+                wrap: word-wrap;
+            }
+            if root.no_rules: Text {
+                text: "Without rules, Vykar keeps all snapshots unless custom rules apply.";
+                wrap: word-wrap;
+            }
+            if !root.no_rules: Text {
+                text: "Zero keeps nothing for that period. Vykar refuses to prune if it would delete every snapshot.";
+                color: Style.secondary;
+                wrap: word-wrap;
+            }
 
-                Text { text: "Choose which snapshots to keep."; font-weight: 700; }
-                Text {
-                    text: "Pruning deletes snapshots outside these rules. It runs during scheduled backups, with Back up all & prune and when you choose Prune on the Snapshots page. Backing up one source or repository skips pruning.";
-                    wrap: word-wrap;
-                }
-                if root.no_rules: Text {
-                    text: "Without rules, Vykar keeps all snapshots unless custom rules apply.";
-                    wrap: word-wrap;
-                }
-                if !root.no_rules: Text {
-                    text: "Zero keeps nothing for that period. Vykar refuses to prune if it would delete every snapshot.";
-                    color: Style.secondary;
-                    wrap: word-wrap;
-                }
+            RetentionFields {
+                values <=> FormState.retention;
+                editable: root.editable;
+            }
 
-                RetentionFields {
-                    values <=> FormState.retention;
-                    editable: root.editable;
-                }
-
-                if FormState.retention_overrides.length > 0: OverrideList {
-                    items: FormState.retention_overrides;
-                    open(name, source) => { root.override_clicked(name, source); }
-                }
+            if FormState.retention_overrides.length > 0: OverrideList {
+                items: FormState.retention_overrides;
+                open(name, source) => { root.override_clicked(name, source); }
             }
         }
         if !FormState.loaded || FormState.unavailable != "": Rectangle { vertical-stretch: 1; }

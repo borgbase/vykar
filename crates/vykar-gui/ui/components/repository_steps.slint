@@ -1,13 +1,7 @@
-import { Style } from "style.slint";
+import { Note, Style } from "style.slint";
 import { Button, CheckBox, ComboBox, LineEdit } from "std-widgets.slint";
 import { FormState } from "config_forms.slint";
 import { AdvancedNote } from "advanced_note.slint";
-
-component Note inherits Text {
-    color: Style.secondary;
-    font-size: 12px;
-    wrap: word-wrap;
-}
 
 component ErrorLine inherits Text {
     text: FormState.ar_error;
@@ -32,7 +26,7 @@ export component RepoLocationStep inherits VerticalLayout {
     property <bool> inputs_enabled: !FormState.ar_busy;
 
     Note {
-        text: "Choose where Vykar stores the backups. A new location gets a new repository; a location that already holds a Vykar repository is added as it is.";
+        text: "Choose where to store your backups. Vykar uses the existing repository there or creates a new one.";
     }
 
     if root.blocked != "": AdvancedNote {
@@ -191,7 +185,7 @@ export component RepoLocationStep inherits VerticalLayout {
     }
 
     if FormState.ar_kind == 1 || FormState.ar_kind == 2: CheckBox {
-        text: "plain HTTP (insecure)";
+        text: "Allow plain HTTP (unencrypted connection)";
         checked <=> FormState.ar_insecure;
         enabled: root.inputs_enabled;
     }

@@ -381,13 +381,13 @@ mod tests {
         cancel.cancel();
         let op_running = AtomicBool::new(false);
         {
-            let _g = OpGuard::ui(&tx, &cancel, &op_running, "Working...");
+            let _g = OpGuard::ui(&tx, &cancel, &op_running, "Working…");
             // fresh cancel token installed, operation flag set at construction.
             assert!(!cancel.is_cancelled());
             assert!(op_running.load(Ordering::SeqCst));
             let started = drain(&rx);
             assert!(
-                matches!(started.as_slice(), [UiEvent::OperationStarted, UiEvent::Status(s)] if s == "Working...")
+                matches!(started.as_slice(), [UiEvent::OperationStarted, UiEvent::Status(s)] if s == "Working…")
             );
         }
         assert!(!op_running.load(Ordering::SeqCst));
@@ -403,7 +403,7 @@ mod tests {
         let (tx, rx) = crossbeam_channel::unbounded();
         let cancel = CancelSlot::default();
         let op_running = AtomicBool::new(false);
-        drop(OpGuard::ui(&tx, &cancel, &op_running, "Deleting..."));
+        drop(OpGuard::ui(&tx, &cancel, &op_running, "Deleting…"));
         let events = drain(&rx);
         assert!(matches!(
             events.as_slice(),
@@ -422,7 +422,7 @@ mod tests {
         let cancel = CancelSlot::default();
         let op_running = AtomicBool::new(false);
         {
-            let mut g = OpGuard::ui(&tx, &cancel, &op_running, "Restoring...");
+            let mut g = OpGuard::ui(&tx, &cancel, &op_running, "Restoring…");
             g.fail("boom");
         }
         let events = drain(&rx);
@@ -441,7 +441,7 @@ mod tests {
         let cancel = CancelSlot::default();
         let op_running = AtomicBool::new(false);
         {
-            let mut g = OpGuard::ui(&tx, &cancel, &op_running, "Deleting...");
+            let mut g = OpGuard::ui(&tx, &cancel, &op_running, "Deleting…");
             assert!(select_repo_or_fail(&mut g, &[], "missing").is_none());
         }
         let events = drain(&rx);
@@ -495,7 +495,7 @@ mod tests {
                 &state,
                 &sched_tx,
                 BackupWork::Other,
-                "Backing up...",
+                "Backing up…",
             );
             assert!(op_running.load(Ordering::SeqCst));
             let (order, _) = state.lock().unwrap().poll(SystemTime::now());
@@ -535,7 +535,7 @@ mod tests {
             &state,
             &sched_tx,
             BackupWork::Order(id),
-            "Running scheduled backup cycle...",
+            "Running scheduled backup cycle…",
         ));
         assert!(sched_rx.try_recv().is_ok());
 

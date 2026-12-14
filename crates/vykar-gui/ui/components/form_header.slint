@@ -1,87 +1,64 @@
 import { FormState } from "config_forms.slint";
-import { Style, PageTitle } from "style.slint";
+import { Style, PageTitle, Badge } from "style.slint";
 import { HorizontalBox, Button } from "std-widgets.slint";
 
 // Title row of a config form page: Discard and Save.
-export component FormHeader inherits HorizontalBox {
+export component FormHeader inherits VerticalLayout {
     in property <string> title;
     in property <bool> dirty;
     in property <bool> can_save;
     in property <bool> saving;
     callback save();
     callback discard();
-    padding: 0px;
-    spacing: 8px;
-    PageTitle { text: root.title; }
-    if !root.saving && !root.dirty && FormState.saved: Text {
-        text: "✓ Saved";
-        vertical-alignment: center;
-        color: Style.secondary;
-    }
-    if root.saving || root.dirty: Text {
-        text: root.saving ? "Saving..." : "Unsaved changes";
-        color: Style.secondary;
-        vertical-alignment: center;
-    }
-    Button {
-        text: "Discard";
-        enabled: root.dirty && !root.saving;
-        clicked => { root.discard(); }
-    }
-    Button {
-        text: "Save";
-        primary: true;
-        enabled: root.can_save;
-        clicked => { root.save(); }
-    }
-}
-
-// Status lines below a form header, shared by the config form pages.
-export component FormStatus inherits VerticalLayout {
-    in property <bool> loaded;
-    in property <string> unavailable;
     in property <bool> editor_dirty;
     in property <string> readonly;
     in property <string> raw;
     in property <string> error;
     callback open_advanced();
-    spacing: 4px;
+    spacing: status.preferred-height > 0px ? Style.section_gap : 0px;
 
-    if FormState.any_saving: Text {
-        text: "Settings are read-only until the current save finishes.";
-        color: Style.secondary;
-        wrap: word-wrap;
+    HorizontalBox {
+        padding: 0px;
+        spacing: 8px;
+        PageTitle { text: root.title; }
+        if !root.saving && !root.dirty && FormState.saved: Text {
+            text: "✓ Saved";
+            vertical-alignment: center;
+            color: Style.secondary;
+        }
+        if root.saving || root.dirty: Badge {
+            text: root.saving ? "Saving…" : "Unsaved changes";
+        }
+        Button {
+            text: "Discard";
+            enabled: root.dirty && !root.saving;
+            clicked => { root.discard(); }
+        }
+        Button {
+            text: "Save";
+            primary: true;
+            enabled: root.can_save;
+            clicked => { root.save(); }
+        }
     }
-    if !root.loaded: Text {
-        text: "Loading configuration...";
-        color: Style.secondary;
-    }
-    if root.loaded && root.unavailable != "": HorizontalLayout {
-        spacing: 6px;
-        Text {
-            text: "The form cannot read the configuration: " + root.unavailable + ".";
-            color: Style.error;
+
+    status := VerticalLayout {
+        spacing: 4px;
+
+        if FormState.any_saving: Text {
+            text: "Settings are read-only until the current save finishes.";
+            color: Style.secondary;
             wrap: word-wrap;
-            horizontal-stretch: 1;
         }
-        TouchArea {
-            mouse-cursor: pointer;
-            clicked => { root.open_advanced(); }
-            Text { text: "Open Configuration editor"; color: Style.link; }
+        if !FormState.loaded: Text {
+            text: "Loading configuration…";
+            color: Style.secondary;
         }
-    }
-    if root.loaded && root.unavailable == "" && root.editor_dirty && !FormState.editor_saving: Text {
-        text: "Save or discard changes in the Configuration editor first.";
-        color: Style.secondary;
-        wrap: word-wrap;
-    }
-    if root.loaded && root.unavailable == "" && root.readonly != "": VerticalLayout {
-        spacing: 2px;
-        HorizontalLayout {
+        if FormState.loaded && FormState.unavailable != "": HorizontalLayout {
             spacing: 6px;
             Text {
-                text: root.readonly;
-                color: Style.secondary;
+                text: "The form cannot read the configuration: " + FormState.unavailable + ".";
+                color: Style.error;
                 wrap: word-wrap;
                 horizontal-stretch: 1;
             }
@@ -91,16 +68,38 @@ export component FormStatus inherits VerticalLayout {
                 Text { text: "Open Configuration editor"; color: Style.link; }
             }
         }
-        if root.raw != "": Text {
-            text: root.raw;
+        if FormState.loaded && FormState.unavailable == "" && root.editor_dirty && !FormState.editor_saving: Text {
+            text: "Save or discard changes in the Configuration editor first.";
             color: Style.secondary;
-            font-size: 12px;
             wrap: word-wrap;
         }
-    }
-    if root.error != "": Text {
-        text: root.error;
-        color: Style.error;
-        wrap: word-wrap;
+        if FormState.loaded && FormState.unavailable == "" && root.readonly != "": VerticalLayout {
+            spacing: 2px;
+            HorizontalLayout {
+                spacing: 6px;
+                Text {
+                    text: root.readonly;
+                    color: Style.secondary;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open_advanced(); }
+                    Text { text: "Open Configuration editor"; color: Style.link; }
+                }
+            }
+            if root.raw != "": Text {
+                text: root.raw;
+                color: Style.secondary;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+        if root.error != "": Text {
+            text: root.error;
+            color: Style.error;
+            wrap: word-wrap;
+        }
     }
 }

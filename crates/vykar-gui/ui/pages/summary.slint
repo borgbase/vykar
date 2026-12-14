@@ -1,25 +1,24 @@
 import { FormState } from "../components/config_forms.slint";
-import { Style, PageTitle } from "../components/style.slint";
-import { VerticalBox, Button, ListView, Palette } from "std-widgets.slint";
+import { Style, Banner, PageTitle, ContentCard, SectionHeading, Icon, Badge } from "../components/style.slint";
+import { VerticalBox, Button, ScrollView, Palette } from "std-widgets.slint";
 import { RepoInfo, SourceInfo } from "../components/types.slint";
 import { SourceRow } from "../components/source_row.slint";
 import { RepoErrorBanner } from "../components/repo_banner.slint";
 
-component MetricCard inherits Rectangle {
+component MetricCard inherits ContentCard {
     in property <string> caption;
     in property <string> value;
     in property <string> detail;
-    background: Palette.alternate-background;
-    border-radius: 6px;
+    in property <image> icon;
     horizontal-stretch: 1;
-    VerticalLayout {
-        padding: 10px;
-        spacing: 5px;
-        alignment: start;
-        Text { text: root.caption; color: Style.secondary; wrap: word-wrap; }
-        Text { text: root.value; font-size: 16px; font-weight: 700; wrap: word-wrap; }
-        Text { text: root.detail; color: Style.secondary; wrap: word-wrap; }
+    gap: 5px;
+    HorizontalLayout {
+        spacing: 6px;
+        Icon { source: root.icon; width: 16px; }
+        Text { text: root.caption; color: Style.secondary; wrap: word-wrap; vertical-alignment: center; }
     }
+    Text { text: root.value; font-size: 16px; font-weight: 700; wrap: word-wrap; }
+    Text { text: root.detail; color: Style.secondary; wrap: word-wrap; }
 }
 
 // A content-sized preview of up to three snapshots. The full table lives on Snapshots.
@@ -62,11 +61,8 @@ component RecentRow inherits HorizontalLayout {
     }
 }
 
-component SummaryHeading inherits HorizontalLayout {
-    padding-top: 12px;
-    in property <string> title;
+component SummaryHeading inherits SectionHeading {
     callback view_all();
-    Text { text: root.title; font-weight: 700; font-size: 16px; horizontal-stretch: 1; }
     TouchArea {
         mouse-cursor: pointer;
         clicked => { root.view_all(); }
@@ -93,8 +89,8 @@ export component SummaryPage inherits Rectangle {
     callback backup_source(int);
 
     VerticalBox {
-        padding: 12px;
-        spacing: 12px;
+        padding: Style.page_padding;
+        spacing: Style.section_gap;
 
         // Header: name + URL + actions
         HorizontalLayout {
@@ -141,20 +137,16 @@ export component SummaryPage inherits Rectangle {
         }
 
         // Warning state: a non-blocking banner above the metrics.
-        if !root.repo.has_error && root.repo.warning != "": Rectangle {
-            property <bool> dark: Palette.color-scheme == ColorScheme.dark;
-            border-width: 1px;
-            border-color: #f9a825;
-            border-radius: 6px;
-            background: dark ? #3a321f : #fff8e1;
+        if !root.repo.has_error && root.repo.warning != "": Banner {
             VerticalLayout {
-                padding: 16px;
-                spacing: 10px;
+                padding: Style.card_padding;
+                spacing: Style.section_gap;
                 alignment: start;
-                Text {
-                    text: "⚠  Compaction blocked";
-                    font-weight: 700;
-                    color: Palette.foreground;
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 6px;
+                    Icon { source: @image-url("../icons/warning.svg"); colorize: Style.warning; }
+                    Text { text: "Compaction blocked"; font-weight: 700; vertical-alignment: center; }
                 }
                 Text {
                     text: root.repo.warning;
@@ -167,27 +159,44 @@ export component SummaryPage inherits Rectangle {
         // Metric cards
         if !root.repo.has_error: HorizontalLayout {
             vertical-stretch: 0;
-            spacing: 10px;
+            spacing: Style.section_gap;
             MetricCard {
+                icon: @image-url("../icons/history.svg");
                 caption: "Last snapshot";
                 value: root.repo.snapshots == "0" ? "None yet" : root.repo.last_snapshot;
                 detail: root.repo.snapshots == "1" ? "1 snapshot" : root.repo.snapshots + " snapshots";
             }
-            MetricCard { caption: "Original size"; value: root.repo.original; detail: "Across snapshots"; }
-            MetricCard { caption: "Compressed size"; value: root.repo.compressed; detail: "Across snapshots · " + root.repo.compression_change; }
-            MetricCard { caption: "Stored data"; value: root.repo.size; detail: root.repo.chunks; }
+            MetricCard {
+                icon: @image-url("../icons/folder.svg");
+                caption: "Original size";
+                value: root.repo.original;
+                detail: "Across snapshots";
+            }
+            MetricCard {
+                icon: @image-url("../icons/compress.svg");
+                caption: "Compressed size";
+                value: root.repo.compressed;
+                detail: root.repo.compression_change;
+            }
+            MetricCard {
+                icon: @image-url("../icons/drive.svg");
+                caption: "Stored data";
+                value: root.repo.size;
+                detail: root.repo.chunks;
+            }
         }
         HorizontalLayout {
             spacing: 12px;
             vertical-stretch: 0;
             Button { text: "Schedule ›"; clicked => { root.schedule_clicked(); } }
             Text {
-                text: root.repo.schedule + (FormState.rs_present && root.repo.schedule != "—"
-                    ? (FormState.rs_schedule.saved_inherit ? " · Default" : " · Custom") : "");
+                text: root.repo.schedule;
                 vertical-alignment: center;
-                horizontal-stretch: 1;
+                horizontal-stretch: 0;
                 wrap: word-wrap;
             }
+            if FormState.rs_present && root.repo.schedule != "—": Badge { text: FormState.rs_schedule.saved_inherit ? "Default" : "Custom"; }
+            Rectangle { horizontal-stretch: 1; }
         }
 
         if FormState.rs_present: HorizontalLayout {
@@ -195,19 +204,21 @@ export component SummaryPage inherits Rectangle {
             vertical-stretch: 0;
             Button { text: "Snapshot retention ›"; clicked => { root.retention_clicked(); } }
             Text {
-                text: FormState.rs_retention_brief + (FormState.rs_retention.saved_inherit ? " · Default" : " · Custom");
+                text: FormState.rs_retention_brief;
                 vertical-alignment: center;
-                horizontal-stretch: 1;
+                horizontal-stretch: 0;
                 wrap: word-wrap;
             }
+            Badge { text: FormState.rs_retention.saved_inherit ? "Default" : "Custom"; }
+            Rectangle { horizontal-stretch: 1; }
         }
-        if root.repo.has_error: Rectangle { vertical-stretch: 1; }
 
-        if !root.repo.has_error: VerticalLayout {
-            spacing: 4px;
+        if !root.repo.has_error: ContentCard {
+            gap: 4px;
             vertical-stretch: 0;
             SummaryHeading {
                 title: "Recent snapshots";
+                icon: @image-url("../icons/history.svg");
                 view_all => { root.view_all_snapshots_clicked(); }
             }
             RecentRow { header: true; }
@@ -217,24 +228,28 @@ export component SummaryPage inherits Rectangle {
             }
         }
 
-        if !root.repo.has_error: VerticalLayout {
-            spacing: 6px;
-            vertical-stretch: 1;
+        if !root.repo.has_error: ContentCard {
+            vertical-stretch: 0;
             SummaryHeading {
                 title: "Sources";
+                icon: @image-url("../icons/folder.svg");
                 view_all => { root.view_all_sources_clicked(); }
             }
-            ListView {
-                min-height: 100px;
-                vertical-stretch: 1;
-                for source[idx] in root.source_model: SourceRow {
-                    source: source;
-                    operation_busy: root.operation_busy;
-                    show_backup: false;
-                    toggle_expanded => { root.toggle_source_expanded(idx); }
-                    backup_clicked => { root.backup_source(idx); }
+            ScrollView {
+                min-height: 50px;
+                preferred-height: rows.preferred-height;
+                rows := VerticalLayout {
+                    alignment: start;
+                    for source[idx] in root.source_model: SourceRow {
+                        source: source;
+                        operation_busy: root.operation_busy;
+                        show_backup: false;
+                        toggle_expanded => { root.toggle_source_expanded(idx); }
+                        backup_clicked => { root.backup_source(idx); }
+                    }
                 }
             }
         }
+        Rectangle { vertical-stretch: 1; }
     }
 }

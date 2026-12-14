@@ -56,9 +56,9 @@ fn run_backup_cycle(
     only: Option<&[String]>,
 ) -> Option<CycleReport> {
     let status = if scheduled {
-        "Running scheduled backup cycle..."
+        "Running scheduled backup cycle…"
     } else {
-        "Running backup cycle..."
+        "Running backup cycle…"
     };
     let mut guard = OpGuard::backup(
         &ctx.ui_tx,
@@ -115,7 +115,7 @@ fn run_backup_cycle(
             } => {
                 let rn = repo.label_or_url().to_string();
                 let _ = ui_tx.send(UiEvent::Status(format!(
-                    "[{rn}] ({}/{total})...",
+                    "[{rn}] ({}/{total})…",
                     position + 1
                 )));
                 tracker = Some(BackupStatusTracker::new(rn));
@@ -124,10 +124,8 @@ fn run_backup_cycle(
                 let rn = repo.label_or_url();
                 match &event {
                     operations::CycleEvent::StepStarted(step) => {
-                        let _ = ui_tx.send(UiEvent::Status(format!(
-                            "[{rn}] {}...",
-                            step.command_name()
-                        )));
+                        let _ =
+                            ui_tx.send(UiEvent::Status(format!("[{rn}] {}…", step.command_name())));
                     }
                     operations::CycleEvent::Backup(BackupProgressEvent::Warning { message }) => {
                         send_log(&ui_tx, format!("[{rn}] warning: {message}"));
@@ -236,7 +234,7 @@ pub(super) fn handle_backup_repo(ctx: &mut WorkerContext, repo_name: String) {
         &ctx.scheduler,
         &ctx.sched_notify_tx,
         BackupWork::Other,
-        format!("Running backup for [{rn}]..."),
+        format!("Running backup for [{rn}]…"),
     );
 
     let outcome = run_selection_with_progress(
@@ -288,7 +286,7 @@ pub(super) fn handle_backup_source(ctx: &mut WorkerContext, source_label: String
         &ctx.scheduler,
         &ctx.sched_notify_tx,
         BackupWork::Other,
-        format!("Running backup for source '{source_label}'..."),
+        format!("Running backup for source '{source_label}'…"),
     );
 
     let mut any_backed_up = false;
@@ -324,7 +322,7 @@ pub(super) fn handle_backup_source(ctx: &mut WorkerContext, source_label: String
 
         let repo_name = repo.label_or_url().to_string();
         let _ = ctx.ui_tx.send(UiEvent::Status(format!(
-            "Backing up [{repo_name}] ({attempted}/{total})..."
+            "Backing up [{repo_name}] ({attempted}/{total})…"
         )));
 
         let outcome = run_selection_with_progress(
@@ -860,6 +858,6 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(statuses, ["Backing up [b] (1/1)..."]);
+        assert_eq!(statuses, ["Backing up [b] (1/1)…"]);
     }
 }

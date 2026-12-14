@@ -944,7 +944,10 @@ fn wire_snapshots(ui: &MainWindow, app_tx: &Sender<AppCommand>, ui_tx: &Sender<U
             _ => return,
         };
         if first.repo_name != second.repo_name {
-            send_log(&ui_tx, "Cannot diff snapshots from different repositories.");
+            send_log(
+                &ui_tx,
+                "Choose two snapshots from the same repository to compare.",
+            );
             return;
         }
 
@@ -1003,7 +1006,7 @@ fn wire_find(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
             ui.set_find_status_text("Please enter a name pattern.".into());
             return;
         }
-        ui.set_find_status_text("Searching...".into());
+        ui.set_find_status_text("Searching…".into());
         ui.set_find_groups(to_find_groups_model(vec![]));
         ui.set_find_has_searched(false);
         let _ = tx.send(AppCommand::FindFiles {

@@ -27,7 +27,7 @@ pub(super) fn handle_restore_selected(
         &ctx.ui_tx,
         &ctx.cancel_requested,
         &ctx.operation_running,
-        "Restoring selected items...",
+        "Restoring selected items…",
     );
     // Taken after `OpGuard::ui`, which installs a fresh token at operation
     // start (see `with_open_repo_op`).
@@ -159,9 +159,9 @@ pub(super) fn handle_delete_snapshots(
     }
 
     let status = if snapshot_names.len() == 1 {
-        "Deleting snapshot..."
+        "Deleting snapshot…"
     } else {
-        "Deleting snapshots..."
+        "Deleting snapshots…"
     };
 
     // Single batch call: validates all names up front and runs in one
@@ -225,7 +225,7 @@ pub(super) fn handle_diff_snapshots(
     let result = match with_open_repo_op(
         ctx,
         &repo_name,
-        "Diffing snapshots...",
+        "Comparing snapshots…",
         "diff",
         |_, r, cancel| commands::diff::run_on_repo(r, &snapshot_a, &snapshot_b, cancel),
     ) {
@@ -250,7 +250,7 @@ pub(super) fn handle_diff_snapshots(
     send_log(
         &ctx.ui_tx,
         format!(
-            "[{repo_name}] Diff {} -> {}: {} file changes",
+            "[{repo_name}] Compared {} and {}: {} file changes",
             result.base_snapshot,
             result.target_snapshot,
             rows.len(),
@@ -271,7 +271,7 @@ pub(super) fn handle_prune_repo(ctx: &mut WorkerContext, repo_name: String) {
     let Ok((stats, _)) = with_hooked_repo_op(
         ctx,
         &repo_name,
-        "Pruning snapshots...",
+        "Pruning snapshots…",
         HookedCommand::Prune,
         |repo, r, cancel| {
             commands::prune::run_on_repo(
@@ -322,7 +322,7 @@ pub(super) fn handle_find_files(ctx: &mut WorkerContext, repo_name: String, name
     let Ok(timelines) = with_open_repo_op(
         ctx,
         &repo_name,
-        "Searching files...",
+        "Searching files…",
         "find",
         |_, r, cancel| commands::find::run_on_repo(r, &scope, &filter, cancel),
     ) else {

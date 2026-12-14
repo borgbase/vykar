@@ -237,7 +237,7 @@ fn fetch_one_repo_info(
 
 /// Re-emit a full `RepoModelData` from the cached per-repo cards, in configured
 /// order. Repos not yet probed are simply omitted (the sidebar keeps its
-/// "Loading..." row until their first result arrives). `snapshots` tells the
+/// "Loading…" row until their first result arrives). `snapshots` tells the
 /// UI whether to reload the snapshot table.
 fn emit_repo_model(ctx: &WorkerContext, snapshots: SnapshotRefresh) {
     let mut items = Vec::new();
@@ -262,7 +262,7 @@ pub(super) fn handle_fetch_all_repo_info(ctx: &mut WorkerContext, after_backup: 
         &ctx.ui_tx,
         &ctx.cancel_requested,
         &ctx.operation_running,
-        "Fetching repository info...",
+        "Fetching repository info…",
     );
 
     // Pre-seed a placeholder card for every configured repo not already cached,
@@ -285,7 +285,7 @@ pub(super) fn handle_fetch_all_repo_info(ctx: &mut WorkerContext, after_backup: 
         }
         let repo_name = repo.label_or_url().to_string();
         let _ = ctx.ui_tx.send(UiEvent::Status(format!(
-            "Loading repo info: [{}] ({}/{total})...",
+            "Loading repo info: [{}] ({}/{total})…",
             repo_name,
             i + 1
         )));
@@ -360,7 +360,7 @@ fn fetch_single_repo_info(ctx: &mut WorkerContext, repo_name: String, retry: boo
         &ctx.ui_tx,
         &ctx.cancel_requested,
         &ctx.operation_running,
-        format!("Refreshing [{repo_name}]..."),
+        format!("Refreshing [{repo_name}]…"),
     );
 
     let repo = match select_repo_or_fail(&mut guard, &ctx.runtime.repos, &repo_name) {

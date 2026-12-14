@@ -16,7 +16,7 @@ pub(super) fn handle_refresh_snapshots(ctx: &mut WorkerContext, repo_selector: S
         &ctx.ui_tx,
         &ctx.cancel_requested,
         &ctx.operation_running,
-        "Loading snapshots...",
+        "Loading snapshots…",
     );
 
     let repos_to_scan = match select_repos(&ctx.runtime.repos, &repo_selector) {
@@ -113,7 +113,7 @@ pub(super) fn handle_fetch_snapshot_contents(
         &ctx.ui_tx,
         &ctx.cancel_requested,
         &ctx.operation_running,
-        "Loading snapshot contents...",
+        "Loading snapshot contents…",
     );
     // Taken after `OpGuard::ui`, which installs a fresh token at operation
     // start.
@@ -235,7 +235,7 @@ mod tests {
     }
 
     /// A failed contents fetch reaches the restore window as an error event
-    /// (instead of leaving it on "Loading contents..."), and the footer still
+    /// (instead of leaving it on "Loading contents…"), and the footer still
     /// gets its error.
     #[test]
     fn contents_fetch_failure_reaches_the_restore_window() {

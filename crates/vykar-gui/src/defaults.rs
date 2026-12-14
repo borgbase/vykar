@@ -163,7 +163,6 @@ fn overrides(cfg: &EditableConfig, names: &[String]) -> Vec<ConfigOverride> {
 pub(crate) fn seed(g: &FormState<'_>, data: &FormsData) {
     g.set_defaults_error(SharedString::default());
     g.set_default_passphrase(SharedString::default());
-    g.set_default_passphrase_confirm(SharedString::default());
     g.set_default_passcommand(SharedString::default());
     g.set_saved_passphrase_source(0);
     let Ok(cfg) = &data.config else { return };
@@ -275,15 +274,14 @@ fn passphrase_edit(
     saved: i32,
     selected: i32,
     pass: &str,
-    confirm: &str,
     command: &str,
 ) -> Result<Option<PassphraseSource>, String> {
     let source = match selected {
         0 if saved == 0 => return Ok(None),
         0 => PassphraseSource::Prompt,
-        1 if saved == 1 && pass.is_empty() && confirm.is_empty() => return Ok(None),
+        1 if saved == 1 && pass.is_empty() => return Ok(None),
         1 => {
-            crate::add_repository::check_passphrase(pass, Some(confirm))?;
+            crate::add_repository::check_passphrase(pass)?;
             PassphraseSource::Stored(pass.to_owned())
         }
         2 if saved == 2 && command.is_empty() => return Ok(None),
@@ -310,7 +308,6 @@ pub(crate) fn edit(g: &FormState<'_>) -> Result<ConfigEdit, String> {
         g.get_saved_passphrase_source(),
         g.get_default_passphrase_source(),
         g.get_default_passphrase().as_str(),
-        g.get_default_passphrase_confirm().as_str(),
         g.get_default_passcommand().as_str(),
     )?;
     ui_state::with_config_forms(|data| {
@@ -349,23 +346,22 @@ mod tests {
     #[test]
     fn only_explicit_passphrase_changes_replace_secrets() {
         for source in 0..=2 {
-            assert_eq!(passphrase_edit(source, source, "", "", "").unwrap(), None);
+            assert_eq!(passphrase_edit(source, source, "", "").unwrap(), None);
         }
-        assert!(passphrase_edit(0, 1, "", "", "").is_err());
-        assert!(passphrase_edit(0, 1, "first", "second", "").is_err());
-        assert!(passphrase_edit(1, 1, "${PW}", "${PW}", "").is_err());
-        assert!(passphrase_edit(1, 2, "", "", " ").is_err());
-        assert!(passphrase_edit(1, 2, "", "", "echo ${PW}").is_err());
+        assert!(passphrase_edit(0, 1, "", "").is_err());
+        assert!(passphrase_edit(1, 1, "${PW}", "").is_err());
+        assert!(passphrase_edit(1, 2, "", " ").is_err());
+        assert!(passphrase_edit(1, 2, "", "echo ${PW}").is_err());
         assert_eq!(
-            passphrase_edit(0, 1, " pw ", " pw ", "").unwrap(),
+            passphrase_edit(0, 1, " pw ", "").unwrap(),
             Some(PassphraseSource::Stored(" pw ".into()))
         );
         assert_eq!(
-            passphrase_edit(1, 2, "ignored", "", " pass show backup ").unwrap(),
+            passphrase_edit(1, 2, "ignored", " pass show backup ").unwrap(),
             Some(PassphraseSource::Command("pass show backup".into()))
         );
         assert_eq!(
-            passphrase_edit(2, 0, "", "", "ignored").unwrap(),
+            passphrase_edit(2, 0, "", "ignored").unwrap(),
             Some(PassphraseSource::Prompt)
         );
     }

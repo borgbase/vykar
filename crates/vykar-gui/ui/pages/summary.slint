@@ -63,6 +63,7 @@ component RecentRow inherits HorizontalLayout {
 }
 
 component SummaryHeading inherits HorizontalLayout {
+    padding-top: 12px;
     in property <string> title;
     callback view_all();
     Text { text: root.title; font-weight: 700; font-size: 16px; horizontal-stretch: 1; }

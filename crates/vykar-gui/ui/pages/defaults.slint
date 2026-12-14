@@ -94,6 +94,7 @@ export component DefaultsPage inherits Rectangle {
                     }
                 }
                 VerticalLayout {
+                    padding-top: 12px;
                     spacing: 10px;
                     Text { text: "Repository defaults"; font-size: 17px; font-weight: 700; }
                     VerticalLayout {
@@ -133,12 +134,6 @@ export component DefaultsPage inherits Rectangle {
                                     input-type: password;
                                     text <=> FormState.default_passphrase;
                                     placeholder-text: FormState.saved_passphrase_source == 1 ? "Leave blank to keep the saved passphrase" : "Passphrase";
-                                    enabled: !FormState.any_saving;
-                                }
-                                LineEdit {
-                                    input-type: password;
-                                    text <=> FormState.default_passphrase_confirm;
-                                    placeholder-text: "Repeat passphrase";
                                     enabled: !FormState.any_saving;
                                 }
                             }

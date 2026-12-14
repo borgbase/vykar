@@ -110,10 +110,9 @@ export global FormState {
     in-out property <int> saved_passphrase_source;
     in-out property <int> default_passphrase_source;
     in-out property <string> default_passphrase;
-    in-out property <string> default_passphrase_confirm;
     in-out property <string> default_passcommand;
     out property <bool> default_passphrase_dirty: root.default_passphrase_source != root.saved_passphrase_source
-        || (root.default_passphrase_source == 1 && (root.default_passphrase != "" || root.default_passphrase_confirm != ""))
+        || (root.default_passphrase_source == 1 && root.default_passphrase != "")
         || (root.default_passphrase_source == 2 && root.default_passcommand != "");
     out property <bool> defaults_dirty: root.loaded && root.unavailable == "" && (root.default_passphrase_dirty
         || root.default_lists_dirty || root.defaults != root.defaults_baseline);
@@ -271,7 +270,6 @@ export global FormState {
     in-out property <bool> ar_insecure;
     in-out property <bool> ar_inherit_passphrase;
     in-out property <string> ar_passphrase;
-    in-out property <string> ar_passphrase_confirm;
     in-out property <int> ar_target;             // 0 unknown, 1 new, 2 existing
     in-out property <string> ar_target_note;
     in-out property <string> ar_summary;

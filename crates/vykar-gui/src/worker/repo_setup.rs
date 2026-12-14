@@ -18,7 +18,7 @@ use super::repo_info::{error_repo_info, probe};
 /// Offer to initialize an uninitialized repo, then re-probe it. Returns the
 /// resulting card (success, declined, or failed) plus an optional footer failure
 /// reason — `None` when the user declines/cancels, `Some` for real failures
-/// (passphrase mismatch, init error, post-init probe error).
+/// (passphrase resolution error, init error, post-init probe error).
 pub(super) fn init_repo_interactive(
     ui_tx: &crossbeam_channel::Sender<UiEvent>,
     service: &mut AppService,
@@ -44,61 +44,20 @@ pub(super) fn init_repo_interactive(
         return (error_repo_info(repo_name, url, "Not initialized"), None);
     }
 
-    // Only a passphrase the probe resolved from a *configured* source
-    // (encryption.passphrase / passcommand) may skip enter-and-confirm; one the
-    // user typed at the probe prompt must not, or a typo there would lock the
-    // new repository behind it.
-    // VYKAR_PASSPHRASE is left out on purpose but is still honoured:
-    // resolve_init_passphrase reads it again from the process memo (nothing
-    // to re-run), and an empty value counts as unset, so it can never reach
-    // the empty-configured-source arm below.
-    let has_configured_source =
-        repo.config.encryption.passphrase.is_some() || repo.config.encryption.passcommand.is_some();
-    let pre_resolved = if has_configured_source {
+    // Reuse a configured probe result to avoid running a passcommand twice.
+    // A passphrase typed to open a repository isn't a choice of a new key.
+    let encryption = &repo.config.encryption;
+    let configured = if encryption.passphrase.is_some() || encryption.passcommand.is_some() {
         probe_pass
     } else {
         None
     };
-
-    let outcome = passphrase::resolve_init_passphrase(
-        &repo.config,
-        repo.label.as_deref(),
-        pre_resolved,
-        |stage, _ctx| {
-            let (title, message) = match stage {
-                passphrase::InitPromptStage::Enter => (
-                    format!("{APP_TITLE} - New Passphrase ({repo_name})"),
-                    "Enter new passphrase:",
-                ),
-                passphrase::InitPromptStage::Confirm => (
-                    format!("{APP_TITLE} - Confirm Passphrase ({repo_name})"),
-                    "Confirm passphrase:",
-                ),
-            };
-            Ok(
-                controllers::password_dialog::show_password_dialog(&title, message)
-                    .map(zeroize::Zeroizing::new),
-            )
-        },
-    );
-
-    let init_pass: zeroize::Zeroizing<String> = match outcome {
-        Ok(passphrase::InitPassphrase::Provided(p)) => p,
-        // Dismissing either dialog, or leaving the first one blank, means "don't
-        // create the repository" — log-only, so the footer stays clean.
-        Ok(passphrase::InitPassphrase::Cancelled) => {
-            send_log(
-                ui_tx,
-                format!("[{repo_name}] Init cancelled (no passphrase)."),
-            );
-            return (error_repo_info(repo_name, url, "Not initialized"), None);
-        }
-        // An empty passphrase from a configured source is a config bug, not a
-        // user gesture: `encryption.passphrase: ""` would otherwise create an
-        // encrypted repo keyed on nothing. Only the blank-dialog case above is
-        // treated as a cancel, and it cannot reach here — a configured source
-        // suppresses the prompt entirely.
-        Err(VykarError::EmptyPassphrase) if has_configured_source => {
+    let outcome = match configured {
+        Some(pass) => Ok(Some(pass)),
+        None => passphrase::configured_passphrase(&repo.config),
+    };
+    let init_pass = match outcome {
+        Ok(Some(pass)) if pass.is_empty() => {
             send_log(
                 ui_tx,
                 format!(
@@ -111,19 +70,21 @@ pub(super) fn init_repo_interactive(
                 Some("empty passphrase configured".to_string()),
             );
         }
-        Err(VykarError::EmptyPassphrase) => {
-            send_log(
-                ui_tx,
-                format!("[{repo_name}] Init cancelled (no passphrase)."),
-            );
-            return (error_repo_info(repo_name, url, "Not initialized"), None);
-        }
-        Err(VykarError::PassphraseMismatch) => {
-            send_log(ui_tx, format!("[{repo_name}] Passphrases do not match."));
-            return (
-                error_repo_info(repo_name, url, "Passphrases did not match"),
-                Some("passphrases did not match".to_string()),
-            );
+        Ok(Some(pass)) => pass,
+        Ok(None) => {
+            let Some(pass) = controllers::password_dialog::show_password_dialog(
+                &format!("{APP_TITLE} - New Passphrase ({repo_name})"),
+                "Enter new passphrase:",
+            )
+            .map(zeroize::Zeroizing::new)
+            .filter(|pass| !pass.is_empty()) else {
+                send_log(
+                    ui_tx,
+                    format!("[{repo_name}] Init cancelled (no passphrase)."),
+                );
+                return (error_repo_info(repo_name, url, "Not initialized"), None);
+            };
+            pass
         }
         Err(e) => {
             send_log(

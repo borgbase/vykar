@@ -264,17 +264,12 @@ pub(crate) fn new_repository(
     Ok(repo)
 }
 
-/// New repository (`confirm` Some): non-empty, equal to `confirm`, no
-/// placeholder. Existing (`confirm` None): non-empty, no placeholder.
-pub(crate) fn check_passphrase(pass: &str, confirm: Option<&str>) -> Result<(), String> {
+pub(crate) fn check_passphrase(pass: &str) -> Result<(), String> {
     if pass.is_empty() {
         return Err("Enter the passphrase.".into());
     }
     if contains_placeholder(pass) {
         return Err(placeholder_refusal("passphrase"));
-    }
-    if confirm.is_some_and(|c| c != pass) {
-        return Err("The two passphrases do not match.".into());
     }
     Ok(())
 }
@@ -396,7 +391,6 @@ fn reset(ui: &MainWindow) {
     g.set_ar_insecure(false);
     g.set_ar_inherit_passphrase(false);
     g.set_ar_passphrase(empty());
-    g.set_ar_passphrase_confirm(empty());
     g.set_ar_target(0);
     g.set_ar_target_note(empty());
     g.set_ar_summary(empty());
@@ -487,10 +481,8 @@ pub(crate) fn next(ui: &MainWindow, tx: &Sender<AppCommand>) {
         }
         SetupStep::RepoPassphrase => {
             let pass = g.get_ar_passphrase();
-            let confirm = g.get_ar_passphrase_confirm();
-            let confirm = (g.get_ar_target() == 1).then_some(confirm.as_str());
             if !g.get_ar_inherit_passphrase()
-                && let Err(msg) = check_passphrase(&pass, confirm)
+                && let Err(msg) = check_passphrase(&pass)
             {
                 g.set_ar_error(msg.into());
                 return;
@@ -538,7 +530,6 @@ pub(crate) fn next(ui: &MainWindow, tx: &Sender<AppCommand>) {
 fn back_to_location(ui: &MainWindow) {
     let g = ui.global::<FormState>();
     g.set_ar_passphrase(SharedString::default());
-    g.set_ar_passphrase_confirm(SharedString::default());
     g.set_ar_target(0);
     g.set_ar_target_note(SharedString::default());
     ui.set_setup_step(SetupStep::RepoLocation);
@@ -933,15 +924,12 @@ mod tests {
 
     #[test]
     fn passphrase_rules() {
-        assert!(check_passphrase("", Some("")).is_err());
-        assert!(check_passphrase("a", Some("b")).is_err());
         assert_eq!(
-            check_passphrase("${PW}", Some("${PW}")),
+            check_passphrase("${PW}"),
             Err(placeholder_refusal("passphrase"))
         );
-        assert_eq!(check_passphrase("pw", Some("pw")), Ok(()));
-        assert!(check_passphrase("", None).is_err());
-        assert_eq!(check_passphrase("pw", None), Ok(()));
+        assert!(check_passphrase("").is_err());
+        assert_eq!(check_passphrase("pw"), Ok(()));
     }
 
     #[test]

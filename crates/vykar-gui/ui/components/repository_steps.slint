@@ -222,38 +222,19 @@ export component PassphraseStep inherits VerticalLayout {
             : "Vykar will use the passphrase saved in Backup defaults.")
             + (FormState.ar_target == 1 ? " Keep a separate copy of the passphrase somewhere safe." : "");
     }
-    if !FormState.ar_inherit_passphrase && FormState.ar_target == 1: GridLayout {
+    if !FormState.ar_inherit_passphrase: HorizontalLayout {
         spacing: 8px;
-        Row {
-            FieldLabel { text: "Passphrase"; }
-            LineEdit {
-                text <=> FormState.ar_passphrase;
-                input-type: password;
-                enabled: root.inputs_enabled;
-            }
-        }
-        Row {
-            FieldLabel { text: "Repeat passphrase"; }
-            LineEdit {
-                text <=> FormState.ar_passphrase_confirm;
-                input-type: password;
-                enabled: root.inputs_enabled;
-            }
-        }
-    }
-    if !FormState.ar_inherit_passphrase && FormState.ar_target == 1: Note {
-        text: "The passphrase is stored in the configuration file, which only your user can read. Without it the backups cannot be restored: if both the file and your copy of the passphrase are lost, so are the backups. Keep a copy somewhere safe.";
-    }
-
-    if !FormState.ar_inherit_passphrase && FormState.ar_target == 2: HorizontalLayout {
-        spacing: 8px;
-        FieldLabel { text: "Passphrase of this repository"; }
+        FieldLabel { text: FormState.ar_target == 1 ? "Passphrase" : "Passphrase of this repository"; }
         LineEdit {
             text <=> FormState.ar_passphrase;
             input-type: password;
             enabled: root.inputs_enabled;
             horizontal-stretch: 1;
         }
+    }
+
+    if !FormState.ar_inherit_passphrase && FormState.ar_target == 1: Note {
+        text: "The passphrase is stored in the configuration file, which only your user can read. Without it the backups cannot be restored: if both the file and your copy of the passphrase are lost, so are the backups. Keep a copy somewhere safe.";
     }
 
     if FormState.ar_error != "": ErrorLine { }

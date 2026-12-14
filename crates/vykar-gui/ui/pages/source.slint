@@ -1,8 +1,8 @@
 import { PatternList } from "../components/pattern_list.slint";
-import { RetentionFields, ScheduleFields } from "../components/policy.slint";
+import { RetentionFields } from "../components/policy.slint";
 import { Page } from "../components/types.slint";
 import { Style } from "../components/style.slint";
-import { VerticalBox, HorizontalBox, Button, CheckBox, ComboBox, GroupBox, ScrollView } from "std-widgets.slint";
+import { VerticalBox, Button, CheckBox, ComboBox, GroupBox, ScrollView } from "std-widgets.slint";
 import { SourceInfo } from "../components/types.slint";
 import { SourceDetails } from "../components/source_row.slint";
 import { FormState } from "../components/config_forms.slint";
@@ -13,6 +13,20 @@ component Note inherits Text {
     color: Style.secondary;
     font-size: 12px;
     wrap: word-wrap;
+}
+
+component CustomOption inherits Note {
+    in property <string> label;
+    in property <int> value;
+    text: root.label + (root.value == 1 ? " · On" : " · Off");
+}
+
+// Keep the picker in sync on Discard and when switching sources.
+component ModePicker inherits ComboBox {
+    in property <bool> first;
+    model: ["Default", "Custom"];
+    current-index: root.first ? 0 : 1;
+    changed first => { self.current-index = self.first ? 0 : 1; }
 }
 
 // One source: its settings in the configuration file, and Remove.
@@ -30,6 +44,10 @@ export component SourcePage inherits Rectangle {
     property <bool> forms_ok: FormState.loaded && FormState.unavailable == "";
     property <bool> form_on: root.found && root.forms_ok && FormState.sf_present;
     property <bool> editable: root.form_on && !FormState.any_saving;
+
+    property <bool> options_open;
+    property <bool> custom_options: FormState.sf_values.one_file_system != 0
+        || FormState.sf_values.git_ignore != 0 || FormState.sf_values.xattrs != 0;
 
     VerticalBox {
         padding: 12px;
@@ -66,63 +84,79 @@ export component SourcePage inherits Rectangle {
 
         if root.found: scroll := ScrollView {
             property <string> identity: root.source.label;
-            changed identity => { self.content-y = 0px; }
+            changed identity => { self.content-y = 0px; root.options_open = false; }
             vertical-stretch: 1;
             VerticalLayout {
+                x: 0px;
+                width: min(720px, scroll.visible-width);
                 padding-right: 10px;
                 alignment: start;
-                spacing: 10px;
+                spacing: 16px;
 
                 if !root.form_on: SourceDetails {
                     source: root.source;
                 }
 
-                if root.form_on: GroupBox {
-                    title: "Folders";
-                    VerticalLayout {
-                        spacing: 4px;
-                        for folder[i] in FormState.sf_folders: HorizontalLayout {
-                            spacing: 8px;
-                            Text {
-                                text: folder;
-                                overflow: elide;
-                                vertical-alignment: center;
-                                horizontal-stretch: 1;
-                            }
-                            Button {
-                                text: "Remove";
-                                enabled: root.editable;
-                                clicked => { FormState.sf_remove_folder(i); }
-                            }
+                if root.form_on && FormState.sf_label_text == "" && FormState.sf_convert_note == "": Note {
+                    text: "The snapshot label comes from the first folder.";
+                }
+
+                if root.form_on: VerticalLayout {
+                    spacing: 6px;
+                    Text { text: "Folders"; font-size: 17px; font-weight: 700; }
+                    for folder[i] in FormState.sf_folders: HorizontalLayout {
+                        spacing: 12px;
+                        Text {
+                            text: folder;
+                            font-weight: 600;
+                            wrap: char-wrap;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
                         }
-                        if FormState.sf_folders.length == 0: Note {
-                            text: "No folders.";
+                        Button {
+                            text: "Remove";
+                            accessible-label: "Remove folder " + folder;
+                            enabled: root.editable;
+                            clicked => { FormState.sf_remove_folder(i); }
                         }
-                        HorizontalLayout {
-                            alignment: start;
-                            Button {
-                                text: "Add folder...";
-                                enabled: root.editable && !FormState.sf_picking;
-                                clicked => { FormState.sf_add_folder(); }
-                            }
-                        }
-                        Note {
-                            text: "Folders are written as shown; ~ and ${NAME} are expanded when the configuration loads.";
+                    }
+                    if FormState.sf_folder_hint != "": Note {
+                        text: FormState.sf_folder_hint;
+                    }
+                    if FormState.sf_folders.length == 0: Note {
+                        text: "No folders.";
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        Button {
+                            text: "Add folder...";
+                            enabled: root.editable && !FormState.sf_picking;
+                            clicked => { FormState.sf_add_folder(); }
                         }
                     }
                 }
 
-                if root.form_on: GroupBox {
-                    title: "Repositories";
-                    VerticalLayout {
-                        spacing: 4px;
-                        CheckBox {
-                            text: "All repositories, including ones added later";
-                            checked <=> FormState.sf_repos_all;
+                if root.form_on: VerticalLayout {
+                    spacing: 6px;
+                    Text { text: "Repositories"; font-size: 17px; font-weight: 700; }
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: 10px;
+                        ModePicker {
+                            accessible-label: "Backup destinations";
+                            model: ["All repositories", "Selected repositories"];
+                            first: FormState.sf_repos_all;
                             enabled: root.editable && FormState.sf_repos_readonly == ""
-                                && (!FormState.sf_repos_all || FormState.sf_repos_can_limit);
-                            toggled => { FormState.sf_repos_all_toggled(); }
+                                && (!self.first || FormState.sf_repos_can_limit);
+                            selected(_) => {
+                                FormState.sf_repos_all = self.current-index == 0;
+                                FormState.sf_repos_all_toggled();
+                            }
                         }
+                        Note { text: FormState.sf_repos_mode; vertical-alignment: center; }
+                    }
+                    if !FormState.sf_repos_all: VerticalLayout {
+                        spacing: 4px;
                         for choice[i] in FormState.sf_repos: HorizontalLayout {
                             alignment: start;
                             spacing: 8px;
@@ -137,11 +171,10 @@ export component SourcePage inherits Rectangle {
                                 vertical-alignment: center;
                             }
                         }
-                        Note { text: FormState.sf_repos_mode; }
-                        if FormState.sf_repos_readonly != "": AdvancedNote {
-                            text: FormState.sf_repos_readonly;
-                            open_advanced => { root.open_advanced(); }
-                        }
+                    }
+                    if FormState.sf_repos_readonly != "": AdvancedNote {
+                        text: FormState.sf_repos_readonly;
+                        open_advanced => { root.open_advanced(); }
                     }
                 }
 
@@ -149,6 +182,7 @@ export component SourcePage inherits Rectangle {
                     title: "Exclude patterns";
                     VerticalLayout {
                         spacing: 4px;
+                        Note { text: "Exclude files and folders by name or pattern."; }
                         PatternList {
                             items: FormState.sf_excludes;
                             enabled: root.editable;
@@ -175,13 +209,15 @@ export component SourcePage inherits Rectangle {
                     }
                     VerticalLayout {
                         spacing: 4px;
+                        Note { text: "Skip a folder if it contains any of these files."; }
                         HorizontalLayout {
                             spacing: 8px;
                             alignment: start;
-                            CheckBox {
-                                text: "Use default list";
-                                checked <=> FormState.sf_values.eip_inherit;
+                            ModePicker {
+                                accessible-label: "Folder skip list";
+                                first: FormState.sf_values.eip_inherit;
                                 enabled: root.editable;
+                                selected(_) => { FormState.sf_values.eip_inherit = self.current-index == 0; }
                             }
                             Button { text: "Backup defaults ›"; clicked => { root.open_defaults(); } }
                         }
@@ -195,17 +231,44 @@ export component SourcePage inherits Rectangle {
                             add(t) => { FormState.sf_add_eip(t); }
                             remove(i) => { FormState.sf_remove_eip(i); }
                         }
-                        Note {
-                            text: FormState.sf_values.eip_inherit ? "Skip folders containing any of these files." : "This list replaces the default list. An empty list skips no folders.";
+                        if !FormState.sf_values.eip_inherit: Note {
+                            text: FormState.sf_eip.length == 0 ? "An empty list skips no folders." : "This list replaces the default list.";
                         }
                     }
                 }
 
                 if root.form_on: GroupBox {
-                    title: "Options";
+                    title: "Backup options";
                     VerticalLayout {
-                        spacing: 4px;
-                        GridLayout {
+                        spacing: 6px;
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 10px;
+                            Button {
+                                text: root.options_open ? "Hide options" : "Show options";
+                                clicked => { root.options_open = !root.options_open; }
+                            }
+                            if !root.options_open && !root.custom_options && FormState.sf_options_readonly == "": Note {
+                                vertical-alignment: center;
+                                text: "Using backup defaults";
+                            }
+                            if !root.options_open && root.custom_options: VerticalLayout {
+                                alignment: center;
+                                if FormState.sf_values.one_file_system != 0: CustomOption {
+                                    label: "Stay on one file system";
+                                    value: FormState.sf_values.one_file_system;
+                                }
+                                if FormState.sf_values.git_ignore != 0: CustomOption {
+                                    label: "Respect .gitignore files";
+                                    value: FormState.sf_values.git_ignore;
+                                }
+                                if FormState.sf_values.xattrs != 0: CustomOption {
+                                    label: "Back up extended attributes";
+                                    value: FormState.sf_values.xattrs;
+                                }
+                            }
+                        }
+                        if root.options_open: GridLayout {
                             spacing: 8px;
                             Row {
                                 Text { text: "Stay on one file system"; vertical-alignment: center; }
@@ -232,7 +295,7 @@ export component SourcePage inherits Rectangle {
                                 }
                             }
                         }
-                        HorizontalLayout {
+                        if root.options_open: HorizontalLayout {
                             alignment: start;
                             Button { text: "Backup defaults ›"; clicked => { root.open_defaults(); } }
                         }
@@ -258,10 +321,11 @@ export component SourcePage inherits Rectangle {
                         HorizontalLayout {
                             alignment: start;
                             spacing: 8px;
-                            CheckBox {
-                                text: "Use default retention rules";
-                                checked <=> FormState.sf_retention.inherit;
+                            ModePicker {
+                                accessible-label: "Snapshot retention rules";
+                                first: FormState.sf_retention.inherit;
                                 enabled: root.editable && FormState.sf_retention.readonly == "";
+                                selected(_) => { FormState.sf_retention.inherit = self.current-index == 0; }
                             }
                             Button { text: "Snapshot retention ›"; clicked => { root.open_retention(); } }
                         }
@@ -285,16 +349,6 @@ export component SourcePage inherits Rectangle {
                         GridLayout {
                             spacing: 8px;
                             Row {
-                                Text { text: "Label"; color: Style.secondary; }
-                                Text {
-                                    text: FormState.sf_label_text != "" ? FormState.sf_label_text
-                                        : FormState.sf_convert_note != "" ? root.source.label + " (from the folders)"
-                                        : root.source.label + " (from the first folder)";
-                                    wrap: word-wrap;
-                                    horizontal-stretch: 1;
-                                }
-                            }
-                            Row {
                                 Text { width: 150px; text: "Hooks"; color: Style.secondary; }
                                 Text {
                                     text: root.source.detail_hooks == "" ? "None" : root.source.detail_hooks;
@@ -310,16 +364,19 @@ export component SourcePage inherits Rectangle {
                             }
                         }
                         AdvancedNote {
-                            text: "The label identifies this source’s snapshots. Use the Configuration editor to rename it or edit hooks and command dumps.";
+                            text: "Change the snapshot label, hooks or command dumps here.";
                             open_advanced => { root.open_advanced(); }
                         }
                     }
                 }
 
                 if root.forms_ok: GroupBox {
-                    title: "Remove";
+                    title: "Remove source";
                     VerticalLayout {
-                        spacing: 4px;
+                        spacing: 6px;
+                        Note {
+                            text: "Stops future backups of this source. Existing snapshots stay in the repositories.";
+                        }
                         HorizontalLayout {
                             alignment: start;
                             Button {
@@ -327,9 +384,6 @@ export component SourcePage inherits Rectangle {
                                 enabled: !FormState.sf_dirty && FormState.sf_remove_readonly == "" && !root.editor_dirty && !FormState.any_saving;
                                 clicked => { FormState.remove_source(); }
                             }
-                        }
-                        Note {
-                            text: "Removes this source from the configuration file. Snapshots already taken stay in the repositories.";
                         }
                         if FormState.sf_remove_readonly != "": AdvancedNote {
                             text: FormState.sf_remove_readonly;

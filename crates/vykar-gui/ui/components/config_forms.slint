@@ -212,6 +212,7 @@ export global FormState {
     in-out property <string> sf_label_text;     // the entry's label key ("" = none)
     in-out property <string> sf_convert_note;   // plain group: what Save does
     in-out property <[string]> sf_folders;
+    in-out property <string> sf_folder_hint;
     in-out property <[string]> sf_excludes;
     in-out property <[string]> sf_eip;
     in-out property <string> sf_eip_global;
@@ -226,9 +227,11 @@ export global FormState {
     in-out property <string> sf_repos_readonly;
     in-out property <string> sf_remove_readonly;
     in-out property <bool> sf_lists_dirty;
+    in-out property <bool> sf_eip_dirty; // only relevant while the custom list applies
     in-out property <SourceFormValues> sf_values;
     in-out property <SourceFormValues> sf_baseline;
-    out property <bool> sf_dirty: root.sf_retention_dirty || root.sf_values != root.sf_baseline || root.sf_lists_dirty;
+    out property <bool> sf_dirty: root.sf_retention_dirty || root.sf_values != root.sf_baseline || root.sf_lists_dirty
+        || (!root.sf_values.eip_inherit && root.sf_eip_dirty);
     in-out property <string> sf_error;
     in-out property <bool> sf_saving;
     in-out property <bool> sf_picking;          // the folder dialog is open

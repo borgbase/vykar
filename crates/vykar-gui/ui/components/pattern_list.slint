@@ -11,8 +11,13 @@ export component PatternList inherits VerticalLayout {
     spacing: 4px;
     for item[i] in root.items: HorizontalLayout {
         spacing: 8px;
-        Text { text: item; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
-        Button { text: "Remove"; enabled: root.enabled; clicked => { root.remove(i); } }
+        Text { text: item; wrap: char-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+        Button {
+            text: "Remove";
+            accessible-label: "Remove " + item;
+            enabled: root.enabled;
+            clicked => { root.remove(i); }
+        }
     }
     HorizontalLayout {
         spacing: 8px;

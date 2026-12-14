@@ -30,11 +30,9 @@ const AT_LEAST_ONE_REPO: &str = "At least one repository must stay selected.";
 const REPOS_PLACEHOLDER: &str = "a repository label or a repos entry uses ${...}";
 const REPOS_UNREADABLE: &str = "a repository label cannot be read here";
 const REPOS_DUPLICATE: &str = "two repositories have the same label";
-const ALL_REPOS: &str = "Backed up to all repositories, including ones added later.";
-const SOME_REPOS: &str = "Backed up only to the checked repositories. Repositories \
-    added later do not back up this source.";
-const NO_REPOS: &str = "No repository is configured yet. This source is backed up \
-    to every repository you add, unless you limit it here later.";
+const ALL_REPOS: &str = "Includes repositories added later.";
+const SOME_REPOS: &str = "Excludes repositories added later.";
+const NO_REPOS: &str = "No repositories yet. Future repositories are included.";
 const UNLABELLED_NOTE: &str = "No label: backs up this source only when all \
     repositories are selected. Add a label in the Configuration editor to choose it on its own.";
 const UNKNOWN_NOTE: &str = "Not in the configuration.";
@@ -59,7 +57,7 @@ pub(crate) struct Lists {
     pub folders: Vec<String>,
     pub exclude: Vec<String>,
     /// The source's own exclude_if_present, or a copy of the global list
-    /// while it inherits (what unticking "Use the global list" starts from).
+    /// while it inherits (the starting point for a custom list).
     pub eip: Vec<String>,
 }
 
@@ -93,7 +91,7 @@ impl RepoChoice {
 pub(crate) struct RepoBlock {
     /// Configured repositories in raw order, then unknown names in `repos` order.
     pub choices: Vec<RepoChoice>,
-    /// Per choice, the checkbox state when "all repositories" is unticked:
+    /// Per choice, the checkbox state in selected mode:
     /// the seeded list, or every labelled repository when the seed was all.
     /// Always false for an unlabelled repository.
     pub seed_checked: Vec<bool>,
@@ -470,16 +468,15 @@ pub(crate) struct RowView {
     pub note: &'static str,
 }
 
-/// Whether "all repositories" can be unticked: the block is editable and a
+/// Whether the user can choose specific repositories: the block is editable and a
 /// labelled repository exists to choose.
 pub(crate) fn can_limit(block: &RepoBlock) -> bool {
     block.readonly.is_empty() && block.choices.iter().any(|c| c.selectable() && !c.unknown)
 }
 
-/// Rows to show. `all`: "all repositories" is ticked (every row checked and
-/// disabled); otherwise `checked` holds one flag per choice (unlabelled flags
-/// are ignored: those rows stay unchecked and disabled).
-pub(crate) fn repo_rows(block: &RepoBlock, all: bool, checked: &[bool]) -> Vec<RowView> {
+/// Only selected mode displays rows. Keep this model intact in all mode
+/// so switching back restores the user's unsaved selection.
+pub(crate) fn repo_rows(block: &RepoBlock, checked: &[bool]) -> Vec<RowView> {
     block
         .choices
         .iter()
@@ -488,13 +485,13 @@ pub(crate) fn repo_rows(block: &RepoBlock, all: bool, checked: &[bool]) -> Vec<R
             let flag = checked.get(i).copied().unwrap_or(false);
             match &c.label {
                 None => RowView {
-                    checked: all,
+                    checked: false,
                     enabled: false,
                     note: UNLABELLED_NOTE,
                 },
                 Some(_) => RowView {
-                    checked: all || flag,
-                    enabled: !all && block.readonly.is_empty(),
+                    checked: flag,
+                    enabled: block.readonly.is_empty(),
                     note: if c.unknown { UNKNOWN_NOTE } else { "" },
                 },
             }
@@ -506,6 +503,8 @@ pub(crate) fn repo_rows(block: &RepoBlock, all: bool, checked: &[bool]) -> Vec<R
 pub(crate) fn repos_mode(block: &RepoBlock, all: bool) -> &'static str {
     if block.choices.is_empty() {
         NO_REPOS
+    } else if all && block.readonly.is_empty() && !can_limit(block) {
+        "Add repository labels in the Configuration editor to choose destinations."
     } else if all {
         ALL_REPOS
     } else {
@@ -534,7 +533,7 @@ fn same_set(a: &[String], b: &[String]) -> bool {
     a == b
 }
 
-/// The `repos` edit for the "all repositories" box and the row flags.
+/// The `repos` edit for the destination mode and the row flags.
 pub(crate) fn repos_edit(
     block: &RepoBlock,
     all: bool,
@@ -738,6 +737,19 @@ fn row_model(rows: Vec<RowView>, block: &RepoBlock) -> ModelRc<SourceRepoChoice>
     ModelRc::new(VecModel::from(items))
 }
 
+fn folder_hint(paths: &[String]) -> &'static str {
+    if paths
+        .iter()
+        .any(|path| path == "~" || path.starts_with("~/"))
+    {
+        "“~” means your home folder."
+    } else if paths.iter().any(|path| contains_placeholder(path)) {
+        "Vykar fills in environment variables when it loads these paths."
+    } else {
+        ""
+    }
+}
+
 /// Seed the source form for the selected source from the cached
 /// ConfigForms. Re-seeds when `force` or when (revision, label) differs from
 /// the live key. Never touches sf_saving; clears sf_error when it re-seeds.
@@ -815,6 +827,7 @@ pub(crate) fn seed(ui: &MainWindow, force: bool) {
     g.set_sf_remove_readonly(remove_readonly.into());
 
     let lists = seed.as_ref().map(|s| s.lists.clone()).unwrap_or_default();
+    g.set_sf_folder_hint(folder_hint(&lists.folders).into());
     g.set_sf_folders(string_model(lists.folders.clone()));
     g.set_sf_excludes(string_model(lists.exclude.clone()));
     g.set_sf_eip(string_model(lists.eip.clone()));
@@ -823,13 +836,11 @@ pub(crate) fn seed(ui: &MainWindow, force: bool) {
     let all = block.seed_all;
     g.set_sf_repos_all(all);
     g.set_sf_repos_can_limit(can_limit(&block));
-    g.set_sf_repos(row_model(
-        repo_rows(&block, all, &block.seed_checked),
-        &block,
-    ));
+    g.set_sf_repos(row_model(repo_rows(&block, &block.seed_checked), &block));
     g.set_sf_repos_mode(repos_mode(&block, all).into());
     g.set_sf_repos_readonly(block.readonly.as_str().into());
     g.set_sf_lists_dirty(false);
+    g.set_sf_eip_dirty(false);
     g.set_sf_error(SharedString::default());
 
     ui_state::set_source_form(Some(Live {
@@ -856,8 +867,7 @@ fn live_repos() -> Option<RepoBlock> {
 }
 
 /// A repository checkbox changed. If no selectable box is left checked,
-/// re-check row `index` and say why. Then refresh the derived rows, the
-/// mode sentence and sf_lists_dirty.
+/// re-check row `index` and say why. Then refresh the dirty state.
 pub(crate) fn repo_toggled(ui: &MainWindow, index: i32) {
     let Some(block) = live_repos() else { return };
     let g = ui.global::<FormState>();
@@ -874,25 +884,10 @@ pub(crate) fn repo_toggled(ui: &MainWindow, index: i32) {
     } else {
         g.set_sf_error(SharedString::default());
     }
-    let rows = repo_rows(&block, all, &repo_flags(&g));
-    for (i, view) in rows.into_iter().enumerate() {
-        if let Some(mut row) = model.row_data(i) {
-            let note: SharedString = view.note.into();
-            if row.checked != view.checked || row.enabled != view.enabled || row.note != note {
-                row.checked = view.checked;
-                row.enabled = view.enabled;
-                row.note = note;
-                model.set_row_data(i, row);
-            }
-        }
-    }
-    g.set_sf_repos_mode(repos_mode(&block, all).into());
     refresh_dirty(ui);
 }
 
-/// The "all repositories" checkbox changed: rebuild the rows. Unticking
-/// starts from the seeded list (every labelled repository when the seed was
-/// all); it is refused when there is no labelled repository to choose.
+/// Switching modes changes which choices apply, leaving the draft intact.
 pub(crate) fn repos_all_toggled(ui: &MainWindow) {
     let Some(block) = live_repos() else { return };
     let g = ui.global::<FormState>();
@@ -900,12 +895,7 @@ pub(crate) fn repos_all_toggled(ui: &MainWindow) {
         g.set_sf_repos_all(true);
     }
     g.set_sf_error(SharedString::default());
-    let all = g.get_sf_repos_all();
-    g.set_sf_repos(row_model(
-        repo_rows(&block, all, &block.seed_checked),
-        &block,
-    ));
-    g.set_sf_repos_mode(repos_mode(&block, all).into());
+    g.set_sf_repos_mode(repos_mode(&block, g.get_sf_repos_all()).into());
     refresh_dirty(ui);
 }
 
@@ -915,14 +905,19 @@ fn refresh_dirty(ui: &MainWindow) {
     let g = ui.global::<FormState>();
     let all = g.get_sf_repos_all();
     let flags = repo_flags(&g);
-    let dirty = ui_state::with_source_form(|live| {
-        live.as_ref().is_some_and(|l| {
-            l.seed
-                .as_ref()
-                .is_some_and(|s| l.lists != s.lists || repos_dirty(&s.repos, all, &flags))
-        })
-    });
+    let (dirty, eip_dirty) = ui_state::with_source_form(|live| {
+        let live = live.as_ref()?;
+        let seed = live.seed.as_ref()?;
+        Some((
+            live.lists.folders != seed.lists.folders
+                || live.lists.exclude != seed.lists.exclude
+                || repos_dirty(&seed.repos, all, &flags),
+            live.lists.eip != seed.lists.eip,
+        ))
+    })
+    .unwrap_or_default();
     g.set_sf_lists_dirty(dirty);
+    g.set_sf_eip_dirty(eip_dirty);
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -955,6 +950,9 @@ fn change_list(
         None | Some(Ok(None)) => {}
         Some(Err(msg)) => g.set_sf_error(msg.into()),
         Some(Ok(Some(list))) => {
+            if matches!(kind, ListKind::Folders) {
+                g.set_sf_folder_hint(folder_hint(&list).into());
+            }
             let model = string_model(list);
             match kind {
                 ListKind::Folders => g.set_sf_folders(model),
@@ -1428,6 +1426,13 @@ mod tests {
     }
 
     #[test]
+    fn path_hint_only_for_expansions() {
+        assert_eq!(folder_hint(&strings(&["/home/docs", "/data/~old"])), "");
+        assert!(folder_hint(&strings(&["/data", "~/docs"])).contains("home folder"));
+        assert!(folder_hint(&strings(&["${HOME}/docs"])).contains("environment"));
+    }
+
+    #[test]
     fn folder_rules() {
         let seed = seed_of("sources:\n  - path: /x\n    label: r\n", "r");
         let lists = Lists {
@@ -1462,7 +1467,7 @@ mod tests {
         assert!(block.seed_all);
         assert_eq!(block.seed_checked, [true, true]);
         assert_eq!(repos_edit(block, true, &[true, true]), Ok(FieldEdit::Keep));
-        // Unticking "all" starts from every labelled repository.
+        // Choosing selected mode starts from every labelled repository.
         assert_eq!(
             repos_edit(block, false, &block.seed_checked),
             Ok(FieldEdit::Set(strings(&["a", "b"])))
@@ -1495,6 +1500,17 @@ mod tests {
             Ok(FieldEdit::Set(Vec::new()))
         );
 
+        // An inactive selection must neither dirty the form nor limit future backups.
+        let all = repos_seed("");
+        let draft = [false, true];
+        assert!(!repos_dirty(&all.repos, true, &draft));
+        assert_eq!(repos_edit(&all.repos, true, &draft), Ok(FieldEdit::Keep));
+        assert!(repos_dirty(&all.repos, false, &draft));
+        assert_eq!(
+            repos_edit(&all.repos, false, &draft),
+            Ok(FieldEdit::Set(strings(&["b"])))
+        );
+
         // The same set in another order.
         let seed = repos_seed("    repos: [b, a]\n");
         assert_eq!(
@@ -1504,7 +1520,7 @@ mod tests {
     }
 
     #[test]
-    fn repos_all_checkbox_with_one_repository() {
+    fn repos_all_mode_with_one_repository() {
         let one = "repositories:\n  - url: /r/a\n    label: a\n";
         let listed = seed_of(
             &format!("{one}sources:\n  - path: /x\n    label: r\n    repos: [a]\n"),
@@ -1538,22 +1554,7 @@ mod tests {
         let block = &seed.repos;
         assert_eq!(block.choices.get(1).unwrap().name, "/u");
         assert_eq!(
-            repo_rows(block, true, &block.seed_checked),
-            [
-                RowView {
-                    checked: true,
-                    enabled: false,
-                    note: ""
-                },
-                RowView {
-                    checked: true,
-                    enabled: false,
-                    note: UNLABELLED_NOTE
-                },
-            ]
-        );
-        assert_eq!(
-            repo_rows(block, false, &block.seed_checked),
+            repo_rows(block, &block.seed_checked),
             [
                 RowView {
                     checked: true,
@@ -1579,7 +1580,7 @@ mod tests {
         );
         let block = &seed.repos;
         assert_eq!(
-            repo_rows(block, false, &block.seed_checked)
+            repo_rows(block, &block.seed_checked)
                 .get(1)
                 .map(|r| r.checked),
             Some(false)
@@ -1600,10 +1601,7 @@ mod tests {
         assert_eq!(gone.name, "gone");
         assert_eq!(block.seed_checked, [true, false, true]);
         assert_eq!(
-            repo_rows(block, false, &block.seed_checked)
-                .get(2)
-                .unwrap()
-                .note,
+            repo_rows(block, &block.seed_checked).get(2).unwrap().note,
             UNKNOWN_NOTE
         );
         assert_eq!(
@@ -1615,7 +1613,7 @@ mod tests {
             Ok(FieldEdit::Set(Vec::new()))
         );
 
-        // Only an unknown name: once "all" is ticked it cannot be unticked.
+        // Only an unknown name: there is no configured destination to select.
         let seed = seed_of(
             "sources:\n  - path: /x\n    label: r\n    repos: [gone]\n",
             "r",
@@ -1653,7 +1651,7 @@ mod tests {
             assert_eq!(block.readonly, read_only_sentence(clause), "{repos}{entry}");
             assert!(!can_limit(block));
             let flags = vec![false; block.choices.len()];
-            assert!(repo_rows(block, false, &flags).iter().all(|r| !r.enabled));
+            assert!(repo_rows(block, &flags).iter().all(|r| !r.enabled));
             assert_eq!(repos_edit(block, false, &flags), Ok(FieldEdit::Keep));
             assert_eq!(repos_edit(block, true, &flags), Ok(FieldEdit::Keep));
         }

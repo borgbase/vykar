@@ -360,6 +360,24 @@ Every repository is encrypted; there is no unencrypted mode. A config that says 
 
 This applies to `hooks` and `command_dumps` as well. On Windows, when vykar itself has no console — the GUI, a scheduled task, a service — the script runs with no console window of its own, so nothing flashes on screen. Run from a terminal, the script inherits that terminal and prints to it as usual.
 
+### Password managers
+
+A `passcommand` can read the passphrase from a password manager instead of keeping it in the config file. vykar uses the command's standard output with leading and trailing whitespace removed, so a trailing newline does not matter. The command runs with no standard input and must finish within 60 seconds, which includes the time to approve an unlock prompt.
+
+| Source | `passcommand` |
+|--------|---------------|
+| 1Password CLI | `op read op://Private/vykar/password` |
+| macOS Keychain | `security find-generic-password -a "$USER" -s vykar -w` |
+| Secret Service (GNOME Keyring, KWallet) | `secret-tool lookup app vykar` |
+| pass | `pass show vykar` |
+
+With 1Password, `op read` takes a [secret reference](https://developer.1password.com/docs/cli/secret-reference-syntax/) of the form `op://vault/item/field`; quote it if a name contains spaces, and add `--account <sign-in address>` when more than one account is signed in. With the 1Password desktop app integration, each run needs the app unlocked and may show an approval prompt. For unattended runs, use a [service account](https://developer.1password.com/docs/service-accounts/) and read its token from a file only your user can read:
+
+```yaml
+encryption:
+  passcommand: 'OP_SERVICE_ACCOUNT_TOKEN="$(cat ~/.config/vykar/op-token)" op read op://Backups/vykar/password'
+```
+
 For `vykar daemon`, every repository must have a non-interactive passphrase source available (`passcommand`, `passphrase`, or `VYKAR_PASSPHRASE`).
 
 ## Compression

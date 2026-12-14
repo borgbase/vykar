@@ -289,7 +289,9 @@ missed slot fires at the next login rather than being caught up.
 
 The passphrase must come from `passcommand`, `passphrase`, or `VYKAR_PASSPHRASE`; a
 launchd job cannot answer an interactive prompt. `passcommand` reading from the login
-keychain is the usual choice.
+keychain is the usual choice. A `passcommand` that uses the 1Password desktop app
+integration fails whenever the 1Password app is locked; use a 1Password service account
+instead (see [Password managers](/configuration#password-managers)).
 
 **Do not use cron on macOS.** TCC attributes a cron job's file access to
 `/usr/sbin/cron`, not to the program it runs, so granting FDA to vykar has no effect —

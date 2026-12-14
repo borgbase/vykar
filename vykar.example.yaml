@@ -200,6 +200,8 @@ compression:
 #   # passcommand: "pass show vykar"
 #   # Shell quoting is supported (executed via sh -c on Unix):
 #   #   passcommand: "secret-tool lookup app vykar key '/path with spaces'"
+#   # 1Password CLI (op://vault/item/field):
+#   #   passcommand: "op read op://Private/vykar/password"
 
 # chunker:
 #   min_size: 524288               # 512 KiB

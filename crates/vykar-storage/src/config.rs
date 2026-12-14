@@ -212,9 +212,6 @@ pub(crate) fn enforce_secure_http(url: &str, allow_insecure_http: bool) -> Resul
     let lowered = url.to_ascii_lowercase();
     if lowered.starts_with("http://") {
         if allow_insecure_http {
-            tracing::warn!(
-                "repository.url uses plaintext HTTP; repository.allow_insecure_http=true enables this unsafe mode"
-            );
             return Ok(());
         }
         return Err(VykarError::Config(

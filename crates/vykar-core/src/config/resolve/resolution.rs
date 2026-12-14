@@ -214,6 +214,17 @@ pub(super) fn resolve_document(
                 )));
             }
         }
+        // Warned here, on config load, rather than on every backend open:
+        // the daemon opens a backend each minute to poll for changes.
+        let url = entry.url.to_ascii_lowercase();
+        if entry.allow_insecure_http
+            && (url.starts_with("http://") || url.starts_with("s3+http://"))
+        {
+            tracing::warn!(
+                repo = entry.label.as_deref().unwrap_or(&entry.url),
+                "repository uses plaintext HTTP; allow_insecure_http=true enables this unsafe mode"
+            );
+        }
     }
 
     // Normalize sources

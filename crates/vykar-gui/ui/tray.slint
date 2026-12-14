@@ -34,7 +34,8 @@ export component VykarTray inherits SystemTrayIcon {
         }
 
         MenuItem {
-            title: "Back up all";
+            // Win32 menus read a single & as a mnemonic marker.
+            title: Platform.os == OperatingSystemType.windows ? "Back up all && prune" : "Back up all & prune";
             activated => {
                 run-all-clicked();
             }

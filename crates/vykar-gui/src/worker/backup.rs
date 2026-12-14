@@ -13,7 +13,7 @@ use crate::repo_helpers::{DialogPrompt, log_backup_report, send_log};
 use super::WorkerContext;
 use super::shared::{BackupWork, OpGuard, run_selection_with_progress};
 
-/// Full cycle over every repository (tray "Back up all"). The scheduler treats
+/// Full cycle over every repository (tray "Back up all & prune"). The scheduler treats
 /// it like an ad-hoc trigger: only the slots it overran move.
 pub(super) fn handle_backup_all(ctx: &mut WorkerContext) {
     run_backup_cycle(ctx, false, BackupWork::Cycle, None);

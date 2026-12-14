@@ -12,13 +12,13 @@ Vykar includes a desktop GUI for managing repositories, running backups, and bro
 - Uses the same `vykar.yaml` as the CLI. Forms cover the common settings; the **Configuration editor** edits the file as text. The GUI reads the file again after each save and when you press **Reload** in the **Configuration editor**; changes made by other programs are picked up then, not automatically.
 - Recovery: **Clear sessions** on the **Repository settings** page removes leftover vykar 0.24 lock files and every session marker of that repository after a confirmation, like `vykar clear-sessions`; use it only when nothing is using the repository
 
-Background backups follow the [`schedule`](/configuration#schedule) section of the config. The GUI and `vykar daemon` share one scheduler lock, so only one of them schedules at a time. Each repository's next run is counted from the end of its last cycle, as in the daemon. A manual *Back up all* moves only the slots it overran, like `SIGUSR1`.
+Background backups follow the [`schedule`](/configuration#schedule) section of the config. The GUI and `vykar daemon` share one scheduler lock, so only one of them schedules at a time. Each repository's next run is counted from the end of its last cycle, as in the daemon. A manual *Back up all & prune* moves only the slots it overran, like `SIGUSR1`.
 
 ## The window
 
 On first run without a configuration file, Vykar creates one and opens a setup wizard to add folders and a repository.
 
-- **Overview** shows repositories, sources, schedules and snapshot retention. **Back up all** runs the full cycle, including pruning and compaction when applicable, just like **Back up all** in the tray. **Back up** on an individual row skips pruning and compaction.
+- **Overview** shows repositories, sources, schedules and snapshot retention. **Back up all & prune** runs the full cycle, including pruning and compaction when applicable, just like **Back up all & prune** in the tray. **Back up** on an individual row skips pruning and compaction.
 - **Repositories** lists each repository with its own **Summary**, **Snapshots**, **Find files** and **Repository settings** pages. Choose **+ Add repository** to create or connect a local, S3, REST or SFTP repository.
 - **Sources** lists each source and offers **+ Add source**.
 - **Automation** groups **Schedule** and **Snapshot retention**.

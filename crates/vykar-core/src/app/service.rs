@@ -33,7 +33,7 @@ impl HookedCommand {
 /// Which configured repositories a cycle covers.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum RepoSelection {
-    /// Every repository, in configured order (bare `vykar`, SIGUSR1, GUI "Back up all").
+    /// Every repository, in configured order (bare `vykar`, SIGUSR1, GUI "Back up all & prune").
     #[default]
     All,
     /// These indices into the repository list, in this order; out-of-range

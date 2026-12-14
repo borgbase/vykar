@@ -138,14 +138,14 @@ export component HomePage inherits Rectangle {
             spacing: 12px;
             PageTitle { text: "Overview"; min-width: 100px; }
             if root.repo_model.length > 0: Text {
-                text: "Back up all can also prune snapshots and compact repositories.";
+                text: "Then compacts and checks repositories.";
                 color: Style.secondary;
                 vertical-alignment: center;
                 horizontal-alignment: right;
                 wrap: word-wrap;
             }
             Button {
-                text: "Back up all";
+                text: "Back up all & prune";
                 primary: root.repo_model.length > 0;
                 enabled: !root.operation_busy && root.repo_model.length > 0;
                 clicked => { root.backup_all(); }

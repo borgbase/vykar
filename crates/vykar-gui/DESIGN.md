@@ -39,7 +39,7 @@ prevents a likely mistake.
   Link each exception to its source or repository and summarize its effect.
   For credentials, describe only the method.
 - Use **Back up** for a single repository or source. Explain that a source
-  goes to every repository that includes it. **Back up all** runs the full
+  goes to every repository that includes it. **Back up all & prune** runs the full
   cycle, which can also prune snapshots and compact repositories. Make that
   difference visible before the user acts.
 - Give at most one action per view primary emphasis. Keep destructive actions

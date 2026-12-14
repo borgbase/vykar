@@ -297,7 +297,7 @@ pub struct CycleOrder {
 /// Work a frontend starts on its own (not handed out by [`Scheduler::poll`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Work {
-    /// A full cycle over `selection` (GUI "Back up all"). When it ends, the
+    /// A full cycle over `selection` (GUI "Back up all & prune"). When it ends, the
     /// overdue slots of the repos it covered are recomputed from that moment.
     Cycle(RepoSelection),
     /// Anything else that must hold scheduled cycles off (a single-repo or

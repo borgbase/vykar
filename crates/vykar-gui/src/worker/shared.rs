@@ -26,7 +26,7 @@ use super::WorkerContext;
 pub(super) enum BackupWork {
     /// An order the scheduler handed out; the guard ends it.
     Order(CycleId),
-    /// A manual full cycle over every repository ("Back up all"): when it ends,
+    /// A manual full cycle over every repository ("Back up all & prune"): when it ends,
     /// only the slots it overran move.
     Cycle,
     /// A single-repo or single-source backup: holds scheduled cycles off,

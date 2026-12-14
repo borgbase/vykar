@@ -1,80 +1,60 @@
 # Vykar Backup
 
-The fastest and most resource-efficient encrypted, deduplicated backup tool we have benchmarked. Written in Rust and centered around a friendly YAML config file.
+Fast, resource-efficient, encrypted, deduplicated backups in Rust — with a native desktop app, single-binary CLI, and built-in daemon sharing one YAML config.
 
-Inspired by [BorgBackup](https://github.com/borgbackup/borg/), [Borgmatic](https://torsion.org/borgmatic/), [Restic](https://github.com/restic/restic), and [Rustic](https://github.com/rustic-rs/rustic). Vykar uses its own on-disk format and is not compatible with Borg or Restic repositories.
+Inspired by [BorgBackup](https://github.com/borgbackup/borg/), [Borgmatic](https://torsion.org/borgmatic/), [Restic](https://github.com/restic/restic), and [Rustic](https://github.com/rustic-rs/rustic). Uses its own repository format (not compatible with Borg or Restic).
 
 **⚠️ Don't use for production backups yet, but do test it along other backup tools.**
 
+<p align="center">
+  <a href="https://vykar.borgbase.com/install/gui">
+    <img src="docs/public/images/gui-screenshot.webp" alt="Vykar desktop GUI showing repository summary, recent snapshots, and sources" width="700">
+  </a>
+</p>
+
+Desktop app for macOS, Linux, and Windows — setup wizard, structured settings, cross-snapshot search and restore, tray scheduling, and a built-in YAML editor.
+
 ## Benchmarks
 
-On a 49 GiB / 367k-file corpus, Vykar backs up 1.4x faster than the next-fastest tool (2.4x faster than Restic) and uses the least CPU and the least memory of all tools tested — for both backup and restore.
+On a 49 GiB / 367k-file corpus, Vykar backs up 1.4x faster than the next-fastest tool (2.4x faster than Restic) with the lowest CPU and memory use for both backup and restore.
 
 ![Backup Tool Benchmark: Vykar is fastest with the lowest CPU and memory use compared to Restic, Rustic, Borg and Kopia](docs/public/images/benchmark.summary.png)
 
-All benchmarks were run 5x on the same idle Intel i7-6700 CPU @ 3.40GHz machine with 2x Samsung PM981 NVMe drives, with results averaged across all runs. Compression settings were chosen to keep resulting repository sizes comparable. The sample corpus is a mix of small and large files with varying compressibility. See [detailed results](docs/public/images/summary.json) or our [benchmark script](https://github.com/borgbase/vykar/tree/main/scripts) for full details.
-
+Averaged over 5 runs on an idle Intel i7-6700 with 2x Samsung PM981 NVMe drives, using matched compression settings on a mixed-file corpus. See [detailed results](docs/public/images/summary.json) and the [benchmark scripts](https://github.com/borgbase/vykar/tree/main/scripts).
 
 ## Features
 
-- **Fast and lean** — fastest backup and restore of the tools we benchmarked, with the lowest CPU and memory use
-- **Encrypted by default** — client-side AES-256-GCM or ChaCha20-Poly1305; the storage never sees your keys
-- **Deduplicated and compressed** — content-defined chunking with LZ4 or Zstandard keeps incremental backups small
-- **One YAML file** — repositories, sources, retention, excludes, and schedule, with hooks for monitoring and command dumps for databases
-- **Storage backends** — local filesystem, S3 (any compatible provider), SFTP, or the dedicated REST server
-- **Verifiable** — full or sampled integrity checks, repair, a redundant repository key, and restore that salvages around damage
-- **Append-only storage** — REST server with append-only enforcement, quotas, and server-side compaction, or S3 Object Lock
-- **Find and restore** — search files across snapshots, browse via built-in WebDAV and web UI, or use the desktop GUI
-- **Runs unattended** — built-in scheduler (interval or cron) with a [read-only HTTP status page](docs/src/content/docs/daemon.md#read-only-status-page), resource limits, and concurrent backups from multiple machines
-- **Cross-platform** — Linux, macOS, and Windows; single binary, Docker image, Ansible role
+- **Fast and lean** — Rust, FastCDC chunking, keyed BLAKE3, and adaptive Zstd/LZ4 compression
+- **All-in-one, no wrappers** — Desktop app, CLI, and daemon share one YAML config with scheduling (interval/cron, per-repo cadence), hooks, command dumps, retention, and a [status page](https://vykar.borgbase.com/daemon#read-only-status-page)
+- **Zero-dependency restore** — Search, diff, and restore in the desktop app, CLI, or built-in WebDAV server and web UI (no FUSE needed)
+- **Encrypted by default** — Client-side AES-256-GCM or ChaCha20-Poly1305, Argon2id key wrapping, keyed chunk IDs, and redundant key copies
+- **Ransomware-resistant and resilient** — Append-only via [`vykar-server`](https://vykar.borgbase.com/server-setup) (with quotas and server-side compaction) or S3 Object Lock, concurrent multi-machine backups, and index repair from packs
+- **Flexible storage** — Local disk, S3/S3-compatible, SFTP, or `vykar-server`; runs on Linux, macOS, Windows, and Docker
 
+See [Design Goals](https://vykar.borgbase.com/goals) and the [comparison with Borg, Restic, Rustic, and Kopia](https://vykar.borgbase.com/comparison).
 
-## Quick start
+## Get Started
+
+**Desktop App:** Download for macOS, Linux (AppImage), or Windows from [Releases](https://github.com/borgbase/vykar/releases) ([guide](https://vykar.borgbase.com/install/gui)).
+
+**Command Line:**
 
 ```bash
 curl -fsSL https://vykar.borgbase.com/install.sh | sh
 ```
 
-Or download the latest release for your platform from the [releases page](https://github.com/borgbase/vykar/releases). A [Docker image](https://vykar.borgbase.com/install/docker) is also available.
+Or download a binary from [Releases](https://github.com/borgbase/vykar/releases) ([CLI guide](https://vykar.borgbase.com/install/cli)).
 
 ```bash
-# Generate a starter config and edit it
-vykar config
-
-# Initialize the repository and run a backup
-vykar init
-vykar backup
-
-# List snapshots
-vykar list
+vykar config          # generate and edit starter config
+vykar init            # initialize repository
+vykar backup          # run a backup
+vykar list            # list snapshots
 ```
 
-See the [full documentation](https://vykar.borgbase.com) for storage backends, restore, maintenance, and more.
+**Docker:** Run scheduled backups with the web status page via `ghcr.io/borgbase/vykar` ([Docker guide](https://vykar.borgbase.com/install/docker)).
 
-
-## Desktop UI
-
-<p align="center">
-  <img src="docs/public/images/gui-screenshot.webp" alt="Vykar GUI" width="380">
-</p>
-
-`vykar-gui` is a Slint-based desktop app that uses `vykar-core` directly (it does not shell out to the CLI).
-
-- Run backups on demand
-- List snapshots and browse snapshot contents
-- Extract snapshot contents
-- Run in the system tray with periodic background backups
-- Uses `vykar.yaml` as the source of truth; edits made in the GUI apply on save, edits made elsewhere on Reload
-
-Periodic GUI scheduling is configured in `vykar.yaml` via:
-
-```yaml
-schedule:
-  enabled: true
-  every: "24h"
-  on_startup: false
-  jitter_seconds: 0
-```
+Full documentation: [vykar.borgbase.com](https://vykar.borgbase.com)
 
 ## Security
 

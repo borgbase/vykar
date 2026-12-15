@@ -31,7 +31,7 @@ const UNKNOWN_READ_ONLY: &str = "The repository URL could not be classified (it 
                                  the Configuration editor.";
 const ENTRY_READ_ONLY: &str = "This repository entry cannot be edited here.";
 const NOT_INHERITABLE: &str = "This repository has custom encryption settings. Review them in the \
-                               Configuration editor before using the default passphrase settings.";
+                               Configuration editor before using the global passphrase settings.";
 
 /// Backend of a raw (unexpanded) repository URL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

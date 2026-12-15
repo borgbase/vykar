@@ -1,8 +1,9 @@
-import { Style } from "style.slint";
+import { Icon, Style } from "style.slint";
 
 export component TextLink inherits FocusScope {
     in property <string> text;
     in property <bool> truncate;
+    in property <image> trailing_icon;
     callback clicked();
     horizontal-stretch: 0;
     accessible-role: button;
@@ -16,15 +17,25 @@ export component TextLink inherits FocusScope {
         }
         return reject;
     }
-    Text {
-        text: root.text;
-        width: 100%;
-        horizontal-alignment: left;
-        color: root.enabled ? Style.link : Style.secondary;
-        overflow: root.truncate ? elide : clip;
-        vertical-alignment: center;
-        opacity: touch.has-hover ? 0.8 : 1;
-        font-weight: root.enabled && root.has-focus ? 700 : 400;
+    // Let the label supply the link's natural width, including in a row
+    // where a sibling stretches to fill the remaining space.
+    HorizontalLayout {
+        spacing: 4px;
+        Text {
+            text: root.text;
+            horizontal-alignment: root.trailing_icon.width > 0 ? right : left;
+            color: root.enabled ? Style.link : Style.secondary;
+            overflow: root.truncate ? elide : clip;
+            vertical-alignment: center;
+            opacity: touch.has-hover ? 0.8 : 1;
+            font-weight: root.enabled && root.has-focus ? 700 : 400;
+        }
+        if root.trailing_icon.width > 0: Icon {
+            source: root.trailing_icon;
+            width: 16px;
+            colorize: root.enabled ? Style.link : Style.secondary;
+            opacity: touch.has-hover ? 0.8 : 1;
+        }
     }
     touch := TouchArea {
         enabled: root.enabled;

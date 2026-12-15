@@ -1,25 +1,24 @@
-import { TextLink } from "../components/text_link.slint";
 import { VerticalBox, Button, CheckBox, LineEdit } from "std-widgets.slint";
 import { FormState } from "../components/config_forms.slint";
 import { FormHeader } from "../components/form_header.slint";
 import { AdvancedNote } from "../components/advanced_note.slint";
 import { CompressionFields, PassphraseSourceBox } from "../components/compression.slint";
 import { OverrideList } from "../components/policy.slint";
-import { Note, Style, PageScroll, GroupBreak, SectionCard } from "../components/style.slint";
+import { Note, Style, PageScroll, SectionCard } from "../components/style.slint";
 import { PatternList } from "../components/pattern_list.slint";
 
 export component DefaultsPage inherits Rectangle {
+    in property <bool> source_defaults;
     in property <bool> editor_dirty;
     callback open_advanced();
     callback override_clicked(string, bool);
-    property <bool> excludes_open;
     property <bool> ready: FormState.loaded && FormState.unavailable == "";
 
     VerticalBox {
         padding: Style.page_padding;
         spacing: Style.section_gap;
         FormHeader {
-            title: "Defaults";
+            title: root.source_defaults ? "Exclusions & file handling" : "Passphrase & compression";
             dirty: FormState.defaults_dirty;
             can_save: self.dirty && !root.editor_dirty && !FormState.any_saving;
             saving: FormState.defaults_saving;
@@ -30,81 +29,16 @@ export component DefaultsPage inherits Rectangle {
             open_advanced => { root.open_advanced(); }
         }
         if root.ready: PageScroll {
+            property <bool> source_page: root.source_defaults;
+            changed source_page => { self.content-y = 0px; }
             Text {
-                text: "These settings apply to future backups unless a source or repository has its own settings.";
+                text: root.source_defaults ? "These global settings apply to all sources. You can customize file handling and skip lists for each source."
+                    : "Repositories use these global settings unless you choose custom settings for a repository.";
                 wrap: word-wrap;
             }
-            SectionCard {
-                title: "Source defaults";
-                icon: @image-url("../icons/folder.svg");
-                if FormState.defaults_source_readonly != "": AdvancedNote {
-                    text: FormState.defaults_source_readonly;
-                    open_advanced => { root.open_advanced(); }
-                }
-                if FormState.defaults_source_readonly == "": VerticalLayout {
-                    spacing: Style.card_gap;
-                    Text { text: "Exclude patterns"; font-weight: 700; }
-                    Note { text: "These patterns apply to every source. You can add more patterns for individual sources."; }
-                    if !root.excludes_open: HorizontalLayout {
-                        alignment: start;
-                        TextLink {
-                            text: FormState.default_patterns.length == 0 ? "Add exclude patterns"
-                                : "Show exclude patterns (" + FormState.default_patterns.length + ")";
-                            clicked => { root.excludes_open = true; }
-                        }
-                    }
-                    if root.excludes_open: PatternList {
-                        items: FormState.default_patterns;
-                        enabled: !FormState.any_saving;
-                        placeholder: "e.g. *.tmp";
-                        add(t) => { FormState.add_default_pattern(false, t); }
-                        remove(i) => { FormState.remove_default_pattern(false, i); }
-                    }
-                    GroupBreak { surrounding_gap: Style.card_gap; }
-                    Text { text: "Skip folders containing"; font-weight: 700; }
-                    Note { text: "Skip a folder if it contains any of these files. A source’s own list replaces this list."; }
-                    PatternList {
-                        items: FormState.default_markers;
-                        enabled: !FormState.any_saving;
-                        placeholder: "e.g. .nobackup";
-                        add(t) => { FormState.add_default_pattern(true, t); }
-                        remove(i) => { FormState.remove_default_pattern(true, i); }
-                    }
-                    GroupBreak { surrounding_gap: Style.card_gap; }
-                    Text { text: "Backup options"; font-weight: 700; }
-                    CheckBox {
-                        text: "Stay on one file system";
-                        checked <=> FormState.defaults.one_file_system;
-                        enabled: !FormState.any_saving;
-                    }
-                    CheckBox {
-                        text: "Respect .gitignore files";
-                        checked <=> FormState.defaults.git_ignore;
-                        enabled: !FormState.any_saving;
-                    }
-                    CheckBox {
-                        text: "Back up extended attributes";
-                        checked <=> FormState.defaults.xattrs;
-                        enabled: !FormState.any_saving;
-                    }
-                }
-            }
-            SectionCard {
-                title: "Repository defaults";
-                icon: @image-url("../icons/drive.svg");
-                Text { text: "Compression"; font-weight: 700; }
-                if FormState.defaults_compression_readonly != "": AdvancedNote {
-                    text: FormState.defaults_compression_readonly;
-                    open_advanced => { root.open_advanced(); }
-                }
-                if FormState.defaults_compression_readonly == "": CompressionFields {
-                    algorithm <=> FormState.defaults.algorithm;
-                    level <=> FormState.defaults.level;
-                    enabled: !FormState.any_saving;
-                }
-                Note { text: "Existing data keeps its current compression."; }
-                GroupBreak { surrounding_gap: Style.card_gap; }
-                Text { text: "Passphrase"; font-weight: 700; }
+            if !root.source_defaults: SectionCard {
+                title: "Passphrase";
+                icon: @image-url("../icons/lock.svg");
                 Note {
                     text: FormState.default_passphrase_scope + " This changes how Vykar obtains the passphrase, not the passphrase itself.";
                 }
@@ -145,8 +79,69 @@ export component DefaultsPage inherits Rectangle {
                     }
                 }
             }
-            if FormState.defaults_overrides.length > 0: OverrideList {
-                items: FormState.defaults_overrides;
+            if !root.source_defaults: SectionCard {
+                title: "Compression";
+                icon: @image-url("../icons/compress.svg");
+                if FormState.defaults_compression_readonly != "": AdvancedNote {
+                    text: FormState.defaults_compression_readonly;
+                    open_advanced => { root.open_advanced(); }
+                }
+                if FormState.defaults_compression_readonly == "": CompressionFields {
+                    algorithm <=> FormState.defaults.algorithm;
+                    level <=> FormState.defaults.level;
+                    enabled: !FormState.any_saving;
+                }
+                Note { text: "Existing data keeps its current compression."; }
+            }
+            if root.source_defaults && FormState.defaults_source_readonly != "": AdvancedNote {
+                text: FormState.defaults_source_readonly;
+                open_advanced => { root.open_advanced(); }
+            }
+            if root.source_defaults && FormState.defaults_source_readonly == "": SectionCard {
+                title: "Exclude patterns";
+                icon: @image-url("../icons/skip.svg");
+                Note { text: "These patterns apply to every source. You can add more patterns for individual sources."; }
+                PatternList {
+                    items: FormState.default_patterns;
+                    enabled: !FormState.any_saving;
+                    placeholder: "e.g. *.tmp";
+                    add(t) => { FormState.add_default_pattern(false, t); }
+                    remove(i) => { FormState.remove_default_pattern(false, i); }
+                }
+            }
+            if root.source_defaults && FormState.defaults_source_readonly == "": SectionCard {
+                title: "Skip folders containing";
+                icon: @image-url("../icons/marker.svg");
+                Note { text: "Skip a folder if it contains any of these files. A custom list replaces the global list for that source."; }
+                PatternList {
+                    items: FormState.default_markers;
+                    enabled: !FormState.any_saving;
+                    placeholder: "e.g. .nobackup";
+                    add(t) => { FormState.add_default_pattern(true, t); }
+                    remove(i) => { FormState.remove_default_pattern(true, i); }
+                }
+            }
+            if root.source_defaults && FormState.defaults_source_readonly == "": SectionCard {
+                title: "File handling";
+                icon: @image-url("../icons/defaults.svg");
+                CheckBox {
+                    text: "Stay on one file system";
+                    checked <=> FormState.defaults.one_file_system;
+                    enabled: !FormState.any_saving;
+                }
+                CheckBox {
+                    text: "Respect .gitignore files";
+                    checked <=> FormState.defaults.git_ignore;
+                    enabled: !FormState.any_saving;
+                }
+                CheckBox {
+                    text: "Back up extended attributes";
+                    checked <=> FormState.defaults.xattrs;
+                    enabled: !FormState.any_saving;
+                }
+            }
+            if (root.source_defaults ? FormState.source_overrides.length : FormState.repo_overrides.length) > 0: OverrideList {
+                items: root.source_defaults ? FormState.source_overrides : FormState.repo_overrides;
                 open(name, source) => { root.override_clicked(name, source); }
             }
         }

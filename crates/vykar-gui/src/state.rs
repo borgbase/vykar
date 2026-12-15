@@ -46,7 +46,8 @@ pub fn page_from_i32(i: i32) -> crate::Page {
         9 => crate::Page::RepoSettings,
         10 => crate::Page::Home,
         11 => crate::Page::Source,
-        12 => crate::Page::Defaults,
+        12 => crate::Page::Exclusions,
+        13 => crate::Page::Passphrase,
         _ => crate::Page::Home,
     }
 }
@@ -65,7 +66,8 @@ pub fn page_to_i32(p: crate::Page) -> i32 {
         crate::Page::RepoSettings => 9,
         crate::Page::Home => 10,
         crate::Page::Source => 11,
-        crate::Page::Defaults => 12,
+        crate::Page::Exclusions => 12,
+        crate::Page::Passphrase => 13,
     }
 }
 
@@ -123,7 +125,7 @@ mod tests {
     /// in `ui/components/types.slint` and with [`page_from_i32`]/[`page_to_i32`].
     /// A missing/extra variant here (or a reordered one in the Slint enum) is
     /// caught by the round-trip below and by the exhaustive `page_to_i32` match.
-    const ALL_PAGES: [crate::Page; 13] = [
+    const ALL_PAGES: [crate::Page; 14] = [
         crate::Page::Summary,
         crate::Page::Snapshots,
         crate::Page::Find,
@@ -136,7 +138,8 @@ mod tests {
         crate::Page::RepoSettings,
         crate::Page::Home,
         crate::Page::Source,
-        crate::Page::Defaults,
+        crate::Page::Exclusions,
+        crate::Page::Passphrase,
     ];
 
     #[test]
@@ -182,8 +185,9 @@ mod tests {
         assert_eq!(page_from_i32(9), crate::Page::RepoSettings);
         assert_eq!(page_from_i32(10), crate::Page::Home);
         assert_eq!(page_from_i32(11), crate::Page::Source);
-        assert_eq!(page_from_i32(12), crate::Page::Defaults);
-        assert_eq!(page_from_i32(13), crate::Page::Home);
+        assert_eq!(page_from_i32(12), crate::Page::Exclusions);
+        assert_eq!(page_from_i32(13), crate::Page::Passphrase);
+        assert_eq!(page_from_i32(14), crate::Page::Home);
     }
 
     #[test]

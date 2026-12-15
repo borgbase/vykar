@@ -61,7 +61,7 @@ pub(crate) struct Lists {
     pub eip: Vec<String>,
 }
 
-/// The option selections and marker-list checkbox; mirrors the Slint struct SourceFormValues.
+/// The option selections and marker-list inheritance; mirrors the Slint struct SourceFormValues.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Toggles {
     pub one_file_system: i32,
@@ -116,7 +116,7 @@ pub(crate) struct PageInfo {
     pub ofs_note: String,
     pub gi_note: String,
     pub xattrs_note: String,
-    /// "Default list: a, b" or "Default list: none".
+    /// "a, b" or "No markers".
     pub eip_global: String,
 }
 
@@ -193,9 +193,9 @@ fn inherited(defaults: &SourceDefaultsView) -> Inherited {
         .map(|r| r.text().to_string())
         .collect();
     let eip_global = if eip.is_empty() {
-        "Default list: none".to_string()
+        "No markers".to_string()
     } else {
-        format!("Default list: {}", eip.join(", "))
+        eip.join(", ")
     };
     Inherited {
         one_file_system: inherited_flag(defaults.one_file_system.as_ref(), BUILTIN_ONE_FILE_SYSTEM),
@@ -204,6 +204,24 @@ fn inherited(defaults: &SourceDefaultsView) -> Inherited {
         eip,
         eip_global,
     }
+}
+
+/// Both summaries use compact labels. Global values supply all three
+/// choices, while the custom summary omits inherited choices (index 0).
+pub(crate) fn options_summary(values: &SourceFormValues) -> String {
+    [
+        ("One file system", values.one_file_system),
+        (".gitignore", values.git_ignore),
+        ("Extended attributes", values.xattrs),
+    ]
+    .into_iter()
+    .filter_map(|(name, choice)| match choice {
+        1 => Some(format!("{name} On")),
+        2 => Some(format!("{name} Off")),
+        _ => None,
+    })
+    .collect::<Vec<_>>()
+    .join(", ")
 }
 
 /// Toggles and their notes from the entry's own values (`None`: inherits).
@@ -229,13 +247,13 @@ fn toggles_of(
     for ((name, global), local) in globals.into_iter().zip(own) {
         if global.is_none() && local.is_none() && page.options_readonly.is_empty() {
             page.options_readonly =
-                read_only_sentence(&format!("the default value of {name} cannot be read here"));
+                read_only_sentence(&format!("the global value of {name} cannot be read here"));
         }
     }
     let notes = globals.map(|(_, global)| match global {
-        Some(true) => "Default (On)",
-        Some(false) => "Default (Off)",
-        None => "Default (unknown)",
+        Some(true) => "Global (On)",
+        Some(false) => "Global (Off)",
+        None => "Global (unknown)",
     });
     let [ofs_note, gi_note, xattrs_note] = notes;
     page.ofs_note = ofs_note.to_string();
@@ -840,6 +858,7 @@ pub(crate) fn seed(ui: &MainWindow, force: bool) {
     g.set_sf_repos_mode(repos_mode(&block, all).into());
     g.set_sf_repos_readonly(block.readonly.as_str().into());
     g.set_sf_lists_dirty(false);
+    g.set_sf_excludes_dirty(false);
     g.set_sf_eip_dirty(false);
     g.set_sf_error(SharedString::default());
 
@@ -899,24 +918,23 @@ pub(crate) fn repos_all_toggled(ui: &MainWindow) {
     refresh_dirty(ui);
 }
 
-/// sf_lists_dirty: lists differ from the seed, or the Repositories block
-/// differs from its seed.
+/// Track exclusions and markers separately for their unsaved indicators.
 fn refresh_dirty(ui: &MainWindow) {
     let g = ui.global::<FormState>();
     let all = g.get_sf_repos_all();
     let flags = repo_flags(&g);
-    let (dirty, eip_dirty) = ui_state::with_source_form(|live| {
+    let (dirty, excludes_dirty, eip_dirty) = ui_state::with_source_form(|live| {
         let live = live.as_ref()?;
         let seed = live.seed.as_ref()?;
         Some((
-            live.lists.folders != seed.lists.folders
-                || live.lists.exclude != seed.lists.exclude
-                || repos_dirty(&seed.repos, all, &flags),
+            live.lists.folders != seed.lists.folders || repos_dirty(&seed.repos, all, &flags),
+            live.lists.exclude != seed.lists.exclude,
             live.lists.eip != seed.lists.eip,
         ))
     })
     .unwrap_or_default();
     g.set_sf_lists_dirty(dirty);
+    g.set_sf_excludes_dirty(excludes_dirty);
     g.set_sf_eip_dirty(eip_dirty);
 }
 
@@ -1164,7 +1182,7 @@ mod tests {
             }
         );
         assert!(seed.page.convert_note.contains("\"docs\""));
-        assert_eq!(seed.page.eip_global, "Default list: none");
+        assert_eq!(seed.page.eip_global, "No markers");
         assert_eq!(remove, removal_at(0));
 
         let seed = seed_of(
@@ -1172,9 +1190,42 @@ mod tests {
             "docs",
         );
         assert_eq!(seed.toggles.git_ignore, 0);
-        assert_eq!(seed.page.gi_note, "Default (On)");
+        assert_eq!(seed.page.gi_note, "Global (On)");
         assert_eq!(seed.lists.eip, [".nobackup"]);
-        assert_eq!(seed.page.eip_global, "Default list: .nobackup");
+        assert_eq!(seed.page.eip_global, ".nobackup");
+    }
+
+    #[test]
+    fn options_summary_for_global_values() {
+        let values = SourceFormValues {
+            one_file_system: 2,
+            git_ignore: 2,
+            xattrs: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            options_summary(&values),
+            "One file system Off, .gitignore Off, Extended attributes On"
+        );
+    }
+
+    #[test]
+    fn options_summary_omits_inherited_choices() {
+        let mut values = SourceFormValues::default();
+        assert_eq!(options_summary(&values), "");
+        values.one_file_system = 1;
+        assert_eq!(options_summary(&values), "One file system On");
+        values.xattrs = 2;
+        assert_eq!(
+            options_summary(&values),
+            "One file system On, Extended attributes Off"
+        );
+        values.one_file_system = 0;
+        values.git_ignore = 1;
+        assert_eq!(
+            options_summary(&values),
+            ".gitignore On, Extended attributes Off"
+        );
     }
 
     #[test]
@@ -1197,9 +1248,9 @@ mod tests {
                 eip_inherit: false,
             }
         );
-        assert_eq!(seed.page.ofs_note, "Default (Off)");
-        assert_eq!(seed.page.xattrs_note, "Default (On)");
-        assert_eq!(seed.page.gi_note, "Default (Off)");
+        assert_eq!(seed.page.ofs_note, "Global (Off)");
+        assert_eq!(seed.page.xattrs_note, "Global (On)");
+        assert_eq!(seed.page.gi_note, "Global (Off)");
         assert_eq!(seed.page.label_text, "r");
         assert!(seed.page.convert_note.is_empty());
         assert_eq!(seed.repos.seed_checked, [true, false]);

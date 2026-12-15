@@ -1,0 +1,86 @@
+import { Palette } from "std-widgets.slint";
+import { TextLink } from "text_link.slint";
+import { Badge, Note, Style } from "style.slint";
+
+// The page owns the open row. Closing an editor never changes its draft.
+export component SettingRow inherits VerticalLayout {
+    in property <string> title;
+    in property <string> summary;
+    in property <string> inherited;
+    // Source retention can inherit repository-specific rules instead.
+    in property <string> inherited_summary;
+    in property <string> destination;
+    in property <bool> custom;
+    in property <bool> dirty;
+    in property <bool> editable;
+    // Each picker can inherit independently. Opening the editor changes nothing.
+    in property <bool> per_option;
+    property <bool> offer_customize: root.editable && !root.custom && !root.per_option;
+    in property <bool> can_reset: root.editable;
+    in property <int> index;
+    in-out property <int> selection;
+    out property <bool> expanded: root.selection == root.index;
+    property <bool> link_global: !root.custom && !root.expanded;
+    callback customize();
+    callback reset();
+    callback open_global();
+
+    spacing: Style.card_gap;
+    Rectangle { height: 1px; background: Palette.foreground; opacity: 0.12; }
+    HorizontalLayout {
+        spacing: 6px;
+        min-height: 32px;
+        Text { text: root.title; width: 145px; wrap: word-wrap; font-weight: 700; vertical-alignment: center; }
+        HorizontalLayout {
+            spacing: 4px;
+            horizontal-stretch: 1;
+            Note {
+                text: root.custom ? root.summary + " · Custom"
+                    : root.inherited_summary != "" ? root.inherited_summary
+                    : root.link_global ? root.inherited : root.inherited + " · Global";
+                horizontal-stretch: 0;
+                vertical-alignment: center;
+            }
+            if root.link_global: HorizontalLayout {
+                spacing: 4px;
+                horizontal-stretch: 0;
+                Note { text: "·"; vertical-alignment: center; }
+                TextLink {
+                    text: (root.inherited_summary == "" ? "Global" : root.destination) + " →";
+                    accessible-label: "Open " + root.destination;
+                    clicked => { root.open_global(); }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        if root.dirty: Badge { text: "Unsaved"; tone: Style.warning; }
+        TextLink {
+            width: 100px;
+            min-height: 32px;
+            text: root.expanded ? "Collapse" : !root.editable ? "View" : root.offer_customize ? "Customize" : "Edit";
+            trailing_icon: root.expanded ? @image-url("../icons/chevron-down.svg") : @image-url("../icons/chevron-right.svg");
+            accessible-label: self.text + " " + root.title;
+            clicked => {
+                if (!root.expanded && root.offer_customize) { root.customize(); }
+                root.selection = root.expanded ? 0 : root.index;
+            }
+        }
+    }
+    @children
+    if root.expanded: HorizontalLayout {
+        spacing: 8px;
+        // The pickers and repository rules note already show what is inherited.
+        if !root.per_option && root.inherited_summary == "": Note {
+            text: "Global: " + root.inherited;
+            horizontal-stretch: 0;
+            vertical-alignment: center;
+        }
+        TextLink { text: root.destination + " →"; clicked => { root.open_global(); } }
+        Rectangle { horizontal-stretch: 1; }
+        if root.custom && root.can_reset: TextLink {
+            text: root.inherited_summary == "" ? "Reset to global" : "Reset to repository rules";
+            accessible-label: self.text + " for " + root.title;
+            clicked => { root.reset(); root.selection = 0; }
+        }
+    }
+}

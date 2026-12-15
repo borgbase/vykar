@@ -88,31 +88,37 @@ Background backups follow the [`schedule`](/configuration#schedule) section of t
 - **Overview** shows repositories, sources, schedules and snapshot retention. **Back up all & prune** runs the full cycle, including pruning and compaction when applicable, just like **Back up all & prune** in the tray. **Back up** on an individual row skips pruning and compaction.
 - **Repositories** lists each repository with its own **Summary**, **Snapshots**, **Find files** and **Repository settings** pages. Choose **+ Add repository** to create or connect a local, S3, REST or SFTP repository.
 - **Sources** lists each source and offers **+ Add source**.
-- **Global settings** holds **Defaults**, **Schedule** and **Snapshot retention**: the values every repository and source uses unless it has its own. See [Defaults and overrides](#defaults-and-overrides).
+- **Global settings** includes **Schedule**, **Snapshot retention**, **Exclusions & file handling** and **Passphrase & compression**. See [Global and custom settings](#global-and-custom-settings).
 - **Configuration editor** lets you edit the complete YAML configuration.
 - **Log** shows activity. **App settings** controls startup and background preferences. **Start at login** always starts Vykar in the background. Turn it off to choose the background preference independently.
 
-**Summary** shows the selected repository's schedule and retention rules, marked **Default** when they come from the global settings. **Overview** shows “Varies by repository” when schedules differ. The **Schedule** page indicates when another window or the daemon handles scheduling.
+**Summary** shows the selected repository's schedule and retention rules, marked **Global** when they come from the global settings. **Overview** shows “Varies by repository” when schedules differ. The **Schedule** page indicates when another window or the daemon handles scheduling.
 
 In **Summary**, **Stored data** counts stored chunks once across the repository, including unreferenced chunks until compaction. **Original size** and **Compressed size** on the cards are summed across the repository's snapshots, so data shared between snapshots is counted once per snapshot. In the snapshot tables, **Original size** is the size of that one snapshot before compression and deduplication.
 
-## Defaults and overrides
+## Global and custom settings
 
 The pages under **Global settings** edit the top-level sections of the configuration file:
 
 | Page | Keys | Notes |
 |------|------|-------|
-| Defaults, **Source defaults** | `exclude_patterns`, `exclude_if_present`, `one_file_system`, `git_ignore`, `xattrs` | Apply to every source. |
-| Defaults, **Repository defaults** | `compression`, `encryption` | The passphrase setting changes how Vykar obtains the passphrase, not the passphrase of any repository. Existing data keeps its current compression. |
 | Schedule | `schedule` | Scheduled backups only run while Vykar is running. |
 | Snapshot retention | `retention` | Which snapshots pruning keeps. |
+| Exclusions & file handling | `exclude_patterns`, `exclude_if_present`, `one_file_system`, `git_ignore`, `xattrs` | Apply to every source. |
+| Passphrase & compression | `compression`, `encryption` | The passphrase setting changes how Vykar obtains the passphrase, not the passphrase of any repository. Existing data keeps its current compression. |
 
-A repository or source uses these values until it gets its own. Each setting that can be overridden has a **Use default …** checkbox on the **Repository settings** or source page, with the current default shown below it and a button that opens the page where the default is set. Unchecking it shows the fields for an own value, which is written into that repository's or source's entry; checking it again returns to the default.
+On **Repository settings** and **Source settings**, the **Global or custom settings** card shows each value and where it comes from. Choose **Global →** beside an inherited value to open its global settings page without starting an edit.
+
+Choose **Customize** to override a global value, or **Edit** to change a custom value. For **File handling**, choose **Edit** and set each option independently. Opening the row leaves all three choices unchanged. Switching rows keeps your changes and marks the edited row **Unsaved**.
+
+Choose **Reset to global** to remove a custom setting. When repositories have their own retention rules, choose **Reset to repository rules** to let each repository determine which snapshots to keep. Choose **Save** to apply the reset or **Discard** to undo all unsaved changes on the page.
 
 | Page | Can override |
 |------|--------------|
 | Repository settings | Passphrase, compression, schedule, snapshot retention |
-| Source | Skip list, backup options, snapshot retention |
+| Source settings | Skip list, file handling, snapshot retention |
+
+The **Exclude patterns** card below **Folders** adds patterns for this source. Global patterns still apply. Removing a source pattern leaves the global list unchanged.
 
 A repository's own section replaces the global one as a whole, as described for [per-repository schedules](/configuration#per-repository-schedules).
 
@@ -141,9 +147,9 @@ Selecting a source opens its page. The form edits these keys of the source's ent
 | Folders | `path` / `paths` | At least one folder stays. |
 | Repositories | `repos` | See below. |
 | Exclude patterns | `exclude` | The global `exclude_patterns` also apply. |
-| Skip folders containing | `exclude_if_present` | **Use default skip list**, or an own list that replaces it. An empty own list skips nothing. |
-| Backup options | `one_file_system`, `git_ignore`, `xattrs` | **Use default backup options**, or set each one to on, off or its default. |
-| Snapshot retention | `retention` | **Use default retention rules**, or own rules for this source's snapshots. |
+| Skip folders containing | `exclude_if_present` | A custom list replaces the global list. An empty custom list skips nothing. |
+| File handling | `one_file_system`, `git_ignore`, `xattrs` | Choose **On**, **Off** or **Global** for each option. |
+| Snapshot retention | `retention` | Custom rules for this source take precedence over repository and global rules. |
 
 The label, hooks and command dumps are shown but edited in the **Configuration editor**. The **Back up** button on the source's Overview row backs it up to every repository that includes it.
 

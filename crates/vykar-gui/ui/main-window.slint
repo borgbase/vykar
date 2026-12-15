@@ -222,7 +222,8 @@ export component MainWindow inherits Window {
         : root.current_page == Page.source ? (root.active_source_found ? root.active_source.label + " — Source settings" : "Source settings")
         : root.current_page == Page.advanced ? "Configuration editor"
         : root.current_page == Page.log ? "Log"
-        : root.current_page == Page.defaults ? "Defaults"
+        : root.current_page == Page.exclusions ? "Exclusions & file handling"
+        : root.current_page == Page.passphrase ? "Passphrase & compression"
         : root.current_page == Page.retention ? "Snapshot retention"
         : root.current_page == Page.schedule ? "Schedule"
         : root.current_page == Page.repo_settings ? root.repo_prefix + "Repository settings"
@@ -254,7 +255,7 @@ export component MainWindow inherits Window {
     in-out property <bool> quit_after_save;
     out property <bool> dirty: root.current_page == Page.source ? FormState.sf_dirty
         : root.current_page == Page.repo_settings ? FormState.repo_settings_dirty
-        : root.current_page == Page.defaults ? FormState.defaults_dirty
+        : (root.current_page == Page.exclusions || root.current_page == Page.passphrase) ? FormState.defaults_dirty
         : root.current_page == Page.schedule ? FormState.schedule_dirty
         : root.current_page == Page.retention ? FormState.retention_dirty
         : root.current_page == Page.advanced && root.editor_dirty;
@@ -335,7 +336,7 @@ export component MainWindow inherits Window {
 
             // Sidebar
             Rectangle {
-                width: 220px;
+                width: 250px;
                 background: Palette.background.darker(0.04);
                 opacity: root.setup_active ? 0.5 : 1;
 
@@ -442,12 +443,6 @@ export component MainWindow inherits Window {
                             SideBarSection {
                                 title: "Global settings";
                                 SideBarItem {
-                                    text: "Defaults";
-                                    icon: @image-url("icons/defaults.svg");
-                                    selected: root.current_page == Page.defaults;
-                                    clicked => { root.select_page(Page.defaults); }
-                                }
-                                SideBarItem {
                                     text: "Schedule";
                                     icon: @image-url("icons/calendar.svg");
                                     selected: root.current_page == Page.schedule;
@@ -458,6 +453,18 @@ export component MainWindow inherits Window {
                                     icon: @image-url("icons/archive.svg");
                                     selected: root.current_page == Page.retention;
                                     clicked => { root.select_page(Page.retention); }
+                                }
+                                SideBarItem {
+                                    text: "Exclusions & file handling";
+                                    icon: @image-url("icons/skip.svg");
+                                    selected: root.current_page == Page.exclusions;
+                                    clicked => { root.select_page(Page.exclusions); }
+                                }
+                                SideBarItem {
+                                    text: "Passphrase & compression";
+                                    icon: @image-url("icons/lock.svg");
+                                    selected: root.current_page == Page.passphrase;
+                                    clicked => { root.select_page(Page.passphrase); }
                                 }
                             }
 
@@ -584,7 +591,7 @@ export component MainWindow inherits Window {
 
                 if !root.setup_active && root.current_page == Page.source: SourcePage {
                     policy_target <=> root.policy_target;
-                    open_defaults => { root.select_page(Page.defaults); }
+                    open_exclusions => { root.select_page(Page.exclusions); }
                     open_retention => { root.select_page(Page.retention); }
                     source: root.active_source;
                     found: root.active_source_found;
@@ -613,11 +620,12 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                if !root.setup_active && root.current_page == Page.defaults: DefaultsPage {
+                if !root.setup_active && (root.current_page == Page.exclusions || root.current_page == Page.passphrase): DefaultsPage {
+                    source_defaults: root.current_page == Page.exclusions;
                     editor_dirty: root.editor_dirty;
                     open_advanced => { root.select_page(Page.advanced); }
                     override_clicked(name, is_source) => {
-                        root.policy_target = Page.defaults;
+                        root.policy_target = root.current_page;
                         if (is_source) {
                             root.open_source(name);
                         } else {
@@ -654,7 +662,7 @@ export component MainWindow inherits Window {
 
                 if !root.setup_active && !root.no_repos && root.current_page == Page.repo_settings: RepoSettingsPage {
                     policy_target <=> root.policy_target;
-                    open_defaults => { root.select_page(Page.defaults); }
+                    open_passphrase => { root.select_page(Page.passphrase); }
                     open_retention => { root.select_page(Page.retention); }
                     repo: root.active_repo;
                     editor_dirty: root.editor_dirty;

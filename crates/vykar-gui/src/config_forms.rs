@@ -267,6 +267,10 @@ fn timing(section: &Section<ScheduleView>) -> String {
     if !reason.is_empty() {
         return schedule_raw(&section.view);
     }
+    schedule_brief(&v)
+}
+
+pub(crate) fn schedule_brief(v: &ScheduleValues) -> String {
     if !v.enabled {
         return "Off".into();
     }
@@ -342,7 +346,7 @@ pub(crate) fn seed_source_policy(g: &FormState<'_>, cfg: &EditableConfig, index:
         custom.unwrap_or(&cfg.retention),
         custom.is_none(),
     ));
-    let mut summary = rules(&cfg.retention);
+    let mut summary = String::new();
     let repositories = item
         .and_then(|s| match &s.source {
             SourceView::Rich { repos, .. } => Some(repos.as_slice()),
@@ -354,11 +358,11 @@ pub(crate) fn seed_source_policy(g: &FormState<'_>, cfg: &EditableConfig, index:
         if r.retention.present
             && (repositories.is_empty() || repositories.iter().any(|d| d.text() == label))
         {
-            let _ = write!(summary, "\n{label} · {}", rules(&r.retention));
+            let _ = writeln!(summary, "{label} · {}", rules(&r.retention));
         }
     }
-    if summary.contains('\n') {
-        summary.push_str("\nRepository rules replace the default. Source rules take precedence.")
+    if !summary.is_empty() {
+        summary.push_str("Repository rules replace the global rules. Source rules take precedence.")
     }
     g.set_sf_retention_summary(summary.into());
 }
@@ -798,6 +802,21 @@ mod tests {
         assert_eq!(
             repository_schedule(&v).unwrap().every.as_deref(),
             Some("6h")
+        );
+    }
+
+    #[test]
+    fn schedule_summary_follows_the_draft() {
+        let mut draft = default_schedule();
+        assert_eq!(schedule_brief(&draft), "Off");
+        draft.enabled = true;
+        draft.interval = 6;
+        assert_eq!(schedule_brief(&draft), "Every 6 hours");
+        draft.on_startup = true;
+        draft.jitter = 30;
+        assert_eq!(
+            schedule_brief(&draft),
+            "Every 6 hours · At startup · Up to 30 s delay"
         );
     }
 

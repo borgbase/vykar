@@ -136,11 +136,14 @@ fn wire_config_editor(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
     });
 }
 
-/// Defaults, Retention and Schedule pages: build the typed edit and send it to the worker.
+/// Wire the global settings pages to the worker and format row summaries.
 fn wire_config_forms(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
+    let g = ui.global::<FormState>();
+    g.on_describe_retention(|v| config_forms::retention_brief(&v).into());
+    g.on_describe_schedule(|v| config_forms::schedule_brief(&v).into());
     let tx = app_tx.clone();
     let ui_weak = ui.as_weak();
-    ui.global::<FormState>().on_save_defaults(move || {
+    g.on_save_defaults(move || {
         let Some(ui) = ui_weak.upgrade() else { return };
         let g = ui.global::<FormState>();
         if !may_save_form(&ui, &g, |g, msg| g.set_defaults_error(msg)) {
@@ -160,33 +163,31 @@ fn wire_config_forms(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
         }
     });
     let ui_weak = ui.as_weak();
-    ui.global::<FormState>().on_discard_defaults(move || {
+    g.on_discard_defaults(move || {
         if let Some(ui) = ui_weak.upgrade() {
             crate::defaults::discard(&ui.global::<FormState>());
         }
     });
     let ui_weak = ui.as_weak();
-    ui.global::<FormState>()
-        .on_add_default_pattern(move |marker, text| {
-            if let Some(ui) = ui_weak.upgrade() {
-                crate::defaults::change_list(&ui.global::<FormState>(), marker, |list| {
-                    source_form::add_pattern(list, text.as_str());
-                });
-            }
-        });
+    g.on_add_default_pattern(move |marker, text| {
+        if let Some(ui) = ui_weak.upgrade() {
+            crate::defaults::change_list(&ui.global::<FormState>(), marker, |list| {
+                source_form::add_pattern(list, text.as_str());
+            });
+        }
+    });
     let ui_weak = ui.as_weak();
-    ui.global::<FormState>()
-        .on_remove_default_pattern(move |marker, index| {
-            if let Some(ui) = ui_weak.upgrade() {
-                crate::defaults::change_list(&ui.global::<FormState>(), marker, |list| {
-                    if let Ok(i) = usize::try_from(index)
-                        && i < list.len()
-                    {
-                        list.remove(i);
-                    }
-                });
-            }
-        });
+    g.on_remove_default_pattern(move |marker, index| {
+        if let Some(ui) = ui_weak.upgrade() {
+            crate::defaults::change_list(&ui.global::<FormState>(), marker, |list| {
+                if let Ok(i) = usize::try_from(index)
+                    && i < list.len()
+                {
+                    list.remove(i);
+                }
+            });
+        }
+    });
     let ui_weak = ui.as_weak();
     ui.on_open_repo_settings(move |name| {
         let Some(ui) = ui_weak.upgrade() else { return };
@@ -199,7 +200,7 @@ fn wire_config_forms(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
 
     let tx = app_tx.clone();
     let ui_weak = ui.as_weak();
-    ui.global::<FormState>().on_save_retention(move || {
+    g.on_save_retention(move || {
         let Some(ui) = ui_weak.upgrade() else { return };
         let g = ui.global::<FormState>();
         if !may_save_form(&ui, &g, |g, msg| g.set_retention_error(msg)) {
@@ -221,7 +222,7 @@ fn wire_config_forms(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
 
     let tx = app_tx.clone();
     let ui_weak = ui.as_weak();
-    ui.global::<FormState>().on_save_schedule(move || {
+    g.on_save_schedule(move || {
         let Some(ui) = ui_weak.upgrade() else { return };
         let g = ui.global::<FormState>();
         if !may_save_form(&ui, &g, |g, msg| g.set_schedule_error(msg)) {
@@ -444,6 +445,8 @@ fn pick_folder(
 /// Source page form: Save, Discard, list and repository edits, Remove source.
 fn wire_source_form(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
     let g = ui.global::<FormState>();
+
+    g.on_describe_options(|values| source_form::options_summary(&values).into());
 
     let tx = app_tx.clone();
     let ui_weak = ui.as_weak();

@@ -8,7 +8,7 @@ export component OverrideList inherits SectionCard {
     in property <[ConfigOverride]> items;
     callback open(string, bool);
     title: "Custom settings";
-    icon: @image-url("../icons/defaults.svg");
+    icon: @image-url("../icons/custom.svg");
     for item in root.items: HorizontalLayout {
         spacing: 10px;
         Button {

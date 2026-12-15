@@ -1,4 +1,4 @@
-//! The Defaults form shares the configuration revision and save path with the other forms.
+//! Exclusions & file handling and Passphrase & compression share one defaults form.
 use slint::{Model, ModelRc, SharedString};
 use vykar_core::compress::DEFAULT_ZSTD_LEVEL;
 use vykar_core::config::edit::{
@@ -61,12 +61,12 @@ fn passphrase_scope(cfg: &EditableConfig, names: &[String]) -> String {
         .map(|(index, _)| repo_name(names, index))
         .collect();
     if repos.is_empty() {
-        "You can use this default when adding a repository.".into()
+        "You can use the global passphrase settings when adding a repository.".into()
     } else if custom.is_empty() {
-        "All configured repositories use this default.".into()
+        "All configured repositories use the global passphrase settings.".into()
     } else {
         format!(
-            "{} of {} repositories use this default. Separate passphrase settings apply to {}.",
+            "{} of {} repositories use the global passphrase settings. Custom settings apply to {}.",
             repos.len() - custom.len(),
             repos.len(),
             custom.join(", ")
@@ -78,18 +78,27 @@ fn overrides(cfg: &EditableConfig, names: &[String]) -> Vec<ConfigOverride> {
     let mut items = Vec::new();
     for (i, item) in cfg.sources.items.iter().enumerate() {
         if let SourceView::Rich {
+            exclude,
             exclude_if_present,
             one_file_system,
             git_ignore,
             xattrs,
             ..
         } = &item.source
-            && (exclude_if_present.is_some()
+            && (!exclude.is_empty()
+                || exclude_if_present.is_some()
                 || one_file_system.is_some()
                 || git_ignore.is_some()
                 || xattrs.is_some())
         {
             let mut details = Vec::new();
+            if !exclude.is_empty() {
+                details.push(format!(
+                    "{} additional exclude pattern{}",
+                    exclude.len(),
+                    if exclude.len() == 1 { "" } else { "s" }
+                ));
+            }
             for (name, flag) in [
                 ("Stay on one file system", one_file_system),
                 ("Respect .gitignore files", git_ignore),
@@ -179,20 +188,21 @@ pub(crate) fn seed(g: &FormState<'_>, data: &FormsData) {
     g.set_defaults_compression_readonly(
         repo_settings::readonly_of(&cfg.compression.editability).into(),
     );
-    g.set_defaults_overrides(crate::config_forms::overrides_model(overrides(
-        cfg,
-        &data.repo_names,
-    )));
+    let (sources, repos) = overrides(cfg, &data.repo_names)
+        .into_iter()
+        .partition(|item| item.is_source);
+    g.set_source_overrides(crate::config_forms::overrides_model(sources));
+    g.set_repo_overrides(crate::config_forms::overrides_model(repos));
     let v = values(cfg);
     g.set_defaults(v.clone());
     g.set_defaults_baseline(v);
     let names = patterns(cfg, false);
     g.set_default_pattern_summary(if names.is_empty() {
-        "No default patterns".into()
+        "No global patterns".into()
     } else {
-        format!("Default patterns also apply · {}", names.join(", ")).into()
+        format!("Global patterns also apply · {}", names.join(", ")).into()
     });
-    g.set_default_patterns(string_model(patterns(cfg, false)));
+    g.set_default_patterns(string_model(names));
     g.set_default_markers(string_model(patterns(cfg, true)));
     g.set_default_lists_dirty(false);
 }
@@ -332,6 +342,19 @@ mod tests {
         assert!(scope.starts_with("1 of 2"));
         assert!(scope.contains("second"));
         assert!(!scope.contains("first"));
+    }
+
+    #[test]
+    fn exclusions_alone_appear_in_source_overrides() {
+        let cfg = EditableConfig::parse(
+            "sources:\n  - path: /docs\n    label: docs\n    exclude: ['*.tmp']\n  - path: /other\n",
+        ).unwrap();
+        let rows = overrides(&cfg, &[]);
+        assert_eq!(rows.len(), 1);
+        let row = rows.first().unwrap();
+        assert!(row.is_source);
+        assert_eq!(row.name, "docs");
+        assert_eq!(row.detail, "1 additional exclude pattern");
     }
 
     #[test]

@@ -1,3 +1,4 @@
+import { SettingRow } from "../components/setting_row.slint";
 import { TextLink } from "../components/text_link.slint";
 import { PatternList, RemovableRow } from "../components/pattern_list.slint";
 import { RetentionFields } from "../components/policy.slint";
@@ -10,17 +11,9 @@ import { FormState } from "../components/config_forms.slint";
 import { FormHeader } from "../components/form_header.slint";
 import { AdvancedNote } from "../components/advanced_note.slint";
 
-// Keep the box in sync on Discard and when switching sources.
-component SyncedCheckBox inherits CheckBox {
-    in property <bool> on;
-    checked: root.on;
-    changed on => { self.checked = self.on; }
-}
-
 // Keep the picker in sync on Discard and when switching sources.
 component ModePicker inherits ComboBox {
     in property <bool> first;
-    model: ["Default", "Custom"];
     current-index: root.first ? 0 : 1;
     changed first => { self.current-index = self.first ? 0 : 1; }
 }
@@ -33,7 +26,7 @@ export component SourcePage inherits Rectangle {
     in-out property <Page> policy_target;
     in property <bool> editor_dirty;
     callback open_retention();
-    callback open_defaults();
+    callback open_exclusions();
     callback open_advanced();
     callback open_overview();
 
@@ -41,13 +34,20 @@ export component SourcePage inherits Rectangle {
     property <bool> form_on: root.found && root.forms_ok && FormState.sf_present;
     property <bool> editable: root.form_on && !FormState.any_saving;
 
-    property <bool> excludes_open;
-
-    // Unchecked "Use default backup options" while every option is still at its default.
-    property <bool> options_open;
-    property <bool> options_default: !root.options_open && !root.custom_options;
+    property <int> open_row;
     property <bool> custom_options: FormState.sf_values.one_file_system != 0
         || FormState.sf_values.git_ignore != 0 || FormState.sf_values.xattrs != 0;
+
+    property <bool> target_patterns: root.policy_target == Page.exclusions && FormState.sf_excludes.length > 0;
+    pure function global_options() -> string {
+        if (FormState.sf_options_readonly != "") { return "See Configuration editor"; }
+        return FormState.describe_options({
+            one_file_system: FormState.defaults_baseline.one_file_system ? 1 : 2,
+            git_ignore: FormState.defaults_baseline.git_ignore ? 1 : 2,
+            xattrs: FormState.defaults_baseline.xattrs ? 1 : 2,
+            eip_inherit: true,
+        });
+    }
 
     VerticalBox {
         padding: Style.page_padding;
@@ -59,7 +59,7 @@ export component SourcePage inherits Rectangle {
             can_save: self.dirty && root.editable && !root.editor_dirty;
             saving: FormState.sf_saving;
             save => { FormState.save_source_form(); }
-            discard => { FormState.discard_source_form(); root.options_open = false; }
+            discard => { root.open_row = 0; FormState.discard_source_form(); }
             editor_dirty: root.editor_dirty;
             readonly: FormState.sf_readonly;
             error: FormState.sf_error;
@@ -78,11 +78,7 @@ export component SourcePage inherits Rectangle {
 
         if root.found: scroll := PageScroll {
             property <string> identity: root.source.label;
-            changed identity => {
-                self.content-y = 0px;
-                root.options_open = false;
-                root.excludes_open = false;
-            }
+            changed identity => { self.content-y = 0px; root.open_row = 0; }
             if !root.form_on: SourceDetails {
                 source: root.source;
             }
@@ -117,9 +113,37 @@ export component SourcePage inherits Rectangle {
                 }
             }
 
+            if root.form_on: patterns := SectionCard {
+                title: "Exclude patterns";
+                icon: @image-url("../icons/skip.svg");
+                badge: FormState.sf_excludes_dirty ? "Unsaved" : "";
+                Timer {
+                    running: root.target_patterns;
+                    interval: 1ms;
+                    triggered => {
+                        scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height, -patterns.y));
+                        root.policy_target = Page.home;
+                    }
+                }
+                Note { text: "Exclude additional files and folders from this source."; }
+                PatternList {
+                    items: FormState.sf_excludes;
+                    enabled: root.editable;
+                    placeholder: "e.g. *.tmp";
+                    add(t) => { FormState.sf_add_exclude(t); }
+                    remove(i) => { FormState.sf_remove_exclude(i); }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Note { text: FormState.default_pattern_summary; horizontal-stretch: 1; }
+                    TextLink { text: "Exclusions & file handling →"; clicked => { root.open_exclusions(); } }
+                }
+            }
+
             if root.form_on: SectionCard {
                 title: "Repositories";
                 icon: @image-url("../icons/drive.svg");
+                Note { text: "Choose which repositories should back up this source."; }
                 HorizontalLayout {
                     alignment: start;
                     spacing: 10px;
@@ -161,162 +185,136 @@ export component SourcePage inherits Rectangle {
 
             if root.form_on: GroupBreak { }
 
-            if root.form_on: SectionCard {
-                title: "Exclude patterns";
-                icon: @image-url("../icons/skip.svg");
-                Note { text: "Exclude files and folders by name or pattern."; }
-                if !root.excludes_open: HorizontalLayout {
-                    alignment: start;
-                    TextLink {
-                        text: FormState.sf_excludes.length == 0 ? "Add exclude patterns"
-                            : "Show exclude patterns (" + FormState.sf_excludes.length + ")";
-                        clicked => { root.excludes_open = true; }
-                    }
-                }
-                if root.excludes_open: PatternList {
-                    items: FormState.sf_excludes;
-                    enabled: root.editable;
-                    placeholder: "e.g. *.tmp";
-                    add(t) => { FormState.sf_add_exclude(t); }
-                    remove(i) => { FormState.sf_remove_exclude(i); }
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-                    Note {
-                        text: !root.excludes_open && FormState.default_patterns.length > 0
-                            ? "Default patterns also apply (" + FormState.default_patterns.length + ")"
-                            : FormState.default_pattern_summary;
-                        vertical-alignment: center;
-                    }
-                    TextLink { text: "Defaults"; clicked => { root.open_defaults(); } }
-                }
-            }
-
-            if root.form_on: markers_card := SectionCard {
-                title: "Skip folders containing";
-                icon: @image-url("../icons/marker.svg");
-                badge: !FormState.sf_values.eip_inherit ? "Custom" : "";
+            if root.form_on: settings := SectionCard {
+                title: "Global or custom settings";
+                hint: "Each setting follows Global settings unless you customize it for this source.";
+                icon: @image-url("../icons/settings.svg");
                 Timer {
-                    running: root.policy_target == Page.defaults;
+                    running: root.policy_target != Page.home && !root.target_patterns;
                     interval: 1ms;
                     triggered => {
-                        scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height, -markers_card.y));
+                        root.open_row = root.policy_target == Page.retention ? 3 : !FormState.sf_values.eip_inherit ? 1 : 2;
+                        scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height, -settings.y));
                         root.policy_target = Page.home;
                     }
                 }
-                Note { text: "Skip a folder if it contains any of these files."; }
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-                    CheckBox {
-                        text: "Use default skip list";
-                        checked <=> FormState.sf_values.eip_inherit;
-                        enabled: root.editable;
-                    }
-                    TextLink { text: "Defaults"; clicked => { root.open_defaults(); } }
-                }
-                Note {
-                    text: FormState.sf_eip_global;
-                }
-                if !FormState.sf_values.eip_inherit: PatternList {
-                    items: FormState.sf_eip;
-                    enabled: root.editable;
-                    placeholder: "e.g. .nobackup";
-                    add(t) => { FormState.sf_add_eip(t); }
-                    remove(i) => { FormState.sf_remove_eip(i); }
-                }
-                if !FormState.sf_values.eip_inherit: Note {
-                    text: FormState.sf_eip.length == 0 ? "An empty list skips no folders." : "This list replaces the default list.";
-                }
-            }
 
-            if root.form_on: SectionCard {
-                title: "Backup options";
-                icon: @image-url("../icons/defaults.svg");
-                badge: root.custom_options ? "Custom" : "";
-                HorizontalLayout {
-                    alignment: start;
-                    spacing: 10px;
-                    SyncedCheckBox {
-                        text: "Use default backup options";
-                        on: root.options_default;
-                        enabled: root.editable && FormState.sf_options_readonly == "";
-                        toggled => {
-                            if self.checked {
-                                FormState.sf_values.one_file_system = 0;
-                                FormState.sf_values.git_ignore = 0;
-                                FormState.sf_values.xattrs = 0;
-                            }
-                            root.options_open = !self.checked;
-                        }
-                    }
-                    TextLink { text: "Defaults"; clicked => { root.open_defaults(); } }
-                }
-                if !root.options_default: GridLayout {
-                    spacing: 8px;
-                    Row {
-                        Text { text: "Stay on one file system"; vertical-alignment: center; }
-                        ComboBox {
-                            model: [FormState.sf_ofs_note, "On", "Off"];
-                            current-index <=> FormState.sf_values.one_file_system;
-                            enabled: root.editable && FormState.sf_options_readonly == "";
-                        }
-                    }
-                    Row {
-                        Text { text: "Respect .gitignore files"; vertical-alignment: center; }
-                        ComboBox {
-                            model: [FormState.sf_gi_note, "On", "Off"];
-                            current-index <=> FormState.sf_values.git_ignore;
-                            enabled: root.editable && FormState.sf_options_readonly == "";
-                        }
-                    }
-                    Row {
-                        Text { text: "Back up extended attributes"; vertical-alignment: center; }
-                        ComboBox {
-                            model: [FormState.sf_xattrs_note, "On", "Off"];
-                            current-index <=> FormState.sf_values.xattrs;
-                            enabled: root.editable && FormState.sf_options_readonly == "";
-                        }
-                    }
-                }
-                if FormState.sf_options_readonly != "": AdvancedNote {
-                    text: FormState.sf_options_readonly;
-                    open_advanced => { root.open_advanced(); }
-                }
-            }
-
-            if root.form_on: retention_card := SectionCard {
-                title: "Snapshot retention";
-                icon: @image-url("../icons/archive.svg");
-                badge: !FormState.sf_retention.inherit ? "Custom" : "";
-                Timer {
-                    running: root.policy_target == Page.retention;
-                    interval: 1ms;
-                    triggered => {
-                        scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height, -retention_card.y));
-                        root.policy_target = Page.home;
-                    }
-                }
-                HorizontalLayout {
-                    alignment: start;
-                    spacing: 8px;
-                    CheckBox {
-                        text: "Use default retention rules";
-                        checked <=> FormState.sf_retention.inherit;
-                        enabled: root.editable && FormState.sf_retention.readonly == "";
-                    }
-                    TextLink { text: "Snapshot retention"; clicked => { root.open_retention(); } }
-                }
-                Note { text: "Default · " + FormState.sf_retention_summary; }
-                if FormState.sf_retention.readonly != "": AdvancedNote {
-                    text: FormState.sf_retention.readonly;
-                    open_advanced => { root.open_advanced(); }
-                }
-                if !FormState.sf_retention.inherit && FormState.sf_retention.readonly == "": RetentionFields {
-                    custom: true;
-                    values <=> FormState.sf_retention.value;
+                markers := SettingRow {
+                    index: 1;
+                    dirty: FormState.sf_markers_dirty;
+                    selection <=> root.open_row;
+                    title: "Skip folders containing";
+                    custom: !FormState.sf_values.eip_inherit;
+                    summary: FormState.sf_eip.length == 0 ? "No markers" : FormState.sf_eip[0]
+                        + (FormState.sf_eip.length > 1 ? " and " + (FormState.sf_eip.length - 1) + " more" : "");
+                    inherited: FormState.sf_eip_global;
+                    destination: "Exclusions & file handling";
+                    open_global => { root.open_exclusions(); }
                     editable: root.editable;
+                    customize => { FormState.sf_values.eip_inherit = false; }
+                    reset => {
+                        FormState.sf_values.eip_inherit = true;
+                        FormState.sf_error = "";
+                    }
+                    if markers.expanded: VerticalLayout {
+                        spacing: Style.card_gap;
+                        PatternList {
+                            items: FormState.sf_eip;
+                            enabled: root.editable;
+                            placeholder: "e.g. .nobackup";
+                            add(t) => { FormState.sf_add_eip(t); }
+                            remove(i) => { FormState.sf_remove_eip(i); }
+                        }
+                        Note {
+                            text: FormState.sf_eip.length == 0 ? "An empty list skips no folders." : "This list replaces the global list.";
+                        }
+                    }
+                }
+
+                options := SettingRow {
+                    index: 2;
+                    dirty: FormState.sf_options_dirty;
+                    selection <=> root.open_row;
+                    title: "File handling";
+                    per_option: true;
+                    custom: root.custom_options;
+                    summary: FormState.describe_options(FormState.sf_values);
+                    inherited: root.global_options();
+                    destination: "Exclusions & file handling";
+                    open_global => { root.open_exclusions(); }
+                    editable: root.editable && FormState.sf_options_readonly == "";
+                    reset => {
+                        FormState.sf_values.one_file_system = 0;
+                        FormState.sf_values.git_ignore = 0;
+                        FormState.sf_values.xattrs = 0;
+                        FormState.sf_error = "";
+                    }
+                    if options.expanded: VerticalLayout {
+                        spacing: Style.card_gap;
+                        GridLayout {
+                            spacing: 8px;
+                            Row {
+                                Text { text: "Stay on one file system"; vertical-alignment: center; }
+                                ComboBox {
+                                    model: [FormState.sf_ofs_note, "On", "Off"];
+                                    current-index <=> FormState.sf_values.one_file_system;
+                                    enabled: root.editable && FormState.sf_options_readonly == "";
+                                }
+                            }
+                            Row {
+                                Text { text: "Respect .gitignore files"; vertical-alignment: center; }
+                                ComboBox {
+                                    model: [FormState.sf_gi_note, "On", "Off"];
+                                    current-index <=> FormState.sf_values.git_ignore;
+                                    enabled: root.editable && FormState.sf_options_readonly == "";
+                                }
+                            }
+                            Row {
+                                Text { text: "Back up extended attributes"; vertical-alignment: center; }
+                                ComboBox {
+                                    model: [FormState.sf_xattrs_note, "On", "Off"];
+                                    current-index <=> FormState.sf_values.xattrs;
+                                    enabled: root.editable && FormState.sf_options_readonly == "";
+                                }
+                            }
+                        }
+                        if FormState.sf_options_readonly != "": AdvancedNote {
+                            text: FormState.sf_options_readonly;
+                            open_advanced => { root.open_advanced(); }
+                        }
+                    }
+                }
+
+                retention := SettingRow {
+                    index: 3;
+                    dirty: FormState.sf_retention_dirty;
+                    selection <=> root.open_row;
+                    title: "Snapshot retention";
+                    custom: !FormState.sf_retention.inherit;
+                    summary: FormState.sf_retention.readonly == "" ? FormState.describe_retention(FormState.sf_retention.value) : "See Configuration editor";
+                    inherited: FormState.retention_brief;
+                    inherited_summary: FormState.sf_retention_summary == "" ? "" : "Repository rules apply";
+                    destination: "Snapshot retention";
+                    open_global => { root.open_retention(); }
+                    editable: root.editable && FormState.sf_retention.readonly == "";
+                    customize => { FormState.sf_retention.inherit = false; }
+                    reset => {
+                        FormState.sf_retention.inherit = true;
+                        FormState.sf_error = "";
+                    }
+                    if retention.expanded: VerticalLayout {
+                        spacing: Style.card_gap;
+                        if FormState.sf_retention_summary != "": Note { text: FormState.sf_retention_summary; }
+                        if FormState.sf_retention.readonly != "": AdvancedNote {
+                            text: FormState.sf_retention.readonly;
+                            open_advanced => { root.open_advanced(); }
+                        }
+                        if FormState.sf_retention.readonly == "": RetentionFields {
+                            custom: true;
+                            values <=> FormState.sf_retention.value;
+                            editable: root.editable;
+                        }
+                    }
                 }
             }
 

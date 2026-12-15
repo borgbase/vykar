@@ -61,7 +61,7 @@ export struct RepoSettingsValues {
     comp_level: int,
 }
 
-// Source menu indices are Default, On, Off. The baseline is the last seed.
+// Source menu indices are Global, On, Off. The baseline is the last seed.
 export struct SourceFormValues {
     one_file_system: int,
     git_ignore: int,
@@ -116,7 +116,10 @@ export global FormState {
         || (root.default_passphrase_source == 2 && root.default_passcommand != "");
     out property <bool> defaults_dirty: root.loaded && root.unavailable == "" && (root.default_passphrase_dirty
         || root.default_lists_dirty || root.defaults != root.defaults_baseline);
-    in-out property <[ConfigOverride]> defaults_overrides;
+    in-out property <[ConfigOverride]> source_overrides;
+    in-out property <[ConfigOverride]> repo_overrides;
+    pure callback describe_retention(RetentionValues) -> string;
+    pure callback describe_schedule(ScheduleValues) -> string;
     callback save_defaults();
     callback discard_defaults();
     callback add_default_pattern(/* marker */ bool, string);
@@ -184,11 +187,20 @@ export global FormState {
     in-out property <string> rs_passcommand_baseline;
     in-out property <RepoSettingsValues> repo_settings;
     in-out property <RepoSettingsValues> repo_settings_baseline;
-    out property <bool> repo_settings_dirty: root.rs_schedule_dirty || root.rs_retention_dirty || root.repo_settings != root.repo_settings_baseline
+    out property <bool> rs_passphrase_dirty: root.repo_settings.enc_inherit != root.repo_settings_baseline.enc_inherit
+        || root.repo_settings.enc_source != root.repo_settings_baseline.enc_source
+        || (root.repo_settings.enc_source == 1 && root.rs_passphrase != root.rs_passphrase_baseline)
+        || (root.repo_settings.enc_source == 2 && root.rs_passcommand != root.rs_passcommand_baseline);
+    out property <bool> rs_compression_dirty: root.repo_settings.comp_inherit != root.repo_settings_baseline.comp_inherit
+        || root.repo_settings.comp_algorithm != root.repo_settings_baseline.comp_algorithm
+        || root.repo_settings.comp_level != root.repo_settings_baseline.comp_level;
+    out property <bool> repo_settings_dirty: root.rs_schedule_dirty || root.rs_retention_dirty
+        || root.rs_passphrase_dirty || root.rs_compression_dirty
+        || root.repo_settings.region != root.repo_settings_baseline.region
+        || root.repo_settings.access_key_id != root.repo_settings_baseline.access_key_id
+        || root.repo_settings.allow_insecure_http != root.repo_settings_baseline.allow_insecure_http
         || root.rs_secret_access_key != root.rs_secret_access_key_baseline
-        || root.rs_access_token != root.rs_access_token_baseline
-        || root.rs_passphrase != root.rs_passphrase_baseline
-        || root.rs_passcommand != root.rs_passcommand_baseline;
+        || root.rs_access_token != root.rs_access_token_baseline;
     in-out property <string> repo_settings_error;
     in-out property <bool> repo_settings_saving;
 
@@ -206,7 +218,7 @@ export global FormState {
     }
 
     // Source page form for the selected source. Lists and repository choices
-    // are owned by Rust; sf_lists_dirty says whether they differ from the seed.
+    // are owned by Rust. Track each editable section against its saved values.
     in-out property <bool> sf_present;          // seeded for an editable source
     in-out property <string> sf_readonly;       // "" or why it is read-only
     in-out property <string> sf_label_text;     // the entry's label key ("" = none)
@@ -226,12 +238,18 @@ export global FormState {
     in-out property <string> sf_repos_mode;
     in-out property <string> sf_repos_readonly;
     in-out property <string> sf_remove_readonly;
-    in-out property <bool> sf_lists_dirty;
+    in-out property <bool> sf_lists_dirty; // folders or repository choices
+    in-out property <bool> sf_excludes_dirty;
     in-out property <bool> sf_eip_dirty; // only relevant while the custom list applies
     in-out property <SourceFormValues> sf_values;
     in-out property <SourceFormValues> sf_baseline;
-    out property <bool> sf_dirty: root.sf_retention_dirty || root.sf_values != root.sf_baseline || root.sf_lists_dirty
+    out property <bool> sf_markers_dirty: root.sf_values.eip_inherit != root.sf_baseline.eip_inherit
         || (!root.sf_values.eip_inherit && root.sf_eip_dirty);
+    out property <bool> sf_options_dirty: root.sf_values.one_file_system != root.sf_baseline.one_file_system
+        || root.sf_values.git_ignore != root.sf_baseline.git_ignore || root.sf_values.xattrs != root.sf_baseline.xattrs;
+    out property <bool> sf_dirty: root.sf_retention_dirty || root.sf_options_dirty || root.sf_markers_dirty
+        || root.sf_lists_dirty || root.sf_excludes_dirty;
+    pure callback describe_options(SourceFormValues) -> string;
     in-out property <string> sf_error;
     in-out property <bool> sf_saving;
     in-out property <bool> sf_picking;          // the folder dialog is open

@@ -36,7 +36,7 @@ export component RetentionPage inherits Rectangle {
 
         if FormState.loaded && FormState.unavailable == "": PageScroll {
             SectionCard {
-                title: "Default retention rules";
+                title: "Global retention rules";
                 icon: @image-url("../icons/archive.svg");
                 Text {
                     text: "Pruning deletes snapshots outside these rules. It runs during scheduled backups, with Back up all & prune and when you choose Prune on the Snapshots page. Backing up one source or repository skips pruning.";

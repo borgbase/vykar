@@ -132,13 +132,13 @@ fn setup_passphrase(
         let enc = &repo.config.encryption;
         if enc.passphrase.is_none() && enc.passcommand.is_none() {
             return Err(
-                "No default passphrase is configured. Go back and enter a passphrase.".into(),
+                "No global passphrase is configured. Go back and enter a passphrase.".into(),
             );
         }
         vykar_core::app::passphrase::configured_passphrase(&repo.config)
             .ok()
             .flatten()
-            .ok_or("Could not obtain the default passphrase. Check the command in Defaults or go back and enter a passphrase.")?
+            .ok_or("Could not obtain the global passphrase. Check the command in Passphrase & compression or go back and enter a passphrase.")?
     };
     if pass.is_empty() {
         return Err("The passphrase is empty. Go back and enter a passphrase.".into());

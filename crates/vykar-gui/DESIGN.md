@@ -15,14 +15,15 @@ deserves space and which action, if any, deserves emphasis.
 | Repository summary | What does this repository contain, and how recent are its snapshots? |
 | Snapshots and Find files | Which snapshot or file do I want to recover? |
 | Source and Repository settings | What am I backing up, and where does it go? |
-| Defaults | Which settings apply across sources and repositories, and who overrides them? |
+| Exclusions & file handling | Which files and folders should sources back up? |
+| Passphrase & compression | How do repositories get their passphrases and compress new data? |
 | Schedule and Snapshot retention | When do backups run, and which snapshots do I keep? |
 | Configuration editor | How do I inspect or edit the full configuration? |
 | Log | What happened during an operation? |
 | App settings | How does the desktop app behave? |
 
 Use **progressive disclosure**. Show a source's name and destinations on
-Overview. Show its exclusions and options on the source page. Keep specialist
+Overview. Show its exclusions and file handling settings on the source page. Keep specialist
 settings available through the configuration editor. Add a form control when
 it supports a common task, makes an important capability discoverable or
 prevents a likely mistake.
@@ -32,11 +33,21 @@ prevents a likely mistake.
 - Name the selected repository or source in the page heading. Keep global
   actions in the page header and actions for individual items beside them.
 - Show the effective value and where it comes from. For example, “Every 6 hours
-  · Default” or “Every 12 hours · Custom”. Explain which
+  · Global” or “Every 12 hours · Custom”. Explain which
   repositories or sources override a global rule.
-- Keep inherited values visible while editing a custom setting. Use a
-  **Use default …** checkbox to resume inheritance, including when a custom
-  value matches the default.
+- Keep inherited values visible while editing a custom setting. On Repository
+  settings and Source settings, group overrides under **Global or custom settings**.
+  Show **Customize** for global values and **Edit** for custom ones. The
+  **File handling** row uses **Edit** because each option inherits independently.
+  Opening the pickers leaves the source unchanged. Preserve edits when
+  switching rows and mark changed rows **Unsaved**. On a collapsed
+  row, **Global →** opens the global page without starting an edit. In the
+  expanded row, use the page name. Omit the global value when the pickers
+  already show it or repository rules apply.
+  **Reset to global** collapses the row and restores inheritance for that
+  setting on Save. Use **Reset to repository rules** when repository retention
+  rules apply. Keep source exclusions beside **Folders** because they add to
+  the global patterns.
   Link each exception to its source or repository and summarize its effect.
   For credentials, describe only the method.
 - Use **Back up** for a single repository or source. Explain that a source
@@ -79,6 +90,7 @@ snapshots to keep.” Explain pruning where deletion matters.
 Use sentence case for headings and controls. Use verbs for actions and nouns
 for destinations. Write “Back up” for the action and “backup” for the noun.
 Use the same label in the sidebar, page heading and links to that page.
+For the compact **Global →** link, include the page name in its accessible label.
 Keep configuration keys available where useful for editing YAML.
 
 ## Make editing predictable

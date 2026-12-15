@@ -38,7 +38,7 @@ export component SchedulePage inherits Rectangle {
 
         if FormState.loaded && FormState.unavailable == "": PageScroll {
             SectionCard {
-                title: "Default schedule";
+                title: "Global schedule";
                 icon: @image-url("../icons/calendar.svg");
                 ScheduleFields {
                     values <=> FormState.schedule;

@@ -206,14 +206,14 @@ export component PassphraseStep inherits VerticalLayout {
     }
 
     if FormState.saved_passphrase_source != 0: CheckBox {
-        text: "Use default passphrase settings";
+        text: "Use global passphrase settings";
         checked <=> FormState.ar_inherit_passphrase;
         enabled: root.inputs_enabled;
     }
     if FormState.ar_inherit_passphrase: Note {
         text: (FormState.saved_passphrase_source == 2
-            ? "Vykar will run the command saved in Defaults."
-            : "Vykar will use the passphrase saved in Defaults.")
+            ? "Vykar will run the command saved in Passphrase & compression."
+            : "Vykar will use the passphrase saved in Passphrase & compression.")
             + (FormState.ar_target == 1 ? " Keep a separate copy of the passphrase somewhere safe." : "");
     }
     if !FormState.ar_inherit_passphrase: HorizontalLayout {

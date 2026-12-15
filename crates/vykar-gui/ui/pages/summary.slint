@@ -213,7 +213,7 @@ export component SummaryPage inherits Rectangle {
                 accessible-label: "Edit schedule";
                 clicked => { root.schedule_clicked(); }
             }
-            if FormState.rs_present && root.repo.schedule != "—": Badge { text: FormState.rs_schedule.saved_inherit ? "Default" : "Custom"; }
+            if FormState.rs_present && root.repo.schedule != "—": Badge { text: FormState.rs_schedule.saved_inherit ? "Global" : "Custom"; }
             Rectangle { horizontal-stretch: 1; }
         }
 
@@ -232,7 +232,7 @@ export component SummaryPage inherits Rectangle {
                 accessible-label: "Edit snapshot retention";
                 clicked => { root.retention_clicked(); }
             }
-            Badge { text: FormState.rs_retention.saved_inherit ? "Default" : "Custom"; }
+            Badge { text: FormState.rs_retention.saved_inherit ? "Global" : "Custom"; }
             Rectangle { horizontal-stretch: 1; }
         }
 

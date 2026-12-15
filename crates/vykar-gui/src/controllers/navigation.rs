@@ -59,7 +59,7 @@ fn page_saving(ui: &MainWindow) -> bool {
             g.get_repo_settings_saving()
                 && ui_state::saving_repo() == ui_state::current_repo_name(ui)
         }
-        Page::Defaults => g.get_defaults_saving(),
+        Page::Exclusions | Page::Passphrase => g.get_defaults_saving(),
         Page::Schedule => g.get_schedule_saving(),
         Page::Retention => g.get_retention_saving(),
         Page::Advanced => g.get_editor_saving(),
@@ -184,8 +184,8 @@ pub(crate) fn wire(ui: &MainWindow) {
             (Page::Source, false) => g.invoke_discard_source_form(),
             (Page::RepoSettings, true) => g.invoke_save_repo_settings(),
             (Page::RepoSettings, false) => g.invoke_discard_repo_settings(),
-            (Page::Defaults, true) => g.invoke_save_defaults(),
-            (Page::Defaults, false) => g.invoke_discard_defaults(),
+            (Page::Exclusions | Page::Passphrase, true) => g.invoke_save_defaults(),
+            (Page::Exclusions | Page::Passphrase, false) => g.invoke_discard_defaults(),
             (Page::Schedule, true) => g.invoke_save_schedule(),
             (Page::Schedule, false) => g.invoke_discard_schedule(),
             (Page::Retention, true) => g.invoke_save_retention(),

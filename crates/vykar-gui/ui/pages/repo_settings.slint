@@ -1,9 +1,9 @@
-import { TextLink } from "../components/text_link.slint";
+import { SettingRow } from "../components/setting_row.slint";
 import { CompressionFields, PassphraseSourceBox } from "../components/compression.slint";
 import { RetentionFields, ScheduleFields } from "../components/policy.slint";
 import { Page } from "../components/types.slint";
 import { Note, Style, PageScroll, GroupBreak, SectionCard } from "../components/style.slint";
-import { VerticalBox, HorizontalBox, Button, CheckBox, LineEdit } from "std-widgets.slint";
+import { VerticalBox, Button, CheckBox, LineEdit } from "std-widgets.slint";
 import { RepoInfo } from "../components/types.slint";
 import { FormState } from "../components/config_forms.slint";
 import { FormHeader } from "../components/form_header.slint";
@@ -18,7 +18,7 @@ export component RepoSettingsPage inherits Rectangle {
     in property <bool> operation_busy;
     callback open_schedule();
     callback open_retention();
-    callback open_defaults();
+    callback open_passphrase();
     callback open_advanced();
     callback view_log();
     callback retry_clicked();
@@ -32,6 +32,7 @@ export component RepoSettingsPage inherits Rectangle {
     property <bool> encryption_editable: root.editable && FormState.rs_encryption_readonly == "";
     property <bool> compression_editable: root.editable && FormState.rs_compression_readonly == "";
 
+    property <int> open_row;
     VerticalBox {
         padding: Style.page_padding;
         spacing: Style.section_gap;
@@ -42,7 +43,7 @@ export component RepoSettingsPage inherits Rectangle {
             can_save: self.dirty && root.editable && !root.editor_dirty;
             saving: FormState.repo_settings_saving;
             save => { FormState.save_repo_settings(); }
-            discard => { FormState.discard_repo_settings(); }
+            discard => { root.open_row = 0; FormState.discard_repo_settings(); }
             editor_dirty: root.editor_dirty;
             readonly: FormState.rs_entry_readonly;
             error: FormState.repo_settings_error;
@@ -64,7 +65,7 @@ export component RepoSettingsPage inherits Rectangle {
 
         scroll := PageScroll {
             property <string> identity: root.repo.name;
-            changed identity => { self.content-y = 0px; }
+            changed identity => { self.content-y = 0px; root.open_row = 0; }
             if root.forms_ok: SectionCard {
                 title: "Location";
                 icon: @image-url("../icons/drive.svg");
@@ -135,160 +136,179 @@ export component RepoSettingsPage inherits Rectangle {
 
             if root.forms_ok: GroupBreak { }
 
-            if root.forms_ok: passphrase_card := SectionCard {
-                title: "Passphrase";
-                icon: @image-url("../icons/lock.svg");
-                badge: FormState.repo_settings.enc_inherit ? "" : "Custom";
+            if root.forms_ok: settings := SectionCard {
+                title: "Global or custom settings";
+                hint: "Each setting follows Global settings unless you customize it for this repository.";
+                icon: @image-url("../icons/settings.svg");
                 Timer {
-                    running: root.policy_target == Page.defaults;
+                    running: root.policy_target != Page.home;
                     interval: 1ms;
                     triggered => {
-                        scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height, -passphrase_card.y));
+                        root.open_row = root.policy_target == Page.schedule ? 3 : root.policy_target == Page.retention ? 4
+                            : !FormState.repo_settings.enc_inherit ? 1 : 2;
+                        scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height, -settings.y));
                         root.policy_target = Page.home;
                     }
                 }
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-                    CheckBox {
-                        text: "Use default passphrase";
-                        checked <=> FormState.repo_settings.enc_inherit;
-                        enabled: root.encryption_editable
-                            && (FormState.rs_enc_inheritable || FormState.repo_settings.enc_inherit);
-                    }
-                    TextLink { text: "Defaults"; clicked => { root.open_defaults(); } }
-                }
-                Note {
-                    text: "Default · " + FormState.rs_enc_inherited;
-                }
-                if !FormState.repo_settings.enc_inherit && !FormState.rs_enc_inheritable: Note {
-                    text: "This repository has custom encryption settings. Review them in the Configuration editor before using the default passphrase settings.";
-                }
-                if !FormState.repo_settings.enc_inherit: HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-                    Text { text: "Passphrase"; vertical-alignment: center; }
-                    PassphraseSourceBox {
-                        current-index <=> FormState.repo_settings.enc_source;
-                        enabled: root.encryption_editable;
-                    }
-                }
-                if !FormState.repo_settings.enc_inherit && FormState.repo_settings.enc_source == 1: LineEdit {
-                    text <=> FormState.rs_passphrase;
-                    input-type: password;
-                    enabled: root.encryption_editable;
-                }
-                if !FormState.repo_settings.enc_inherit && FormState.repo_settings.enc_source == 2: LineEdit {
-                    text <=> FormState.rs_passcommand;
-                    placeholder-text: "e.g. pass show vykar";
-                    enabled: root.encryption_editable;
-                }
-                Note {
-                    text: "Choose how Vykar gets the existing passphrase. If it’s incorrect, you’ll see an error here after saving.";
-                }
-                if FormState.rs_encryption_readonly != "": AdvancedNote {
-                    text: FormState.rs_encryption_readonly;
-                    open_advanced => { root.open_advanced(); }
-                }
-            }
 
-            if root.forms_ok: SectionCard {
-                title: "Compression";
-                icon: @image-url("../icons/compress.svg");
-                badge: FormState.repo_settings.comp_inherit ? "" : "Custom";
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-                    CheckBox {
-                        text: "Use default compression";
-                        checked <=> FormState.repo_settings.comp_inherit;
-                        enabled: root.compression_editable;
+                passphrase := SettingRow {
+                    index: 1;
+                    selection <=> root.open_row;
+                    title: "Passphrase";
+                    dirty: FormState.rs_passphrase_dirty;
+                    custom: !FormState.repo_settings.enc_inherit;
+                    property <bool> needs_passphrase: root.encryption_editable && FormState.repo_settings.enc_source == 1
+                        && FormState.rs_passphrase == "";
+                    summary: self.needs_passphrase ? "Passphrase required"
+                        : FormState.repo_settings.enc_source == 0 ? "Ask when needed"
+                        : FormState.repo_settings.enc_source == 1 ? "Stored in the configuration file" : "From a command";
+                    inherited: FormState.rs_enc_inherited;
+                    destination: "Passphrase & compression";
+                    open_global => { root.open_passphrase(); }
+                    editable: root.encryption_editable;
+                    can_reset: root.encryption_editable && (FormState.rs_enc_inheritable || FormState.repo_settings_baseline.enc_inherit);
+                    customize => { FormState.repo_settings.enc_inherit = false; }
+                    reset => {
+                        FormState.repo_settings.enc_inherit = true;
+                        FormState.repo_settings.enc_source = FormState.repo_settings_baseline.enc_source;
+                        FormState.rs_passphrase = FormState.rs_passphrase_baseline;
+                        FormState.rs_passcommand = FormState.rs_passcommand_baseline;
+                        FormState.repo_settings_error = "";
                     }
-                    TextLink { text: "Defaults"; clicked => { root.open_defaults(); } }
+                    if passphrase.expanded: VerticalLayout {
+                        spacing: Style.card_gap;
+                        if !FormState.repo_settings_baseline.enc_inherit && !FormState.rs_enc_inheritable: Note {
+                            text: "This repository has custom encryption settings. Review them in the Configuration editor before using the global passphrase settings.";
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            Text { text: "Passphrase"; vertical-alignment: center; }
+                            PassphraseSourceBox {
+                                current-index <=> FormState.repo_settings.enc_source;
+                                enabled: root.encryption_editable;
+                            }
+                        }
+                        if FormState.repo_settings.enc_source == 1: LineEdit {
+                            text <=> FormState.rs_passphrase;
+                            input-type: password;
+                            placeholder-text: "Passphrase";
+                            enabled: root.encryption_editable;
+                        }
+                        if FormState.repo_settings.enc_source == 2: LineEdit {
+                            text <=> FormState.rs_passcommand;
+                            placeholder-text: "e.g. pass show vykar";
+                            enabled: root.encryption_editable;
+                        }
+                        Note {
+                            text: passphrase.needs_passphrase && FormState.repo_settings_baseline.enc_inherit
+                                ? "Vykar doesn’t copy the global passphrase. Enter this repository’s existing passphrase or choose Reset to global."
+                                : passphrase.needs_passphrase ? "Enter this repository’s existing passphrase before saving."
+                                : "Choose how Vykar gets the existing passphrase. If it’s incorrect, you’ll see an error here after saving.";
+                        }
+                        if FormState.rs_encryption_readonly != "": AdvancedNote {
+                            text: FormState.rs_encryption_readonly;
+                            open_advanced => { root.open_advanced(); }
+                        }
+                    }
                 }
-                Note {
-                    text: "Default · " + FormState.rs_comp_inherited;
-                }
-                if !FormState.repo_settings.comp_inherit: CompressionFields {
-                    algorithm <=> FormState.repo_settings.comp_algorithm;
-                    level <=> FormState.repo_settings.comp_level;
-                    enabled: root.compression_editable;
-                }
-                Note {
-                    text: "Existing data keeps its current compression.";
-                }
-                if FormState.rs_compression_readonly != "": AdvancedNote {
-                    text: FormState.rs_compression_readonly;
-                    open_advanced => { root.open_advanced(); }
-                }
-            }
 
-            if root.forms_ok: schedule_card := SectionCard {
-                title: "Schedule";
-                icon: @image-url("../icons/calendar.svg");
-                badge: FormState.rs_schedule.inherit ? "" : "Custom";
-                Timer {
-                    running: root.policy_target == Page.schedule;
-                    interval: 1ms;
-                    triggered => {
-                        scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height, -schedule_card.y));
-                        root.policy_target = Page.home;
+                compression := SettingRow {
+                    index: 2;
+                    selection <=> root.open_row;
+                    title: "Compression";
+                    dirty: FormState.rs_compression_dirty;
+                    custom: !FormState.repo_settings.comp_inherit;
+                    summary: FormState.rs_compression_readonly != "" ? "See Configuration editor"
+                        : FormState.repo_settings.comp_algorithm == 1 ? "none"
+                        : FormState.repo_settings.comp_algorithm == 2 ? "lz4"
+                        : (FormState.repo_settings.comp_algorithm == 0 ? "auto, " : "") + "zstd level " + FormState.repo_settings.comp_level;
+                    inherited: FormState.rs_comp_inherited;
+                    destination: "Passphrase & compression";
+                    open_global => { root.open_passphrase(); }
+                    editable: root.compression_editable;
+                    customize => { FormState.repo_settings.comp_inherit = false; }
+                    reset => {
+                        FormState.repo_settings.comp_inherit = true;
+                        FormState.repo_settings.comp_algorithm = FormState.repo_settings_baseline.comp_algorithm;
+                        FormState.repo_settings.comp_level = FormState.repo_settings_baseline.comp_level;
+                        FormState.repo_settings_error = "";
+                    }
+                    if compression.expanded: VerticalLayout {
+                        spacing: Style.card_gap;
+                        CompressionFields {
+                            algorithm <=> FormState.repo_settings.comp_algorithm;
+                            level <=> FormState.repo_settings.comp_level;
+                            enabled: root.compression_editable;
+                        }
+                        Note {
+                            text: "Existing data keeps its current compression.";
+                        }
+                        if FormState.rs_compression_readonly != "": AdvancedNote {
+                            text: FormState.rs_compression_readonly;
+                            open_advanced => { root.open_advanced(); }
+                        }
                     }
                 }
-                HorizontalLayout {
-                    alignment: start;
-                    spacing: 8px;
-                    CheckBox {
-                        text: "Use default schedule";
-                        checked <=> FormState.rs_schedule.inherit;
-                        enabled: root.editable && FormState.rs_schedule.readonly == ""
-                            && FormState.rs_schedule.value.mode == 0;
-                    }
-                    TextLink { text: "Schedule"; clicked => { root.open_schedule(); } }
-                }
-                Note { text: "Default · " + FormState.default_schedule_brief; }
-                if FormState.rs_schedule.readonly != "": AdvancedNote {
-                    text: FormState.rs_schedule.readonly;
-                    open_advanced => { root.open_advanced(); }
-                }
-                if !FormState.rs_schedule.inherit && FormState.rs_schedule.readonly == "": ScheduleFields {
-                    values <=> FormState.rs_schedule.value;
-                    open_advanced => { root.open_advanced(); }
-                    editable: root.editable;
-                }
-            }
 
-            if root.forms_ok: retention_card := SectionCard {
-                title: "Snapshot retention";
-                icon: @image-url("../icons/archive.svg");
-                badge: FormState.rs_retention.inherit ? "" : "Custom";
-                Timer {
-                    running: root.policy_target == Page.retention;
-                    interval: 1ms;
-                    triggered => {
-                        scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height, -retention_card.y));
-                        root.policy_target = Page.home;
+                schedule := SettingRow {
+                    index: 3;
+                    selection <=> root.open_row;
+                    title: "Schedule";
+                    dirty: FormState.rs_schedule_dirty;
+                    custom: !FormState.rs_schedule.inherit;
+                    summary: FormState.rs_schedule.readonly == "" ? FormState.describe_schedule(FormState.rs_schedule.value) : "See Configuration editor";
+                    inherited: FormState.default_schedule_brief;
+                    destination: "Schedule";
+                    open_global => { root.open_schedule(); }
+                    editable: root.editable && FormState.rs_schedule.readonly == "" && FormState.rs_schedule.value.mode == 0;
+                    customize => { FormState.rs_schedule.inherit = false; }
+                    reset => {
+                        FormState.rs_schedule.inherit = true;
+                        FormState.repo_settings_error = "";
+                    }
+                    if schedule.expanded: VerticalLayout {
+                        spacing: Style.card_gap;
+                        if FormState.rs_schedule.readonly != "": AdvancedNote {
+                            text: FormState.rs_schedule.readonly;
+                            open_advanced => { root.open_advanced(); }
+                        }
+                        if FormState.rs_schedule.readonly == "": ScheduleFields {
+                            values <=> FormState.rs_schedule.value;
+                            open_advanced => { root.open_advanced(); }
+                            editable: root.editable;
+                        }
                     }
                 }
-                HorizontalLayout {
-                    alignment: start;
-                    spacing: 8px;
-                    CheckBox {
-                        text: "Use default retention rules";
-                        checked <=> FormState.rs_retention.inherit;
-                        enabled: root.editable && FormState.rs_retention.readonly == "";
+
+                retention := SettingRow {
+                    index: 4;
+                    selection <=> root.open_row;
+                    title: "Snapshot retention";
+                    dirty: FormState.rs_retention_dirty;
+                    custom: !FormState.rs_retention.inherit;
+                    summary: FormState.rs_retention.readonly == "" ? FormState.describe_retention(FormState.rs_retention.value) : "See Configuration editor";
+                    inherited: FormState.retention_brief;
+                    destination: "Snapshot retention";
+                    open_global => { root.open_retention(); }
+                    editable: root.editable && FormState.rs_retention.readonly == "";
+                    customize => { FormState.rs_retention.inherit = false; }
+                    reset => {
+                        FormState.rs_retention.inherit = true;
+                        FormState.repo_settings_error = "";
                     }
-                    TextLink { text: "Snapshot retention"; clicked => { root.open_retention(); } }
-                }
-                Note { text: "Default · " + FormState.retention_brief; }
-                if FormState.rs_retention.readonly != "": AdvancedNote {
-                    text: FormState.rs_retention.readonly;
-                    open_advanced => { root.open_advanced(); }
-                }
-                if !FormState.rs_retention.inherit && FormState.rs_retention.readonly == "": RetentionFields {
-                    custom: true;
-                    values <=> FormState.rs_retention.value;
-                    editable: root.editable;
+                    if retention.expanded: VerticalLayout {
+                        spacing: Style.card_gap;
+                        if FormState.rs_retention.readonly != "": AdvancedNote {
+                            text: FormState.rs_retention.readonly;
+                            open_advanced => { root.open_advanced(); }
+                        }
+                        if FormState.rs_retention.readonly == "": RetentionFields {
+                            custom: true;
+                            values <=> FormState.rs_retention.value;
+                            editable: root.editable;
+                        }
+                    }
                 }
             }
 

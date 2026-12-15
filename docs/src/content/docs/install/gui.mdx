@@ -92,7 +92,7 @@ Background backups follow the [`schedule`](/configuration#schedule) section of t
 - **Configuration editor** lets you edit the complete YAML configuration.
 - **Log** shows activity. **App settings** controls startup and background preferences. **Start at login** always starts Vykar in the background. Turn it off to choose the background preference independently.
 
-**Summary** shows the selected repository's schedule and retention rules, marked **Global** when they come from the global settings. **Overview** shows “Varies by repository” when schedules differ. The **Schedule** page indicates when another window or the daemon handles scheduling.
+**Summary** shows the selected repository's schedule and retention rules, marked **Global** when they come from the global settings. **Overview** shows the global schedule. If any repositories use custom schedules, their count appears on the next line. The **Schedule** page indicates when another window or the daemon handles scheduling.
 
 In **Summary**, **Stored data** counts stored chunks once across the repository, including unreferenced chunks until compaction. **Original size** and **Compressed size** on the cards are summed across the repository's snapshots, so data shared between snapshots is counted once per snapshot. In the snapshot tables, **Original size** is the size of that one snapshot before compression and deduplication.
 

@@ -114,7 +114,6 @@ export component HomePage inherits Rectangle {
     in property <[SourceInfo]> source_model;
     in property <[string]> sources_pending;
     in property <string> config_path;
-    in property <string> schedule_brief;
     in property <bool> operation_busy;
     callback open_repo(int);
     callback open_source(/* label */ string);
@@ -254,8 +253,10 @@ export component HomePage inherits Rectangle {
                         icon: @image-url("../icons/calendar.svg");
                         automation: true;
                         name: "Schedule";
-                        status: root.schedule_brief;
-                        note: FormState.schedule_overrides.length == 0 ? ""
+                        status: !FormState.loaded ? "Loading…"
+                            : FormState.unavailable != "" ? "The configuration could not be read."
+                            : FormState.default_schedule_brief;
+                        note: !FormState.loaded || FormState.unavailable != "" || FormState.schedule_overrides.length == 0 ? ""
                             : FormState.schedule_overrides.length == 1 ? "1 repository uses a custom schedule"
                             : FormState.schedule_overrides.length + " repositories use custom schedules";
                         open => { root.open_schedule(); }

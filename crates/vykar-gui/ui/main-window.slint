@@ -515,7 +515,6 @@ export component MainWindow inherits Window {
                     source_model: root.source_model;
                     sources_pending: FormState.sources_pending;
                     config_path: root.config_path;
-                    schedule_brief: root.schedule_description;
                     operation_busy: root.operation_busy;
                     open_repo(i) => { root.select_repo_and_page(i, Page.summary); }
                     open_source(label) => { root.open_source(label); }

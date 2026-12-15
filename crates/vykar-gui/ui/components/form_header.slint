@@ -1,3 +1,5 @@
+import { AdvancedNote } from "advanced_note.slint";
+import { TextLink } from "text_link.slint";
 import { FormState } from "config_forms.slint";
 import { Style, PageTitle, Badge } from "style.slint";
 import { HorizontalBox, Button } from "std-widgets.slint";
@@ -62,10 +64,9 @@ export component FormHeader inherits VerticalLayout {
                 wrap: word-wrap;
                 horizontal-stretch: 1;
             }
-            TouchArea {
-                mouse-cursor: pointer;
+            TextLink {
+                text: "Open Configuration editor";
                 clicked => { root.open_advanced(); }
-                Text { text: "Open Configuration editor"; color: Style.link; }
             }
         }
         if FormState.loaded && FormState.unavailable == "" && root.editor_dirty && !FormState.editor_saving: Text {
@@ -75,19 +76,9 @@ export component FormHeader inherits VerticalLayout {
         }
         if FormState.loaded && FormState.unavailable == "" && root.readonly != "": VerticalLayout {
             spacing: 2px;
-            HorizontalLayout {
-                spacing: 6px;
-                Text {
-                    text: root.readonly;
-                    color: Style.secondary;
-                    wrap: word-wrap;
-                    horizontal-stretch: 1;
-                }
-                TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.open_advanced(); }
-                    Text { text: "Open Configuration editor"; color: Style.link; }
-                }
+            AdvancedNote {
+                text: root.readonly;
+                open_advanced => { root.open_advanced(); }
             }
             if root.raw != "": Text {
                 text: root.raw;

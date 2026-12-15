@@ -232,10 +232,14 @@ pub(crate) fn run_worker(
                 snapshot_names,
             } => actions::handle_delete_snapshots(&mut ctx, repo_name, snapshot_names),
             AppCommand::PruneRepo { repo_name } => actions::handle_prune_repo(&mut ctx, repo_name),
+            AppCommand::VerifyData { repo_name } => {
+                actions::handle_verify_data(&mut ctx, repo_name)
+            }
             AppCommand::FindFiles {
+                generation,
                 repo_name,
                 name_pattern,
-            } => actions::handle_find_files(&mut ctx, repo_name, name_pattern),
+            } => actions::handle_find_files(&mut ctx, repo_name, name_pattern, generation),
             AppCommand::OpenConfigFile => config_cmds::handle_open_config_file(&ctx),
             AppCommand::ReloadConfig => config_cmds::handle_reload_config(&mut ctx),
             AppCommand::SwitchConfig => config_cmds::handle_switch_config(&mut ctx),

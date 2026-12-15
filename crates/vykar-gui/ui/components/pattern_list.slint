@@ -1,4 +1,23 @@
+import { StripedRow } from "style.slint";
 import { Button, LineEdit } from "std-widgets.slint";
+
+export component RemovableRow inherits StripedRow {
+    in property <string> text;
+    in property <string> remove_label: "Remove " + root.text;
+    in property <bool> enabled;
+    callback remove();
+    HorizontalLayout {
+        spacing: 8px;
+        padding-left: 6px;
+        Text { text: root.text; wrap: char-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+        Button {
+            text: "Remove";
+            accessible-label: root.remove_label;
+            enabled: root.enabled;
+            clicked => { root.remove(); }
+        }
+    }
+}
 
 // A list of strings with Remove per row and a line edit to add one.
 export component PatternList inherits VerticalLayout {
@@ -9,15 +28,11 @@ export component PatternList inherits VerticalLayout {
     callback remove(int);
     property <string> input;
     spacing: 4px;
-    for item[i] in root.items: HorizontalLayout {
-        spacing: 8px;
-        Text { text: item; wrap: char-wrap; vertical-alignment: center; horizontal-stretch: 1; }
-        Button {
-            text: "Remove";
-            accessible-label: "Remove " + item;
-            enabled: root.enabled;
-            clicked => { root.remove(i); }
-        }
+    for item[i] in root.items: RemovableRow {
+        row_index: i;
+        text: item;
+        enabled: root.enabled;
+        remove => { root.remove(i); }
     }
     HorizontalLayout {
         spacing: 8px;

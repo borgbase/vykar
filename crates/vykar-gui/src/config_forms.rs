@@ -213,29 +213,23 @@ pub(crate) fn schedule_form(
     v: &ScheduleValues,
     every_absent: bool,
 ) -> Result<Option<ScheduleForm>, String> {
-    let (every, cron) = if v.mode == 1 {
-        let cron = v.cron.trim();
-        if cron.is_empty() {
-            return Err("Enter a cron expression.".into());
-        }
-        (None, Some(cron.to_string()))
+    if v.mode == 1 {
+        return Err("Cron schedules can only be edited in the configuration file.".into());
+    }
+    if v.interval < 1 {
+        return Err("The interval must be at least 1.".into());
+    }
+    let every = if every_absent && (v.interval, v.unit) == (24, HOURS) {
+        None
     } else {
-        if v.interval < 1 {
-            return Err("The interval must be at least 1.".into());
-        }
-        let every = if every_absent && (v.interval, v.unit) == (24, HOURS) {
-            None
-        } else {
-            Some(join_every(v.interval, v.unit).ok_or("Choose a unit for the interval.")?)
-        };
-        (every, None)
+        Some(join_every(v.interval, v.unit).ok_or("Choose a unit for the interval.")?)
     };
     let jitter_seconds = u64::try_from(v.jitter)
         .map_err(|_| "The random delay must not be negative.".to_string())?;
     let form = ScheduleForm {
         enabled: v.enabled,
         every,
-        cron,
+        cron: None,
         on_startup: v.on_startup,
         jitter_seconds,
     };
@@ -306,7 +300,13 @@ pub(crate) fn seed_repo_policy(g: &FormState<'_>, cfg: &EditableConfig, index: u
     } else {
         &cfg.schedule
     };
-    let (value, reason) = schedule_values(schedule);
+    let (mut value, reason) = schedule_values(schedule);
+    // The inherited cron remains visible in default_schedule_brief. Seed an
+    // interval for a new override without copying or editing the default cron.
+    if !r.schedule.present && value.mode == 1 {
+        value.mode = 0;
+        value.cron = SharedString::default();
+    }
     g.set_rs_schedule(ScheduleOverride {
         baseline: value.clone(),
         value,
@@ -378,7 +378,7 @@ pub(crate) fn retention_edit(
 
 fn repository_schedule(v: &ScheduleValues) -> Result<ScheduleForm, String> {
     // A disabled per-repository schedule must omit cadence and startup.
-    if !v.enabled {
+    if !v.enabled && v.mode == 0 {
         return Ok(ScheduleForm::default());
     }
     Ok(schedule_form(v, false)?.unwrap_or_default())
@@ -842,9 +842,8 @@ mod tests {
             cron: " 0 3 * * * ".into(),
             ..cron
         };
-        let form = schedule_form(&cron, false).unwrap().unwrap();
-        assert_eq!(form.cron.as_deref(), Some("0 3 * * *"));
-        assert_eq!(form.every, None);
+        assert!(schedule_form(&cron, false).is_err());
+        assert!(repository_schedule(&cron).is_err());
     }
 
     #[test]

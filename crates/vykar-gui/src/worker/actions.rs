@@ -7,6 +7,7 @@ use vykar_core::commands;
 use vykar_core::commands::find::{FileStatus, FindFilter, FindScope};
 use vykar_core::commands::restore::{RestoreOptions, RestoreRequest, RestoreSelection};
 use vykar_core::repo::OpenOptions;
+use vykar_core::repo::control::FnMutSink;
 
 use crate::messages::{AppCommand, DiffResultRow, FindResultRow, FindSnapshotGroup, UiEvent};
 use crate::repo_helpers::{PassphraseRun, find_repo_for_snapshot, send_log};
@@ -300,7 +301,61 @@ pub(super) fn handle_prune_repo(ctx: &mut WorkerContext, repo_name: String) {
         .send(AppCommand::RefreshRepoAfterAction { repo_name });
 }
 
-pub(super) fn handle_find_files(ctx: &mut WorkerContext, repo_name: String, name_pattern: String) {
+pub(super) fn handle_verify_data(ctx: &mut WorkerContext, repo_name: String) {
+    let ui_tx = ctx.ui_tx.clone();
+    let Ok(result) = with_hooked_repo_op(
+        ctx,
+        &repo_name,
+        "Verifying backup data…",
+        HookedCommand::Check,
+        |repo, r, cancel| {
+            let progress = FnMutSink::new(|event| {
+                let status = crate::progress::format_check_status(&repo_name, &event);
+                let _ = ui_tx.send(UiEvent::Status(status));
+            });
+            // Like standalone check --verify-data, check all data regardless
+            // of the scheduled check budget and never request repairs.
+            let result = commands::check::run_on_repo(
+                r,
+                &repo.config,
+                &commands::check::CheckRequest {
+                    verify_data: true,
+                    ..Default::default()
+                },
+                Some(&progress),
+                cancel,
+            )?;
+            for error in &result.errors {
+                send_log(
+                    &ui_tx,
+                    format!("[{repo_name}] [{}] {}", error.context, error.message),
+                );
+            }
+            if !result.errors.is_empty() {
+                return Err(VykarError::Other(format!(
+                    "Found {} integrity error(s). See the log for details.",
+                    result.errors.len()
+                )));
+            }
+            Ok(result)
+        },
+    ) else {
+        return;
+    };
+    let summary = format!(
+        "[{repo_name}] Verification complete. Checked {} snapshots and verified {} chunks. No errors found.",
+        result.snapshots_checked, result.chunks_data_verified
+    );
+    send_log(&ui_tx, summary.clone());
+    let _ = ui_tx.send(UiEvent::Status(summary));
+}
+
+pub(super) fn handle_find_files(
+    ctx: &mut WorkerContext,
+    repo_name: String,
+    name_pattern: String,
+    generation: i32,
+) {
     // Built before the operation starts: a bad pattern is a user input error,
     // not a repository failure, so it never opens a repo.
     let filter = match FindFilter::build(None, None, Some(&name_pattern), None, None, None, None) {
@@ -372,9 +427,11 @@ pub(super) fn handle_find_files(ctx: &mut WorkerContext, repo_name: String, name
             groups.len(),
         ),
     );
-    let _ = ctx
-        .ui_tx
-        .send(UiEvent::FindResultsData { repo_name, groups });
+    let _ = ctx.ui_tx.send(UiEvent::FindResultsData {
+        generation,
+        repo_name,
+        groups,
+    });
 }
 
 #[cfg(test)]
@@ -463,6 +520,25 @@ mod tests {
             "{events:?}"
         );
         assert_eq!(std::fs::read(dest.join(&path)).unwrap(), b"hello");
+    }
+
+    #[test]
+    fn verify_data_checks_the_snapshot_and_reports_progress() {
+        let mut h = snapshot_harness();
+        handle_verify_data(&mut h.ctx, "nas".into());
+        let events: Vec<_> = h.ui_rx.try_iter().collect();
+        assert!(
+            !events.iter().any(|e| matches!(e, UiEvent::ErrorStatus(_))),
+            "{events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, UiEvent::Status(s) if s.contains("verifying data"))),
+            "{events:?}"
+        );
+        assert!(events.iter().any(|e| matches!(e, UiEvent::LogEntry { message, .. }
+            if message.contains("[nas] Verification complete") && message.contains("Checked 1 snapshot"))), "{events:?}");
     }
 
     #[test]

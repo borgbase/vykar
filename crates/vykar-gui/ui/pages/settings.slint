@@ -1,4 +1,4 @@
-import { PageTitle, Style } from "../components/style.slint";
+import { PageTitle, SectionCard, Style } from "../components/style.slint";
 import { VerticalBox, CheckBox } from "std-widgets.slint";
 
 export component SettingsPage inherits Rectangle {
@@ -14,21 +14,26 @@ export component SettingsPage inherits Rectangle {
         spacing: Style.section_gap;
         PageTitle { text: "App settings"; }
         Text { text: "Changes take effect immediately."; color: Style.secondary; }
-        CheckBox {
-            text: "Start at login";
-            checked <=> root.start_at_login;
-            toggled => { root.start_at_login_toggled(self.checked); }
-        }
-        CheckBox {
-            text: "Start in background (tray only)";
-            checked <=> root.start_in_background;
-            enabled: root.start_in_background_enabled;
-            toggled => { root.start_in_background_toggled(self.checked); }
-        }
-        if root.start_at_login: Text {
-            text: "Starting at login always opens Vykar in the background.";
-            color: Style.secondary;
-            wrap: word-wrap;
+        SectionCard {
+            title: "Startup";
+            icon: @image-url("../icons/settings.svg");
+            vertical-stretch: 0;
+            CheckBox {
+                text: "Start at login";
+                checked <=> root.start_at_login;
+                toggled => { root.start_at_login_toggled(self.checked); }
+            }
+            CheckBox {
+                text: "Start in background (tray only)";
+                checked <=> root.start_in_background;
+                enabled: root.start_in_background_enabled;
+                toggled => { root.start_in_background_toggled(self.checked); }
+            }
+            if root.start_at_login: Text {
+                text: "Starting at login always opens Vykar in the background.";
+                color: Style.secondary;
+                wrap: word-wrap;
+            }
         }
         Rectangle { vertical-stretch: 1; }
     }

@@ -438,9 +438,16 @@ pub(crate) fn spawn(
                             );
                         });
                     }
-                    UiEvent::FindResultsData { repo_name, groups } => {
-                        ctx.ui.set_find_results_repo(repo_name.into());
-                        apply_find_results(&ctx, groups);
+                    UiEvent::FindResultsData {
+                        generation,
+                        repo_name,
+                        groups,
+                    } => {
+                        // Clear or a newer search invalidates results already in flight.
+                        if generation == ctx.ui.get_find_generation() {
+                            ctx.ui.set_find_results_repo(repo_name.into());
+                            apply_find_results(&ctx, groups);
+                        }
                     }
                     UiEvent::ConfigText(text) => {
                         ui.set_editor_baseline(text.clone().into());

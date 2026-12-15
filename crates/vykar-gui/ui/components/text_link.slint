@@ -2,13 +2,15 @@ import { Style } from "style.slint";
 
 export component TextLink inherits FocusScope {
     in property <string> text;
+    in property <bool> truncate;
     callback clicked();
     horizontal-stretch: 0;
     accessible-role: button;
     accessible-label: root.text;
-    accessible-action-default => { root.clicked(); }
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
     key-pressed(event) => {
-        if (event.text == Key.Return || event.text == " ") {
+        if (root.enabled && (event.text == Key.Return || event.text == " ")) {
             root.clicked();
             return accept;
         }
@@ -16,13 +18,17 @@ export component TextLink inherits FocusScope {
     }
     Text {
         text: root.text;
-        color: Style.link;
+        width: 100%;
+        horizontal-alignment: left;
+        color: root.enabled ? Style.link : Style.secondary;
+        overflow: root.truncate ? elide : clip;
         vertical-alignment: center;
         opacity: touch.has-hover ? 0.8 : 1;
-        font-weight: root.has-focus ? 700 : 400;
+        font-weight: root.enabled && root.has-focus ? 700 : 400;
     }
     touch := TouchArea {
-        mouse-cursor: pointer;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
         clicked => { root.clicked(); }
     }
 }

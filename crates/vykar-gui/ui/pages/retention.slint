@@ -1,5 +1,5 @@
 import { OverrideList, RetentionFields } from "../components/policy.slint";
-import { Style, PageScroll } from "../components/style.slint";
+import { Style, PageScroll, SectionCard } from "../components/style.slint";
 import { VerticalBox } from "std-widgets.slint";
 import { FormState } from "../components/config_forms.slint";
 import { FormHeader } from "../components/form_header.slint";
@@ -35,23 +35,27 @@ export component RetentionPage inherits Rectangle {
         }
 
         if FormState.loaded && FormState.unavailable == "": PageScroll {
-            Text {
-                text: "Pruning deletes snapshots outside these rules. It runs during scheduled backups, with Back up all & prune and when you choose Prune on the Snapshots page. Backing up one source or repository skips pruning.";
-                wrap: word-wrap;
-            }
-            if root.no_rules: Text {
-                text: "Without rules, Vykar keeps all snapshots unless custom rules apply.";
-                wrap: word-wrap;
-            }
-            if !root.no_rules: Text {
-                text: "Zero keeps nothing for that period. Vykar refuses to prune if it would delete every snapshot.";
-                color: Style.secondary;
-                wrap: word-wrap;
-            }
+            SectionCard {
+                title: "Default retention rules";
+                icon: @image-url("../icons/archive.svg");
+                Text {
+                    text: "Pruning deletes snapshots outside these rules. It runs during scheduled backups, with Back up all & prune and when you choose Prune on the Snapshots page. Backing up one source or repository skips pruning.";
+                    wrap: word-wrap;
+                }
+                if root.no_rules: Text {
+                    text: "Without rules, Vykar keeps all snapshots unless custom rules apply.";
+                    wrap: word-wrap;
+                }
+                if !root.no_rules: Text {
+                    text: "Zero keeps nothing for that period. Vykar refuses to prune if it would delete every snapshot.";
+                    color: Style.secondary;
+                    wrap: word-wrap;
+                }
 
-            RetentionFields {
-                values <=> FormState.retention;
-                editable: root.editable;
+                RetentionFields {
+                    values <=> FormState.retention;
+                    editable: root.editable;
+                }
             }
 
             if FormState.retention_overrides.length > 0: OverrideList {

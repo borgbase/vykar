@@ -22,7 +22,7 @@ export struct RetentionValues {
 // Values of the Schedule form.
 export struct ScheduleValues {
     enabled: bool,
-    mode: int,          // 0 interval, 1 cron (ComboBox index)
+    mode: int,          // 0 interval, 1 read-only cron
     interval: int,
     unit: int,          // 0 seconds, 1 minutes, 2 hours, 3 days
     cron: string,

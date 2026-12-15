@@ -2,7 +2,7 @@ import { TextLink } from "../components/text_link.slint";
 import { CompressionFields, PassphraseSourceBox } from "../components/compression.slint";
 import { RetentionFields, ScheduleFields } from "../components/policy.slint";
 import { Page } from "../components/types.slint";
-import { Note, Style, PageScroll, SectionCard } from "../components/style.slint";
+import { Note, Style, PageScroll, GroupBreak, SectionCard } from "../components/style.slint";
 import { VerticalBox, HorizontalBox, Button, CheckBox, LineEdit } from "std-widgets.slint";
 import { RepoInfo } from "../components/types.slint";
 import { FormState } from "../components/config_forms.slint";
@@ -22,6 +22,7 @@ export component RepoSettingsPage inherits Rectangle {
     callback open_advanced();
     callback view_log();
     callback retry_clicked();
+    callback verify_data_clicked();
     callback clear_sessions_clicked();
 
     property <bool> forms_ok: FormState.loaded && FormState.unavailable == "" && FormState.rs_present;
@@ -132,6 +133,8 @@ export component RepoSettingsPage inherits Rectangle {
                 }
             }
 
+            if root.forms_ok: GroupBreak { }
+
             if root.forms_ok: passphrase_card := SectionCard {
                 title: "Passphrase";
                 icon: @image-url("../icons/lock.svg");
@@ -238,7 +241,8 @@ export component RepoSettingsPage inherits Rectangle {
                     CheckBox {
                         text: "Use default schedule";
                         checked <=> FormState.rs_schedule.inherit;
-                        enabled: root.editable && FormState.rs_schedule.readonly == "";
+                        enabled: root.editable && FormState.rs_schedule.readonly == ""
+                            && FormState.rs_schedule.value.mode == 0;
                     }
                     TextLink { text: "Schedule"; clicked => { root.open_schedule(); } }
                 }
@@ -249,6 +253,7 @@ export component RepoSettingsPage inherits Rectangle {
                 }
                 if !FormState.rs_schedule.inherit && FormState.rs_schedule.readonly == "": ScheduleFields {
                     values <=> FormState.rs_schedule.value;
+                    open_advanced => { root.open_advanced(); }
                     editable: root.editable;
                 }
             }
@@ -287,23 +292,41 @@ export component RepoSettingsPage inherits Rectangle {
                 }
             }
 
+            if root.forms_ok: GroupBreak { }
+
             SectionCard {
                 title: "Maintenance";
                 icon: @image-url("../icons/maintenance.svg");
-                HorizontalLayout {
+                GridLayout {
                     spacing: 8px;
-                    Button {
-                        text: "Clear sessions";
-                        enabled: !root.operation_busy && root.repo.name != "";
-                        clicked => { root.clear_sessions_clicked(); }
+                    Row {
+                        Button {
+                            text: "Verify data";
+                            enabled: !root.operation_busy && root.repo.name != "";
+                            clicked => { root.verify_data_clicked(); }
+                        }
+                        Note {
+                            text: "Checks the repository and verifies all backup data. This can take a long time. See the log for details.";
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
                     }
-                    Note {
-                        text: "Removes session markers and leftover lock files after a crash or an interrupted run.";
-                        vertical-alignment: center;
-                        horizontal-stretch: 1;
+                    Row {
+                        Button {
+                            text: "Clear sessions";
+                            enabled: !root.operation_busy && root.repo.name != "";
+                            clicked => { root.clear_sessions_clicked(); }
+                        }
+                        Note {
+                            text: "Removes session markers and leftover lock files after a crash or an interrupted run.";
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
                     }
                 }
             }
+
+            GroupBreak { }
 
             SectionCard {
                 title: "Remove repository";

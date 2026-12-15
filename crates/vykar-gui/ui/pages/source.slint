@@ -1,8 +1,8 @@
 import { TextLink } from "../components/text_link.slint";
-import { PatternList } from "../components/pattern_list.slint";
+import { PatternList, RemovableRow } from "../components/pattern_list.slint";
 import { RetentionFields } from "../components/policy.slint";
 import { Page } from "../components/types.slint";
-import { Note, Style, PageScroll, SectionCard } from "../components/style.slint";
+import { Note, Style, PageScroll, GroupBreak, SectionCard } from "../components/style.slint";
 import { VerticalBox, Button, CheckBox, ComboBox } from "std-widgets.slint";
 import { SourceInfo } from "../components/types.slint";
 import { SourceDetails } from "../components/source_row.slint";
@@ -94,20 +94,12 @@ export component SourcePage inherits Rectangle {
             if root.form_on: SectionCard {
                 title: "Folders";
                 icon: @image-url("../icons/folder.svg");
-                for folder[i] in FormState.sf_folders: HorizontalLayout {
-                    spacing: 12px;
-                    Text {
-                        text: folder;
-                        wrap: char-wrap;
-                        vertical-alignment: center;
-                        horizontal-stretch: 1;
-                    }
-                    Button {
-                        text: "Remove";
-                        accessible-label: "Remove folder " + folder;
-                        enabled: root.editable;
-                        clicked => { FormState.sf_remove_folder(i); }
-                    }
+                for folder[i] in FormState.sf_folders: RemovableRow {
+                    row_index: i;
+                    text: folder;
+                    remove_label: "Remove folder " + folder;
+                    enabled: root.editable;
+                    remove => { FormState.sf_remove_folder(i); }
                 }
                 if FormState.sf_folder_hint != "": Note {
                     text: FormState.sf_folder_hint;
@@ -166,6 +158,8 @@ export component SourcePage inherits Rectangle {
                     open_advanced => { root.open_advanced(); }
                 }
             }
+
+            if root.form_on: GroupBreak { }
 
             if root.form_on: SectionCard {
                 title: "Exclude patterns";
@@ -326,6 +320,8 @@ export component SourcePage inherits Rectangle {
                 }
             }
 
+            if root.form_on: GroupBreak { }
+
             if root.form_on: SectionCard {
                 title: "Set in the Configuration editor";
                 icon: @image-url("../icons/code.svg");
@@ -351,6 +347,8 @@ export component SourcePage inherits Rectangle {
                     open_advanced => { root.open_advanced(); }
                 }
             }
+
+            if root.form_on: GroupBreak { }
 
             if root.forms_ok: SectionCard {
                 title: "Remove source";
@@ -386,13 +384,9 @@ export component SourcePage inherits Rectangle {
             }
             HorizontalLayout {
                 alignment: start;
-                TouchArea {
-                    mouse-cursor: pointer;
+                TextLink {
+                    text: "Go to Overview";
                     clicked => { root.open_overview(); }
-                    Text {
-                        text: "Go to Overview";
-                        color: Style.link;
-                    }
                 }
             }
         }

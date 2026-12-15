@@ -46,6 +46,15 @@ export struct RepoInfo {
     warning: string,
 }
 
+export struct RecentSnapshot {
+    repo_name: string,
+    id: string,
+    time: string,
+    source: string,
+    files: string,
+    size: string,
+}
+
 export struct FindSnapshotGroup {
     snapshot_id: string,
     snapshot_time: string,

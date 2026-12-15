@@ -35,7 +35,7 @@ pub(crate) struct UiState {
     pending_repo_name: Option<String>,
     last_gui_state: Option<state::GuiState>,
     snapshot_rows: Rc<VecModel<ModelRc<StandardListViewItem>>>,
-    recent_snapshot_rows: Rc<VecModel<ModelRc<StandardListViewItem>>>,
+    recent_snapshot_rows: Rc<VecModel<crate::RecentSnapshot>>,
     repo_labels: Rc<VecModel<SharedString>>,
     repo_model: Rc<VecModel<RepoInfo>>,
     repo_schedules: HashMap<String, SharedString>,
@@ -657,11 +657,18 @@ fn publish_all_snapshot_rows(state: &UiState) {
 }
 
 fn publish_recent_snapshot_rows(state: &UiState) {
-    let rows: Vec<ModelRc<StandardListViewItem>> = state
+    let rows: Vec<_> = state
         .snapshot_data
         .iter()
         .take(3)
-        .map(recent_snapshot_row)
+        .map(|row| crate::RecentSnapshot {
+            repo_name: row.repo_name.clone(),
+            id: row.id.clone(),
+            time: row.time_str.clone(),
+            source: row.label.clone(),
+            files: row.files.clone(),
+            size: row.size.clone(),
+        })
         .collect();
     state.recent_snapshot_rows.set_vec(rows);
 }
@@ -680,16 +687,6 @@ fn snapshot_table_row(row: &SnapshotRowData, selected: bool) -> ModelRc<Standard
         row.files.clone(),
         row.size.clone(),
         row.added.clone(),
-    ])
-}
-
-fn recent_snapshot_row(row: &SnapshotRowData) -> ModelRc<StandardListViewItem> {
-    standard_row([
-        row.id.clone(),
-        row.time_str.clone(),
-        row.label.clone(),
-        row.files.clone(),
-        row.size.clone(),
     ])
 }
 
@@ -887,6 +884,26 @@ mod tests {
             vec![1, 2]
         );
         assert_eq!(selection.selected, vec![false, false, true, true]);
+    }
+
+    #[test]
+    fn recent_snapshots_keep_restore_targets_when_the_full_table_is_sorted() {
+        let mut state = UiState::new(None, None);
+        state.snapshot_data = vec![
+            snapshot("d", "nas", 40, None, None),
+            snapshot("c", "usb", 30, None, None),
+            snapshot("b", "nas", 20, None, None),
+            snapshot("a", "usb", 10, None, None),
+        ];
+        publish_recent_snapshot_rows(&state);
+        assert!(sort_snapshot_data(&mut state.snapshot_data, 1, true));
+
+        assert_eq!(state.snapshot_data.first().unwrap().id.as_str(), "a");
+        assert_eq!(state.recent_snapshot_rows.row_count(), 3);
+        let first = state.recent_snapshot_rows.row_data(0).unwrap();
+        assert_eq!(first.repo_name.as_str(), "nas");
+        assert_eq!(first.id.as_str(), "d");
+        assert_eq!(first.source.as_str(), "label-d");
     }
 
     #[test]

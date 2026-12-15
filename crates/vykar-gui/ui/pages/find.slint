@@ -1,5 +1,6 @@
-import { Style, PageTitle, SectionCard, ContentCard } from "../components/style.slint";
-import { VerticalBox, HorizontalBox, Button, LineEdit, ScrollView, Palette } from "std-widgets.slint";
+import { TextLink } from "../components/text_link.slint";
+import { Style, PageTitle, SectionCard, ContentCard, StripedRow } from "../components/style.slint";
+import { VerticalBox, HorizontalBox, Button, LineEdit, ScrollView } from "std-widgets.slint";
 import { FindSnapshotGroup } from "../components/types.slint";
 
 export component FindPage inherits Rectangle {
@@ -10,6 +11,7 @@ export component FindPage inherits Rectangle {
     in property <[FindSnapshotGroup]> groups;
 
     callback search_clicked();
+    callback clear_clicked();
     callback restore_clicked(string);
 
     // Column widths shared between the header row and per-result rows so they line up.
@@ -49,6 +51,10 @@ export component FindPage inherits Rectangle {
                     enabled: !root.operation_busy;
                     clicked => { root.search_clicked(); }
                 }
+                Button {
+                    text: "Clear";
+                    clicked => { root.clear_clicked(); }
+                }
             }
 
             Text {
@@ -68,7 +74,7 @@ export component FindPage inherits Rectangle {
             }
             // Shared column header — sticky above the scrolling result groups.
             if root.groups.length > 0: Rectangle {
-                background: Palette.alternate-background;
+                background: Style.row_stripe;
                 border-radius: 4px;
                 HorizontalLayout {
                     padding-left: root.row_h_padding;
@@ -109,6 +115,10 @@ export component FindPage inherits Rectangle {
                         alignment: start;
                         spacing: 0px;
                         HorizontalLayout {
+                            padding-left: root.row_h_padding;
+                            padding-right: root.row_h_padding;
+                            padding-top: 4px;
+                            padding-bottom: 4px;
                             spacing: 8px;
                             Text {
                                 text: "Snapshot " + group.snapshot_id + " — " + group.snapshot_time
@@ -118,15 +128,15 @@ export component FindPage inherits Rectangle {
                                 vertical-alignment: center;
                                 overflow: elide;
                             }
-                            Button {
-                                text: "Restore…";
+                            TextLink {
                                 enabled: !root.operation_busy;
+                                text: "Restore…";
+                                accessible-label: "Restore snapshot " + group.snapshot_id;
                                 clicked => { root.restore_clicked(group.snapshot_id); }
                             }
                         }
-                        for row[i] in group.rows: Rectangle {
-                            background: mod(i, 2) == 0 ? transparent : Palette.alternate-background;
-                            border-radius: 2px;
+                        for row[i] in group.rows: StripedRow {
+                            row_index: i;
                             HorizontalLayout {
                                 padding-left: root.row_h_padding;
                                 padding-right: root.row_h_padding;

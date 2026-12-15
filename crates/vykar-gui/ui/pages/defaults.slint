@@ -5,7 +5,7 @@ import { FormHeader } from "../components/form_header.slint";
 import { AdvancedNote } from "../components/advanced_note.slint";
 import { CompressionFields, PassphraseSourceBox } from "../components/compression.slint";
 import { OverrideList } from "../components/policy.slint";
-import { Note, Style, PageScroll, SectionCard } from "../components/style.slint";
+import { Note, Style, PageScroll, GroupBreak, SectionCard } from "../components/style.slint";
 import { PatternList } from "../components/pattern_list.slint";
 
 export component DefaultsPage inherits Rectangle {
@@ -42,7 +42,7 @@ export component DefaultsPage inherits Rectangle {
                     open_advanced => { root.open_advanced(); }
                 }
                 if FormState.defaults_source_readonly == "": VerticalLayout {
-                    spacing: 8px;
+                    spacing: Style.card_gap;
                     Text { text: "Exclude patterns"; font-weight: 700; }
                     Note { text: "These patterns apply to every source. You can add more patterns for individual sources."; }
                     if !root.excludes_open: HorizontalLayout {
@@ -60,7 +60,7 @@ export component DefaultsPage inherits Rectangle {
                         add(t) => { FormState.add_default_pattern(false, t); }
                         remove(i) => { FormState.remove_default_pattern(false, i); }
                     }
-                    Rectangle { height: 4px; }
+                    GroupBreak { surrounding_gap: Style.card_gap; }
                     Text { text: "Skip folders containing"; font-weight: 700; }
                     Note { text: "Skip a folder if it contains any of these files. A source’s own list replaces this list."; }
                     PatternList {
@@ -70,7 +70,8 @@ export component DefaultsPage inherits Rectangle {
                         add(t) => { FormState.add_default_pattern(true, t); }
                         remove(i) => { FormState.remove_default_pattern(true, i); }
                     }
-                    Rectangle { height: 4px; }
+                    GroupBreak { surrounding_gap: Style.card_gap; }
+                    Text { text: "Backup options"; font-weight: 700; }
                     CheckBox {
                         text: "Stay on one file system";
                         checked <=> FormState.defaults.one_file_system;
@@ -102,7 +103,7 @@ export component DefaultsPage inherits Rectangle {
                     enabled: !FormState.any_saving;
                 }
                 Note { text: "Existing data keeps its current compression."; }
-                Rectangle { height: 4px; }
+                GroupBreak { surrounding_gap: Style.card_gap; }
                 Text { text: "Passphrase"; font-weight: 700; }
                 Note {
                     text: FormState.default_passphrase_scope + " This changes how Vykar obtains the passphrase, not the passphrase itself.";

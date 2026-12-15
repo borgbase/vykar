@@ -1,5 +1,5 @@
-import { PageTitle, ContentCard, Style } from "../components/style.slint";
-import { VerticalBox, ListView, Palette } from "std-widgets.slint";
+import { PageTitle, ContentCard, StripedRow, Style } from "../components/style.slint";
+import { VerticalBox, ListView } from "std-widgets.slint";
 
 component LogRow inherits HorizontalLayout {
     in property <bool> header;
@@ -44,8 +44,8 @@ export component LogPage inherits Rectangle {
             LogRow { header: true; }
             ListView {
                 vertical-stretch: 1;
-                for row[idx] in root.log_rows: Rectangle {
-                    background: mod(idx, 2) == 0 ? Palette.alternate-background : transparent;
+                for row[idx] in root.log_rows: StripedRow {
+                    row_index: idx;
                     LogRow { cells: row; }
                 }
             }

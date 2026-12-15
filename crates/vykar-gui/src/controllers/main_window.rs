@@ -242,8 +242,15 @@ fn wire_config_forms(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
     });
 }
 
-/// Repository Settings page: Save, Remove from configuration and Clear Sessions.
+/// Repository Settings page: configuration edits and maintenance.
 fn wire_repo_settings(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
+    let tx = app_tx.clone();
+    ui.on_verify_data_clicked(move |repo| {
+        let _ = tx.send(AppCommand::VerifyData {
+            repo_name: repo.to_string(),
+        });
+    });
+
     wire_recovery_button(
         ui,
         app_tx,
@@ -907,6 +914,11 @@ fn wire_snapshots(ui: &MainWindow, app_tx: &Sender<AppCommand>, ui_tx: &Sender<U
     });
 
     let tx = app_tx.clone();
+    ui.on_restore_snapshot_clicked(move |repo, snapshot| {
+        controllers::restore::open(&tx, repo.to_string(), snapshot.to_string());
+    });
+
+    let tx = app_tx.clone();
     ui.on_restore_selected_snapshot_clicked(move || {
         let Some(snapshot) = ui_state::single_selected_snapshot() else {
             return;
@@ -981,13 +993,8 @@ fn wire_snapshots(ui: &MainWindow, app_tx: &Sender<AppCommand>, ui_tx: &Sender<U
     });
 }
 
-/// Find page search and restore callbacks.
+/// Find page search callbacks.
 fn wire_find(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
-    let tx = app_tx.clone();
-    ui.on_find_restore_clicked(move |repo, snapshot| {
-        controllers::restore::open(&tx, repo.to_string(), snapshot.to_string());
-    });
-
     let tx = app_tx.clone();
     let ui_weak = ui.as_weak();
     ui.on_find_search_clicked(move || {
@@ -1009,7 +1016,10 @@ fn wire_find(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
         ui.set_find_status_text("Searching…".into());
         ui.set_find_groups(to_find_groups_model(vec![]));
         ui.set_find_has_searched(false);
+        let generation = ui.get_find_generation().wrapping_add(1);
+        ui.set_find_generation(generation);
         let _ = tx.send(AppCommand::FindFiles {
+            generation,
             repo_name: repo,
             name_pattern: pattern,
         });

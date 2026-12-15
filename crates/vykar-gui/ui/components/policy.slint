@@ -1,3 +1,4 @@
+import { AdvancedNote } from "advanced_note.slint";
 import { Style, SectionCard } from "style.slint";
 import { RetentionValues, ScheduleValues } from "config_forms.slint";
 import { Button, CheckBox, SpinBox, LineEdit, Switch, ComboBox } from "std-widgets.slint";
@@ -135,28 +136,22 @@ export component RetentionFields inherits VerticalLayout {
 export component ScheduleFields inherits VerticalLayout {
     in-out property <ScheduleValues> values;
     in property <bool> editable;
-    spacing: 16px;
-    property <bool> timing_editable: root.editable && root.values.enabled;
-    Switch {
-        text: "Back up and prune on a schedule";
-        checked <=> root.values.enabled;
-        enabled: root.editable;
+    callback open_advanced();
+    spacing: 8px;
+    if root.values.mode == 1: AdvancedNote {
+        text: "Cron schedule: " + root.values.cron + (root.values.enabled ? "" : " (off)")
+            + ". Edit this schedule in the configuration file.";
+        open_advanced => { root.open_advanced(); }
     }
-
-    VerticalLayout {
-        spacing: 8px;
-        HorizontalLayout {
-            spacing: 8px;
-            alignment: start;
-            Text { text: "Timing"; vertical-alignment: center; }
-            ComboBox {
-                model: ["Interval", "Cron"];
-                current-index <=> root.values.mode;
-                enabled: root.timing_editable;
-            }
+    if root.values.mode == 0: VerticalLayout {
+        spacing: 16px;
+        Switch {
+            text: "Back up and prune on a schedule";
+            checked <=> root.values.enabled;
+            enabled: root.editable;
         }
 
-        if root.values.mode == 0: HorizontalLayout {
+        HorizontalLayout {
             spacing: 8px;
             alignment: start;
             Text { text: "Every"; vertical-alignment: center; }
@@ -164,47 +159,32 @@ export component ScheduleFields inherits VerticalLayout {
                 value <=> root.values.interval;
                 minimum: 1;
                 maximum: 2147483647;
-                enabled: root.timing_editable;
+                enabled: root.editable && root.values.enabled;
             }
             ComboBox {
                 model: ["seconds", "minutes", "hours", "days"];
                 current-index <=> root.values.unit;
-                enabled: root.timing_editable;
+                enabled: root.editable && root.values.enabled;
             }
         }
 
-        if root.values.mode == 1: VerticalLayout {
-            spacing: 4px;
-            LineEdit {
-                text <=> root.values.cron;
-                placeholder-text: "0 3 * * *";
-                enabled: root.timing_editable;
+        CheckBox {
+            text: "Always back up and prune when Vykar starts";
+            checked <=> root.values.on_startup;
+            enabled: root.editable && root.values.enabled;
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            Text { text: "Random delay up to"; vertical-alignment: center; }
+            SpinBox {
+                value <=> root.values.jitter;
+                minimum: 0;
+                maximum: 2147483647;
+                enabled: root.editable && root.values.enabled;
             }
-            Text {
-                text: "5 fields: minute, hour, day of month, month, day of week.";
-                color: Style.secondary;
-                font-size: 12px;
-            }
+            Text { text: "seconds"; vertical-alignment: center; }
         }
     }
-
-    CheckBox {
-        text: "Always back up and prune when Vykar starts";
-        checked <=> root.values.on_startup;
-        enabled: root.timing_editable;
-    }
-
-    HorizontalLayout {
-        spacing: 8px;
-        alignment: start;
-        Text { text: "Random delay up to"; vertical-alignment: center; }
-        SpinBox {
-            value <=> root.values.jitter;
-            minimum: 0;
-            maximum: 2147483647;
-            enabled: root.timing_editable;
-        }
-        Text { text: "seconds"; vertical-alignment: center; }
-    }
-
 }

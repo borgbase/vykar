@@ -1,7 +1,8 @@
+import { TextLink } from "../components/text_link.slint";
 import { FormState } from "../components/config_forms.slint";
-import { Style, Banner, PageTitle, ContentCard, SectionHeading, Icon, Badge } from "../components/style.slint";
+import { Style, Banner, PageTitle, ContentCard, StripedRow, SectionHeading, Icon, Badge } from "../components/style.slint";
 import { VerticalBox, Button, ScrollView, Palette } from "std-widgets.slint";
-import { RepoInfo, SourceInfo } from "../components/types.slint";
+import { RepoInfo, RecentSnapshot, SourceInfo } from "../components/types.slint";
 import { SourceRow } from "../components/source_row.slint";
 import { RepoErrorBanner } from "../components/repo_banner.slint";
 
@@ -24,60 +25,73 @@ component MetricCard inherits ContentCard {
 // A content-sized preview of up to three snapshots. The full table lives on Snapshots.
 component RecentRow inherits HorizontalLayout {
     in property <bool> header;
-    in property <[StandardListViewItem]> cells;
+    in property <RecentSnapshot> snapshot;
+    in property <bool> can_restore;
+    callback restore_clicked();
     spacing: 12px;
     padding: 6px;
     Text {
-        width: 15%;
-        text: root.header ? "ID" : root.cells[0].text;
+        width: 14%;
+        text: root.header ? "ID" : root.snapshot.id;
         font-weight: root.header ? 700 : 400;
         overflow: elide;
     }
     Text {
         horizontal-stretch: 1;
-        text: root.header ? "Time" : root.cells[1].text;
+        text: root.header ? "Time" : root.snapshot.time;
         font-weight: root.header ? 700 : 400;
         overflow: elide;
     }
     Text {
-        width: 20%;
-        text: root.header ? "Source" : root.cells[2].text;
+        width: 18%;
+        text: root.header ? "Source" : root.snapshot.source;
         font-weight: root.header ? 700 : 400;
         overflow: elide;
     }
     Text {
-        width: 16%;
-        text: root.header ? "Files" : root.cells[3].text;
+        width: 10%;
+        text: root.header ? "Files" : root.snapshot.files;
         font-weight: root.header ? 700 : 400;
         horizontal-alignment: right;
         overflow: elide;
     }
     Text {
-        width: 22%;
-        text: root.header ? "Original size" : root.cells[4].text;
+        width: 17%;
+        text: root.header ? "Original size" : root.snapshot.size;
         font-weight: root.header ? 700 : 400;
         horizontal-alignment: right;
         overflow: elide;
+    }
+    HorizontalLayout {
+        width: 76px;
+        alignment: end;
+        if !root.header: TextLink {
+            enabled: root.can_restore;
+            text: "Restore…";
+            accessible-label: "Restore snapshot " + root.snapshot.id;
+            clicked => { root.restore_clicked(); }
+        }
     }
 }
 
 component SummaryHeading inherits SectionHeading {
     callback view_all();
-    TouchArea {
-        mouse-cursor: pointer;
+    TextLink {
+        text: "View all ›";
+        accessible-label: "View all " + root.title;
         clicked => { root.view_all(); }
-        Text { text: "View all ›"; color: Style.link; vertical-alignment: center; }
     }
 }
 
 export component SummaryPage inherits Rectangle {
     in property <RepoInfo> repo;
     in property <[SourceInfo]> source_model;
-    in property <[[StandardListViewItem]]> snapshot_rows;
+    in property <[RecentSnapshot]> snapshot_rows;
     in property <bool> operation_busy;
     // The setup flow just added this repository.
     in property <bool> show_schedule_hint;
 
+    callback restore_clicked(string, string);
     callback backup_clicked();
     callback view_log();
     callback retry_clicked();
@@ -120,10 +134,9 @@ export component SummaryPage inherits Rectangle {
             alignment: start;
             spacing: 6px;
             Text { text: "Repository added."; color: Style.secondary; }
-            TouchArea {
-                mouse-cursor: pointer;
+            TextLink {
+                text: "Set up a schedule";
                 clicked => { root.schedule_clicked(); }
-                Text { text: "Set up a schedule"; color: Style.link; }
             }
         }
 
@@ -188,12 +201,17 @@ export component SummaryPage inherits Rectangle {
         HorizontalLayout {
             spacing: 12px;
             vertical-stretch: 0;
-            Button { text: "Schedule ›"; clicked => { root.schedule_clicked(); } }
+            Text { text: "Schedule:"; font-weight: 700; vertical-alignment: center; }
             Text {
                 text: root.repo.schedule;
                 vertical-alignment: center;
                 horizontal-stretch: 0;
                 wrap: word-wrap;
+            }
+            TextLink {
+                text: "Edit";
+                accessible-label: "Edit schedule";
+                clicked => { root.schedule_clicked(); }
             }
             if FormState.rs_present && root.repo.schedule != "—": Badge { text: FormState.rs_schedule.saved_inherit ? "Default" : "Custom"; }
             Rectangle { horizontal-stretch: 1; }
@@ -202,12 +220,17 @@ export component SummaryPage inherits Rectangle {
         if FormState.rs_present: HorizontalLayout {
             spacing: 12px;
             vertical-stretch: 0;
-            Button { text: "Snapshot retention ›"; clicked => { root.retention_clicked(); } }
+            Text { text: "Snapshot retention:"; font-weight: 700; vertical-alignment: center; }
             Text {
                 text: FormState.rs_retention_brief;
                 vertical-alignment: center;
                 horizontal-stretch: 0;
                 wrap: word-wrap;
+            }
+            TextLink {
+                text: "Edit";
+                accessible-label: "Edit snapshot retention";
+                clicked => { root.retention_clicked(); }
             }
             Badge { text: FormState.rs_retention.saved_inherit ? "Default" : "Custom"; }
             Rectangle { horizontal-stretch: 1; }
@@ -222,9 +245,13 @@ export component SummaryPage inherits Rectangle {
                 view_all => { root.view_all_snapshots_clicked(); }
             }
             RecentRow { header: true; }
-            for row[idx] in root.snapshot_rows: Rectangle {
-                background: mod(idx, 2) == 0 ? Palette.alternate-background : transparent;
-                RecentRow { cells: row; }
+            for row[idx] in root.snapshot_rows: StripedRow {
+                row_index: idx;
+                RecentRow {
+                    snapshot: row;
+                    can_restore: !root.operation_busy && row.repo_name == root.repo.name;
+                    restore_clicked => { root.restore_clicked(row.repo_name, row.id); }
+                }
             }
         }
 

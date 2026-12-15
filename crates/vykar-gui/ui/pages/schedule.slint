@@ -1,5 +1,6 @@
+import { TextLink } from "../components/text_link.slint";
 import { OverrideList, ScheduleFields } from "../components/policy.slint";
-import { Style, PageScroll } from "../components/style.slint";
+import { Style, PageScroll, SectionCard } from "../components/style.slint";
 import { VerticalBox } from "std-widgets.slint";
 import { FormState } from "../components/config_forms.slint";
 import { FormHeader } from "../components/form_header.slint";
@@ -14,10 +15,8 @@ export component SchedulePage inherits Rectangle {
     callback override_clicked(string, bool);
 
     property <bool> editable: FormState.loaded && FormState.unavailable == ""
-        && FormState.schedule_readonly == "" && !FormState.any_saving;
-    property <bool> valid: FormState.schedule.mode == 1
-        ? !FormState.schedule.cron.is-empty
-        : FormState.schedule.interval >= 1;
+        && FormState.schedule_readonly == "" && FormState.schedule.mode == 0 && !FormState.any_saving;
+    property <bool> valid: FormState.schedule.interval >= 1;
 
     VerticalBox {
         padding: Style.page_padding;
@@ -38,40 +37,44 @@ export component SchedulePage inherits Rectangle {
         }
 
         if FormState.loaded && FormState.unavailable == "": PageScroll {
-            ScheduleFields {
-                values <=> FormState.schedule;
-                editable: root.editable;
-            }
+            SectionCard {
+                title: "Default schedule";
+                icon: @image-url("../icons/calendar.svg");
+                ScheduleFields {
+                    values <=> FormState.schedule;
+                    open_advanced => { root.open_advanced(); }
+                    editable: root.editable;
+                }
 
-            if FormState.schedule_drops_deprecated: Text {
-                text: "Saving removes the deprecated passphrase_prompt_timeout_seconds setting, which has no effect.";
-                color: Style.secondary;
-                wrap: word-wrap;
-            }
-
-            if !root.scheduler_external: Text {
-                text: "Current schedule: " + root.schedule_brief;
-            }
-
-            if root.scheduler_external: Text {
-                text: "Another Vykar window or the daemon manages scheduled backups.";
-                color: Style.secondary;
-                wrap: word-wrap;
-            }
-
-            if FormState.schedule.enabled && !root.start_at_login && !root.scheduler_external: HorizontalLayout {
-                spacing: 6px;
-                Text {
-                    text: "Scheduled backups only run while Vykar is running.";
+                if root.editable && FormState.schedule_drops_deprecated: Text {
+                    text: "Saving removes the deprecated passphrase_prompt_timeout_seconds setting, which has no effect.";
                     color: Style.secondary;
                     wrap: word-wrap;
                 }
-                TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.open_settings(); }
-                    Text { text: "Enable Start at login in App settings."; color: Style.link; }
+
+                if !root.scheduler_external && FormState.schedule.mode == 0: Text {
+                    text: "Current schedule: " + root.schedule_brief;
                 }
-                Rectangle { horizontal-stretch: 1; }
+
+                if root.scheduler_external: Text {
+                    text: "Another Vykar window or the daemon manages scheduled backups.";
+                    color: Style.secondary;
+                    wrap: word-wrap;
+                }
+
+                if FormState.schedule.enabled && !root.start_at_login && !root.scheduler_external: HorizontalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: "Scheduled backups only run while Vykar is running.";
+                        color: Style.secondary;
+                        wrap: word-wrap;
+                    }
+                    TextLink {
+                        text: "Enable Start at login in App settings.";
+                        clicked => { root.open_settings(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
             }
 
             if FormState.schedule_overrides.length > 0: OverrideList {

@@ -1,3 +1,4 @@
+import { TextLink } from "../components/text_link.slint";
 import { Style, PageTitle, SectionCard } from "../components/style.slint";
 import { VerticalBox, HorizontalBox, Button, TextEdit } from "std-widgets.slint";
 
@@ -53,25 +54,34 @@ export component AdvancedPage inherits Rectangle {
             icon: @image-url("../icons/code.svg");
             badge: root.editor_dirty ? "Unsaved changes" : "";
             HorizontalLayout {
-                spacing: 8px;
-                TouchArea {
-                    horizontal-stretch: 1;
-                    mouse-cursor: pointer;
+                spacing: Style.section_gap;
+                TextLink {
+                    text: root.config_path;
+                    truncate: true;
                     clicked => { root.open_config_clicked(); }
-                    Text { text: root.config_path; width: 100%; horizontal-alignment: left; color: Style.link; vertical-alignment: center; overflow: elide; }
                 }
-                TouchArea {
-                    mouse-cursor: pointer;
+                TextLink {
+                    text: "Change…";
                     clicked => { root.switch_config_clicked(); }
-                    Text { text: "Change…"; color: Style.link; vertical-alignment: center; font-size: 12px; }
                 }
+                Rectangle { horizontal-stretch: 1; }
             }
 
-            Text {
-                text: "Edit the YAML here or click the path to open it in your system editor.";
-                wrap: word-wrap;
-                color: Style.secondary;
-                font-size: 12px;
+            HorizontalLayout {
+                spacing: 4px;
+                Text {
+                    text: "Edit the YAML here or click the path to open it in your system editor.";
+                    wrap: word-wrap;
+                    color: Style.secondary;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    horizontal-stretch: 0;
+                }
+                TextLink {
+                    text: "See the configuration reference.";
+                    clicked => { Platform.open-url("https://vykar.borgbase.com/configuration"); }
+                }
+                Rectangle { horizontal-stretch: 1; }
             }
         }
 

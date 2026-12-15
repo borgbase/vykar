@@ -92,7 +92,11 @@ pub(crate) enum AppCommand {
     PruneRepo {
         repo_name: String,
     },
+    VerifyData {
+        repo_name: String,
+    },
     FindFiles {
+        generation: i32,
         repo_name: String,
         name_pattern: String,
     },
@@ -371,6 +375,7 @@ pub(crate) enum UiEvent {
         error: Option<String>,
     },
     FindResultsData {
+        generation: i32,
         repo_name: String,
         groups: Vec<FindSnapshotGroup>,
     },

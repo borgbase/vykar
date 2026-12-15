@@ -1,3 +1,4 @@
+import { TextLink } from "text_link.slint";
 import { Style } from "style.slint";
 // A grey sentence with an "Open Configuration editor" link.
 export component AdvancedNote inherits HorizontalLayout {
@@ -10,9 +11,8 @@ export component AdvancedNote inherits HorizontalLayout {
         wrap: word-wrap;
         horizontal-stretch: 1;
     }
-    TouchArea {
-        mouse-cursor: pointer;
+    TextLink {
+        text: "Open Configuration editor";
         clicked => { root.open_advanced(); }
-        Text { text: "Open Configuration editor"; color: Style.link; }
     }
 }

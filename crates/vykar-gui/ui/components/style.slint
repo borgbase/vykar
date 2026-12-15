@@ -110,6 +110,26 @@ export component ContentCard inherits Card {
     }
 }
 
+// Keep read-only values and input controls aligned across repository forms.
+export component DetailRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    spacing: 8px;
+    Text {
+        text: root.label;
+        width: 130px;
+        vertical-alignment: center;
+        wrap: word-wrap;
+        color: Style.secondary;
+    }
+    if root.value != "": Text {
+        text: root.value;
+        horizontal-stretch: 1;
+        wrap: word-wrap;
+    }
+    @children
+}
+
 export component SectionHeading inherits HorizontalLayout {
     in property <string> title;
     in property <image> icon;

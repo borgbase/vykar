@@ -350,6 +350,7 @@ pub(crate) enum UiEvent {
         labels: Vec<SharedString>,
     },
     SnapshotTableData {
+        repo_selector: String,
         data: Vec<SnapshotRowData>,
     },
     SnapshotContentsData {

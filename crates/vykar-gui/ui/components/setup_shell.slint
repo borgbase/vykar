@@ -1,11 +1,11 @@
-import { Style, PageScroll, PageTitle, SectionCard } from "style.slint";
+import { SetupStep } from "types.slint";
+import { Style, PageScroll, PageTitle } from "style.slint";
 import { VerticalBox, HorizontalBox, Button } from "std-widgets.slint";
 
 // Takes over the page area while a setup flow runs. Steps are its children.
 export component SetupShell inherits Rectangle {
     in property <string> title;
-    in property <string> section;
-    in property <image> icon;
+    in property <SetupStep> step;
     in property <string> primary_text;
     in property <bool> primary_enabled;
     in property <bool> back_enabled;
@@ -22,13 +22,9 @@ export component SetupShell inherits Rectangle {
         PageTitle { text: root.title; }
 
         PageScroll {
-            property <string> current: root.section;
+            property <SetupStep> current: root.step;
             changed current => { self.content-y = 0px; }
-            SectionCard {
-                title: root.section;
-                icon: root.icon;
-                @children
-            }
+            @children
         }
 
         HorizontalBox {

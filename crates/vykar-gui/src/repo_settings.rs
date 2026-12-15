@@ -86,6 +86,14 @@ pub(crate) fn classify_url(raw: &str) -> UrlKind {
     }
 }
 
+pub(crate) fn display_region(region: &str) -> &str {
+    if region.is_empty() {
+        "us-east-1 (default)"
+    } else {
+        region
+    }
+}
+
 fn backend_name(kind: UrlKind) -> &'static str {
     match kind {
         UrlKind::Local => "Local folder",
@@ -125,8 +133,7 @@ pub(crate) struct RepoPage {
     pub backend: String,
     /// Raw text, placeholders verbatim; "" when not text.
     pub url: String,
-    /// Raw text; "" when absent.
-    pub label: String,
+    pub region: String,
     /// 0 nothing to edit (local), 1 S3, 2 REST, 3 read-only.
     pub connection: i32,
     /// Show the allow_insecure_http checkbox.
@@ -259,7 +266,6 @@ pub(crate) fn repo_seed(cfg: &EditableConfig, index: usize) -> Option<RepoSeed> 
     let mut page = RepoPage {
         backend: backend_name(kind).to_string(),
         url,
-        label: text_of(&entry.label),
         entry_readonly: readonly_of(&entry.editability),
         insecure_scheme: matches!(
             kind,
@@ -276,13 +282,21 @@ pub(crate) fn repo_seed(cfg: &EditableConfig, index: usize) -> Option<RepoSeed> 
         UrlKind::Rest { .. } => 2,
         UrlKind::Sftp | UrlKind::Unknown => 3,
     };
+    // Display only, like the URL: "" when set but not text.
+    if page.connection == 1 {
+        page.region =
+            if !conn.region_present || conn.region.as_ref().is_some_and(RawScalar::is_null) {
+                display_region("").to_owned()
+            } else {
+                text_of(&conn.region)
+            };
+    }
     match kind {
         UrlKind::Sftp => page.connection_readonly = SFTP_READ_ONLY.to_string(),
         UrlKind::Unknown => page.connection_readonly = UNKNOWN_READ_ONLY.to_string(),
         _ => {
             let seeded = (|| -> Result<(), ReadOnlyReason> {
                 if page.connection == 1 {
-                    values.region = seed_text("region", &conn.region)?.into();
                     values.access_key_id = seed_text("access_key_id", &conn.access_key_id)?.into();
                     secrets.secret_access_key =
                         seed_text("secret_access_key", &conn.secret_access_key)?;
@@ -495,7 +509,6 @@ pub(crate) fn repository_form(
     if page.connection_readonly.is_empty() {
         match page.connection {
             1 => {
-                form.region = text_edit(&b.region, &values.region, true);
                 form.access_key_id = text_edit(&b.access_key_id, &values.access_key_id, true);
                 form.secret_access_key =
                     text_edit(&bs.secret_access_key, &secrets.secret_access_key, false);
@@ -517,8 +530,7 @@ pub(crate) fn repository_form(
     if page.compression_readonly.is_empty() {
         form.compression = compression_edit(seed, values)?;
     }
-    let unchanged = form.region == FieldEdit::Keep
-        && form.access_key_id == FieldEdit::Keep
+    let unchanged = form.access_key_id == FieldEdit::Keep
         && form.secret_access_key == FieldEdit::Keep
         && form.access_token == FieldEdit::Keep
         && form.allow_insecure_http == FieldEdit::Keep
@@ -582,7 +594,7 @@ fn set_values(g: &FormState<'_>, v: &RepoSettingsValues, s: &RepoSecrets) {
 fn set_page(g: &FormState<'_>, p: &RepoPage) {
     g.set_rs_backend(p.backend.as_str().into());
     g.set_rs_url(p.url.as_str().into());
-    g.set_rs_label(p.label.as_str().into());
+    g.set_rs_region(p.region.as_str().into());
     g.set_rs_connection(p.connection);
     g.set_rs_insecure_scheme(p.insecure_scheme);
     g.set_rs_entry_readonly(p.entry_readonly.as_str().into());
@@ -742,14 +754,14 @@ repositories:
         assert_eq!(seed.page.connection_readonly, "");
         assert!(!seed.page.insecure_scheme);
         assert_eq!(seed.secrets.secret_access_key, "${S3_SECRET}");
-        assert_eq!(seed.values.region.as_str(), "eu-1");
+        assert_eq!(seed.page.region.as_str(), "eu-1");
         assert!(matches!(form_with(&seed, |_, _| {}), Ok(None)));
 
-        let form = form_with(&seed, |v, _| v.region = " eu-2 ".into())
+        let form = form_with(&seed, |v, _| v.access_key_id = " new-id ".into())
             .unwrap()
             .unwrap();
-        assert_eq!(form.region, FieldEdit::Set("eu-2".into()));
-        assert_eq!(form.access_key_id, FieldEdit::Keep);
+        assert_eq!(form.region, FieldEdit::Keep);
+        assert_eq!(form.access_key_id, FieldEdit::Set("new-id".into()));
         assert_eq!(form.secret_access_key, FieldEdit::Keep);
         assert_eq!(form.allow_insecure_http, FieldEdit::Keep);
         assert!(matches!(form.encryption, EncryptionEdit::Keep));
@@ -770,6 +782,34 @@ repositories:
             .unwrap()
             .unwrap();
         assert_eq!(form.access_token, FieldEdit::Set("new".into()));
+    }
+
+    #[test]
+    fn region_is_display_only() {
+        let seed = seed_of("repositories:\n  - url: s3://h/b\n");
+        assert_eq!(seed.page.region, "us-east-1 (default)");
+
+        let seed = seed_of("repositories:\n  - url: s3://h/b\n    region: null\n");
+        assert_eq!(seed.page.region, "us-east-1 (default)");
+
+        let seed = seed_of("repositories:\n  - url: s3://h/b\n    region: ${AWS_REGION}\n");
+        assert_eq!(seed.page.region, "${AWS_REGION}");
+
+        let seed = seed_of("repositories:\n  - url: s3://h/b\n    region: 5\n");
+        assert_eq!(seed.page.region, "");
+        assert_eq!(seed.page.connection_readonly, "");
+
+        let seed = seed_of("repositories:\n  - url: /a\n");
+        assert_eq!(seed.page.region, "");
+    }
+
+    #[test]
+    fn aliased_region_is_hidden_instead_of_showing_the_default() {
+        let cfg = parse(
+            "repositories:\n  - url: s3://h/a\n    region: &region eu-west-1\n  - url: s3://h/b\n    region: *region\n",
+        );
+        assert_eq!(repo_seed(&cfg, 0).unwrap().page.region, "eu-west-1");
+        assert_eq!(repo_seed(&cfg, 1).unwrap().page.region, "");
     }
 
     #[test]
@@ -811,7 +851,6 @@ repositories:
             assert_eq!(seed.page.connection, 3, "{url}");
             assert_ne!(seed.page.connection_readonly, "", "{url}");
             let form = form_with(&seed, |v, s| {
-                v.region = "x".into();
                 s.access_token = "y".into();
                 v.comp_inherit = false;
             })

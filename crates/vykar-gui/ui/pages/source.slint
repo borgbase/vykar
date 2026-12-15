@@ -93,6 +93,7 @@ export component SourcePage inherits Rectangle {
                 for folder[i] in FormState.sf_folders: RemovableRow {
                     row_index: i;
                     text: folder;
+                    icon_only: true;
                     remove_label: "Remove folder " + folder;
                     enabled: root.editable;
                     remove => { FormState.sf_remove_folder(i); }
@@ -127,6 +128,7 @@ export component SourcePage inherits Rectangle {
                 }
                 Note { text: "Exclude additional files and folders from this source."; }
                 PatternList {
+                    icon_only: true;
                     items: FormState.sf_excludes;
                     enabled: root.editable;
                     placeholder: "e.g. *.tmp";
@@ -134,8 +136,9 @@ export component SourcePage inherits Rectangle {
                     remove(i) => { FormState.sf_remove_exclude(i); }
                 }
                 HorizontalLayout {
-                    spacing: 8px;
-                    Note { text: FormState.default_pattern_summary; horizontal-stretch: 1; }
+                    alignment: start;
+                    spacing: 4px;
+                    Note { text: "Global exclusions also apply ·"; vertical-alignment: center; }
                     TextLink { text: "Exclusions & file handling →"; clicked => { root.open_exclusions(); } }
                 }
             }
@@ -219,6 +222,7 @@ export component SourcePage inherits Rectangle {
                     if markers.expanded: VerticalLayout {
                         spacing: Style.card_gap;
                         PatternList {
+                            icon_only: true;
                             items: FormState.sf_eip;
                             enabled: root.editable;
                             placeholder: "e.g. .nobackup";

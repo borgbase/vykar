@@ -401,6 +401,8 @@ pub struct RepositoryView {
 
 #[derive(Clone, Default)]
 pub struct ConnectionView {
+    /// True even when the value is an alias and cannot be read as a raw scalar.
+    pub region_present: bool,
     pub region: Option<RawScalar>,
     pub access_key_id: Option<RawScalar>,
     pub secret_access_key: Option<RawScalar>,
@@ -414,6 +416,7 @@ pub struct ConnectionView {
 impl fmt::Debug for ConnectionView {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ConnectionView")
+            .field("region_present", &self.region_present)
             .field("region", &self.region)
             .field("access_key_id", &self.access_key_id)
             .field("secret_access_key", &Presence(&self.secret_access_key))
@@ -726,6 +729,7 @@ fn repository(
 ) -> RepositoryView {
     let map = matches!(node.kind, Kind::Map { .. }).then_some(node);
     let field = |key| map.and_then(|m| raw_field(m, key));
+    let region = map.and_then(|m| m.entry("region")).map(|(_, value)| value);
     let (access_token, access_token_key) = match (field("access_token"), field("rest_token")) {
         (Some(t), _) => (Some(t), Some(TokenKey::AccessToken)),
         (None, Some(t)) => (Some(t), Some(TokenKey::RestToken)),
@@ -743,7 +747,8 @@ fn repository(
         url: field("url"),
         label: field("label"),
         connection: ConnectionView {
-            region: field("region"),
+            region_present: region.is_some(),
+            region: region.and_then(RawScalar::from_node),
             access_key_id: field("access_key_id"),
             secret_access_key: field("secret_access_key"),
             access_token,

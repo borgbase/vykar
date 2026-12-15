@@ -176,6 +176,7 @@ fn apply_repo_names(ctx: &EventCtx, names: Vec<SharedString>) {
     // when RepoModelData arrives.
     let clamped = clamp_repo_index(ctx.ui.get_current_repo_index(), names.len());
     if clamped != ctx.ui.get_current_repo_index() {
+        ui_state::replace_snapshot_data(ctx.ui, Vec::new());
         ctx.ui.set_current_repo_index(clamped);
     }
 }
@@ -223,6 +224,10 @@ fn apply_repo_model(
     // Rebuild the per-repo source model now that the current repo's name is
     // resolvable.
     let current_repo = ui_state::current_repo_name(ctx.ui);
+    ui_state::retain_snapshots_for(
+        ctx.ui,
+        current_repo.as_deref().filter(|_| !resolved_has_error),
+    );
     ui_state::refresh_repo_source_model(current_repo.as_deref());
     crate::repo_settings::seed(ctx.ui, false);
 
@@ -379,7 +384,16 @@ pub(crate) fn spawn(
                     UiEvent::SourceModelData { items, labels } => {
                         apply_source_model(&ctx, items, labels)
                     }
-                    UiEvent::SnapshotTableData { data } => {
+                    UiEvent::SnapshotTableData {
+                        repo_selector,
+                        data,
+                    } => {
+                        // A refresh may finish after the user switches repositories.
+                        if ui_state::current_repo_name(&ui).as_deref()
+                            != Some(repo_selector.as_str())
+                        {
+                            return;
+                        }
                         // Reverse once to newest-first; both the Snapshots table
                         // (default order) and the Summary "latest 3" consume this
                         // same canonical order. Column-header clicks on the

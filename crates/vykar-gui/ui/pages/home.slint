@@ -24,7 +24,7 @@ component OverviewRow inherits HorizontalLayout {
 
     min-height: 52px;
     property <length> action_width: 92px;
-    spacing: root.automation ? 0px : 8px;
+    spacing: 8px;
     Rectangle {
         horizontal-stretch: 1;
         Rectangle {
@@ -34,6 +34,7 @@ component OverviewRow inherits HorizontalLayout {
             animate opacity { duration: 120ms; }
         }
         HorizontalLayout {
+            padding-right: root.automation ? root.action_width + 8px : 0px;
             padding-top: 8px;
             padding-bottom: 8px;
             spacing: 12px;
@@ -81,19 +82,6 @@ component OverviewRow inherits HorizontalLayout {
         touch := TouchArea {
             mouse-cursor: pointer;
             clicked => { root.open(); }
-        }
-    }
-    if root.automation: TouchArea {
-        width: root.action_width + 8px;
-        mouse-cursor: pointer;
-        clicked => { root.open(); }
-        Text {
-            text: "›";
-            width: 100%;
-            color: Style.link;
-            font-size: 18px;
-            horizontal-alignment: right;
-            vertical-alignment: center;
         }
     }
     if !root.automation: VerticalLayout {

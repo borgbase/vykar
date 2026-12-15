@@ -2,7 +2,7 @@ import { SettingRow } from "../components/setting_row.slint";
 import { CompressionFields, PassphraseSourceBox } from "../components/compression.slint";
 import { RetentionFields, ScheduleFields } from "../components/policy.slint";
 import { Page } from "../components/types.slint";
-import { Note, Style, PageScroll, GroupBreak, SectionCard } from "../components/style.slint";
+import { Note, Style, PageScroll, GroupBreak, DetailRow, SectionCard } from "../components/style.slint";
 import { VerticalBox, Button, CheckBox, LineEdit } from "std-widgets.slint";
 import { RepoInfo } from "../components/types.slint";
 import { FormState } from "../components/config_forms.slint";
@@ -70,49 +70,33 @@ export component RepoSettingsPage inherits Rectangle {
                 title: "Location";
                 icon: @image-url("../icons/drive.svg");
                 badge: FormState.rs_backend;
-                Text { text: FormState.rs_url; wrap: word-wrap; }
-                Text {
-                    text: FormState.rs_label == "" ? "The location is used as the name." : "Label: " + FormState.rs_label;
-                    color: Style.secondary;
-                    wrap: word-wrap;
+                DetailRow {
+                    label: FormState.rs_connection == 0 ? "Path" : "URL";
+                    value: FormState.rs_url;
                 }
-                AdvancedNote {
-                    text: "Changing the location points Vykar to a different repository. Sources and schedules use the label to identify it.";
-                    open_advanced => { root.open_advanced(); }
+                if FormState.rs_connection == 1 && FormState.rs_region != "": DetailRow {
+                    label: "Region";
+                    value: FormState.rs_region;
                 }
-            }
-
-            if root.forms_ok && (FormState.rs_connection != 0 || FormState.rs_connection_readonly != "" || FormState.rs_insecure_scheme): SectionCard {
-                title: "Connection";
-                icon: @image-url("../icons/connection.svg");
-                if FormState.rs_connection == 1: GridLayout {
-                    spacing: 8px;
-                    Row {
-                        Text { text: "Region"; vertical-alignment: center; }
-                        LineEdit {
-                            text <=> FormState.repo_settings.region;
-                            enabled: root.connection_editable;
-                        }
-                    }
-                    Row {
-                        Text { text: "Access key ID"; vertical-alignment: center; }
-                        LineEdit {
-                            text <=> FormState.repo_settings.access_key_id;
-                            enabled: root.connection_editable;
-                        }
-                    }
-                    Row {
-                        Text { text: "Secret access key"; vertical-alignment: center; }
-                        LineEdit {
-                            text <=> FormState.rs_secret_access_key;
-                            input-type: password;
-                            enabled: root.connection_editable;
-                        }
+                if FormState.rs_connection == 1: DetailRow {
+                    label: "Access key ID";
+                    LineEdit {
+                        text <=> FormState.repo_settings.access_key_id;
+                        enabled: root.connection_editable;
+                        horizontal-stretch: 1;
                     }
                 }
-                if FormState.rs_connection == 2: HorizontalLayout {
-                    spacing: 8px;
-                    Text { text: "Access token"; vertical-alignment: center; }
+                if FormState.rs_connection == 1: DetailRow {
+                    label: "Secret access key";
+                    LineEdit {
+                        text <=> FormState.rs_secret_access_key;
+                        input-type: password;
+                        enabled: root.connection_editable;
+                        horizontal-stretch: 1;
+                    }
+                }
+                if FormState.rs_connection == 2: DetailRow {
+                    label: "Access token";
                     LineEdit {
                         text <=> FormState.rs_access_token;
                         input-type: password;
@@ -120,17 +104,17 @@ export component RepoSettingsPage inherits Rectangle {
                         horizontal-stretch: 1;
                     }
                 }
-                if FormState.rs_insecure_scheme: CheckBox {
-                    text: "Allow plain HTTP (unencrypted connection)";
-                    checked <=> FormState.repo_settings.allow_insecure_http;
-                    enabled: root.connection_editable;
+                if FormState.rs_insecure_scheme: DetailRow {
+                    label: "Transport";
+                    CheckBox {
+                        text: "Allow plain HTTP (unencrypted connection)";
+                        checked <=> FormState.repo_settings.allow_insecure_http;
+                        enabled: root.connection_editable;
+                    }
                 }
                 if FormState.rs_connection_readonly != "": AdvancedNote {
                     text: FormState.rs_connection_readonly;
                     open_advanced => { root.open_advanced(); }
-                }
-                if FormState.rs_connection == 1 || FormState.rs_connection == 2: Note {
-                    text: "Values written as ${NAME} are read from the environment when the configuration loads.";
                 }
             }
 

@@ -196,13 +196,7 @@ pub(crate) fn seed(g: &FormState<'_>, data: &FormsData) {
     let v = values(cfg);
     g.set_defaults(v.clone());
     g.set_defaults_baseline(v);
-    let names = patterns(cfg, false);
-    g.set_default_pattern_summary(if names.is_empty() {
-        "No global patterns".into()
-    } else {
-        format!("Global patterns also apply · {}", names.join(", ")).into()
-    });
-    g.set_default_patterns(string_model(names));
+    g.set_default_patterns(string_model(patterns(cfg, false)));
     g.set_default_markers(string_model(patterns(cfg, true)));
     g.set_default_lists_dirty(false);
 }

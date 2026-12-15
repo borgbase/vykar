@@ -1,5 +1,10 @@
 import { ConfigOverride } from "types.slint";
 
+export struct ReviewRow {
+    label: string,
+    value: string,
+}
+
 export struct DefaultsValues {
     one_file_system: bool,
     git_ignore: bool,
@@ -51,7 +56,6 @@ export struct ScheduleOverride {
 // Non-secret values of the repository Settings form. Secret values are
 // separate string properties: generated structs derive Debug.
 export struct RepoSettingsValues {
-    region: string,
     access_key_id: string,
     allow_insecure_http: bool,
     enc_inherit: bool,
@@ -94,7 +98,6 @@ export global FormState {
     in-out property <bool> loaded;          // false until the first ConfigForms
     in-out property <string> unavailable;   // non-empty: parse/read failure
 
-    in-out property <string> default_pattern_summary;
     in-out property <[string]> default_patterns;
     in-out property <[string]> default_markers;
     in-out property <bool> default_lists_dirty;
@@ -160,7 +163,7 @@ export global FormState {
     in-out property <string> rs_missing;     // why it was not found ("" otherwise)
     in-out property <string> rs_backend;
     in-out property <string> rs_url;
-    in-out property <string> rs_label;
+    in-out property <string> rs_region;
     in-out property <int> rs_connection;     // 0 none (local), 1 S3, 2 REST, 3 read-only
     in-out property <bool> rs_insecure_scheme;
     in-out property <string> rs_entry_readonly;
@@ -196,7 +199,6 @@ export global FormState {
         || root.repo_settings.comp_level != root.repo_settings_baseline.comp_level;
     out property <bool> repo_settings_dirty: root.rs_schedule_dirty || root.rs_retention_dirty
         || root.rs_passphrase_dirty || root.rs_compression_dirty
-        || root.repo_settings.region != root.repo_settings_baseline.region
         || root.repo_settings.access_key_id != root.repo_settings_baseline.access_key_id
         || root.repo_settings.allow_insecure_http != root.repo_settings_baseline.allow_insecure_http
         || root.rs_secret_access_key != root.rs_secret_access_key_baseline
@@ -293,7 +295,7 @@ export global FormState {
     in-out property <string> ar_passphrase;
     in-out property <int> ar_target;             // 0 unknown, 1 new, 2 existing
     in-out property <string> ar_target_note;
-    in-out property <string> ar_summary;
+    in-out property <[ReviewRow]> ar_summary;
     in-out property <string> ar_error;
     in-out property <bool> ar_busy;              // probe or commit in flight
     in-out property <bool> ar_picking;           // the folder dialog is open

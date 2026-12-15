@@ -101,7 +101,10 @@ pub(super) fn handle_refresh_snapshots(ctx: &mut WorkerContext, repo_selector: S
         ));
     }
 
-    let _ = ctx.ui_tx.send(UiEvent::SnapshotTableData { data });
+    let _ = ctx.ui_tx.send(UiEvent::SnapshotTableData {
+        repo_selector,
+        data,
+    });
 }
 
 pub(super) fn handle_fetch_snapshot_contents(

@@ -843,6 +843,7 @@ fn wire_navigation(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
         if repo_idx != prev_repo
             && let Some(repo_name) = ui_state::repo_name_at(repo_idx)
         {
+            ui_state::retain_snapshots_for(&ui, (!repo.has_error).then_some(repo_name.as_str()));
             ui_state::refresh_repo_source_model(Some(repo_name.as_str()));
             if !repo.has_error {
                 let _ = tx.send(AppCommand::RefreshSnapshots {

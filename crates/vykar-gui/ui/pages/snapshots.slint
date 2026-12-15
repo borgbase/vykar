@@ -1,13 +1,17 @@
+import { RepoErrorBanner } from "../components/repo_banner.slint";
+import { RepoInfo } from "../components/types.slint";
 import { PageTitle, SectionCard, Style } from "../components/style.slint";
 import { VerticalBox, HorizontalBox, Button, StandardTableView } from "std-widgets.slint";
 
 export component SnapshotsPage inherits Rectangle {
-    in property <string> repo_name;
+    in property <RepoInfo> repo;
     in property <[[StandardListViewItem]]> snapshot_rows;
     in property <int> selected_count;
     in property <bool> operation_busy;
     in property <bool> is_mount_active;
 
+    callback retry_clicked();
+    callback view_log();
     callback refresh_clicked();
     callback prune_clicked();
     callback restore_selected();
@@ -25,14 +29,14 @@ export component SnapshotsPage inherits Rectangle {
         HorizontalBox {
             padding: 0px;
             spacing: 8px;
-            PageTitle { text: root.repo_name != "" ? root.repo_name + " — Snapshots" : "Snapshots"; }
-            Button {
+            PageTitle { text: root.repo.name != "" ? root.repo.name + " — Snapshots" : "Snapshots"; }
+            if !root.repo.has_error: Button {
                 text: "Refresh";
                 enabled: !root.operation_busy;
                 clicked => { root.refresh_clicked(); }
                 Tooltip { text: @markdown("Reload the snapshot list for this repository."); }
             }
-            Button {
+            if !root.repo.has_error: Button {
                 text: "Prune";
                 enabled: !root.operation_busy;
                 clicked => { root.prune_clicked(); }
@@ -40,7 +44,16 @@ export component SnapshotsPage inherits Rectangle {
             }
         }
 
-        SectionCard {
+        if root.repo.has_error: RepoErrorBanner {
+            vertical-stretch: 0;
+            error: root.repo.error;
+            operation_busy: root.operation_busy;
+            view_log => { root.view_log(); }
+            retry_clicked => { root.retry_clicked(); }
+        }
+        if root.repo.has_error: Rectangle { vertical-stretch: 1; }
+
+        if !root.repo.has_error: SectionCard {
             vertical-stretch: 1;
             title: "Snapshot history";
             icon: @image-url("../icons/history.svg");
@@ -111,7 +124,7 @@ export component SnapshotsPage inherits Rectangle {
             }
         }
 
-        HorizontalBox {
+        if !root.repo.has_error: HorizontalBox {
             padding: 0px;
             spacing: 8px;
             Button {

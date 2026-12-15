@@ -6,15 +6,16 @@ use std::fmt;
 use std::path::Path;
 
 use crossbeam_channel::Sender;
-use slint::{ComponentHandle, Model, SharedString};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use vykar_core::config::edit::{Editability, EditableConfig, NewRepository, NewSource};
 use vykar_core::config::{contains_placeholder, expand_tilde};
 use vykar_core::storage::{ParsedUrl, compose_repo_url};
 use zeroize::Zeroizing;
 
 use crate::messages::{AppCommand, SetupRequest, SetupSecret, SetupTarget};
+use crate::repo_settings::{UrlKind, classify_url, display_region};
 use crate::worker::setup::{NOT_EMPTY, UNAVAILABLE};
-use crate::{FormState, MainWindow, Page, SetupStep, ui_state};
+use crate::{FormState, MainWindow, Page, ReviewRow, SetupStep, ui_state};
 
 const PLAIN_HTTP: &str = "Plain HTTP needs 'plain HTTP (insecure)'.";
 const NOT_A_URL: &str = "This location cannot be written as a repository URL.";
@@ -283,38 +284,57 @@ pub(crate) fn should_auto_open(cfg: &EditableConfig) -> bool {
         && cfg.sources.editability.is_editable()
 }
 
-/// The finish step's text.
-pub(crate) fn summary(
+/// Only include non-secret settings on the review page.
+fn summary(
     repo: &NewRepository,
     source: Option<&NewSource>,
     existing: bool,
     inherit: bool,
-) -> String {
-    let mut lines = Vec::new();
+) -> Vec<ReviewRow> {
+    let mut rows = Vec::new();
+    let mut add = |label: &str, value: &str| {
+        rows.push(ReviewRow {
+            label: label.into(),
+            value: value.into(),
+        });
+    };
     if let Some(s) = source {
-        lines.push(format!("Source: {}", s.label));
-        lines.push("Folders to back up:".to_string());
-        lines.extend(s.paths.iter().map(|p| format!("    {p}")));
-        lines.push(String::new());
+        add("Source", &s.label);
+        add("Folders to back up", &s.paths.join("\n"));
     }
-    lines.push(format!(
-        "Name: {}",
-        repo.label.as_deref().unwrap_or_default()
-    ));
-    lines.push(format!("Location: {}", repo.url));
-    lines.push(String::new());
-    lines.push(if existing {
-        "The existing repository will be added.".to_string()
-    } else {
-        "A new repository will be created.".to_string()
-    });
-    lines.push(if inherit {
-        "This repository will use the passphrase settings from Passphrase & compression."
-            .to_string()
-    } else {
-        "The passphrase will be stored in the configuration file.".to_string()
-    });
-    lines.join("\n")
+    add("Name", repo.label.as_deref().unwrap_or_default());
+    let kind = classify_url(&repo.url);
+    add(
+        if kind == UrlKind::Local {
+            "Path"
+        } else {
+            "URL"
+        },
+        &repo.url,
+    );
+    if matches!(kind, UrlKind::S3 { .. }) {
+        add(
+            "Region",
+            display_region(repo.region.as_deref().unwrap_or_default()),
+        );
+    }
+    add(
+        "Action",
+        if existing {
+            "Add existing repository"
+        } else {
+            "Create new repository"
+        },
+    );
+    add(
+        "Passphrase",
+        if inherit {
+            "Use global settings from Passphrase & compression"
+        } else {
+            "Store in the configuration file"
+        },
+    );
+    rows
 }
 
 /// The read-only sentence for adding repositories ("" when editable).
@@ -394,7 +414,7 @@ fn reset(ui: &MainWindow) {
     g.set_ar_passphrase(empty());
     g.set_ar_target(0);
     g.set_ar_target_note(empty());
-    g.set_ar_summary(empty());
+    g.set_ar_summary(ModelRc::default());
     g.set_ar_error(empty());
     g.set_ar_busy(false);
     g.set_ar_picking(false);
@@ -492,15 +512,13 @@ pub(crate) fn next(ui: &MainWindow, tx: &Sender<AppCommand>) {
                 return back_to_location(ui);
             };
             g.set_ar_error(SharedString::default());
-            g.set_ar_summary(
-                summary(
-                    &repo,
-                    first_run_source(&g).as_ref(),
-                    g.get_ar_target() == 2,
-                    g.get_ar_inherit_passphrase(),
-                )
-                .into(),
+            let rows = summary(
+                &repo,
+                first_run_source(&g).as_ref(),
+                g.get_ar_target() == 2,
+                g.get_ar_inherit_passphrase(),
             );
+            g.set_ar_summary(ModelRc::new(VecModel::from(rows)));
             ui.set_setup_step(SetupStep::RepoFinish);
         }
         SetupStep::RepoFinish => {
@@ -972,26 +990,52 @@ mod tests {
     }
 
     #[test]
-    fn summary_text() {
+    fn summary_rows_for_first_run_and_existing_repositories() {
         let repo = new_repository(&local(&abs_path()), &[]).unwrap();
         let source = NewSource {
             label: "docs".into(),
-            paths: vec!["/a".into()],
+            paths: vec!["/a".into(), "/b".into()],
         };
-        let text = summary(&repo, Some(&source), false, false);
-        assert!(text.contains("Source: docs"), "{text}");
-        assert!(text.contains("/a"), "{text}");
-        assert!(text.contains("Name: backup"), "{text}");
-        assert!(text.contains("A new repository will be created."), "{text}");
-        let inherited = summary(&repo, None, true, true);
-        assert!(inherited.contains("Passphrase & compression"));
-        assert!(!inherited.contains("will be stored"));
-        let text = summary(&repo, None, true, false);
-        assert!(!text.contains("Source:"), "{text}");
-        assert!(!text.contains("Folders"), "{text}");
-        assert!(
-            text.contains("The existing repository will be added."),
-            "{text}"
+        let rows = summary(&repo, Some(&source), false, false);
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.label.as_str(), r.value.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("Source", "docs"),
+                ("Folders to back up", "/a\n/b"),
+                ("Name", "backup"),
+                ("Path", repo.url.as_str()),
+                ("Action", "Create new repository"),
+                ("Passphrase", "Store in the configuration file"),
+            ]
         );
+        let rows = summary(&repo, None, true, true);
+        assert_eq!(rows.len(), 4);
+        let action = rows.get(2).unwrap();
+        let passphrase = rows.get(3).unwrap();
+        assert_eq!(action.value.as_str(), "Add existing repository");
+        assert!(passphrase.value.contains("Passphrase & compression"));
+    }
+
+    #[test]
+    fn s3_summary_shows_region_but_no_credentials() {
+        let mut repo = new_repository(&s3("h", false), &[]).unwrap();
+        for (region, expected) in [(None, "us-east-1 (default)"), (Some("eu-1"), "eu-1")] {
+            repo.region = region.map(str::to_owned);
+            let rows = summary(&repo, None, false, true);
+            assert_eq!(rows.len(), 5);
+            let url = rows.get(1).unwrap();
+            let region = rows.get(2).unwrap();
+            assert_eq!(url.label.as_str(), "URL");
+            assert_eq!(url.value.as_str(), repo.url);
+            assert_eq!(region.label.as_str(), "Region");
+            assert_eq!(region.value.as_str(), expected);
+            assert!(
+                rows.iter().all(
+                    |row| !row.value.contains("AKID") && !row.value.contains("s3-secret-value")
+                )
+            );
+        }
     }
 }

@@ -1,4 +1,4 @@
-import { Note, Style } from "style.slint";
+import { DetailRow, Note, Style } from "style.slint";
 import { Button, CheckBox, ComboBox, LineEdit } from "std-widgets.slint";
 import { FormState } from "config_forms.slint";
 import { AdvancedNote } from "advanced_note.slint";
@@ -239,9 +239,9 @@ export component FinishStep inherits VerticalLayout {
     spacing: 8px;
     alignment: start;
 
-    Text {
-        text: FormState.ar_summary;
-        wrap: word-wrap;
+    for item in FormState.ar_summary: DetailRow {
+        label: item.label;
+        value: item.value;
     }
 
     if FormState.ar_error != "": ErrorLine { }

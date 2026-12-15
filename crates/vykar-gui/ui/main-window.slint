@@ -1,5 +1,5 @@
 import { TextLink } from "components/text_link.slint";
-import { Style, Card, Banner, Icon } from "components/style.slint";
+import { Style, Card, Banner, Icon, SectionCard } from "components/style.slint";
 import { VerticalBox, HorizontalBox, Button, ScrollView, Palette, StandardButton } from "std-widgets.slint";
 import { RepoInfo, RecentSnapshot, SourceInfo, Page, SetupStep, FindSnapshotGroup, ConfigOverride } from "components/types.slint";
 import { SideBarSection, SideBarItem, SideBarSubItem, SideBarActionRow } from "components/side_bar.slint";
@@ -553,7 +553,9 @@ export component MainWindow inherits Window {
                 }
 
                 if !root.setup_active && !root.no_repos && root.current_page == Page.snapshots: SnapshotsPage {
-                    repo_name: root.active_repo.name;
+                    repo: root.active_repo;
+                    view_log => { root.select_page(Page.log); }
+                    retry_clicked => { root.retry_repo(root.active_repo.name); }
                     snapshot_rows: root.snapshot_rows;
                     selected_count: root.snapshot_selected_count;
                     operation_busy: root.operation_busy;
@@ -687,14 +689,8 @@ export component MainWindow inherits Window {
                 }
 
                 if root.setup_active: SetupShell {
-                    property <SetupStep> step: root.setup_step;
+                    step: root.setup_step;
                     title: root.setup_title;
-                    section: self.step == SetupStep.sources ? "Folders"
-                        : self.step == SetupStep.repo_location ? "Location"
-                        : self.step == SetupStep.repo_passphrase ? "Repository access" : "Review your settings";
-                    icon: self.step == SetupStep.sources ? @image-url("icons/folder.svg")
-                        : self.step == SetupStep.repo_location ? @image-url("icons/drive.svg")
-                        : self.step == SetupStep.repo_passphrase ? @image-url("icons/lock.svg") : @image-url("icons/log.svg");
                     primary_text: self.step == SetupStep.sources && !FormState.ar_first_run ? "Save"
                         : self.step == SetupStep.repo_finish ? (FormState.ar_target == 2 ? "Add repository" : "Create repository")
                         : "Next";
@@ -732,13 +728,19 @@ export component MainWindow inherits Window {
                             clicked => { root.setup_leave_for_advanced(); }
                         }
                     }
-                    if root.setup_step == SetupStep.repo_location: RepoLocationStep {
-                        blocked: root.add_repository_blocked;
-                        waiting: root.add_repository_waiting;
-                        open_advanced => { root.setup_leave_for_advanced(); }
+                    if root.setup_step != SetupStep.sources: SectionCard {
+                        title: root.setup_step == SetupStep.repo_location ? "Location"
+                            : root.setup_step == SetupStep.repo_passphrase ? "Repository access" : "Review your settings";
+                        icon: root.setup_step == SetupStep.repo_location ? @image-url("icons/drive.svg")
+                            : root.setup_step == SetupStep.repo_passphrase ? @image-url("icons/lock.svg") : @image-url("icons/log.svg");
+                        if root.setup_step == SetupStep.repo_location: RepoLocationStep {
+                            blocked: root.add_repository_blocked;
+                            waiting: root.add_repository_waiting;
+                            open_advanced => { root.setup_leave_for_advanced(); }
+                        }
+                        if root.setup_step == SetupStep.repo_passphrase: PassphraseStep { }
+                        if root.setup_step == SetupStep.repo_finish: FinishStep { }
                     }
-                    if root.setup_step == SetupStep.repo_passphrase: PassphraseStep { }
-                    if root.setup_step == SetupStep.repo_finish: FinishStep { }
                     // The location step shows this itself.
                     if root.add_repository_waiting != "" && root.setup_step != SetupStep.repo_location
                         && (root.setup_step != SetupStep.sources || FormState.ar_first_run): Text {

@@ -546,13 +546,36 @@ pub(crate) fn toggle_source_row_expanded(model: &Rc<VecModel<SourceInfo>>, idx: 
     true
 }
 
-pub(crate) fn replace_snapshot_data(ui: &MainWindow, mut data: Vec<SnapshotRowData>) {
-    data.reverse();
+impl UiState {
+    fn replace_snapshot_data(&mut self, mut data: Vec<SnapshotRowData>) {
+        data.reverse();
+        self.snapshot_selection.reset(data.len());
+        self.snapshot_data = data;
+        publish_all_snapshot_rows(self);
+        publish_recent_snapshot_rows(self);
+    }
+
+    fn retain_snapshots_for(&mut self, repo: Option<&str>) {
+        if self
+            .snapshot_data
+            .iter()
+            .any(|row| Some(row.repo_name.as_str()) != repo)
+        {
+            self.replace_snapshot_data(Vec::new());
+        }
+    }
+}
+
+pub(crate) fn retain_snapshots_for(ui: &MainWindow, repo: Option<&str>) {
     with_state_mut(|state| {
-        state.snapshot_selection.reset(data.len());
-        state.snapshot_data = data;
-        publish_all_snapshot_rows(state);
-        publish_recent_snapshot_rows(state);
+        state.retain_snapshots_for(repo);
+        ui.set_snapshot_selected_count(state.snapshot_selection.count());
+    });
+}
+
+pub(crate) fn replace_snapshot_data(ui: &MainWindow, data: Vec<SnapshotRowData>) {
+    with_state_mut(|state| {
+        state.replace_snapshot_data(data);
         ui.set_snapshot_selected_count(state.snapshot_selection.count());
     });
 }
@@ -884,6 +907,24 @@ mod tests {
             vec![1, 2]
         );
         assert_eq!(selection.selected, vec![false, false, true, true]);
+    }
+
+    #[test]
+    fn switching_or_losing_a_repository_clears_snapshots_and_selection() {
+        for target in [Some("usb"), None] {
+            let mut state = UiState::new(None, None);
+            state.replace_snapshot_data(vec![snapshot("a", "nas", 10, None, None)]);
+            apply_snapshot_selection(&mut state.snapshot_selection, 1, 0, false, false);
+            state.retain_snapshots_for(Some("nas"));
+            assert_eq!(state.snapshot_selection.count(), 1);
+            assert_eq!(state.snapshot_rows.row_count(), 1);
+
+            state.retain_snapshots_for(target);
+            assert!(state.snapshot_data.is_empty());
+            assert_eq!(state.snapshot_rows.row_count(), 0);
+            assert_eq!(state.recent_snapshot_rows.row_count(), 0);
+            assert_eq!(state.snapshot_selection.count(), 0);
+        }
     }
 
     #[test]

@@ -16,7 +16,7 @@ vykar-types.workspace = true
 # Crypto
 aes-gcm = { version = "0.11", features = ["zeroize"] }
 # AES-256-GCM for repository objects (src/aes_gcm.rs): one fused CTR+GHASH pass,
-# about twice RustCrypto's speed. Already linked through rustls (ureq).
+# about twice RustCrypto's speed. Nothing else in the tree uses ring.
 ring = "0.17"
 chacha20poly1305 = "0.11"
 # `parallel`: the p lanes of each Argon2 slice run on rayon threads instead

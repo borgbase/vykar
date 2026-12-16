@@ -1,13 +1,11 @@
 # AGENTS.md — vykar
 
-Fast, encrypted, deduplicated backup tool in Rust. Workspace crates:
-`vykar-types` (leaf: IDs, errors, hash primitives), `vykar-common`,
-`vykar-crypto`, `vykar-protocol` (client<->server wire types),
-`vykar-storage` (backends), `vykar-core` (library), `vykar-cli`,
-`vykar-server`, `vykar-gui`. Dependency direction is
+Fast, encrypted, deduplicated backup tool in Rust; the workspace crates are in
+`crates/`. Dependency direction is
 `vykar-core` -> `vykar-storage` -> `vykar-protocol` -> `vykar-types`;
 `vykar-types` depends on nothing internal, so anything that must cross a layer
-boundary lives there. `fuzz/` is **excluded** from the workspace with its own
+boundary lives there. Nothing depends on `vykar-gui`, `vykar-cli` or
+`vykar-server`. `fuzz/` is **excluded** from the workspace with its own
 lockfile.
 
 Repository layout, protocol and format details are in
@@ -17,17 +15,19 @@ summary here.
 
 ## Verification
 
-`make pre-commit` runs format check, module boundaries, product features, clippy with `-D warnings` and the test suite **without ignored tests**; it takes about 5 minutes warm on an 8-core host. Tests too slow for it are marked `#[ignore = "slow: runs in CI"]`. `make pre-commit-full` adds the doc check and every ignored test: it matches CI, which runs both on every push and pull request to main or a stable branch. Neither covers `fuzz/` — run `cargo check --bins` inside `fuzz/` after touching anything it uses. Run `make pre-commit` **once** at the end of a change and capture its output to a file so downstream checks can consult the logs instead of re-running:
+Pick the check by what the diff touches. Run it **once**, before commit, and tee the output to a log (`make pre-commit 2>&1 | tee /tmp/vykar-pre-commit.log`); read the log instead of re-running. Do not re-invoke `cargo check`, `cargo test`, `cargo clippy` or the make targets to inspect partial progress. While iterating, run only the test you are working on (`cargo test -p <crate> --lib <test path>`).
 
-```
-make pre-commit 2>&1 | tee /tmp/vykar-pre-commit.log
-```
+| Diff touches | Run |
+|---|---|
+| only `crates/vykar-gui/` | `make pre-commit-gui` (format, boundaries, product features, workspace clippy, gui tests) |
+| `crates/vykar-gui/` plus `crates/vykar-core/src/config/` | `make pre-commit-gui`, `cargo test -p vykar-core --lib config::` and `cargo test -p vykar-cli` |
+| only doc comments outside test code | `make doc-check` (plus `cargo test --doc -p <crate>` if it edits a code example) |
+| anything else | `make pre-commit` (about 8 minutes warm on an 8-core host; no doc check, no ignored tests) |
+| the simulator, the commit, compact or session protocol, the listing index; before a release | `make pre-commit-full` (adds the doc check and every ignored test: it matches CI), or just the affected slow tests (`cargo test -p vykar-core --lib <test path> -- --include-ignored`) |
 
-Run `make pre-commit-full` instead (much slower; `make pre-commit-full 2>&1 | tee /tmp/vykar-pre-commit-full.log`) when a change touches the simulator, the commit, compact or session protocol or the listing index, and before a release; or run just the affected slow tests (`cargo test -p vykar-core --lib <test path> -- --include-ignored`). For a change that only touches doc comments outside test code, `make doc-check` is enough (plus `cargo test --doc -p <crate>` if it edits a code example).
+CI runs the full set on every push and pull request to main or a stable branch. No make target covers `fuzz/` — run `cargo check --bins` inside `fuzz/` after touching anything it uses.
 
 A new test that takes more than about 10 s gets `#[ignore = "slow: runs in CI"]`. Never ignore a format or protocol pin, a frozen-fixture test or a `cli_integration` test for speed.
-
-Do not keep re-invoking `cargo check`, `cargo test`, `cargo clippy`, `make pre-commit` or `make pre-commit-full` to inspect partial progress — they duplicate the same work. When iterating on a single test, run that test only (`cargo test -p <crate> --lib <test path>`).
 
 ## Branches
 

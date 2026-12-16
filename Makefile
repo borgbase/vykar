@@ -16,6 +16,7 @@
 	test \
 	test-all \
 	pre-commit \
+	pre-commit-gui \
 	pre-commit-full
 
 FUZZ_TARGETS := $(sort $(patsubst fuzz/fuzz_targets/%.rs,%,$(wildcard fuzz/fuzz_targets/fuzz_*.rs)))
@@ -45,9 +46,14 @@ test-all:
 doc-check:
 	RUSTDOCFLAGS="-Dwarnings" cargo doc --workspace --no-deps --all-features
 
-# Fast local gate (about 5 minutes warm on 8 cores): no doc check and no
+# Fast local gate (about 8 minutes warm on 8 cores): no doc check and no
 # ignored tests. Slow tests are #[ignore = "slow: runs in CI"].
 pre-commit: fmt-check lint product-features test
+
+# For a change confined to crates/vykar-gui: nothing depends on that crate,
+# so only its own tests can change.
+pre-commit-gui: fmt-check lint product-features
+	cargo test -p vykar-gui
 
 # What CI runs: adds the doc check and every ignored test.
 pre-commit-full: fmt-check lint doc-check product-features test-all

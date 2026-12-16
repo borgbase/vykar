@@ -1,35 +1,41 @@
 import { Icon, StripedRow } from "style.slint";
 import { Button, LineEdit } from "std-widgets.slint";
 
+// A trash-icon button with a tooltip.
+export component RemoveButton inherits Rectangle {
+    in property <string> label;
+    in property <string> tooltip;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: 32px;
+    height: 32px;
+    Button {
+        width: 100%;
+        height: 100%;
+        accessible-label: root.label;
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+        Tooltip { text: @markdown("\{root.tooltip}"); }
+    }
+    Icon {
+        source: @image-url("../icons/remove.svg");
+        opacity: root.enabled ? 1 : 0.4;
+    }
+}
+
 export component RemovableRow inherits StripedRow {
     in property <string> text;
     in property <string> remove_label: "Remove " + root.text;
     in property <bool> enabled;
-    in property <bool> icon_only;
+    in property <string> remove_tooltip: "Remove from this source";
     callback remove();
     HorizontalLayout {
         spacing: 8px;
         padding-left: 6px;
         Text { text: root.text; wrap: char-wrap; vertical-alignment: center; horizontal-stretch: 1; }
-        if root.icon_only: Rectangle {
-            width: 32px;
-            height: 32px;
-            Button {
-                width: 100%;
-                height: 100%;
-                accessible-label: root.remove_label;
-                enabled: root.enabled;
-                clicked => { root.remove(); }
-                Tooltip { text: @markdown("Remove from this source"); }
-            }
-            Icon {
-                source: @image-url("../icons/remove.svg");
-                opacity: root.enabled ? 1 : 0.4;
-            }
-        }
-        if !root.icon_only: Button {
-            text: "Remove";
-            accessible-label: root.remove_label;
+        RemoveButton {
+            label: root.remove_label;
+            tooltip: root.remove_tooltip;
             enabled: root.enabled;
             clicked => { root.remove(); }
         }
@@ -40,7 +46,7 @@ export component RemovableRow inherits StripedRow {
 export component PatternList inherits VerticalLayout {
     in property <[string]> items;
     in property <bool> enabled;
-    in property <bool> icon_only;
+    in property <string> remove_tooltip: "Remove from this source";
     in property <string> placeholder;
     callback add(string);
     callback remove(int);
@@ -49,7 +55,7 @@ export component PatternList inherits VerticalLayout {
     for item[i] in root.items: RemovableRow {
         row_index: i;
         text: item;
-        icon_only: root.icon_only;
+        remove_tooltip: root.remove_tooltip;
         enabled: root.enabled;
         remove => { root.remove(i); }
     }

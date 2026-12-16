@@ -2,6 +2,7 @@ import { SectionCard, Style } from "style.slint";
 import { Button, LineEdit } from "std-widgets.slint";
 import { FormState } from "config_forms.slint";
 import { AdvancedNote } from "advanced_note.slint";
+import { RemoveButton } from "pattern_list.slint";
 
 // The sources step of the setup shell: the folders and the name of one new source.
 export component SourcesStep inherits VerticalLayout {
@@ -30,8 +31,9 @@ export component SourcesStep inherits VerticalLayout {
                     vertical-alignment: center;
                     horizontal-stretch: 1;
                 }
-                Button {
-                    text: "Remove";
+                RemoveButton {
+                    label: "Remove folder " + path;
+                    tooltip: "Remove this folder";
                     enabled: !FormState.src_saving;
                     clicked => { FormState.src_remove_folder(i); }
                 }

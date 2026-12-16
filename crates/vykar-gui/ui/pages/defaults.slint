@@ -100,6 +100,7 @@ export component DefaultsPage inherits Rectangle {
                 PatternList {
                     items: FormState.default_patterns;
                     enabled: !FormState.any_saving;
+                    remove_tooltip: "Remove from the global list";
                     placeholder: "e.g. *.tmp";
                     add(t) => { FormState.add_default_pattern(false, t); }
                     remove(i) => { FormState.remove_default_pattern(false, i); }
@@ -112,6 +113,7 @@ export component DefaultsPage inherits Rectangle {
                 PatternList {
                     items: FormState.default_markers;
                     enabled: !FormState.any_saving;
+                    remove_tooltip: "Remove from the global list";
                     placeholder: "e.g. .nobackup";
                     add(t) => { FormState.add_default_pattern(true, t); }
                     remove(i) => { FormState.remove_default_pattern(true, i); }

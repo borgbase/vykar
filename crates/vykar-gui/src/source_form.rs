@@ -661,44 +661,16 @@ pub(crate) fn build_edit(
     }))
 }
 
-/// Raw path texts of every other source, for the duplicate-folder check:
-/// for PlainGroup the Rich items' paths; for Rich(i) the plain items and
-/// every other Rich item's paths. Other items contribute nothing.
-pub(crate) fn other_paths(cfg: &EditableConfig, target: &Target) -> Vec<String> {
-    let own = match target {
-        Target::PlainGroup { .. } => None,
-        Target::Rich { index, .. } => Some(*index),
-    };
-    let mut out = Vec::new();
-    for (i, item) in cfg.sources.items.iter().enumerate() {
-        match &item.source {
-            SourceView::Plain { path } if own.is_some() => out.push(path.text().to_string()),
-            SourceView::Rich { paths, .. } if own != Some(i) => {
-                out.extend(paths.iter().map(|p| p.text().to_string()));
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
-/// Ok when `path` can be added to `current`: not empty after trim, not
-/// already in `current`, not a folder of another source (compared with
-/// `add_sources::comparable`). Err is the sentence.
-pub(crate) fn check_new_folder(
-    current: &[String],
-    others: &[String],
-    path: &str,
-) -> Result<(), String> {
+/// Ok when `path` can be added to `current`: not empty after trim and not
+/// already in `current` (compared with `add_sources::comparable`). A folder
+/// of another source is allowed. Err is the sentence.
+pub(crate) fn check_new_folder(current: &[String], path: &str) -> Result<(), String> {
     if path.trim().is_empty() {
         return Err("The folder path is empty.".into());
     }
     let key = comparable(path);
     if current.iter().any(|p| comparable(p) == key) {
         return Err("This folder is already in the list.".into());
-    }
-    if others.iter().any(|p| comparable(p) == key) {
-        return Err(format!("{path} is already a folder of another source."));
     }
     Ok(())
 }
@@ -738,7 +710,6 @@ pub(crate) struct Live {
     pub seed: Option<SourceSeed>,
     pub lists: Lists,
     pub remove: Result<Removal, String>,
-    pub others: Vec<String>,
 }
 
 fn row_model(rows: Vec<RowView>, block: &RepoBlock) -> ModelRc<SourceRepoChoice> {
@@ -778,25 +749,17 @@ pub(crate) fn seed(ui: &MainWindow, force: bool) {
         return;
     }
     // Only compute inside the borrow; every setter runs after it.
-    let (seeded, others) = ui_state::with_config_forms(|forms| {
+    let seeded = ui_state::with_config_forms(|forms| {
         let Some(cfg) = forms.and_then(|f| f.config.as_ref().ok()) else {
-            return (Seeded::Unavailable, Vec::new());
+            return Seeded::Unavailable;
         };
         let Some(label) = label.as_deref() else {
-            return (
-                Seeded::ReadOnly {
-                    sentence: NO_SELECTION.into(),
-                    remove: Err(NO_SELECTION.into()),
-                },
-                Vec::new(),
-            );
+            return Seeded::ReadOnly {
+                sentence: NO_SELECTION.into(),
+                remove: Err(NO_SELECTION.into()),
+            };
         };
-        let seeded = source_seed(cfg, label);
-        let others = match &seeded {
-            Seeded::Found { seed, .. } => other_paths(cfg, &seed.target),
-            _ => Vec::new(),
-        };
-        (seeded, others)
+        source_seed(cfg, label)
     });
     let (seed, remove, readonly) = match seeded {
         Seeded::Unavailable => (None, Err(UNAVAILABLE.to_string()), String::new()),
@@ -867,7 +830,6 @@ pub(crate) fn seed(ui: &MainWindow, force: bool) {
         seed,
         lists,
         remove,
-        others,
     }));
 }
 
@@ -951,17 +913,17 @@ enum ListKind {
 fn change_list(
     ui: &MainWindow,
     kind: ListKind,
-    f: impl FnOnce(&mut Vec<String>, &[String]) -> Result<bool, String>,
+    f: impl FnOnce(&mut Vec<String>) -> Result<bool, String>,
 ) {
     let out = ui_state::with_source_form(|live| {
         let live = live.as_mut().filter(|l| l.seed.is_some())?;
-        let Live { lists, others, .. } = live;
+        let Live { lists, .. } = live;
         let list = match kind {
             ListKind::Folders => &mut lists.folders,
             ListKind::Exclude => &mut lists.exclude,
             ListKind::Eip => &mut lists.eip,
         };
-        Some(f(list, others).map(|changed| changed.then(|| list.clone())))
+        Some(f(list).map(|changed| changed.then(|| list.clone())))
     });
     let g = ui.global::<FormState>();
     match out {
@@ -994,31 +956,31 @@ fn remove_at(list: &mut Vec<String>, index: i32) -> bool {
 }
 
 pub(crate) fn add_folder(ui: &MainWindow, path: String) {
-    change_list(ui, ListKind::Folders, |list, others| {
-        check_new_folder(list, others, &path)?;
+    change_list(ui, ListKind::Folders, |list| {
+        check_new_folder(list, &path)?;
         list.push(path);
         Ok(true)
     });
 }
 
 pub(crate) fn remove_folder(ui: &MainWindow, index: i32) {
-    change_list(ui, ListKind::Folders, |list, _| Ok(remove_at(list, index)));
+    change_list(ui, ListKind::Folders, |list| Ok(remove_at(list, index)));
 }
 
 pub(crate) fn add_exclude(ui: &MainWindow, text: &str) {
-    change_list(ui, ListKind::Exclude, |list, _| Ok(add_pattern(list, text)));
+    change_list(ui, ListKind::Exclude, |list| Ok(add_pattern(list, text)));
 }
 
 pub(crate) fn remove_exclude(ui: &MainWindow, index: i32) {
-    change_list(ui, ListKind::Exclude, |list, _| Ok(remove_at(list, index)));
+    change_list(ui, ListKind::Exclude, |list| Ok(remove_at(list, index)));
 }
 
 pub(crate) fn add_eip(ui: &MainWindow, text: &str) {
-    change_list(ui, ListKind::Eip, |list, _| Ok(add_pattern(list, text)));
+    change_list(ui, ListKind::Eip, |list| Ok(add_pattern(list, text)));
 }
 
 pub(crate) fn remove_eip(ui: &MainWindow, index: i32) {
-    change_list(ui, ListKind::Eip, |list, _| Ok(remove_at(list, index)));
+    change_list(ui, ListKind::Eip, |list| Ok(remove_at(list, index)));
 }
 
 /// Whether the live key equals (config_forms_revision(), selected_source()).
@@ -1752,35 +1714,11 @@ mod tests {
     fn new_folder_checks() {
         let current = strings(&["~/d/"]);
         assert_eq!(
-            check_new_folder(&current, &[], "~/d"),
+            check_new_folder(&current, "~/d"),
             Err("This folder is already in the list.".to_string())
         );
-        assert_eq!(
-            check_new_folder(&[], &strings(&["/r/x"]), "/r/x"),
-            Err("/r/x is already a folder of another source.".to_string())
-        );
-        assert!(check_new_folder(&[], &[], "  ").is_err());
-        assert_eq!(
-            check_new_folder(&current, &strings(&["/r/x"]), "/new"),
-            Ok(())
-        );
-
-        let cfg = parse(
-            "sources:\n  - /p/one\n  - path: /r/x\n    label: r\n  - /p/two\n  \
-             - label: s\n    paths:\n      - /s/1\n      - /s/2\n",
-        );
-        let plain = Target::PlainGroup {
-            label: "default".into(),
-        };
-        assert_eq!(other_paths(&cfg, &plain), ["/r/x", "/s/1", "/s/2"]);
-        let rich = Target::Rich {
-            index: 1,
-            pin_label: None,
-        };
-        assert_eq!(
-            other_paths(&cfg, &rich),
-            ["/p/one", "/p/two", "/s/1", "/s/2"]
-        );
+        assert!(check_new_folder(&[], "  ").is_err());
+        assert_eq!(check_new_folder(&current, "/new"), Ok(()));
     }
 
     #[test]

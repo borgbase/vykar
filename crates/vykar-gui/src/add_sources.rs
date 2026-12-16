@@ -11,18 +11,6 @@ use crate::{source_page, ui_state};
 
 pub(crate) const NO_FOLDER: &str = "Choose at least one folder.";
 
-/// Raw texts of the plain entries of `sources`, in order.
-pub(crate) fn plain_paths(cfg: &EditableConfig) -> Vec<String> {
-    cfg.sources
-        .items
-        .iter()
-        .filter_map(|item| match &item.source {
-            SourceView::Plain { path } => Some(path.text().to_string()),
-            _ => None,
-        })
-        .collect()
-}
-
 /// `path` with `~` expanded and trailing separators trimmed; a path that is
 /// only separators is kept as is.
 pub(crate) fn comparable(path: &str) -> String {
@@ -36,62 +24,25 @@ pub(crate) fn comparable(path: &str) -> String {
 }
 
 /// Refusal for the folders of a new source, or Ok. Checks: the list is not
-/// empty, no path is empty after trimming, no path appears twice in `new`,
-/// and no path equals an existing source path. Existing paths are the raw
-/// plain entries of `cfg`, the raw paths of its rich entries (those without a
-/// placeholder that `as_text` reads) and every path of every resolved source
-/// of `repos`. Paths are
-/// compared after expand_tilde and trimming trailing '/' and '\' (a path
-/// that is only separators is kept as is).
-pub(crate) fn check_new_sources(
-    cfg: Option<&EditableConfig>,
-    repos: &[ResolvedRepo],
-    new: &[String],
-) -> Result<(), String> {
+/// empty, no path is empty after trimming and no path appears twice (compared
+/// as `comparable`). A folder of another source is allowed: each source keeps
+/// its own snapshots and file cache.
+pub(crate) fn check_new_sources(new: &[String]) -> Result<(), String> {
     if new.is_empty() {
         return Err(NO_FOLDER.into());
     }
     if new.iter().any(|p| p.trim().is_empty()) {
         return Err("A folder path is empty.".into());
     }
-    let mut seen: Vec<String> = cfg
-        .map(plain_paths)
-        .unwrap_or_default()
-        .iter()
-        .map(|p| comparable(p))
-        .chain(cfg.map(rich_paths).unwrap_or_default())
-        .chain(
-            repos
-                .iter()
-                .flat_map(|r| &r.sources)
-                .flat_map(|s| &s.paths)
-                .map(|p| comparable(p)),
-        )
-        .collect();
+    let mut seen: Vec<String> = Vec::new();
     for path in new {
         let key = comparable(path);
         if seen.contains(&key) {
-            return Err(format!("{path} is already a source."));
+            return Err(format!("{path} is listed twice."));
         }
         seen.push(key);
     }
     Ok(())
-}
-
-/// The raw paths of the rich entries, as comparable; values with a
-/// placeholder or that `as_text` refuses are skipped.
-fn rich_paths(cfg: &EditableConfig) -> Vec<String> {
-    cfg.sources
-        .items
-        .iter()
-        .filter_map(|item| match &item.source {
-            SourceView::Rich { paths, .. } => Some(paths),
-            _ => None,
-        })
-        .flatten()
-        .filter(|p| !p.has_placeholder())
-        .filter_map(|p| p.as_text().map(comparable))
-        .collect()
 }
 
 /// The default name of a source whose first folder is `first`: its folder
@@ -168,7 +119,7 @@ pub(crate) fn check_add_source(
     repos: &[ResolvedRepo],
     new: &NewSource,
 ) -> Result<(), String> {
-    check_new_sources(cfg, repos, &new.paths)?;
+    check_new_sources(&new.paths)?;
     let resolved: Vec<String> = repos
         .iter()
         .flat_map(|r| &r.sources)
@@ -411,7 +362,7 @@ mod tests {
         );
         assert_eq!(
             check_add_source(Some(&cfg), &[], &new("new", "/x/")),
-            Err("/x/ is already a source.".into())
+            Ok(())
         );
         assert_eq!(check_add_source(Some(&cfg), &[], &new("new", "/y")), Ok(()));
 
@@ -432,54 +383,39 @@ mod tests {
 
     #[test]
     fn check_new_sources_refusals() {
-        let check = |raw: &str, new: &[&str]| {
-            let cfg = (!raw.is_empty()).then(|| parse(raw));
-            check_new_sources(cfg.as_ref(), &[], &strings(new))
-        };
-        assert_eq!(check("", &[]), Err("Choose at least one folder.".into()));
-        assert_eq!(check("", &[""]), Err("A folder path is empty.".into()));
-        assert_eq!(check("", &["  "]), Err("A folder path is empty.".into()));
-        assert_eq!(
-            check("", &["/a", "/a"]),
-            Err("/a is already a source.".into())
-        );
-        assert_eq!(
-            check("sources:\n  - /a\n", &["/a/"]),
-            Err("/a/ is already a source.".into())
-        );
-        assert_eq!(
-            check("sources:\n  - /a/\n", &["/a"]),
-            Err("/a is already a source.".into())
-        );
-        assert_eq!(
-            check("sources:\n  - ~/x/\n", &["~/x"]),
-            Err("~/x is already a source.".into())
-        );
-        assert_eq!(check("sources:\n  - /a\n", &["/b"]), Ok(()));
-        assert_eq!(
-            check("sources:\n  - /\n", &["/"]),
-            Err("/ is already a source.".into())
-        );
+        let check = |new: &[&str]| check_new_sources(&strings(new));
+        assert_eq!(check(&[]), Err("Choose at least one folder.".into()));
+        assert_eq!(check(&[""]), Err("A folder path is empty.".into()));
+        assert_eq!(check(&["  "]), Err("A folder path is empty.".into()));
+        assert_eq!(check(&["/a", "/a"]), Err("/a is listed twice.".into()));
+        assert_eq!(check(&["/a", "/a/"]), Err("/a/ is listed twice.".into()));
+        assert_eq!(check(&["~/x/", "~/x"]), Err("~/x is listed twice.".into()));
+        assert_eq!(check(&["/", "/"]), Err("/ is listed twice.".into()));
+        assert_eq!(check(&["/a", "/b"]), Ok(()));
     }
 
     #[test]
-    fn check_new_sources_uses_resolved_paths() {
+    fn folder_of_another_source_is_allowed() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("config.yaml");
         let text = "repositories:\n  - url: /r/repo\n    label: nas\n\
-                    sources:\n  - path: /data/x\n    label: x\n";
+                    sources:\n  - /data/a\n  - path: /data/x\n    label: x\n";
         std::fs::write(&path, text).unwrap();
         let repos = vykar_core::config::load_and_resolve(&path).unwrap();
         let cfg = parse(text);
-        assert!(plain_paths(&cfg).is_empty());
-        assert_eq!(
-            check_new_sources(Some(&cfg), &repos, &strings(&["/data/x"])),
-            Err("/data/x is already a source.".into())
-        );
-        assert_eq!(
-            check_new_sources(Some(&cfg), &repos, &strings(&["/data/y"])),
-            Ok(())
-        );
+        for folder in ["/data/x", "/data/a/"] {
+            assert_eq!(
+                check_add_source(
+                    Some(&cfg),
+                    &repos,
+                    &NewSource {
+                        label: "subset".into(),
+                        paths: vec![folder.into()],
+                    }
+                ),
+                Ok(())
+            );
+        }
     }
 
     #[test]

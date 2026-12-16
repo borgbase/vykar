@@ -1190,39 +1190,47 @@ sources:
     }
 
     #[test]
-    fn duplicate_folder_is_refused() {
+    fn folder_of_another_source_is_accepted() {
         let mut h = custom_harness(ONE_PLAIN);
         let rev = h.ctx.config_revision;
         let dup = format!("{}/a/", h.tmp.path().display());
-        let error = refused(
-            &mut h,
+        handle_edit_config(
+            &mut h.ctx,
             add_source("x", std::slice::from_ref(&dup)),
             FormId::Sources,
             rev,
         );
-        assert_eq!(error, format!("{dup} is already a source."));
+        assert_eq!(edit_result(&events(&h)), (FormId::Sources, None));
     }
 
     #[test]
-    fn duplicate_folder_of_a_rich_source_is_refused_without_repository() {
+    fn folder_of_a_rich_source_is_accepted_without_repository() {
+        let mut h = custom_harness(vykar_core::config::minimal_config_template());
+        let path = tmp_path(&h, "x");
+        for label in ["a", "b"] {
+            let rev = h.ctx.config_revision;
+            handle_edit_config(
+                &mut h.ctx,
+                add_source(label, std::slice::from_ref(&path)),
+                FormId::Sources,
+                rev,
+            );
+            assert_eq!(edit_result(&events(&h)), (FormId::Sources, None));
+        }
+    }
+
+    #[test]
+    fn folder_twice_in_a_new_source_is_refused() {
         let mut h = custom_harness(vykar_core::config::minimal_config_template());
         let path = tmp_path(&h, "x");
         let rev = h.ctx.config_revision;
-        handle_edit_config(
-            &mut h.ctx,
-            add_source("a", std::slice::from_ref(&path)),
-            FormId::Sources,
-            rev,
-        );
-        assert_eq!(edit_result(&events(&h)), (FormId::Sources, None));
-        let rev = h.ctx.config_revision;
         let error = refused(
             &mut h,
-            add_source("b", std::slice::from_ref(&path)),
+            add_source("a", &[path.clone(), format!("{path}/")]),
             FormId::Sources,
             rev,
         );
-        assert_eq!(error, format!("{path} is already a source."));
+        assert_eq!(error, format!("{path}/ is listed twice."));
     }
 
     #[test]

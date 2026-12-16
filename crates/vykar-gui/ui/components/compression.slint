@@ -23,6 +23,19 @@ export component CompressionFields inherits HorizontalLayout {
 }
 
 // Index order matches the passphrase source: 0 ask, 1 stored, 2 command.
+global PassphraseSources {
+    out property <[string]> labels: ["Ask when needed", "Store in configuration file", "Run a command"];
+}
+
 export component PassphraseSourceBox inherits ComboBox {
-    model: ["Ask when needed", "Store in configuration file", "Run a command"];
+    model: PassphraseSources.labels;
+}
+
+// Without "Ask when needed", for a repository being added. `source` keeps
+// PassphraseSourceBox's indices: 1 stored, 2 command.
+export component NewPassphraseSourceBox inherits ComboBox {
+    in-out property <int> source: 1;
+    model: [PassphraseSources.labels[1], PassphraseSources.labels[2]];
+    current-index: root.source - 1;
+    selected => { root.source = self.current-index + 1; }
 }

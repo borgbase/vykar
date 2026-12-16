@@ -122,8 +122,7 @@ pub(crate) enum AppCommand {
     /// verifying it first. expect_existing: the probe found a repository.
     SetupCommit {
         request: SetupRequest,
-        /// None uses the saved default without writing a repository override.
-        passphrase: Option<SetupSecret>,
+        access: SetupAccess,
         expect_existing: bool,
     },
     StartMount {
@@ -135,9 +134,9 @@ pub(crate) enum AppCommand {
 
 // ── Data transfer structs ──
 
-/// The repository a setup flow adds. repo.passphrase is always None here;
-/// the passphrase travels separately as a SetupSecret. NewRepository's
-/// Debug redacts the S3 secret and the access token.
+/// The repository a setup flow adds. repo.passphrase and repo.passcommand
+/// are always None here; they travel separately as a SetupAccess.
+/// NewRepository's Debug redacts the S3 secret and the access token.
 #[derive(Debug, Clone)]
 pub(crate) struct SetupRequest {
     pub repo: NewRepository,
@@ -153,6 +152,37 @@ pub(crate) struct SetupSecret(pub Zeroizing<String>);
 impl std::fmt::Debug for SetupSecret {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("SetupSecret(<redacted>)")
+    }
+}
+
+/// How the repository a setup flow adds gets its passphrase.
+pub(crate) enum SetupAccess {
+    /// The saved default; no repository override is written.
+    Inherit,
+    /// Typed in the flow; written as the entry's passphrase.
+    Typed(SetupSecret),
+    /// Written as the entry's passcommand and run once to create or verify.
+    Command(String),
+}
+
+impl SetupAccess {
+    /// The entry's own (passphrase, passcommand); neither when inherited.
+    pub(crate) fn entry_secret(&self) -> (Option<String>, Option<String>) {
+        match self {
+            Self::Inherit => (None, None),
+            Self::Typed(p) => (Some(p.0.to_string()), None),
+            Self::Command(c) => (None, Some(c.clone())),
+        }
+    }
+}
+
+impl std::fmt::Debug for SetupAccess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Inherit => f.write_str("Inherit"),
+            Self::Typed(s) => f.debug_tuple("Typed").field(s).finish(),
+            Self::Command(_) => f.write_str("Command(<redacted>)"),
+        }
     }
 }
 

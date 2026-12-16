@@ -3,6 +3,7 @@ import { FormState } from "../components/config_forms.slint";
 import { FormHeader } from "../components/form_header.slint";
 import { AdvancedNote } from "../components/advanced_note.slint";
 import { CompressionFields, PassphraseSourceBox } from "../components/compression.slint";
+import { PasscommandField } from "../components/passcommand.slint";
 import { OverrideList } from "../components/policy.slint";
 import { Note, Style, PageScroll, SectionCard } from "../components/style.slint";
 import { PatternList } from "../components/pattern_list.slint";
@@ -65,14 +66,9 @@ export component DefaultsPage inherits Rectangle {
                             enabled: !FormState.any_saving;
                         }
                     }
-                    if FormState.default_passphrase_source == 2: VerticalLayout {
-                        spacing: 6px;
-                        Note { text: "Enter a trusted shell command that prints the passphrase. Vykar may run it when you save and when it opens a repository."; }
-                        LineEdit {
-                            text <=> FormState.default_passcommand;
-                            placeholder-text: FormState.saved_passphrase_source == 2 ? "Leave blank to keep the saved command" : "e.g. pass show vykar";
-                            enabled: !FormState.any_saving;
-                        }
+                    if FormState.default_passphrase_source == 2: PasscommandField {
+                        text <=> FormState.default_passcommand;
+                        enabled: !FormState.any_saving;
                     }
                     if FormState.default_passphrase_dirty && FormState.saved_passphrase_source != 0: Note {
                         text: "Saving replaces the current passphrase settings. Make sure you can still unlock your repositories.";

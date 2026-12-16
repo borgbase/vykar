@@ -107,16 +107,18 @@ export global FormState {
     in-out property <string> defaults_error;
     in-out property <string> defaults_source_readonly;
     in-out property <string> defaults_compression_readonly;
-    // Secret inputs are replacement-only and stay outside Debug-derived values.
+    // Passphrase inputs are replacement-only; the command is seeded with a baseline.
+    // Both stay outside Debug-derived values.
     in-out property <string> default_passphrase_scope;
     in-out property <string> defaults_passphrase_readonly;
     in-out property <int> saved_passphrase_source;
     in-out property <int> default_passphrase_source;
     in-out property <string> default_passphrase;
     in-out property <string> default_passcommand;
+    in-out property <string> default_passcommand_baseline;
     out property <bool> default_passphrase_dirty: root.default_passphrase_source != root.saved_passphrase_source
         || (root.default_passphrase_source == 1 && root.default_passphrase != "")
-        || (root.default_passphrase_source == 2 && root.default_passcommand != "");
+        || (root.default_passphrase_source == 2 && root.default_passcommand != root.default_passcommand_baseline);
     out property <bool> defaults_dirty: root.loaded && root.unavailable == "" && (root.default_passphrase_dirty
         || root.default_lists_dirty || root.defaults != root.defaults_baseline);
     in-out property <[ConfigOverride]> source_overrides;
@@ -292,7 +294,9 @@ export global FormState {
     in-out property <string> ar_sftp_key;
     in-out property <bool> ar_insecure;
     in-out property <bool> ar_inherit_passphrase;
+    in-out property <int> ar_passphrase_source: 1;  // 1 stored, 2 command
     in-out property <string> ar_passphrase;
+    in-out property <string> ar_passcommand;
     in-out property <int> ar_target;             // 0 unknown, 1 new, 2 existing
     in-out property <string> ar_target_note;
     in-out property <[ReviewRow]> ar_summary;

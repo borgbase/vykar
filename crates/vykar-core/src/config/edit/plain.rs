@@ -338,8 +338,8 @@ fn new_repository_node(n: &NewRepository, mode: Option<&str>) -> PlainNode {
     if n.allow_insecure_http {
         entries.push(("allow_insecure_http", PlainNode::Bool(true)));
     }
-    if let Some(p) = &n.passphrase {
-        entries.push(("encryption", new_encryption(mode, Some(("passphrase", p)))));
+    if let Some(secret) = super::new_secret(n) {
+        entries.push(("encryption", new_encryption(mode, Some(secret))));
     }
     map_of(entries)
 }

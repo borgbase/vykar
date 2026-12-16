@@ -257,9 +257,9 @@ pub(crate) fn run_worker(
             AppCommand::SetupProbe(request) => setup::handle_setup_probe(&mut ctx, request),
             AppCommand::SetupCommit {
                 request,
-                passphrase,
+                access,
                 expect_existing,
-            } => setup::handle_setup_commit(&mut ctx, request, passphrase, expect_existing),
+            } => setup::handle_setup_commit(&mut ctx, request, access, expect_existing),
             AppCommand::StartMount {
                 repo_name,
                 snapshot_name,

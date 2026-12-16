@@ -153,6 +153,10 @@ fn debug_output_has_no_secrets() {
         passphrase: Some("hunter2-secret".into()),
         ..new_repo("/r")
     };
+    let new_command = NewRepository {
+        passcommand: Some("pass show vykar".into()),
+        ..new_repo("/r")
+    };
     let command = EncryptionEdit::Override(PassphraseSource::Command("pass show vykar".into()));
     for text in [
         format!("{v:?}"),
@@ -161,6 +165,7 @@ fn debug_output_has_no_secrets() {
         format!("{:?}", update(0, form.clone())),
         format!("{:?}", ConfigEdit::AddRepository(new.clone())),
         format!("{command:?}"),
+        format!("{new_command:?}"),
     ] {
         assert!(!text.contains("hunter2-secret"), "{text}");
         assert!(!text.contains("tok-secret"), "{text}");

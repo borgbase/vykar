@@ -12,7 +12,7 @@ use vykar_core::config::{contains_placeholder, expand_tilde};
 use vykar_core::storage::{ParsedUrl, compose_repo_url};
 use zeroize::Zeroizing;
 
-use crate::messages::{AppCommand, SetupRequest, SetupSecret, SetupTarget};
+use crate::messages::{AppCommand, SetupAccess, SetupRequest, SetupSecret, SetupTarget};
 use crate::repo_settings::{UrlKind, classify_url, display_region};
 use crate::worker::setup::{NOT_EMPTY, UNAVAILABLE};
 use crate::{FormState, MainWindow, Page, ReviewRow, SetupStep, ui_state};
@@ -265,6 +265,50 @@ pub(crate) fn new_repository(
     Ok(repo)
 }
 
+/// The flow's passphrase choice: `source` is 1 for a stored passphrase, 2
+/// for a command, as on the settings pages; ignored when `inherit`.
+fn setup_access(
+    inherit: bool,
+    source: i32,
+    pass: &str,
+    command: &str,
+) -> Result<SetupAccess, String> {
+    if inherit {
+        return Ok(SetupAccess::Inherit);
+    }
+    if source == 2 {
+        return Ok(SetupAccess::Command(
+            check_passcommand(command, "")?.to_string(),
+        ));
+    }
+    check_passphrase(pass)?;
+    Ok(SetupAccess::Typed(SetupSecret(Zeroizing::new(
+        pass.to_string(),
+    ))))
+}
+
+fn form_access(g: &FormState<'_>) -> Result<SetupAccess, String> {
+    setup_access(
+        g.get_ar_inherit_passphrase(),
+        g.get_ar_passphrase_source(),
+        &g.get_ar_passphrase(),
+        &g.get_ar_passcommand(),
+    )
+}
+
+/// A typed passcommand, trimmed. A placeholder is refused unless the command
+/// is the `saved` one.
+pub(crate) fn check_passcommand<'a>(command: &'a str, saved: &str) -> Result<&'a str, String> {
+    let command = command.trim();
+    if command.is_empty() {
+        return Err("Enter a command that prints the passphrase.".into());
+    }
+    if command != saved && contains_placeholder(command) {
+        return Err(placeholder_refusal("command"));
+    }
+    Ok(command)
+}
+
 pub(crate) fn check_passphrase(pass: &str) -> Result<(), String> {
     if pass.is_empty() {
         return Err("Enter the passphrase.".into());
@@ -289,7 +333,7 @@ fn summary(
     repo: &NewRepository,
     source: Option<&NewSource>,
     existing: bool,
-    inherit: bool,
+    access: &SetupAccess,
 ) -> Vec<ReviewRow> {
     let mut rows = Vec::new();
     let mut add = |label: &str, value: &str| {
@@ -326,14 +370,12 @@ fn summary(
             "Create new repository"
         },
     );
-    add(
-        "Passphrase",
-        if inherit {
-            "Use global settings from Passphrase & compression"
-        } else {
-            "Store in the configuration file"
-        },
-    );
+    let passphrase = match access {
+        SetupAccess::Inherit => "Use global settings from Passphrase & compression".to_string(),
+        SetupAccess::Typed(_) => "Store in the configuration file".to_string(),
+        SetupAccess::Command(c) => format!("From the command {c}"),
+    };
+    add("Passphrase", &passphrase);
     rows
 }
 
@@ -411,7 +453,9 @@ fn reset(ui: &MainWindow) {
     g.set_ar_sftp_key(empty());
     g.set_ar_insecure(false);
     g.set_ar_inherit_passphrase(false);
+    g.set_ar_passphrase_source(1);
     g.set_ar_passphrase(empty());
+    g.set_ar_passcommand(empty());
     g.set_ar_target(0);
     g.set_ar_target_note(empty());
     g.set_ar_summary(ModelRc::default());
@@ -501,13 +545,10 @@ pub(crate) fn next(ui: &MainWindow, tx: &Sender<AppCommand>) {
             }
         }
         SetupStep::RepoPassphrase => {
-            let pass = g.get_ar_passphrase();
-            if !g.get_ar_inherit_passphrase()
-                && let Err(msg) = check_passphrase(&pass)
-            {
-                g.set_ar_error(msg.into());
-                return;
-            }
+            let access = match form_access(&g) {
+                Ok(access) => access,
+                Err(msg) => return g.set_ar_error(msg.into()),
+            };
             let Some(repo) = ui_state::setup_repo() else {
                 return back_to_location(ui);
             };
@@ -516,7 +557,7 @@ pub(crate) fn next(ui: &MainWindow, tx: &Sender<AppCommand>) {
                 &repo,
                 first_run_source(&g).as_ref(),
                 g.get_ar_target() == 2,
-                g.get_ar_inherit_passphrase(),
+                &access,
             );
             g.set_ar_summary(ModelRc::new(VecModel::from(rows)));
             ui.set_setup_step(SetupStep::RepoFinish);
@@ -528,6 +569,10 @@ pub(crate) fn next(ui: &MainWindow, tx: &Sender<AppCommand>) {
             let Some(repo) = ui_state::setup_repo() else {
                 return back_to_location(ui);
             };
+            let access = match form_access(&g) {
+                Ok(access) => access,
+                Err(msg) => return g.set_ar_error(msg.into()),
+            };
             g.set_ar_error(SharedString::default());
             g.set_ar_busy(true);
             let _ = tx.send(AppCommand::SetupCommit {
@@ -536,8 +581,7 @@ pub(crate) fn next(ui: &MainWindow, tx: &Sender<AppCommand>) {
                     source: first_run_source(&g),
                     revision: ui_state::config_forms_revision(),
                 },
-                passphrase: (!g.get_ar_inherit_passphrase())
-                    .then(|| SetupSecret(Zeroizing::new(g.get_ar_passphrase().to_string()))),
+                access,
                 expect_existing: g.get_ar_target() == 2,
             });
         }
@@ -549,6 +593,7 @@ pub(crate) fn next(ui: &MainWindow, tx: &Sender<AppCommand>) {
 fn back_to_location(ui: &MainWindow) {
     let g = ui.global::<FormState>();
     g.set_ar_passphrase(SharedString::default());
+    g.set_ar_passcommand(SharedString::default());
     g.set_ar_target(0);
     g.set_ar_target_note(SharedString::default());
     ui.set_setup_step(SetupStep::RepoLocation);
@@ -942,6 +987,44 @@ mod tests {
     }
 
     #[test]
+    fn setup_access_choices() {
+        assert!(matches!(
+            setup_access(true, 2, "", ""),
+            Ok(SetupAccess::Inherit)
+        ));
+        assert!(matches!(
+            setup_access(false, 1, "pw", "ignored"),
+            Ok(SetupAccess::Typed(ref s)) if s.0.as_str() == "pw"
+        ));
+        assert!(setup_access(false, 1, "", "pass show x").is_err());
+        assert!(matches!(
+            setup_access(false, 2, "ignored", " pass show x "),
+            Ok(SetupAccess::Command(ref c)) if c == "pass show x"
+        ));
+        assert_eq!(
+            setup_access(false, 2, "", "  ").unwrap_err(),
+            "Enter a command that prints the passphrase."
+        );
+        assert_eq!(
+            setup_access(false, 2, "", "pass show ${ITEM}").unwrap_err(),
+            placeholder_refusal("command")
+        );
+        let repo = new_repository(&local(&abs_path()), &[]).unwrap();
+        let rows = summary(
+            &repo,
+            None,
+            false,
+            &SetupAccess::Command("pass show x".into()),
+        );
+        assert_eq!(
+            rows.last().unwrap().value.as_str(),
+            "From the command pass show x"
+        );
+        let shown = format!("{:?}", SetupAccess::Command("pass show x".into()));
+        assert!(!shown.contains("pass show x"), "{shown}");
+    }
+
+    #[test]
     fn passphrase_rules() {
         assert_eq!(
             check_passphrase("${PW}"),
@@ -980,7 +1063,7 @@ mod tests {
                 source: None,
                 revision: 1,
             },
-            passphrase: Some(SetupSecret(Zeroizing::new("typed-passphrase".into()))),
+            access: SetupAccess::Typed(SetupSecret(Zeroizing::new("typed-passphrase".into()))),
             expect_existing: false,
         };
         let shown = format!("{command:?}");
@@ -996,7 +1079,8 @@ mod tests {
             label: "docs".into(),
             paths: vec!["/a".into(), "/b".into()],
         };
-        let rows = summary(&repo, Some(&source), false, false);
+        let typed = SetupAccess::Typed(SetupSecret(Zeroizing::new("pw".into())));
+        let rows = summary(&repo, Some(&source), false, &typed);
         assert_eq!(
             rows.iter()
                 .map(|r| (r.label.as_str(), r.value.as_str()))
@@ -1010,7 +1094,7 @@ mod tests {
                 ("Passphrase", "Store in the configuration file"),
             ]
         );
-        let rows = summary(&repo, None, true, true);
+        let rows = summary(&repo, None, true, &SetupAccess::Inherit);
         assert_eq!(rows.len(), 4);
         let action = rows.get(2).unwrap();
         let passphrase = rows.get(3).unwrap();
@@ -1023,7 +1107,7 @@ mod tests {
         let mut repo = new_repository(&s3("h", false), &[]).unwrap();
         for (region, expected) in [(None, "us-east-1 (default)"), (Some("eu-1"), "eu-1")] {
             repo.region = region.map(str::to_owned);
-            let rows = summary(&repo, None, false, true);
+            let rows = summary(&repo, None, false, &SetupAccess::Inherit);
             assert_eq!(rows.len(), 5);
             let url = rows.get(1).unwrap();
             let region = rows.get(2).unwrap();

@@ -160,7 +160,7 @@ pub(crate) struct RepoSeed {
     pub page: RepoPage,
 }
 
-fn sentence(reason: &ReadOnlyReason) -> String {
+pub(crate) fn sentence(reason: &ReadOnlyReason) -> String {
     read_only_sentence(&reason.to_string())
 }
 
@@ -172,7 +172,10 @@ pub(crate) fn readonly_of(e: &Editability) -> String {
 }
 
 /// A text field's seed: absent or null is "", text is kept verbatim.
-fn seed_text(field: &'static str, raw: &Option<RawScalar>) -> Result<String, ReadOnlyReason> {
+pub(crate) fn seed_text(
+    field: &'static str,
+    raw: &Option<RawScalar>,
+) -> Result<String, ReadOnlyReason> {
     match raw {
         None => Ok(String::new()),
         Some(r) if r.is_null() => Ok(String::new()),
@@ -421,28 +424,13 @@ fn encryption_edit(
                 return Err("Enter the passphrase, or choose Ask when needed.".into());
             }
             if p != bs.passphrase && contains_placeholder(p) {
-                return Err(
-                    "The passphrase contains a ${...} placeholder, which Vykar would \
-                            replace from the environment. Set it in the Configuration editor if that is intended."
-                        .into(),
-                );
+                return Err(crate::add_repository::placeholder_refusal("passphrase"));
             }
             PassphraseSource::Stored(p.to_string())
         }
-        2 => {
-            let c = ns.passcommand.trim();
-            if c.is_empty() {
-                return Err("Enter the command, or choose Ask when needed.".into());
-            }
-            if c != bs.passcommand && contains_placeholder(c) {
-                return Err(
-                    "The command contains a ${...} placeholder, which Vykar would \
-                            replace from the environment. Set it in the Configuration editor if that is intended."
-                        .into(),
-                );
-            }
-            PassphraseSource::Command(c.to_string())
-        }
+        2 => PassphraseSource::Command(
+            crate::add_repository::check_passcommand(&ns.passcommand, &bs.passcommand)?.to_string(),
+        ),
         _ => PassphraseSource::Prompt,
     };
     Ok(EncryptionEdit::Override(source))

@@ -1,0 +1,23 @@
+import { LineEdit } from "std-widgets.slint";
+import { Note } from "style.slint";
+import { TextLink } from "text_link.slint";
+
+// A passcommand input with its help and password-manager examples.
+export component PasscommandField inherits VerticalLayout {
+    in-out property <string> text <=> input.text;
+    in property <bool> enabled: true;
+    out property <length> input_height: input.min-height;
+    spacing: 6px;
+    input := LineEdit {
+        placeholder-text: "e.g. pass show vykar";
+        enabled: root.enabled;
+    }
+    Note { text: "Enter a trusted shell command that prints the passphrase. Vykar runs it when it opens a repository and doesn’t have the passphrase yet."; }
+    HorizontalLayout {
+        alignment: start;
+        TextLink {
+            text: "Examples for password managers";
+            clicked => { Platform.open-url("https://vykar.borgbase.com/configuration#password-managers"); }
+        }
+    }
+}

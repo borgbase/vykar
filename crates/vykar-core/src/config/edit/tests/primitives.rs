@@ -324,6 +324,7 @@ fn append_repository() {
         sftp_key: None,
         allow_insecure_http: true,
         passphrase: Some("pw".into()),
+        passcommand: None,
     };
     assert_eq!(
         ok(

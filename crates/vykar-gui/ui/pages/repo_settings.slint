@@ -1,5 +1,6 @@
 import { SettingRow } from "../components/setting_row.slint";
 import { CompressionFields, PassphraseSourceBox } from "../components/compression.slint";
+import { PasscommandField } from "../components/passcommand.slint";
 import { RetentionFields, ScheduleFields } from "../components/policy.slint";
 import { Page } from "../components/types.slint";
 import { Note, Style, PageScroll, GroupBreak, DetailRow, SectionCard } from "../components/style.slint";
@@ -179,9 +180,8 @@ export component RepoSettingsPage inherits Rectangle {
                             placeholder-text: "Passphrase";
                             enabled: root.encryption_editable;
                         }
-                        if FormState.repo_settings.enc_source == 2: LineEdit {
+                        if FormState.repo_settings.enc_source == 2: PasscommandField {
                             text <=> FormState.rs_passcommand;
-                            placeholder-text: "e.g. pass show vykar";
                             enabled: root.encryption_editable;
                         }
                         Note {

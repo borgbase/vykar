@@ -2,6 +2,8 @@ import { DetailRow, Note, Style } from "style.slint";
 import { Button, CheckBox, ComboBox, LineEdit } from "std-widgets.slint";
 import { FormState } from "config_forms.slint";
 import { AdvancedNote } from "advanced_note.slint";
+import { NewPassphraseSourceBox } from "compression.slint";
+import { PasscommandField } from "passcommand.slint";
 
 component ErrorLine inherits Text {
     text: FormState.ar_error;
@@ -218,6 +220,16 @@ export component PassphraseStep inherits VerticalLayout {
     }
     if !FormState.ar_inherit_passphrase: HorizontalLayout {
         spacing: 8px;
+        FieldLabel { text: "Get the passphrase"; }
+        NewPassphraseSourceBox {
+            source <=> FormState.ar_passphrase_source;
+            enabled: root.inputs_enabled;
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+
+    if !FormState.ar_inherit_passphrase && FormState.ar_passphrase_source == 1: HorizontalLayout {
+        spacing: 8px;
         FieldLabel { text: FormState.ar_target == 1 ? "Passphrase" : "Passphrase of this repository"; }
         LineEdit {
             text <=> FormState.ar_passphrase;
@@ -227,8 +239,25 @@ export component PassphraseStep inherits VerticalLayout {
         }
     }
 
-    if !FormState.ar_inherit_passphrase && FormState.ar_target == 1: Note {
+    if !FormState.ar_inherit_passphrase && FormState.ar_passphrase_source == 1 && FormState.ar_target == 1: Note {
         text: "The passphrase is stored in the configuration file, which only your user can read. Without it the backups cannot be restored: if both the file and your copy of the passphrase are lost, so are the backups. Keep a copy somewhere safe.";
+    }
+
+    if !FormState.ar_inherit_passphrase && FormState.ar_passphrase_source == 2: HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            alignment: start;
+            FieldLabel { text: "Command"; height: command.input_height; }
+        }
+        command := PasscommandField {
+            text <=> FormState.ar_passcommand;
+            enabled: root.inputs_enabled;
+            horizontal-stretch: 1;
+        }
+    }
+
+    if !FormState.ar_inherit_passphrase && FormState.ar_passphrase_source == 2 && FormState.ar_target == 1: Note {
+        text: "Vykar creates the repository with the passphrase this command prints. Without it the backups cannot be restored, so keep the password manager entry safe.";
     }
 
     if FormState.ar_error != "": ErrorLine { }

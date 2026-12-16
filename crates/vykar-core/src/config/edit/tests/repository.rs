@@ -223,6 +223,46 @@ fn new_encryption_blocks_copy_the_top_level_mode() {
 }
 
 #[test]
+fn add_repository_writes_a_passcommand() {
+    let with_command = |c: &str| {
+        ConfigEdit::AddRepository(NewRepository {
+            passcommand: Some(c.into()),
+            ..new_repo("/b")
+        })
+    };
+    let top = "encryption:\n  mode: chacha20poly1305\nrepositories:\n  - url: /a\n";
+    assert_eq!(
+        ok(top, with_command("pass show vykar")),
+        format!(
+            "{top}  - url: /b\n    encryption:\n      mode: chacha20poly1305\n      passcommand: 'pass show vykar'\n"
+        )
+    );
+    let base = "repositories:\n  - url: /a\n";
+    let command = r#"security find-generic-password -a "$USER" -s 'vykar' -w $(echo x)"#;
+    let out = ok(base, with_command(command));
+    let view = EditableConfig::parse(&out).unwrap();
+    let entry = view.repositories.items.last().unwrap();
+    assert_eq!(
+        entry.encryption.view.passcommand.as_ref().unwrap().text(),
+        command
+    );
+    assert!(entry.encryption.view.passphrase.is_none());
+
+    let both = ConfigEdit::AddRepository(NewRepository {
+        passphrase: Some("pw".into()),
+        passcommand: Some("c".into()),
+        ..new_repo("/b")
+    });
+    assert!(matches!(
+        apply(base, &both),
+        Err(EditError::InvalidValue {
+            field: "passcommand",
+            ..
+        })
+    ));
+}
+
+#[test]
 fn add_sftp_repository_writes_key() {
     let added = ok(
         "repositories:\n  - url: /a\n",

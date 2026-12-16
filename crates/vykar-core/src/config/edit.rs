@@ -241,6 +241,9 @@ fn validate(edit: &ConfigEdit) -> Result<(), EditError> {
             field: "url",
             problem: "must not be empty",
         }),
+        ConfigEdit::AddRepository(n) if n.passphrase.is_some() && n.passcommand.is_some() => Err(
+            invalid("passcommand", "must not be set together with passphrase"),
+        ),
         ConfigEdit::AddSource(n) => {
             if n.label.trim().is_empty() {
                 return Err(invalid("label", "must not be empty"));
@@ -351,6 +354,15 @@ fn new_encryption<'a>(mode: Option<&'a str>, secret: Option<(&'static str, &'a s
     Value::Map(entries)
 }
 
+/// The new entry's `encryption` secret, as key and value.
+pub(super) fn new_secret(n: &NewRepository) -> Option<(&'static str, &str)> {
+    match (&n.passphrase, &n.passcommand) {
+        (Some(p), _) => Some(("passphrase", p)),
+        (None, Some(c)) => Some(("passcommand", c)),
+        (None, None) => None,
+    }
+}
+
 fn new_repository_value<'a>(n: &'a NewRepository, mode: Option<&'a str>) -> Value<'a> {
     let mut entries = vec![("url", Value::Str(&n.url))];
     for (key, value) in [
@@ -368,8 +380,8 @@ fn new_repository_value<'a>(n: &'a NewRepository, mode: Option<&'a str>) -> Valu
     if n.allow_insecure_http {
         entries.push(("allow_insecure_http", Value::Bool(true)));
     }
-    if let Some(p) = &n.passphrase {
-        entries.push(("encryption", new_encryption(mode, Some(("passphrase", p)))));
+    if let Some(secret) = new_secret(n) {
+        entries.push(("encryption", new_encryption(mode, Some(secret))));
     }
     Value::Map(entries)
 }

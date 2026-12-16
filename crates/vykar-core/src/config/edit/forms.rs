@@ -164,6 +164,9 @@ pub struct NewRepository {
     /// stored literally; the caller must check it with
     /// [`contains_placeholder`](crate::config::contains_placeholder).
     pub passphrase: Option<String>,
+    /// Written as `encryption.passcommand` inside the entry; exclusive with
+    /// `passphrase`. A `${` is expanded as for `passphrase`.
+    pub passcommand: Option<String>,
 }
 
 /// A new labelled source.
@@ -278,6 +281,7 @@ impl fmt::Debug for NewRepository {
             .field("sftp_key", &self.sftp_key)
             .field("allow_insecure_http", &self.allow_insecure_http)
             .field("passphrase", &SecretOption(&self.passphrase))
+            .field("passcommand", &SecretOption(&self.passcommand))
             .finish()
     }
 }

@@ -15,7 +15,7 @@ use vykar_core::storage;
 use vykar_types::error::VykarError;
 use zeroize::Zeroizing;
 
-use crate::messages::{SetupRequest, SetupSecret, SetupTarget, UiEvent};
+use crate::messages::{SetupAccess, SetupRequest, SetupTarget, UiEvent};
 use crate::repo_helpers::{InitTarget, classify_init_target, send_log};
 
 use super::WorkerContext;
@@ -32,6 +32,8 @@ pub(crate) const UNAVAILABLE: &str =
 const NO_LABEL: &str = "The new repository needs a name.";
 const NOT_FOUND_AFTER_CHECK: &str =
     "The new repository was not found in the checked configuration.";
+pub(crate) const COMMAND_FAILED: &str =
+    "The command did not print a passphrase. Check it, or go back and choose another option.";
 
 fn old_format(from: u32) -> String {
     format!(
@@ -48,10 +50,10 @@ pub(super) fn handle_setup_probe(ctx: &mut WorkerContext, request: SetupRequest)
 pub(super) fn handle_setup_commit(
     ctx: &mut WorkerContext,
     request: SetupRequest,
-    passphrase: Option<SetupSecret>,
+    access: SetupAccess,
     expect_existing: bool,
 ) {
-    let error = commit(ctx, &request, passphrase, expect_existing).err();
+    let error = commit(ctx, &request, access, expect_existing).err();
     if let Some(e) = &error {
         send_log(&ctx.ui_tx, format!("Add repository: {e}"));
     }
@@ -84,7 +86,7 @@ fn probe(ctx: &WorkerContext, request: &SetupRequest) -> SetupTarget {
 fn commit(
     ctx: &mut WorkerContext,
     request: &SetupRequest,
-    pass: Option<SetupSecret>,
+    access: SetupAccess,
     expect_existing: bool,
 ) -> Result<(), String> {
     let label = request.repo.label.as_deref().ok_or(NO_LABEL)?;
@@ -99,13 +101,15 @@ fn commit(
         format!("Adding repository [{label}]…"),
     );
     let on_disk = read_for_edit(ctx, request.revision)?;
+    let (passphrase, passcommand) = access.entry_secret();
     let with_pass = NewRepository {
-        passphrase: pass.as_ref().map(|p| p.0.to_string()),
+        passphrase,
+        passcommand,
         ..request.repo.clone()
     };
     let text = candidate_text(ctx, &on_disk, &with_pass, request.source.as_ref())?;
     let (tmp, repo) = stage_new(ctx, &text, label)?;
-    let result = setup_passphrase(&repo, pass).and_then(|pass| {
+    let result = setup_passphrase(&repo, access).and_then(|pass| {
         create_or_verify(ctx, &repo, label, &pass, expect_existing)?;
         Ok(pass)
     });
@@ -121,24 +125,28 @@ fn commit(
     Ok(())
 }
 
-/// Resolve once, after staging. Never forward a command's stderr to the log.
-fn setup_passphrase(
-    repo: &ResolvedRepo,
-    typed: Option<SetupSecret>,
-) -> Result<Zeroizing<String>, String> {
-    let pass = if let Some(secret) = typed {
-        secret.0
-    } else {
-        let enc = &repo.config.encryption;
-        if enc.passphrase.is_none() && enc.passcommand.is_none() {
-            return Err(
-                "No global passphrase is configured. Go back and enter a passphrase.".into(),
-            );
-        }
+/// Resolve once, after staging: a command (the entry's or the default's)
+/// runs here. Never forward a command's stderr to the log.
+fn setup_passphrase(repo: &ResolvedRepo, access: SetupAccess) -> Result<Zeroizing<String>, String> {
+    let configured = || {
         vykar_core::app::passphrase::configured_passphrase(&repo.config)
             .ok()
             .flatten()
-            .ok_or("Could not obtain the global passphrase. Check the command in Passphrase & compression or go back and enter a passphrase.")?
+    };
+    let pass = match access {
+        SetupAccess::Typed(secret) => secret.0,
+        SetupAccess::Command(_) => configured()
+            .filter(|p| !p.is_empty())
+            .ok_or(COMMAND_FAILED)?,
+        SetupAccess::Inherit => {
+            let enc = &repo.config.encryption;
+            if enc.passphrase.is_none() && enc.passcommand.is_none() {
+                return Err(
+                    "No global passphrase is configured. Go back and enter a passphrase.".into(),
+                );
+            }
+            configured().ok_or("Could not obtain the global passphrase. Check the command in Passphrase & compression or go back and enter a passphrase.")?
+        }
     };
     if pass.is_empty() {
         return Err("The passphrase is empty. Go back and enter a passphrase.".into());
@@ -250,7 +258,7 @@ mod tests {
     use super::super::config_cmds::{CHANGED_ON_DISK, STALE_FORM};
     use super::super::test_support::{Harness, harness, yaml_str};
     use super::*;
-    use crate::messages::AppCommand;
+    use crate::messages::{AppCommand, SetupSecret};
 
     fn setup_harness(template: &str) -> Harness {
         let template = template.to_string();
@@ -318,7 +326,12 @@ mod tests {
         let secret = SetupSecret(Zeroizing::new(pass.to_string()));
         with_cheap_kdf(|| {
             with_quick_cipher_selection(|| {
-                handle_setup_commit(&mut h.ctx, request, Some(secret), expect_existing)
+                handle_setup_commit(
+                    &mut h.ctx,
+                    request,
+                    SetupAccess::Typed(secret),
+                    expect_existing,
+                )
             })
         });
         let results: Vec<Option<String>> = h
@@ -384,7 +397,9 @@ mod tests {
             }
             let req = request(&h, "backup", &url, None);
             with_cheap_kdf(|| {
-                with_quick_cipher_selection(|| super::commit(&mut h.ctx, &req, None, existing))
+                with_quick_cipher_selection(|| {
+                    super::commit(&mut h.ctx, &req, SetupAccess::Inherit, existing)
+                })
             })
             .unwrap();
             let text = String::from_utf8(read(&h)).unwrap();
@@ -408,7 +423,9 @@ mod tests {
             init_repo_at(&url);
             let before = read(&h);
             let req = request(&h, "backup", &url, None);
-            let error = with_cheap_kdf(|| super::commit(&mut h.ctx, &req, None, true)).unwrap_err();
+            let error =
+                with_cheap_kdf(|| super::commit(&mut h.ctx, &req, SetupAccess::Inherit, true))
+                    .unwrap_err();
             if top.contains("incorrect") {
                 assert_eq!(error, WRONG_PASSPHRASE);
             }
@@ -425,7 +442,7 @@ mod tests {
         let url = path_in(&h, "repo");
         let req = request(&h, "backup", &url, None);
         let before = read(&h);
-        let error = super::commit(&mut h.ctx, &req, None, false).unwrap_err();
+        let error = super::commit(&mut h.ctx, &req, SetupAccess::Inherit, false).unwrap_err();
         assert!(!error.contains("private-detail"));
         assert_eq!(read(&h), before);
         assert!(no_tmp_file(&h));
@@ -444,7 +461,9 @@ mod tests {
         assert_eq!(super::probe(&h.ctx, &req), SetupTarget::New);
         assert!(!calls.exists());
         with_cheap_kdf(|| {
-            with_quick_cipher_selection(|| super::commit(&mut h.ctx, &req, None, false))
+            with_quick_cipher_selection(|| {
+                super::commit(&mut h.ctx, &req, SetupAccess::Inherit, false)
+            })
         })
         .unwrap();
         assert_eq!(std::fs::read_to_string(calls).unwrap(), "run\n");
@@ -455,6 +474,71 @@ mod tests {
                 .service
                 .is_cached(&h.ctx.runtime.repos.first().unwrap().config)
         );
+    }
+
+    /// A command of the entry's own: written as its passcommand, run once to
+    /// create the repository or to verify an existing one.
+    #[cfg(unix)]
+    #[test]
+    fn own_command_creates_and_verifies_with_an_override() {
+        for existing in [false, true] {
+            let mut h = setup_harness(minimal_config_template());
+            let url = path_in(&h, "repo");
+            if existing {
+                init_repo_at(&url);
+            }
+            let calls = h.tmp.path().join("calls");
+            let command = format!(
+                "echo run >> {} && echo {}",
+                yaml_str(&calls.display().to_string()),
+                TEST_PASSPHRASE
+            );
+            let req = request(&h, "backup", &url, None);
+            with_cheap_kdf(|| {
+                with_quick_cipher_selection(|| {
+                    super::commit(
+                        &mut h.ctx,
+                        &req,
+                        SetupAccess::Command(command.clone()),
+                        existing,
+                    )
+                })
+            })
+            .unwrap();
+            assert_eq!(std::fs::read_to_string(&calls).unwrap(), "run\n");
+            let text = String::from_utf8(read(&h)).unwrap();
+            let view = EditableConfig::parse(&text).unwrap();
+            let enc = &view.repositories.items.first().unwrap().encryption.view;
+            assert_eq!(enc.passcommand.as_ref().unwrap().text(), command);
+            assert!(enc.passphrase.is_none());
+            let config = &h.ctx.runtime.repos.first().unwrap().config;
+            assert!(h.ctx.service.is_cached(config));
+            with_cheap_kdf(|| info::run(config, TEST_PASSPHRASE)).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejected_own_commands_leave_the_configuration_unchanged() {
+        for (command, expected) in [
+            ("echo private-detail >&2 && exit 1", COMMAND_FAILED),
+            ("true", COMMAND_FAILED),
+            ("echo incorrect", WRONG_PASSPHRASE),
+        ] {
+            let mut h = setup_harness(minimal_config_template());
+            let url = path_in(&h, "repo");
+            init_repo_at(&url);
+            let before = read(&h);
+            let req = request(&h, "backup", &url, None);
+            let error = with_cheap_kdf(|| {
+                super::commit(&mut h.ctx, &req, SetupAccess::Command(command.into()), true)
+            })
+            .unwrap_err();
+            assert_eq!(error, expected, "{command}");
+            assert!(!error.contains("private-detail"));
+            assert_eq!(read(&h), before);
+            assert!(no_tmp_file(&h));
+        }
     }
 
     #[test]

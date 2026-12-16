@@ -2,7 +2,8 @@
 use slint::{Model, ModelRc, SharedString};
 use vykar_core::compress::DEFAULT_ZSTD_LEVEL;
 use vykar_core::config::edit::{
-    ConfigEdit, DefaultsForm, EditableConfig, FieldEdit, PassphraseSource, RawScalar, SourceView,
+    ConfigEdit, DefaultsForm, EditableConfig, FieldEdit, PassphraseSource, PassphraseSourceKind,
+    RawScalar, SourceView,
 };
 
 use crate::add_sources::string_model;
@@ -173,15 +174,23 @@ pub(crate) fn seed(g: &FormState<'_>, data: &FormsData) {
     g.set_defaults_error(SharedString::default());
     g.set_default_passphrase(SharedString::default());
     g.set_default_passcommand(SharedString::default());
+    g.set_default_passcommand_baseline(SharedString::default());
     g.set_saved_passphrase_source(0);
     let Ok(cfg) = &data.config else { return };
     let source = repo_settings::source_index(cfg.encryption.view.source());
     g.set_saved_passphrase_source(source);
     g.set_default_passphrase_source(source);
     g.set_default_passphrase_scope(passphrase_scope(cfg, &data.repo_names).into());
-    g.set_defaults_passphrase_readonly(
-        repo_settings::readonly_of(&cfg.encryption.editability).into(),
-    );
+    let mut readonly = repo_settings::readonly_of(&cfg.encryption.editability);
+    match saved_command(cfg) {
+        Ok(command) => {
+            g.set_default_passcommand(command.as_str().into());
+            g.set_default_passcommand_baseline(command.into());
+        }
+        Err(reason) if readonly.is_empty() => readonly = reason,
+        Err(_) => {}
+    }
+    g.set_defaults_passphrase_readonly(readonly.into());
     g.set_defaults_source_readonly(
         repo_settings::readonly_of(&cfg.source_defaults_editability).into(),
     );
@@ -273,12 +282,26 @@ fn form(
     })
 }
 
-// Never prefill a secret. Blank replacement fields keep the saved source.
+/// The saved global command, shown verbatim; "" when the source is not a
+/// command. Err is the read-only sentence.
+fn saved_command(cfg: &EditableConfig) -> Result<String, String> {
+    let view = &cfg.encryption.view;
+    if view.source() != PassphraseSourceKind::Command {
+        return Ok(String::new());
+    }
+    repo_settings::seed_text("passcommand", &view.passcommand)
+        .map_err(|r| repo_settings::sentence(&r))
+}
+
+// Never prefill the stored passphrase: a blank field keeps it. The command is
+// prefilled, so one left as seeded (`saved_command`) keeps it; this matches
+// default_passphrase_dirty.
 fn passphrase_edit(
     saved: i32,
     selected: i32,
     pass: &str,
     command: &str,
+    saved_command: &str,
 ) -> Result<Option<PassphraseSource>, String> {
     let source = match selected {
         0 if saved == 0 => return Ok(None),
@@ -288,17 +311,10 @@ fn passphrase_edit(
             crate::add_repository::check_passphrase(pass)?;
             PassphraseSource::Stored(pass.to_owned())
         }
-        2 if saved == 2 && command.is_empty() => return Ok(None),
-        2 => {
-            let command = command.trim();
-            if command.is_empty() {
-                return Err("Enter a command that prints the passphrase.".into());
-            }
-            if vykar_core::config::contains_placeholder(command) {
-                return Err(crate::add_repository::placeholder_refusal("command"));
-            }
-            PassphraseSource::Command(command.to_owned())
-        }
+        2 if saved == 2 && command == saved_command => return Ok(None),
+        2 => PassphraseSource::Command(
+            crate::add_repository::check_passcommand(command, saved_command)?.to_owned(),
+        ),
         _ => return Err("Choose a passphrase source.".into()),
     };
     Ok(Some(source))
@@ -313,6 +329,7 @@ pub(crate) fn edit(g: &FormState<'_>) -> Result<ConfigEdit, String> {
         g.get_default_passphrase_source(),
         g.get_default_passphrase().as_str(),
         g.get_default_passcommand().as_str(),
+        g.get_default_passcommand_baseline().as_str(),
     )?;
     ui_state::with_config_forms(|data| {
         let cfg = data
@@ -362,25 +379,51 @@ mod tests {
 
     #[test]
     fn only_explicit_passphrase_changes_replace_secrets() {
-        for source in 0..=2 {
-            assert_eq!(passphrase_edit(source, source, "", "").unwrap(), None);
+        for source in 0..=1 {
+            assert_eq!(passphrase_edit(source, source, "", "", "").unwrap(), None);
         }
-        assert!(passphrase_edit(0, 1, "", "").is_err());
-        assert!(passphrase_edit(1, 1, "${PW}", "").is_err());
-        assert!(passphrase_edit(1, 2, "", " ").is_err());
-        assert!(passphrase_edit(1, 2, "", "echo ${PW}").is_err());
+        assert!(passphrase_edit(0, 1, "", "", "").is_err());
+        assert!(passphrase_edit(1, 1, "${PW}", "", "").is_err());
+        assert!(passphrase_edit(1, 2, "", " ", "").is_err());
+        assert!(passphrase_edit(1, 2, "", "echo ${PW}", "").is_err());
         assert_eq!(
-            passphrase_edit(0, 1, " pw ", "").unwrap(),
+            passphrase_edit(0, 1, " pw ", "", "").unwrap(),
             Some(PassphraseSource::Stored(" pw ".into()))
         );
         assert_eq!(
-            passphrase_edit(1, 2, "ignored", " pass show backup ").unwrap(),
+            passphrase_edit(1, 2, "ignored", " pass show backup ", "").unwrap(),
             Some(PassphraseSource::Command("pass show backup".into()))
         );
         assert_eq!(
-            passphrase_edit(2, 0, "", "ignored").unwrap(),
+            passphrase_edit(2, 0, "", "ignored", "pass show x").unwrap(),
             Some(PassphraseSource::Prompt)
         );
+    }
+
+    #[test]
+    fn saved_command_is_prefilled_and_kept_until_changed() {
+        let cfg =
+            EditableConfig::parse("encryption:\n  passcommand: 'pass show ${VAULT}'\n").unwrap();
+        let saved = saved_command(&cfg).unwrap();
+        assert_eq!(saved, "pass show ${VAULT}");
+        assert_eq!(passphrase_edit(2, 2, "", &saved, &saved).unwrap(), None);
+        // Edited, so it is dirty and written; the saved placeholder is kept.
+        assert_eq!(
+            passphrase_edit(2, 2, "", " pass show ${VAULT} ", &saved).unwrap(),
+            Some(PassphraseSource::Command(saved.clone()))
+        );
+        let padded = " pass show ${VAULT} ";
+        assert_eq!(passphrase_edit(2, 2, "", padded, padded).unwrap(), None);
+        assert!(passphrase_edit(2, 2, "", "", &saved).is_err());
+        assert_eq!(
+            passphrase_edit(2, 2, "", "pass show other", &saved).unwrap(),
+            Some(PassphraseSource::Command("pass show other".into()))
+        );
+
+        let stored = EditableConfig::parse("encryption:\n  passphrase: pw\n").unwrap();
+        assert_eq!(saved_command(&stored).unwrap(), "");
+        let number = EditableConfig::parse("encryption:\n  passcommand: 5\n").unwrap();
+        assert!(saved_command(&number).is_err());
     }
 
     #[test]

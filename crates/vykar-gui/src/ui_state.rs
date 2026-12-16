@@ -1,6 +1,5 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::fmt::Write;
 use std::rc::Rc;
 
 use slint::{ComponentHandle, Model, ModelRc, SharedString, StandardListViewItem, VecModel};
@@ -110,50 +109,29 @@ impl UiState {
             .map(|source| {
                 let mut row = SourceInfo::from(source);
                 let targets = &source.target_repo_names;
-                let mut found = 0;
-                let mut available = 0;
-                let total = if targets.is_empty() {
-                    self.observations.len()
-                } else {
-                    targets.len()
-                };
+                let mut available = false;
                 let mut latest = None;
                 for (repo, obs) in &self.observations {
                     if !targets.is_empty() && !targets.contains(repo) {
                         continue;
                     }
                     if let Some(obs) = obs {
-                        available += 1;
+                        available = true;
                         if let Some(t) = obs.get(source.label.as_str()) {
                             latest = latest.max(Some(*t));
-                            found += 1;
                         }
                     }
                 }
-                let mut text = if latest.is_some() {
+                let text = if latest.is_some() {
                     format!(
                         "Last snapshot: {}",
                         vykar_core::app::views::format_last_snapshot(latest)
                     )
-                } else if available > 0 {
+                } else if available {
                     "No snapshots found".into()
                 } else {
                     "Last snapshot: unknown".into()
                 };
-                if found > 0 && found < total {
-                    let _ = write!(text, "\n{found} of {total} repositories");
-                    if total > available {
-                        let _ = write!(text, " ({} unavailable)", total - available);
-                    }
-                } else if total > available {
-                    let count = total - available;
-                    let noun = if count == 1 {
-                        "repository"
-                    } else {
-                        "repositories"
-                    };
-                    let _ = write!(text, "\n{count} {noun} unavailable");
-                }
                 row.observation = text.into();
                 row
             })
@@ -994,10 +972,11 @@ mod tests {
         state.observations.insert("b".into(), None);
         state.rebuild_overview_sources();
         let row = state.source_model.row_data(0).unwrap();
-        assert_eq!(
-            row.observation.as_str(),
-            "No snapshots found\n1 repository unavailable"
-        );
+        assert_eq!(row.observation.as_str(), "No snapshots found");
+        state.observations.insert("a".into(), None);
+        state.rebuild_overview_sources();
+        let row = state.source_model.row_data(0).unwrap();
+        assert_eq!(row.observation.as_str(), "Last snapshot: unknown");
         state.observations.insert(
             "a".into(),
             Some(HashMap::from([("docs".into(), chrono::Utc::now())])),
@@ -1005,10 +984,7 @@ mod tests {
         state.rebuild_overview_sources();
         let row = state.source_model.row_data(0).unwrap();
         assert!(row.observation.starts_with("Last snapshot: "));
-        assert!(
-            row.observation
-                .ends_with("\n1 of 2 repositories (1 unavailable)")
-        );
+        assert!(!row.observation.contains('\n'));
     }
 
     fn source_data(label: &str) -> SourceInfoData {

@@ -33,7 +33,7 @@ const REPOS_DUPLICATE: &str = "two repositories have the same label";
 const ALL_REPOS: &str = "Includes repositories added later.";
 const SOME_REPOS: &str = "Excludes repositories added later.";
 const NO_REPOS: &str = "No repositories yet. Future repositories are included.";
-const UNLABELLED_NOTE: &str = "No label: backs up this source only when all \
+const UNLABELLED_NOTE: &str = "No label: this source goes here only when all \
     repositories are selected. Add a label in the Configuration editor to choose it on its own.";
 const UNKNOWN_NOTE: &str = "Not in the configuration.";
 

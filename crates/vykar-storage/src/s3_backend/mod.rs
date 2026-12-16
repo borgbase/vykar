@@ -202,6 +202,22 @@ fn s3_check_status(
     crate::retry::classify_status(status, message)
 }
 
+/// Whether a HEAD response says the key is absent. A key whose current
+/// version is a delete marker gets 404 with `x-amz-delete-marker: true` on
+/// AWS; iDrive e2 sends 405 with that header instead. A 405 without it stays
+/// an error.
+fn head_says_absent(resp: &http::Response<ureq::Body>) -> bool {
+    match resp.status().as_u16() {
+        404 => true,
+        405 => resp
+            .headers()
+            .get("x-amz-delete-marker")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true")),
+        _ => false,
+    }
+}
+
 /// Convert an [`HttpRetryError`] into a `VykarError` for S3 operations.
 ///
 /// When a PUT exhausts its retries with a connection-close transport error
@@ -336,8 +352,7 @@ impl StorageBackend for S3Backend {
             &format!("HEAD {key}"),
             || self.agent.head(url.as_str()).call(),
             |mut resp| {
-                let status = resp.status().as_u16();
-                if status == 404 {
+                if head_says_absent(&resp) {
                     return Ok(false);
                 }
                 s3_check_status(&mut resp, "HEAD", key)?;
@@ -365,8 +380,7 @@ impl StorageBackend for S3Backend {
             &format!("HEAD {key}"),
             || self.agent.head(url.as_str()).call(),
             |mut resp| {
-                let status = resp.status().as_u16();
-                if status == 404 {
+                if head_says_absent(&resp) {
                     return Ok(None);
                 }
                 s3_check_status(&mut resp, "HEAD", key)?;

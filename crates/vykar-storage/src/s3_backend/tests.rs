@@ -475,6 +475,36 @@ fn exists_soft_delete_tombstone_false() {
     handle.join().unwrap();
 }
 
+/// iDrive e2 answers HEAD of a key whose current version is a delete marker
+/// with 405 and `x-amz-delete-marker: true` (no `versionId` sent).
+const DELETE_MARKER_405: &str = "HTTP/1.1 405 Method Not Allowed\r\nx-amz-delete-marker: true\r\nx-amz-version-id: v1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+#[test]
+fn exists_false_on_delete_marker_405() {
+    let (port, handle) = mock_server(DELETE_MARKER_405);
+    let backend = s3_backend(port, no_retry(), false);
+    assert!(!backend.exists("testkey").unwrap());
+    handle.join().unwrap();
+}
+
+#[test]
+fn size_none_on_delete_marker_405() {
+    let (port, handle) = mock_server(DELETE_MARKER_405);
+    let backend = s3_backend(port, no_retry(), false);
+    assert_eq!(backend.size("testkey").unwrap(), None);
+    handle.join().unwrap();
+}
+
+#[test]
+fn exists_errors_on_405_without_delete_marker() {
+    let resp = "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let (port, handle) = mock_server(resp);
+    let backend = s3_backend(port, no_retry(), false);
+    let err = backend.exists("testkey").unwrap_err().to_string();
+    assert!(err.contains("HTTP 405"), "got: {err}");
+    handle.join().unwrap();
+}
+
 #[test]
 fn size_missing_content_length() {
     let resp = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n";

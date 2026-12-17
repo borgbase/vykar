@@ -253,7 +253,7 @@ fn display_every(every: &str) -> String {
     }
 }
 
-/// When a schedule runs: "Off", "Every 6 hours" or "Cron · <expression>".
+/// When a schedule runs: "Off", "Every 6 hours" or `"Cron · <expression>"`.
 /// The repository cards show this; the forms add the options
 /// ([`schedule_brief`]).
 fn cadence(enabled: bool, every: &str, cron: Option<&str>) -> String {

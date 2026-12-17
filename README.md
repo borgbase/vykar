@@ -6,7 +6,7 @@ Inspired by [BorgBackup](https://github.com/borgbackup/borg/), [Borgmatic](https
 
 <p align="center">
   <a href="https://vykar.borgbase.com/install/gui">
-    <img src="docs/public/images/gui-screenshot.webp" alt="Vykar desktop GUI showing repository summary, recent snapshots, and sources" width="700">
+    <img src="docs/public/images/gui-screenshot.webp" alt="Vykar desktop GUI overview showing repositories, sources and automation" width="700">
   </a>
 </p>
 

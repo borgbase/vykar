@@ -112,6 +112,7 @@ maria_exec() {
     "$@"
 }
 
+# shellcheck disable=SC2120 # takes the SQL on stdin; arguments are optional
 maria_exec_stdin() {
   sudo -n docker exec -i "$CONTAINER" mariadb \
     --ssl=0 \
@@ -125,8 +126,8 @@ maria_exec_stdin() {
 
 sql_scalar_retry() {
   local sql="$1"
-  local attempt out
-  for attempt in 1 2 3 4 5; do
+  local out
+  for _ in 1 2 3 4 5; do
     out=$(maria_exec -N -e "$sql" | tr -d '[:space:]' || true)
     if [[ -n "$out" ]]; then
       printf '%s\n' "$out"
@@ -139,8 +140,7 @@ sql_scalar_retry() {
 
 sql_retry() {
   local sql="$1"
-  local attempt
-  for attempt in 1 2 3 4 5; do
+  for _ in 1 2 3 4 5; do
     if maria_exec -e "$sql" >/dev/null 2>&1; then
       return 0
     fi
@@ -163,7 +163,7 @@ generate_batch() {
 
 log "waiting for MariaDB readiness in container=$CONTAINER"
 ready=0
-for i in $(seq 1 240); do
+for _ in $(seq 1 240); do
   if maria_exec -e 'SELECT 1' >/dev/null 2>&1; then
     ready=1
     break

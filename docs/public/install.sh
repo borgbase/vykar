@@ -1,4 +1,5 @@
 #!/bin/sh
+# shellcheck disable=SC3043 # local: not POSIX, but in every sh this targets (dash, busybox, bash)
 set -eu
 
 REPO="borgbase/vykar"
@@ -134,6 +135,7 @@ prompt_install_dir() {
     fi
 
     # Expand ~ manually (shell does not expand ~ in variables)
+    # shellcheck disable=SC2088 # matching a literal ~
     case "$INSTALL_DIR" in
         "~/"*) INSTALL_DIR="$HOME/${INSTALL_DIR#"~/"}" ;;
         "~")   INSTALL_DIR="$HOME" ;;

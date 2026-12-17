@@ -107,7 +107,7 @@ mkdir -p /tmp/sign-screens
     sleep 2
   done ) &
 SCROT_PID=$!
-trap "kill $SCROT_PID 2>/dev/null || true" EXIT
+trap 'kill $SCROT_PID 2>/dev/null || true' EXIT
 
 stalonetray --geometry 1x1+0+0 --grow-gravity W &
 sleep 1
@@ -193,8 +193,10 @@ sleep 3
 
 echo "==> Waiting for PKCS#11 token..."
 TOKEN_READY=false
-for i in $(seq 1 12); do
-    if p11-kit list-modules 2>&1 | grep -qi "SimplySign\|certum"; then
+for _ in $(seq 1 12); do
+    # Not grep -q: it exits at the first match, and under pipefail the SIGPIPE
+    # that gives p11-kit would fail the test.
+    if p11-kit list-modules 2>&1 | grep -i "SimplySign\|certum" > /dev/null; then
         TOKEN_READY=true
         break
     fi

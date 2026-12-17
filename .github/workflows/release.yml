@@ -29,7 +29,7 @@ on:
         description: "Build and push Docker image"
         type: boolean
         required: false
-        default: true
+        default: false
       publish_release:
         description: "Publish a GitHub Release"
         type: boolean
@@ -41,50 +41,87 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
+
+env:
+  # The tag on a push, the version input on a manual run. Not named VERSION:
+  # linuxdeploy reads that.
+  RELEASE_VERSION: ${{ inputs.version || github.ref_name }}
 
 jobs:
   build-linux:
-    name: linux-x86_64-unknown-linux-gnu
+    name: linux-${{ matrix.target }}
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.build_linux == 'true'
-    # Pinned to Ubuntu 24.04 (glibc 2.39). vykar-gui (Slint) needs newer system libs.
-    # If bumped, update MIN_GLIBC_MAJOR/MIN_GLIBC_MINOR in docs/public/install.sh.
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Pinned to Ubuntu 24.04 (glibc 2.39). vykar-gui (Slint) needs newer system libs.
+          # If bumped, update MIN_GLIBC_MAJOR/MIN_GLIBC_MINOR in docs/public/install.sh.
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+            apt: ""
+            cache: release-linux
+            gui: true
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-latest
+            apt: musl-tools
+            cache: release-linux-musl
+            gui: false
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-22.04-arm
+            apt: cmake
+            cache: release-linux-arm64
+            gui: false
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+            apt: musl-tools cmake
+            cache: release-linux-arm64-musl
+            gui: false
+    env:
+      TARGET: ${{ matrix.target }}
+      GUI: ${{ matrix.gui }}
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: release-linux
+          shared-key: ${{ matrix.cache }}
           cache-on-failure: true
-      - name: Install Linux GUI deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libfontconfig1-dev libfreetype-dev libxkbcommon-dev
+      - uses: ./.github/actions/build-deps
+        with:
+          gui: ${{ matrix.gui }}
+          apt: ${{ matrix.apt }}
       - name: Build
-        run: cargo build --release -p vykar-cli -p vykar-server -p vykar-gui
+        run: cargo build --release --target "$TARGET" -p vykar-cli -p vykar-server ${{ matrix.gui && '-p vykar-gui' || '' }}
       - name: Package
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            VERSION="${{ github.event.inputs.version }}"
-          else
-            VERSION="${GITHUB_REF_NAME}"
+          tar -czf "vykar-${RELEASE_VERSION}-${TARGET}.tar.gz" -C "target/${TARGET}/release" vykar vykar-server
+          if [ "$GUI" = true ]; then
+            tar -czf "vykar-gui-${RELEASE_VERSION}-${TARGET}.tar.gz" -C "target/${TARGET}/release" vykar-gui
           fi
-          ARCHIVE="vykar-${VERSION}-x86_64-unknown-linux-gnu.tar.gz"
-          tar -czf "${ARCHIVE}" -C target/release vykar vykar-server
-          tar -czf "vykar-gui-${VERSION}-x86_64-unknown-linux-gnu.tar.gz" -C target/release vykar-gui
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
-          name: linux-x86_64-unknown-linux-gnu
-          path: vykar-*-x86_64-unknown-linux-gnu.tar.gz
+          name: linux-${{ matrix.target }}
+          path: vykar-*.tar.gz
 
   build-appimage:
     name: linux-x86_64-appimage
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.build_linux == 'true'
-    needs: build-linux
+    needs: [build-linux, latest]
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      APPIMAGE_EXTRACT_AND_RUN: 1
+      LDAI_OUTPUT: Vykar-Linux-x86_64.AppImage
+      # linuxdeploy has no stable releases; this is its newest dated tag.
+      LINUXDEPLOY_TAG: 1-alpha-20251107-1
+      LINUXDEPLOY_SHA256: c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d
     steps:
       - uses: actions/checkout@v6
 
@@ -97,57 +134,33 @@ jobs:
       - name: Extract vykar-gui binary
         run: tar xzf dist/vykar-gui-*.tar.gz -C dist/ vykar-gui
 
-      - name: Install AppImage tooling
+      - uses: ./.github/actions/build-deps
+        with:
+          apt: librsvg2-bin zsync
+
+      - name: Install linuxdeploy
         run: |
-          sudo apt-get update
-          sudo apt-get install -y librsvg2-bin zsync \
-            libfontconfig1-dev libfreetype-dev libxkbcommon-dev
-          wget -q "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage" \
+          wget -q "https://github.com/linuxdeploy/linuxdeploy/releases/download/${LINUXDEPLOY_TAG}/linuxdeploy-x86_64.AppImage" \
             -O /usr/local/bin/linuxdeploy
+          echo "${LINUXDEPLOY_SHA256}  /usr/local/bin/linuxdeploy" | sha256sum -c -
           chmod +x /usr/local/bin/linuxdeploy
 
       # Only stable tags embed update information: `latest` never resolves to a
       # pre-release, so a pre-release AppImage would be "updated" to an older stable.
       - name: Set AppImage metadata
+        env:
+          IS_STABLE: ${{ needs.latest.outputs.is_stable }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            VERSION="${{ github.event.inputs.version }}"
-          else
-            VERSION="${GITHUB_REF_NAME#v}"
-          fi
-          echo "LDAI_VERSION=${VERSION}" >> "$GITHUB_ENV"
-          echo "LDAI_OUTPUT=Vykar-Linux-x86_64.AppImage" >> "$GITHUB_ENV"
-          if [ "$GITHUB_REF_TYPE" = tag ] && echo "$GITHUB_REF_NAME" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "LDAI_UPDATE_INFORMATION=gh-releases-zsync|borgbase|vykar|latest|Vykar-Linux-x86_64.AppImage.zsync" >> "$GITHUB_ENV"
+          echo "LDAI_VERSION=${RELEASE_VERSION#v}" >> "$GITHUB_ENV"
+          if [ "$IS_STABLE" = true ]; then
+            echo "LDAI_UPDATE_INFORMATION=gh-releases-zsync|borgbase|vykar|latest|${LDAI_OUTPUT}.zsync" >> "$GITHUB_ENV"
           fi
 
       - name: Build AppImage
-        env:
-          APPIMAGE_EXTRACT_AND_RUN: 1
         run: scripts/build-appimage.sh dist/vykar-gui .
 
       - name: Verify AppImage contents
-        env:
-          APPIMAGE_EXTRACT_AND_RUN: 1
-        run: |
-          chmod +x Vykar-Linux-x86_64.AppImage
-          if [ -n "${LDAI_UPDATE_INFORMATION:-}" ]; then
-            test "$(./Vykar-Linux-x86_64.AppImage --appimage-updateinformation)" = "$LDAI_UPDATE_INFORMATION"
-            test -s Vykar-Linux-x86_64.AppImage.zsync
-          fi
-          ./Vykar-Linux-x86_64.AppImage --appimage-extract
-          # AppDir contract
-          test -x squashfs-root/AppRun
-          test -f squashfs-root/vykar-gui.desktop
-          grep -Fx "X-AppImage-Version=${LDAI_VERSION}" squashfs-root/vykar-gui.desktop
-          test -f squashfs-root/vykar-gui.png
-          test -x squashfs-root/usr/bin/vykar-gui
-          # Must-not-bundle: GPU/driver libs
-          ! ls squashfs-root/usr/lib/libGL.so* 2>/dev/null
-          ! ls squashfs-root/usr/lib/libEGL.so* 2>/dev/null
-          ! ls squashfs-root/usr/lib/libvulkan.so* 2>/dev/null
-          ! ls squashfs-root/usr/lib/libdrm.so* 2>/dev/null
-          rm -rf squashfs-root
+        run: scripts/verify-appimage.sh "$LDAI_OUTPUT"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -157,113 +170,15 @@ jobs:
             Vykar-Linux-x86_64.AppImage.zsync
           if-no-files-found: error
 
-  build-linux-musl:
-    name: linux-x86_64-unknown-linux-musl
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.build_linux == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-unknown-linux-musl
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: release-linux-musl
-          cache-on-failure: true
-      - name: Install musl tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y musl-tools
-      - name: Build
-        run: cargo build --release --target x86_64-unknown-linux-musl -p vykar-cli -p vykar-server
-      - name: Package
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            VERSION="${{ github.event.inputs.version }}"
-          else
-            VERSION="${GITHUB_REF_NAME}"
-          fi
-          ARCHIVE="vykar-${VERSION}-x86_64-unknown-linux-musl.tar.gz"
-          tar -czf "${ARCHIVE}" -C target/x86_64-unknown-linux-musl/release vykar vykar-server
-      - name: Upload artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: linux-x86_64-unknown-linux-musl
-          path: vykar-*.tar.gz
-
-  build-linux-arm64:
-    name: linux-aarch64-unknown-linux-gnu
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.build_linux == 'true'
-    runs-on: ubuntu-22.04-arm
-    steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: release-linux-arm64
-          cache-on-failure: true
-      - name: Install build deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake
-      - name: Build
-        run: cargo build --release -p vykar-cli -p vykar-server
-      - name: Package
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            VERSION="${{ github.event.inputs.version }}"
-          else
-            VERSION="${GITHUB_REF_NAME}"
-          fi
-          ARCHIVE="vykar-${VERSION}-aarch64-unknown-linux-gnu.tar.gz"
-          tar -czf "${ARCHIVE}" -C target/release vykar vykar-server
-      - name: Upload artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: linux-aarch64-unknown-linux-gnu
-          path: vykar-*.tar.gz
-
-  build-linux-arm64-musl:
-    name: linux-aarch64-unknown-linux-musl
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.build_linux == 'true'
-    runs-on: ubuntu-24.04-arm
-    steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-unknown-linux-musl
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: release-linux-arm64-musl
-          cache-on-failure: true
-      - name: Install musl tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y musl-tools cmake
-      - name: Build
-        run: cargo build --release --target aarch64-unknown-linux-musl -p vykar-cli -p vykar-server
-      - name: Package
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            VERSION="${{ github.event.inputs.version }}"
-          else
-            VERSION="${GITHUB_REF_NAME}"
-          fi
-          ARCHIVE="vykar-${VERSION}-aarch64-unknown-linux-musl.tar.gz"
-          tar -czf "${ARCHIVE}" -C target/aarch64-unknown-linux-musl/release vykar vykar-server
-      - name: Upload artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: linux-aarch64-unknown-linux-musl
-          path: vykar-*.tar.gz
-
   build-macos:
     name: macos-aarch64-apple-darwin
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.build_macos == 'true'
     runs-on: macos-15
+    timeout-minutes: 60
     environment: release
     env:
       HAS_SIGNING: ${{ secrets.MACOS_CERTIFICATE }}
+      RELEASE_DIR: target/aarch64-apple-darwin/release
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
@@ -277,18 +192,8 @@ jobs:
         run: cargo build --release --target aarch64-apple-darwin -p vykar-cli -p vykar-server -p vykar-gui
       - name: Create app bundle
         run: |
-          RELEASE_DIR="target/aarch64-apple-darwin/release"
-          APP_BUNDLE="${RELEASE_DIR}/Vykar Backup.app"
-          mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
-          cp crates/vykar-gui/macos/Info.plist "${APP_BUNDLE}/Contents/"
-          cp "${RELEASE_DIR}/vykar-gui" "${APP_BUNDLE}/Contents/MacOS/"
-          # The CLI ships inside the bundle as well. macOS only grants Full Disk
-          # Access reliably to bundled executables, so scheduled launchd jobs must
-          # invoke .../Vykar Backup.app/Contents/MacOS/vykar rather than a bare
-          # binary on PATH. See docs/src/content/docs/daemon.md.
-          cp "${RELEASE_DIR}/vykar" "${APP_BUNDLE}/Contents/MacOS/"
           brew install librsvg
-          crates/vykar-gui/macos/create-icns.sh docs/public/images/logo-colored-gradient.svg "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
+          scripts/build-macos-app.sh "$RELEASE_DIR"
       - name: Require signing for published releases
         if: >-
           (github.event_name == 'push' || github.event.inputs.publish_release == 'true')
@@ -302,18 +207,7 @@ jobs:
         env:
           MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-        run: |
-          KEYCHAIN_PATH="$RUNNER_TEMP/signing.keychain-db"
-          KEYCHAIN_PASSWORD="$(openssl rand -base64 32)"
-          echo "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
-          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          security import "$RUNNER_TEMP/certificate.p12" -P "$MACOS_CERTIFICATE_PASSWORD" \
-            -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
-          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain
-          rm "$RUNNER_TEMP/certificate.p12"
+        run: scripts/macos-import-cert.sh "$RUNNER_TEMP"
       - name: Sign and notarize macOS binaries
         if: env.HAS_SIGNING != ''
         env:
@@ -321,7 +215,6 @@ jobs:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
         run: |
-          RELEASE_DIR="target/aarch64-apple-darwin/release"
           echo "${{ secrets.APPLE_API_KEY }}" | base64 --decode > "$RUNNER_TEMP/AuthKey.p8"
           export APPLE_API_KEY="$RUNNER_TEMP/AuthKey.p8"
           scripts/macos-sign.sh \
@@ -331,14 +224,7 @@ jobs:
           rm -f "$RUNNER_TEMP/AuthKey.p8"
       - name: Package
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            VERSION="${{ github.event.inputs.version }}"
-          else
-            VERSION="${GITHUB_REF_NAME}"
-          fi
-          RELEASE_DIR="target/aarch64-apple-darwin/release"
-          ARCHIVE="vykar-${VERSION}-aarch64-apple-darwin.tar.gz"
-          tar -czf "${ARCHIVE}" -C "${RELEASE_DIR}" vykar vykar-server
+          tar -czf "vykar-${RELEASE_VERSION}-aarch64-apple-darwin.tar.gz" -C "${RELEASE_DIR}" vykar vykar-server
           ditto -c -k --sequesterRsrc --keepParent "${RELEASE_DIR}/Vykar Backup.app" Vykar-macOS-arm64.zip
       - name: Upload artifact
         uses: actions/upload-artifact@v7
@@ -352,6 +238,7 @@ jobs:
     name: windows-x86_64-pc-windows-msvc
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.build_windows == 'true'
     runs-on: windows-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
@@ -361,21 +248,15 @@ jobs:
         with:
           shared-key: release-windows
           cache-on-failure: true
-      # skia builds from source here (no +crt-static prebuilt); MSVC 14.52's STL needs Clang >= 22.
-      - name: Install LLVM 22
-        run: choco upgrade llvm --version=22.1.8 -y --no-progress --allow-downgrade
+      - uses: ./.github/actions/build-deps
       - name: Build
         run: cargo build --release --target x86_64-pc-windows-msvc -p vykar-cli -p vykar-server -p vykar-gui
       - name: Package
         shell: pwsh
         run: |
-          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
-            $version = "${{ github.event.inputs.version }}"
-          } else {
-            $version = "${{ github.ref_name }}"
-          }
-          $archive = "vykar-$version-x86_64-pc-windows-msvc.zip"
-          Compress-Archive -Path "target/x86_64-pc-windows-msvc/release/vykar.exe","target/x86_64-pc-windows-msvc/release/vykar-server.exe","target/x86_64-pc-windows-msvc/release/vykar-gui.exe" -DestinationPath $archive -Force
+          $dir = "target/x86_64-pc-windows-msvc/release"
+          $archive = "vykar-${env:RELEASE_VERSION}-x86_64-pc-windows-msvc.zip"
+          Compress-Archive -Path "$dir/vykar.exe","$dir/vykar-server.exe","$dir/vykar-gui.exe" -DestinationPath $archive -Force
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
@@ -387,6 +268,7 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.build_windows == 'true'
     needs: build-windows
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     environment: release
     env:
       HAS_SIGNING: ${{ secrets.CERTUM_CERT_SHA1 }}
@@ -411,7 +293,7 @@ jobs:
           CERTUM_TOTP_SECRET: ${{ secrets.CERTUM_TOTP_SECRET }}
           CERTUM_CERT_PEM: ${{ secrets.CERTUM_CERT_PEM }}
         run: |
-          ARCHIVE=$(ls dist/vykar-*.zip)
+          ARCHIVE=$(echo dist/vykar-*.zip)
           unzip -o "$ARCHIVE" -d dist/unsigned
           scripts/windows-sign.sh dist/unsigned/*.exe
           rm -f "$ARCHIVE"
@@ -436,75 +318,65 @@ jobs:
   latest:
     name: latest
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
+      is_stable: ${{ steps.check.outputs.is_stable }}
       is_latest: ${{ steps.check.outputs.is_latest }}
     steps:
-      # Only the highest stable tag is latest: a 0.30.x patch released after
-      # 0.31.0 must not take latest from it.
+      # Stable: a tag without a suffix. Only the highest stable tag is latest:
+      # a 0.30.x patch released after 0.31.0 must not take latest from it.
       - id: check
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           stable='^v[0-9]+\.[0-9]+\.[0-9]+$'
+          is_stable=false
           is_latest=false
-          if [ "$GITHUB_REF_TYPE" = tag ] && echo "$TAG" | grep -Eq "$stable"; then
+          if [[ "$GITHUB_REF_TYPE" == tag && "$TAG" =~ $stable ]]; then
+            is_stable=true
             highest=$({ gh api --paginate "repos/$GITHUB_REPOSITORY/tags" --jq '.[].name'; echo "$TAG"; } \
               | grep -E "$stable" | sort -V | tail -1)
             if [ "$highest" = "$TAG" ]; then
               is_latest=true
             fi
           fi
+          echo "is_stable=$is_stable" >> "$GITHUB_OUTPUT"
           echo "is_latest=$is_latest" >> "$GITHUB_OUTPUT"
 
   release:
     name: publish
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
     if: >-
       always() && !failure() && !cancelled() &&
       (github.event_name == 'push' || github.event.inputs.publish_release == 'true')
     needs:
       - build-linux
       - build-appimage
-      - build-linux-musl
-      - build-linux-arm64
-      - build-linux-arm64-musl
       - build-macos
       - sign-windows
       - latest
     steps:
+      - uses: actions/checkout@v6
       - uses: actions/download-artifact@v8
         with:
           path: dist
           pattern: '{linux,macos,windows}-*'
           merge-multiple: true
-      # These filenames are linked from the website via releases/latest/download/.
       # Manual runs can select a subset of platforms for a non-latest release.
       - name: Verify desktop downloads and generate checksums
-        working-directory: dist
         env:
           FULL_RELEASE: ${{ github.event_name == 'push' || needs.latest.outputs.is_latest == 'true' }}
+          IS_STABLE: ${{ needs.latest.outputs.is_stable }}
           LINUX: ${{ needs.build-appimage.result }}
           MACOS: ${{ needs.build-macos.result }}
           WINDOWS: ${{ needs.sign-windows.result }}
         run: |
-          if [[ "$FULL_RELEASE" == true || "$LINUX" == success ]]; then
-            test -s Vykar-Linux-x86_64.AppImage
-            if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              test -s Vykar-Linux-x86_64.AppImage.zsync
-            fi
-            tar tzf vykar-gui-*.tar.gz | grep -Fx vykar-gui
-          fi
-          if [[ "$FULL_RELEASE" == true || "$MACOS" == success ]]; then
-            unzip -tq Vykar-macOS-arm64.zip
-            binaries=$(unzip -Z1 Vykar-macOS-arm64.zip | grep '^Vykar Backup[.]app/Contents/MacOS/.' | sort)
-            test "$binaries" = "$(printf '%s\n' "Vykar Backup.app/Contents/MacOS/"{vykar,vykar-gui})"
-          fi
-          if [[ "$FULL_RELEASE" == true || "$WINDOWS" == success ]]; then
-            test -s Vykar-Windows-x64.exe
-            test "$(unzip -Z1 vykar-*-pc-windows-msvc.zip | sort)" = "$(printf '%s\n' vykar-server.exe vykar.exe)"
-          fi
-          sha256sum * > SHA256SUMS
+          scripts/verify-release-assets.sh dist
+          cd dist && sha256sum -- * > SHA256SUMS
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v3
         with:
@@ -515,12 +387,26 @@ jobs:
           make_latest: ${{ needs.latest.outputs.is_latest }}
 
   docker:
-    name: docker
+    name: docker-${{ matrix.variant }}
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.build_docker == 'true'
-    needs: [build-linux-musl, build-linux-arm64-musl, latest]
+    needs: [build-linux, latest]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
+      contents: read
       packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: default
+            dockerfile: Dockerfile
+            flavor: latest=false
+          - variant: apprise
+            dockerfile: Dockerfile.apprise
+            flavor: |
+              latest=false
+              suffix=-apprise,onlatest=true
     steps:
       - uses: actions/checkout@v6
 
@@ -552,34 +438,11 @@ jobs:
         run: |
           git fetch --tags
           echo "tag=$(git tag -l 'v*' --sort=-v:refname | head -1 | sed 's/^v//')" >> "$GITHUB_OUTPUT"
-      - id: meta-apprise
-        uses: docker/metadata-action@v6
-        with:
-          images: ghcr.io/borgbase/vykar
-          flavor: |
-            latest=false
-            suffix=-apprise,onlatest=true
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
-            type=raw,value=latest,enable=${{ needs.latest.outputs.is_latest == 'true' || (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch) }}
-            type=raw,value=${{ steps.version.outputs.tag }},enable=${{ github.event_name == 'workflow_dispatch' }}
-      - uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: Dockerfile.apprise
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta-apprise.outputs.tags }}
-          labels: ${{ steps.meta-apprise.outputs.labels }}
-
       - id: meta
         uses: docker/metadata-action@v6
         with:
           images: ghcr.io/borgbase/vykar
-          flavor: |
-            latest=false
+          flavor: ${{ matrix.flavor }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -589,6 +452,7 @@ jobs:
       - uses: docker/build-push-action@v7
         with:
           context: .
+          file: ${{ matrix.dockerfile }}
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}

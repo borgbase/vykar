@@ -58,19 +58,13 @@ pre-commit-gui: fmt-check lint product-features
 # What CI runs: adds the doc check and every ignored test.
 pre-commit-full: fmt-check lint doc-check product-features test-all
 
-APP_BUNDLE = target/release/Vykar Backup.app
-
 appimage:
 	cargo build --release -p vykar-gui
 	scripts/build-appimage.sh target/release/vykar-gui dist/
 
 app:
-	cargo build --release -p vykar-gui
-	crates/vykar-gui/macos/create-icns.sh docs/public/images/logo-colored-gradient.svg target/AppIcon.icns
-	mkdir -p "$(APP_BUNDLE)/Contents/MacOS" "$(APP_BUNDLE)/Contents/Resources"
-	cp crates/vykar-gui/macos/Info.plist "$(APP_BUNDLE)/Contents/"
-	cp target/release/vykar-gui "$(APP_BUNDLE)/Contents/MacOS/"
-	cp target/AppIcon.icns "$(APP_BUNDLE)/Contents/Resources/"
+	cargo build --release -p vykar-gui -p vykar-cli
+	scripts/build-macos-app.sh target/release
 
 fuzz:
 	$(FUZZ_TARGETS_GUARD)

@@ -27,14 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Install Linux system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            pkg-config \
-            libfontconfig1-dev \
-            libfreetype-dev \
-            libxkbcommon-dev
+      - uses: ./.github/actions/build-deps
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -71,6 +64,32 @@ jobs:
         env:
           RUSTDOCFLAGS: -Dwarnings
 
+  # The workflows and every shell script: release.yml and the scripts it calls
+  # run only on a tag, so nothing else reads them before a release. Gates nothing.
+  workflows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      ACTIONLINT_VERSION: 1.7.12
+      ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install actionlint
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/actionlint.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+
+      # Also runs shellcheck over every run: block.
+      - name: Lint workflows
+        run: '"$RUNNER_TEMP/actionlint" -color'
+
+      # -P SCRIPTDIR: sourced files are looked up next to the script.
+      - name: Lint shell scripts
+        run: git ls-files '*.sh' | xargs shellcheck -x -P SCRIPTDIR
+
   test:
     needs: lint
     strategy:
@@ -84,24 +103,11 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Install Linux system dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            pkg-config \
-            libfontconfig1-dev \
-            libfreetype-dev \
-            libxkbcommon-dev
+      - uses: ./.github/actions/build-deps
 
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
-
-      # skia builds from source here (no +crt-static prebuilt); MSVC 14.52's STL needs Clang >= 22.
-      - name: Install LLVM 22
-        if: runner.os == 'Windows'
-        run: choco upgrade llvm --version=22.1.8 -y --no-progress --allow-downgrade
 
       # --include-ignored runs the #[ignore = "slow: runs in CI"] tests that make pre-commit skips.
       - name: Run tests

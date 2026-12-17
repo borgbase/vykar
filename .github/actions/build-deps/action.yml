@@ -1,0 +1,30 @@
+name: build-deps
+description: System packages a workspace build needs, on a Linux or Windows runner.
+
+inputs:
+  gui:
+    description: Install the libraries vykar-gui (Slint, Skia) links on Linux.
+    default: "true"
+  apt:
+    description: Further apt packages, space-separated.
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Install Linux packages
+      if: runner.os == 'Linux' && (inputs.gui == 'true' || inputs.apt != '')
+      shell: bash
+      env:
+        GUI_PACKAGES: ${{ inputs.gui == 'true' && 'pkg-config libfontconfig1-dev libfreetype-dev libxkbcommon-dev' || '' }}
+        EXTRA_PACKAGES: ${{ inputs.apt }}
+      run: |
+        sudo apt-get update
+        # shellcheck disable=SC2086
+        sudo apt-get install -y $GUI_PACKAGES $EXTRA_PACKAGES
+
+    # skia builds from source here (no +crt-static prebuilt); MSVC 14.52's STL needs Clang >= 22.
+    - name: Install LLVM 22
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: choco upgrade llvm --version=22.1.8 -y --no-progress --allow-downgrade

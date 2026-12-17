@@ -89,7 +89,7 @@ export component MainWindow inherits Window {
     // Setup shell (not persisted): takes over the page area; sidebar inert.
     in-out property <bool> setup_active: false;
     in-out property <SetupStep> setup_step: SetupStep.sources;
-    // The top-level Overview is shown: selected, or a repo page restored with no repos.
+    // The top-level Overview is shown: selected, or a repo page left with no repos.
     property <bool> home_shown: root.current_page == Page.home
         || root.current_page == Page.sources
         || (root.no_repos && root.repo_scoped_page);

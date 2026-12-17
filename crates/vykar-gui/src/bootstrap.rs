@@ -26,9 +26,6 @@ pub(crate) fn init_main_window(
     if let (Some(w), Some(h)) = (gui_state.window_width, gui_state.window_height) {
         ui.window().set_size(slint::LogicalSize::new(w, h));
     }
-    if let Some(p) = gui_state.last_page {
-        ui.set_current_page(state::page_from_i32(p));
-    }
     // Selection is resolved by name once RepoModelData arrives. Holding the
     // name in UI-thread state avoids the stale-index bug where repo filtering
     // leaves the saved index pointing at the wrong row. The source label is

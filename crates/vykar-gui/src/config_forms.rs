@@ -14,8 +14,8 @@ use vykar_core::config::edit::{
 use crate::messages::{FormId, FormsData};
 use crate::ui_state;
 use crate::{
-    ConfigOverride, FormState, MainWindow, Page, RetentionOverride, RetentionValues,
-    ScheduleOverride, ScheduleValues,
+    ConfigOverride, FormState, MainWindow, RetentionOverride, RetentionValues, ScheduleOverride,
+    ScheduleValues,
 };
 
 /// (suffix, ComboBox label), index = unit.
@@ -487,18 +487,11 @@ pub(crate) fn overrides_model(items: Vec<ConfigOverride>) -> ModelRc<ConfigOverr
     ModelRc::new(VecModel::from(items))
 }
 
-// A saved source can disappear between launches. Later reloads deliberately
-// keep the selected label so it can resolve again if the source returns.
-fn missing_startup_source(first_load: bool, page: Page, source_index: i32) -> bool {
-    first_load && page == Page::Source && source_index < 0
-}
-
 /// Seed FormState from a ConfigForms event and cache it in ui_state. Always
 /// overwrites values and baselines, sets loaded, clears both error lines; does
 /// not touch *_saving (only ConfigEditResult clears it).
 pub(crate) fn apply_forms(ui: &MainWindow, data: FormsData) {
     let g = ui.global::<FormState>();
-    let first_load = !g.get_loaded();
     g.set_loaded(true);
     g.set_retention_error(SharedString::default());
     g.set_schedule_error(SharedString::default());
@@ -548,16 +541,6 @@ pub(crate) fn apply_forms(ui: &MainWindow, data: FormsData) {
     crate::add_repository::seed_forms(&g, &data.config);
     ui_state::set_config_forms(data);
     ui_state::publish_source_nav(ui);
-    // SourceModelData precedes ConfigForms. Only now are raw sources from
-    // configurations without a repository available in the sidebar too.
-    if missing_startup_source(
-        first_load,
-        ui.get_current_page(),
-        ui.get_current_source_index(),
-    ) {
-        ui_state::clear_selected_source();
-        ui.set_current_page(Page::Home);
-    }
     crate::repo_settings::seed(ui, true);
     crate::add_repository::after_forms(ui);
 }
@@ -631,25 +614,6 @@ pub(crate) fn apply_edit_result(ui: &MainWindow, form: FormId, error: Option<Str
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_a_missing_source_at_startup_falls_back_to_overview() {
-        let labels = vec!["Workspace".to_owned()];
-        let index = |saved| crate::source_page::source_index(&labels, saved);
-        assert!(missing_startup_source(true, Page::Source, index(None)));
-        assert!(missing_startup_source(
-            true,
-            Page::Source,
-            index(Some("old"))
-        ));
-        assert!(!missing_startup_source(
-            true,
-            Page::Source,
-            index(Some("Workspace"))
-        ));
-        assert!(!missing_startup_source(false, Page::Source, -1));
-        assert!(!missing_startup_source(true, Page::Snapshots, -1));
-    }
 
     fn parse(text: &str) -> EditableConfig {
         EditableConfig::parse(text).unwrap()

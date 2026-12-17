@@ -72,12 +72,13 @@ jobs:
             VERSION="${GITHUB_REF_NAME}"
           fi
           ARCHIVE="vykar-${VERSION}-x86_64-unknown-linux-gnu.tar.gz"
-          tar -czf "${ARCHIVE}" -C target/release vykar vykar-server vykar-gui
+          tar -czf "${ARCHIVE}" -C target/release vykar vykar-server
+          tar -czf "vykar-gui-${VERSION}-x86_64-unknown-linux-gnu.tar.gz" -C target/release vykar-gui
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
           name: linux-x86_64-unknown-linux-gnu
-          path: vykar-*.tar.gz
+          path: vykar-*-x86_64-unknown-linux-gnu.tar.gz
 
   build-appimage:
     name: linux-x86_64-appimage
@@ -94,7 +95,7 @@ jobs:
           path: dist
 
       - name: Extract vykar-gui binary
-        run: tar xzf dist/vykar-*.tar.gz -C dist/ vykar-gui
+        run: tar xzf dist/vykar-gui-*.tar.gz -C dist/ vykar-gui
 
       - name: Install AppImage tooling
         run: |
@@ -128,18 +129,12 @@ jobs:
           ! ls squashfs-root/usr/lib/libdrm.so* 2>/dev/null
           rm -rf squashfs-root
 
-      - name: Rename and upload
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            VERSION="${{ github.event.inputs.version }}"
-          else
-            VERSION="${GITHUB_REF_NAME}"
-          fi
-          mv ./*.AppImage "vykar-gui-${VERSION}-x86_64.AppImage"
+      - name: Set desktop download filename
+        run: mv ./*.AppImage Vykar-Linux-x86_64.AppImage
       - uses: actions/upload-artifact@v7
         with:
           name: linux-x86_64-appimage
-          path: vykar-gui-*.AppImage
+          path: Vykar-Linux-x86_64.AppImage
 
   build-linux-musl:
     name: linux-x86_64-unknown-linux-musl
@@ -270,7 +265,7 @@ jobs:
           # Access reliably to bundled executables, so scheduled launchd jobs must
           # invoke .../Vykar Backup.app/Contents/MacOS/vykar rather than a bare
           # binary on PATH. See docs/src/content/docs/daemon.md.
-          cp "${RELEASE_DIR}/vykar" "${RELEASE_DIR}/vykar-server" "${APP_BUNDLE}/Contents/MacOS/"
+          cp "${RELEASE_DIR}/vykar" "${APP_BUNDLE}/Contents/MacOS/"
           brew install librsvg
           crates/vykar-gui/macos/create-icns.sh docs/public/images/logo-colored-gradient.svg "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
       - name: Require signing for published releases
@@ -322,12 +317,15 @@ jobs:
           fi
           RELEASE_DIR="target/aarch64-apple-darwin/release"
           ARCHIVE="vykar-${VERSION}-aarch64-apple-darwin.tar.gz"
-          tar -czf "${ARCHIVE}" -C "${RELEASE_DIR}" vykar vykar-server "Vykar Backup.app"
+          tar -czf "${ARCHIVE}" -C "${RELEASE_DIR}" vykar vykar-server
+          ditto -c -k --sequesterRsrc --keepParent "${RELEASE_DIR}/Vykar Backup.app" Vykar-macOS-arm64.zip
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
           name: macos-aarch64-apple-darwin
-          path: vykar-*.tar.gz
+          path: |
+            vykar-*.tar.gz
+            Vykar-macOS-arm64.zip
 
   build-windows:
     name: windows-x86_64-pc-windows-msvc
@@ -378,6 +376,13 @@ jobs:
         with:
           name: windows-x86_64-pc-windows-msvc
           path: dist
+      - name: Require signing for published releases
+        if: >-
+          (github.event_name == 'push' || github.event.inputs.publish_release == 'true')
+          && env.HAS_SIGNING == ''
+        run: |
+          echo "::error::Windows signing credentials are required to publish the desktop app."
+          exit 1
       - name: Sign Windows binaries
         if: env.HAS_SIGNING != ''
         env:
@@ -389,7 +394,8 @@ jobs:
           unzip -o "$ARCHIVE" -d dist/unsigned
           scripts/windows-sign.sh dist/unsigned/*.exe
           rm -f "$ARCHIVE"
-          cd dist && zip -j "$(basename "$ARCHIVE" .zip).zip" unsigned/*.exe && cd ..
+          mv dist/unsigned/vykar-gui.exe dist/Vykar-Windows-x64.exe
+          zip -j "$ARCHIVE" dist/unsigned/vykar.exe dist/unsigned/vykar-server.exe
       - name: Upload sign-windows screenshots
         if: failure()
         uses: actions/upload-artifact@v7
@@ -401,7 +407,9 @@ jobs:
         if: env.HAS_SIGNING != ''
         with:
           name: windows-x86_64-pc-windows-msvc
-          path: dist/vykar-*.zip
+          path: |
+            dist/vykar-*.zip
+            dist/Vykar-Windows-x64.exe
           overwrite: true
 
   latest:
@@ -449,6 +457,30 @@ jobs:
           path: dist
           pattern: '{linux,macos,windows}-*'
           merge-multiple: true
+      # These filenames are linked from the website via releases/latest/download/.
+      # Manual runs can select a subset of platforms for a non-latest release.
+      - name: Verify desktop downloads and generate checksums
+        working-directory: dist
+        env:
+          FULL_RELEASE: ${{ github.event_name == 'push' || needs.latest.outputs.is_latest == 'true' }}
+          LINUX: ${{ needs.build-appimage.result }}
+          MACOS: ${{ needs.build-macos.result }}
+          WINDOWS: ${{ needs.sign-windows.result }}
+        run: |
+          if [[ "$FULL_RELEASE" == true || "$LINUX" == success ]]; then
+            test -s Vykar-Linux-x86_64.AppImage
+            tar tzf vykar-gui-*.tar.gz | grep -Fx vykar-gui
+          fi
+          if [[ "$FULL_RELEASE" == true || "$MACOS" == success ]]; then
+            unzip -tq Vykar-macOS-arm64.zip
+            binaries=$(unzip -Z1 Vykar-macOS-arm64.zip | grep '^Vykar Backup[.]app/Contents/MacOS/.' | sort)
+            test "$binaries" = "$(printf '%s\n' "Vykar Backup.app/Contents/MacOS/"{vykar,vykar-gui})"
+          fi
+          if [[ "$FULL_RELEASE" == true || "$WINDOWS" == success ]]; then
+            test -s Vykar-Windows-x64.exe
+            test "$(unzip -Z1 vykar-*-pc-windows-msvc.zip | sort)" = "$(printf '%s\n' vykar-server.exe vykar.exe)"
+          fi
+          sha256sum * > SHA256SUMS
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v3
         with:

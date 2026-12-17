@@ -1,19 +1,11 @@
 ---
 import { Image } from 'astro:assets';
 import DraftContentNotice from 'virtual:starlight/components/DraftContentNotice';
-import { Icon, LinkButton } from '@astrojs/starlight/components';
+import DesktopDownloads from './DesktopDownloads.astro';
 
-// Copy of Starlight 0.43.1's Hero with a row of supported platforms under the actions.
 const PAGE_TITLE_ID = '_top';
-const platforms = [
-	{ name: 'Linux', icon: 'linux', href: '/install' },
-	{ name: 'macOS', icon: 'apple', href: '/install/gui#macos' },
-	{ name: 'Windows', icon: 'seti:windows', href: '/install/gui#windows' },
-	{ name: 'Docker', icon: 'seti:docker', href: '/install/docker' },
-] as const;
-
 const { data } = Astro.locals.starlightRoute.entry;
-const { title = data.title, tagline, image, actions = [] } = data.hero || {};
+const { title = data.title, tagline, image } = data.hero || {};
 
 const imageAttrs = {
 	loading: 'eager' as const,
@@ -49,37 +41,15 @@ if (image) {
 	)}
 	{lightImage && <Image src={lightImage} {...imageAttrs} class="dark:sl-hidden" />}
 	{rawHtml && <div class="hero-html sl-flex" set:html={rawHtml} />}
-	<div class="sl-flex stack">
-		<div class="sl-flex copy">
-			<h1 id={PAGE_TITLE_ID} data-page-title set:html={title} />
-			{data.draft && <DraftContentNotice />}
-			{tagline && <div class="tagline" set:html={tagline} />}
-		</div>
-		{actions.length > 0 && <div class="sl-flex actions">
-			{actions.map(
-				({
-					attrs: { class: className, ...attrs } = {},
-					icon,
-					link: href,
-					text,
-					variant,
-				}) => <LinkButton {href} {variant} icon={icon?.name} class:list={[className]} {...attrs}>
-					{text}
-					{icon?.html && <Fragment set:html={icon.html} />}
-				</LinkButton>
-			)}
-		</div>}
-		<ul class="sl-flex platforms" aria-label="Supported platforms">
-			{platforms.map(({ name, icon, href }) => (
-				<li>
-					<a {href}>
-						<Icon name={icon} size="1.5rem" />
-						{name}
-					</a>
-				</li>
-			))}
-		</ul>
+	<div class="sl-flex copy">
+		<h1 id={PAGE_TITLE_ID} data-page-title set:html={title} />
+		{data.draft && <DraftContentNotice />}
+		{tagline && <div class="tagline" set:html={tagline} />}
 	</div>
+	<section id="install" class="downloads-row" aria-labelledby="install-title">
+		<h2 id="install-title">Get Vykar</h2>
+		<DesktopDownloads />
+	</section>
 </div>
 
 <style>
@@ -89,24 +59,31 @@ if (image) {
 			grid-template-columns: 100%;
 			align-items: center;
 			gap: 1rem;
-			padding-bottom: 1rem;
+			padding-block: 1.25rem 0.5rem;
 		}
 
 		.hero > img,
 		.hero > .hero-html {
+			order: 2;
 			object-fit: contain;
 			width: min(70%, 20rem);
 			height: auto;
 			margin-inline: auto;
 		}
 
-		.stack {
-			flex-direction: column;
-			gap: clamp(1.5rem, calc(1.5rem + 1vw), 2rem);
+		.hero > .hero-html {
+			padding-block: 0.75rem;
+		}
+
+		.downloads-row {
+			grid-column: 1 / -1;
+			order: 3;
+			margin-block: 2.5rem;
 			text-align: center;
 		}
 
 		.copy {
+			text-align: center;
 			flex-direction: column;
 			gap: 1rem;
 			align-items: center;
@@ -128,61 +105,44 @@ if (image) {
 			color: var(--sl-color-gray-2);
 		}
 
-		.actions {
-			gap: 1rem 2rem;
-			flex-wrap: wrap;
-			justify-content: center;
-		}
-
 		@media (min-width: 50rem) {
 			.hero {
-				grid-template-columns: 7fr 4fr;
-				gap: 3%;
-				padding-block: clamp(2.5rem, calc(1rem + 10vmin), 10rem);
+				grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+				gap: 1.25rem 3%;
+				padding-top: 4rem;
 			}
 
 			.hero > img,
 			.hero > .hero-html {
-				order: 2;
-				width: min(100%, 25rem);
-			}
-
-			.stack {
-				text-align: start;
+				width: 100%;
+				padding: clamp(1rem, 1.5vw, 1.5rem);
 			}
 
 			.copy {
+				text-align: start;
 				align-items: flex-start;
 			}
+		}
 
-			.actions {
-				justify-content: flex-start;
+		@media (50rem <= width < 76rem) {
+			.hero {
+				grid-template-columns: repeat(2, minmax(0, 1fr));
+				padding-top: 3rem;
+			}
+
+			h1 {
+				font-size: clamp(2rem, 4vw, 3rem);
+			}
+
+			.tagline {
+				font-size: var(--sl-text-base);
 			}
 		}
 	}
 
-	.platforms {
-		gap: 1.5rem;
-		flex-wrap: wrap;
-		justify-content: center;
-		list-style: none;
-		padding: 0;
-		margin: 0;
-	}
-	.platforms a {
-		display: flex;
-		align-items: center;
-		gap: 0.4rem;
-		color: var(--sl-color-gray-3);
-		font-size: var(--sl-text-sm);
-		text-decoration: none;
-	}
-	.platforms a:hover {
+	h2 {
+		font-size: var(--sl-text-lg);
 		color: var(--sl-color-white);
-	}
-	@media (min-width: 50rem) {
-		.platforms {
-			justify-content: flex-start;
-		}
+		margin-bottom: 0.65rem;
 	}
 </style>

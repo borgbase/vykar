@@ -2,29 +2,31 @@
 title: "Desktop App"
 ---
 
-import InstallTabs from '../../../components/InstallTabs.astro';
+import DesktopDownloads from '../../../components/DesktopDownloads.astro';
 
 Use the desktop app to back up folders, browse snapshots and restore files without a terminal. It shares a configuration file with the [command line](/install/cli).
 
-<a class="install-screenshot" href="/images/gui-screenshot.webp">
-  <img src="/images/gui-screenshot.webp" width="1714" height="1416" alt="Vykar overview showing repositories, snapshots and sources" />
-</a>
-
 ## Install
 
-<InstallTabs>
-<div slot="macos">
+<DesktopDownloads desktopOnly />
 
-A signed app bundle (`Vykar Backup.app`) is included in the release archive. Download the latest release from the [releases page](https://github.com/borgbase/vykar/releases), extract it, and drag the app to your Applications folder.
+[Latest release and checksums](https://github.com/borgbase/vykar/releases/latest)
 
-</div>
-<div slot="linux">
+### macOS
 
-Download the AppImage from the [releases page](https://github.com/borgbase/vykar/releases). It bundles most dependencies and runs on x86_64 Linux distributions with glibc 2.39+ (Ubuntu 24.04+, Fedora 40+, Arch, etc.):
+Open the ZIP and drag **Vykar Backup.app** to **Applications**. Open it from there.
+
+### Windows
+
+Save **Vykar-Windows-x64.exe** in a folder where you want to keep it, then double-click it. The app runs without an installer. If you enable **Start at login**, keep the executable in that location.
+
+### Linux
+
+The AppImage requires x86_64 Linux with glibc 2.39 or newer (Ubuntu 24.04+, Fedora 40+). Save it in a permanent location, then run these commands from that folder.
 
 ```bash
-chmod +x vykar-gui-*-x86_64.AppImage
-./vykar-gui-*-x86_64.AppImage
+chmod +x Vykar-Linux-x86_64.AppImage
+./Vykar-Linux-x86_64.AppImage
 ```
 
 <details>
@@ -37,10 +39,10 @@ AppImages require FUSE 2 to run. If you get a FUSE-related error, either install
 sudo apt install libfuse2t64
 
 # Or run without FUSE
-APPIMAGE_EXTRACT_AND_RUN=1 ./vykar-gui-*-x86_64.AppImage
+APPIMAGE_EXTRACT_AND_RUN=1 ./Vykar-Linux-x86_64.AppImage
 ```
 
-Alternatively, the Intel glibc release archive includes a bare `vykar-gui` binary. It needs fontconfig, FreeType and xkbcommon at runtime, which desktop distributions already ship.
+For a bare binary, download `vykar-gui-<version>-x86_64-unknown-linux-gnu.tar.gz` from the [latest release](https://github.com/borgbase/vykar/releases/latest) and extract `vykar-gui`. It needs fontconfig, FreeType and xkbcommon at runtime, which desktop distributions already ship.
 
 The tray icon uses the StatusNotifierItem protocol, so the desktop needs a tray host for it. KDE Plasma, Xfce and most other desktops include one; GNOME needs the [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/).
 
@@ -55,14 +57,6 @@ The binary is at `target/release/vykar-gui`.
 
 </details>
 
-</div>
-<div slot="windows">
-
-The GUI is included in the Windows release archive. Download the latest release from the [releases page](https://github.com/borgbase/vykar/releases) and extract `vykar-gui.exe`.
-
-</div>
-</InstallTabs>
-
 ## Your first backup
 
 1. Open Vykar. If there's no configuration file yet, the setup wizard opens automatically. If you already have a configuration, use **Sources → + Add source** and **Repositories → + Add repository** instead.
@@ -70,6 +64,10 @@ The GUI is included in the Windows release archive. Download the latest release 
 3. Choose **Local folder** for the repository and select a new, empty folder outside the source.
 4. Set a passphrase and finish creating the repository. Vykar saves the passphrase in the configuration file. Keep a separate copy somewhere safe. To keep it out of the file, choose **Run a command** instead and enter a command that prints the passphrase from your [password manager](/configuration#password-managers).
 5. On **Overview**, choose **Back up** on the repository row. Wait for the backup to finish.
+
+<a class="install-screenshot" href="/images/gui-screenshot.webp">
+  <img src="/images/gui-screenshot.webp" width="1714" height="1416" alt="Vykar overview showing repositories, snapshots and sources" />
+</a>
 
 ## Restore a test file
 

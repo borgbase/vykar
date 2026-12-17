@@ -232,14 +232,12 @@ Two macOS rules decide whether that grant sticks:
 > "has only ever been *fully* supported for bundled executables" — TCC identifies a
 > client by its `CFBundleIdentifier`, and a bare command-line binary has none. Grants
 > made to a loose binary are keyed by path and code hash instead, and quietly stop
-> applying when the binary is replaced. The macOS archive therefore ships `vykar`
+> applying when the binary is replaced. The macOS desktop download includes `vykar`
 > inside the app bundle as well (added after v0.19.0).
 
-Install the bundle once, then point launchd at the copy inside it:
+[Install the macOS desktop app](/install/gui#macos) in Applications, then verify the bundled CLI before configuring launchd.
 
 ```bash
-tar xzf vykar-*-aarch64-apple-darwin.tar.gz
-sudo cp -R "Vykar Backup.app" /Applications/
 "/Applications/Vykar Backup.app/Contents/MacOS/vykar" --version
 ```
 

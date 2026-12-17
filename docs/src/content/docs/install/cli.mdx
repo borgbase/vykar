@@ -21,11 +21,11 @@ import UnixInstall from '../../../components/UnixInstall.mdx';
 </div>
 <div slot="windows">
 
-Download the Windows ZIP from the [releases page](https://github.com/borgbase/vykar/releases). Open PowerShell in the download directory and run these commands.
+Download the CLI and server ZIP (`vykar-<version>-x86_64-pc-windows-msvc.zip`) from the [latest release](https://github.com/borgbase/vykar/releases/latest). Open PowerShell in the download directory and run these commands.
 
 ```powershell
 New-Item -ItemType Directory -Force "$env:USERPROFILE\bin"
-Expand-Archive vykar-*.zip -DestinationPath .
+Expand-Archive vykar-*-x86_64-pc-windows-msvc.zip -DestinationPath .
 Move-Item .\vykar.exe "$env:USERPROFILE\bin\vykar.exe"
 ```
 
@@ -123,7 +123,7 @@ cd vykar
 cargo build --release -p vykar-cli
 ```
 
-This builds only the command-line tool. A bare `cargo build --release` builds the whole workspace, including the desktop GUI, which needs extra development packages on Linux — see **Linux requirements and troubleshooting** on the Linux tab of [Desktop App](/install/gui#install). Use `-p vykar-server` for the [REST server](/server-setup).
+This builds only the command-line tool. A bare `cargo build --release` builds the whole workspace, including the desktop GUI, which needs extra development packages on Linux — see **Linux requirements and troubleshooting** in the [Linux desktop instructions](/install/gui#linux). Use `-p vykar-server` for the [REST server](/server-setup).
 
 The binary is at `target/release/vykar`. Copy it to a directory on your `PATH`:
 

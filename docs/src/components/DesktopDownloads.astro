@@ -1,0 +1,119 @@
+---
+import { Icon } from '@astrojs/starlight/components';
+
+const downloads = [
+	{ os: 'macos', label: 'macOS', icon: 'apple', detail: 'Apple Silicon · ZIP', file: 'Vykar-macOS-arm64.zip' },
+	{ os: 'windows', label: 'Windows', icon: 'seti:windows', detail: 'x64 · EXE', file: 'Vykar-Windows-x64.exe' },
+	{ os: 'linux', label: 'Linux', icon: 'linux', detail: 'x86_64 · AppImage', file: 'Vykar-Linux-x86_64.AppImage' },
+] as const;
+
+interface Props {
+	desktopOnly?: boolean;
+}
+
+const { desktopOnly = false } = Astro.props;
+const latest = 'https://github.com/borgbase/vykar/releases/latest/download';
+---
+
+<div class:list={['downloads not-content', { desktopOnly }]}>
+	{downloads.map((item) => (
+		<div class="platform">
+			<a class="download" aria-label={`Download for ${item.label}, ${item.detail}`} href={`${latest}/${item.file}`}>
+				<span>
+					<Icon name={item.icon} size="1.25rem" />
+					{item.label}
+				</span>
+				<small>{item.detail}</small>
+			</a>
+			{!desktopOnly && <a class="guide" href={`/install/gui#${item.os}`} aria-label={`Install guide for ${item.label}`}>Install guide</a>}
+		</div>
+	))}
+	{!desktopOnly && (
+		<>
+			<a class="download docs" href="/install/cli">
+				<span><svg xmlns="http://www.w3.org/2000/svg" width="1.2em" height="1.2em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m6 9 3 3-3 3m6 0h5"/></svg> Command line</span>
+				<small>Installation guide →</small>
+			</a>
+			<a class="download docs" href="/install/docker">
+				<span><Icon name="seti:docker" size="1.25rem" /> Docker</span>
+				<small>Installation guide →</small>
+			</a>
+		</>
+	)}
+</div>
+
+<style>
+	.downloads {
+		display: grid;
+		grid-template-columns: repeat(5, minmax(0, 1fr));
+		align-items: start;
+		gap: 0.75rem;
+		text-align: center;
+	}
+	.desktopOnly {
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		margin-block: 1rem;
+	}
+	@media (30rem < width <= 66rem) {
+		.downloads:not(.desktopOnly) {
+			grid-template-columns: repeat(6, minmax(0, 1fr));
+		}
+		.downloads:not(.desktopOnly) .platform {
+			grid-column: span 2;
+		}
+		.docs {
+			grid-column: span 3;
+		}
+	}
+	@media (max-width: 30rem) {
+		.platform, .docs {
+			grid-column: 1 / -1;
+		}
+		.downloads {
+			grid-template-columns: 1fr;
+		}
+		.downloads:not(.desktopOnly) .platform {
+			display: grid;
+			grid-template-columns: 1fr auto;
+			gap: 1rem;
+			align-items: center;
+		}
+	}
+	.download {
+		display: block;
+		padding: 0.5rem 0.25rem;
+		background: color-mix(in srgb, var(--sl-color-accent) 9%, transparent);
+		border: 1px solid color-mix(in srgb, var(--sl-color-accent) 55%, transparent);
+		color: var(--sl-color-white);
+		border-radius: 0.5rem;
+		text-decoration: none;
+	}
+	.docs {
+		background: var(--sl-color-gray-7, var(--sl-color-gray-6));
+		border-color: var(--sl-color-gray-5);
+	}
+	.download:hover {
+		background: var(--sl-color-accent);
+		border-color: var(--sl-color-accent);
+		color: #212121;
+	}
+	.download > span {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.4rem;
+		font-weight: 600;
+	}
+	small {
+		font-size: var(--sl-text-xs);
+	}
+	.guide {
+		display: inline-block;
+		padding-top: 0.4rem;
+		font-size: var(--sl-text-sm);
+		color: var(--sl-color-gray-2);
+	}
+	.guide:hover {
+		color: var(--sl-color-text-accent);
+	}
+</style>

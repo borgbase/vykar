@@ -67,9 +67,9 @@ export default defineConfig({
 						'recipes',
 					],
 				},
-				{ label: 'Server', items: ['server-setup'] },
-				{ label: 'Reference', items: ['configuration', 'commands'] },
-				{ label: 'Background', items: ['comparison', 'goals', 'roadmap'] },
+				{ label: 'Server', collapsed: true, items: ['server-setup'] },
+				{ label: 'Reference', collapsed: true, items: ['configuration', 'commands'] },
+				{ label: 'Background', collapsed: true, items: ['comparison', 'goals', 'roadmap'] },
 				{
 					label: 'Internals',
 					collapsed: true,

@@ -66,6 +66,14 @@ header.header {
 	--sl-color-text-invert: #ffffff;
 }
 
+a:any-link {
+	text-decoration: none;
+}
+
+.sl-markdown-content a:not(.not-content *):is(:hover, :focus-visible) {
+	color: var(--sl-color-white);
+}
+
 figcaption {
 	font-size: var(--sl-text-sm);
 	text-align: right;
@@ -77,7 +85,7 @@ figcaption {
 	filter: invert(1);
 }
 
-/* Home page: features | benchmark. */
+/* Home page content grid. */
 .home-cols {
 	display: grid;
 	grid-template-columns: 1fr 1fr;
@@ -91,6 +99,11 @@ figcaption {
 .home-cols img {
 	width: 100%;
 	height: auto;
+}
+.home-cols small {
+	display: block;
+	margin-top: 0.75rem;
+	line-height: 1.6;
 }
 @media (max-width: 50rem) {
 	.home-cols {
@@ -117,28 +130,18 @@ figcaption {
 img[src$='gui-screenshot.webp'] {
 	filter: drop-shadow(0 0.5rem 1.25rem rgb(0 0 0 / 0.25));
 }
-.hero > .hero-html {
-	width: 100%;
-}
 .hero-shot {
 	display: block;
 	width: 100%;
 	max-width: 100%;
 	height: auto;
 }
-@media (min-width: 50rem) {
-	.hero {
-		grid-template-columns: 5fr 6fr;
-	}
-}
 
-.hero-warning {
-	margin-top: 1rem;
-	padding: 0.5rem 0.75rem;
-	border-inline-start: 0.25rem solid var(--sl-color-orange);
-	background: var(--sl-color-orange-low);
-	color: var(--sl-color-white);
-	font-size: var(--sl-text-sm);
+.hero-trust {
+	margin-top: 0.75rem;
+	font-size: clamp(0.75rem, 3.2vw, var(--sl-text-sm));
+	font-weight: 600;
+	text-wrap: balance;
 }
 
 /* Landing page: keep the splash content width despite the sidebar. */

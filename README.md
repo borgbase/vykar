@@ -4,8 +4,6 @@ Fast, resource-efficient, encrypted, deduplicated backups in Rust — with a nat
 
 Inspired by [BorgBackup](https://github.com/borgbackup/borg/), [Borgmatic](https://torsion.org/borgmatic/), [Restic](https://github.com/restic/restic), and [Rustic](https://github.com/rustic-rs/rustic). Uses its own repository format (not compatible with Borg or Restic).
 
-**⚠️ Don't use for production backups yet, but do test it along other backup tools.**
-
 <p align="center">
   <a href="https://vykar.borgbase.com/install/gui">
     <img src="docs/public/images/gui-screenshot.webp" alt="Vykar desktop GUI showing repository summary, recent snapshots, and sources" width="700">
@@ -35,7 +33,11 @@ See [Design Goals](https://vykar.borgbase.com/goals) and the [comparison with Bo
 
 ## Get Started
 
-**Desktop App:** Download for macOS, Linux (AppImage), or Windows from [Releases](https://github.com/borgbase/vykar/releases) ([guide](https://vykar.borgbase.com/install/gui)).
+**Download Vykar Desktop** · [Installation guide](https://vykar.borgbase.com/install/gui)
+
+[macOS (Apple Silicon)](https://github.com/borgbase/vykar/releases/latest/download/Vykar-macOS-arm64.zip) ·
+[Windows (x64)](https://github.com/borgbase/vykar/releases/latest/download/Vykar-Windows-x64.exe) ·
+[Linux (x86_64 AppImage)](https://github.com/borgbase/vykar/releases/latest/download/Vykar-Linux-x86_64.AppImage)
 
 **Command Line:**
 

@@ -1,5 +1,6 @@
 ---
 title: "Comparison"
+tableOfContents: false
 ---
 
 How Vykar compares with Borg, Restic, Rustic and Kopia. Other tools change, so check each project's documentation for current details.

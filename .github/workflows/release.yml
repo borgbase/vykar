@@ -100,11 +100,26 @@ jobs:
       - name: Install AppImage tooling
         run: |
           sudo apt-get update
-          sudo apt-get install -y librsvg2-bin \
+          sudo apt-get install -y librsvg2-bin zsync \
             libfontconfig1-dev libfreetype-dev libxkbcommon-dev
           wget -q "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage" \
             -O /usr/local/bin/linuxdeploy
           chmod +x /usr/local/bin/linuxdeploy
+
+      # Only stable tags embed update information: `latest` never resolves to a
+      # pre-release, so a pre-release AppImage would be "updated" to an older stable.
+      - name: Set AppImage metadata
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION="${{ github.event.inputs.version }}"
+          else
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          echo "LDAI_VERSION=${VERSION}" >> "$GITHUB_ENV"
+          echo "LDAI_OUTPUT=Vykar-Linux-x86_64.AppImage" >> "$GITHUB_ENV"
+          if [ "$GITHUB_REF_TYPE" = tag ] && echo "$GITHUB_REF_NAME" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "LDAI_UPDATE_INFORMATION=gh-releases-zsync|borgbase|vykar|latest|Vykar-Linux-x86_64.AppImage.zsync" >> "$GITHUB_ENV"
+          fi
 
       - name: Build AppImage
         env:
@@ -115,11 +130,16 @@ jobs:
         env:
           APPIMAGE_EXTRACT_AND_RUN: 1
         run: |
-          chmod +x ./*.AppImage
-          ./*.AppImage --appimage-extract
+          chmod +x Vykar-Linux-x86_64.AppImage
+          if [ -n "${LDAI_UPDATE_INFORMATION:-}" ]; then
+            test "$(./Vykar-Linux-x86_64.AppImage --appimage-updateinformation)" = "$LDAI_UPDATE_INFORMATION"
+            test -s Vykar-Linux-x86_64.AppImage.zsync
+          fi
+          ./Vykar-Linux-x86_64.AppImage --appimage-extract
           # AppDir contract
           test -x squashfs-root/AppRun
           test -f squashfs-root/vykar-gui.desktop
+          grep -Fx "X-AppImage-Version=${LDAI_VERSION}" squashfs-root/vykar-gui.desktop
           test -f squashfs-root/vykar-gui.png
           test -x squashfs-root/usr/bin/vykar-gui
           # Must-not-bundle: GPU/driver libs
@@ -129,12 +149,13 @@ jobs:
           ! ls squashfs-root/usr/lib/libdrm.so* 2>/dev/null
           rm -rf squashfs-root
 
-      - name: Set desktop download filename
-        run: mv ./*.AppImage Vykar-Linux-x86_64.AppImage
       - uses: actions/upload-artifact@v7
         with:
           name: linux-x86_64-appimage
-          path: Vykar-Linux-x86_64.AppImage
+          path: |
+            Vykar-Linux-x86_64.AppImage
+            Vykar-Linux-x86_64.AppImage.zsync
+          if-no-files-found: error
 
   build-linux-musl:
     name: linux-x86_64-unknown-linux-musl
@@ -469,6 +490,9 @@ jobs:
         run: |
           if [[ "$FULL_RELEASE" == true || "$LINUX" == success ]]; then
             test -s Vykar-Linux-x86_64.AppImage
+            if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              test -s Vykar-Linux-x86_64.AppImage.zsync
+            fi
             tar tzf vykar-gui-*.tar.gz | grep -Fx vykar-gui
           fi
           if [[ "$FULL_RELEASE" == true || "$MACOS" == success ]]; then

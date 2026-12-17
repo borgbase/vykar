@@ -8,3 +8,4 @@ Categories=System;Utility;Archiving;
 Keywords=backup;restore;borg;
 StartupWMClass=vykar-gui
 Terminal=false
+X-AppImage-Homepage=https://vykar.borgbase.com

@@ -5,6 +5,8 @@
 #
 # Requirements on PATH: rsvg-convert (librsvg), linuxdeploy
 # In CI, set APPIMAGE_EXTRACT_AND_RUN=1 to avoid the FUSE requirement.
+# linuxdeploy reads LDAI_OUTPUT, LDAI_VERSION and LDAI_UPDATE_INFORMATION from
+# the environment; with update information it also writes a .zsync (needs zsyncmake).
 set -euo pipefail
 
 BINARY="${1:?Usage: build-appimage.sh <vykar-gui-binary> [output-dir]}"
@@ -59,6 +61,7 @@ linuxdeploy \
     --exclude-library "libglapi*" \
     --output appimage
 
-mv ./*.AppImage "${OUTDIR}/"
+shopt -s nullglob
+mv ./*.AppImage ./*.AppImage.zsync "${OUTDIR}/"
 popd > /dev/null
 rm -rf "${WORKDIR}"

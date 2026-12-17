@@ -1,7 +1,7 @@
 import { RepoErrorBanner } from "../components/repo_banner.slint";
-import { RepoInfo } from "../components/types.slint";
-import { PageTitle, SectionCard, Style } from "../components/style.slint";
-import { VerticalBox, HorizontalBox, Button, StandardTableView } from "std-widgets.slint";
+import { RepoInfo, Page, Pages } from "../components/types.slint";
+import { PageTitle, SectionCard, PageFrame } from "../components/style.slint";
+import { HorizontalBox, Button, StandardTableView } from "std-widgets.slint";
 
 export component SnapshotsPage inherits Rectangle {
     in property <RepoInfo> repo;
@@ -22,14 +22,17 @@ export component SnapshotsPage inherits Rectangle {
     callback sort_ascending(int);
     callback sort_descending(int);
 
-    VerticalBox {
-        padding: Style.page_padding;
-        spacing: Style.section_gap;
+    // Shared by the context menu and the buttons below the table.
+    property <bool> can_restore: !root.operation_busy && root.selected_count == 1;
+    property <bool> can_compare: !root.operation_busy && root.selected_count == 2;
+    property <bool> can_mount: root.can_restore && !root.is_mount_active;
+    property <bool> can_delete: !root.operation_busy && root.selected_count > 0;
 
+    PageFrame {
         HorizontalBox {
             padding: 0px;
             spacing: 8px;
-            PageTitle { text: root.repo.name != "" ? root.repo.name + " — Snapshots" : "Snapshots"; }
+            PageTitle { text: Pages.title(Page.snapshots, root.repo.name); }
             if !root.repo.has_error: Button {
                 text: "Refresh";
                 enabled: !root.operation_busy;
@@ -60,30 +63,29 @@ export component SnapshotsPage inherits Rectangle {
             badge: root.selected_count > 0 ? root.selected_count + " selected" : "";
             hint: "Select one snapshot to restore files or two to compare changes.";
 
-            // Right-click a row for the same actions as the toolbar below. Item
-            // enablement mirrors the current selection (Compare needs exactly 2).
+            // Right-click a row for the same actions as the toolbar below.
             ContextMenuArea {
                 vertical-stretch: 1;
                 Menu {
                     MenuItem {
                         title: "Restore";
-                        enabled: !root.operation_busy && root.selected_count == 1;
+                        enabled: root.can_restore;
                         activated => { root.restore_selected(); }
                     }
                     MenuItem {
                         title: "Compare";
-                        enabled: !root.operation_busy && root.selected_count == 2;
+                        enabled: root.can_compare;
                         activated => { root.diff_selected(); }
                     }
                     MenuItem {
                         title: "Mount";
-                        enabled: !root.operation_busy && !root.is_mount_active && root.selected_count == 1;
+                        enabled: root.can_mount;
                         activated => { root.mount_selected(); }
                     }
                     MenuSeparator {}
                     MenuItem {
                         title: "Delete";
-                        enabled: !root.operation_busy && root.selected_count > 0;
+                        enabled: root.can_delete;
                         activated => { root.delete_selected(); }
                     }
                 }
@@ -130,17 +132,17 @@ export component SnapshotsPage inherits Rectangle {
             Button {
                 text: "Restore";
                 primary: true;
-                enabled: !root.operation_busy && root.selected_count == 1;
+                enabled: root.can_restore;
                 clicked => { root.restore_selected(); }
             }
             Button {
                 text: "Compare";
-                enabled: !root.operation_busy && root.selected_count == 2;
+                enabled: root.can_compare;
                 clicked => { root.diff_selected(); }
             }
             Button {
                 text: "Mount";
-                enabled: !root.operation_busy && !root.is_mount_active && root.selected_count == 1;
+                enabled: root.can_mount;
                 clicked => { root.mount_selected(); }
             }
             Rectangle { horizontal-stretch: 1; }
@@ -148,7 +150,7 @@ export component SnapshotsPage inherits Rectangle {
                 text: root.selected_count > 0
                     ? "Delete " + root.selected_count + " selected"
                     : "Delete selected";
-                enabled: !root.operation_busy && root.selected_count > 0;
+                enabled: root.can_delete;
                 clicked => { root.delete_selected(); }
             }
         }

@@ -7,15 +7,15 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use crossbeam_channel::{Receiver, Sender};
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Weak};
 use vykar_core::app;
 
 use crate::cancel::CancelSlot;
 use crate::controllers::password_dialog;
-use crate::messages::{AppCommand, UiEvent, log_entry_now};
+use crate::messages::{AppCommand, UiEvent};
 use crate::repo_helpers::send_log;
-use crate::{AppData, MainWindow, VykarTray};
-use crate::{autostart, event_consumer, scheduler, state, tray, ui_state, update_check, worker};
+use crate::{MainWindow, VykarTray};
+use crate::{autostart, scheduler, state, tray, ui_state, update_check, worker};
 
 /// Create the main window and seed its initial (pre-worker) state.
 pub(crate) fn init_main_window(
@@ -34,6 +34,7 @@ pub(crate) fn init_main_window(
         &ui,
         gui_state.last_repo_name.clone(),
         gui_state.last_source_label.clone(),
+        initial_config_path,
     );
     ui.set_config_path("(loading…)".into());
     ui.set_editor_font_family(
@@ -48,10 +49,6 @@ pub(crate) fn init_main_window(
     );
     ui.set_status_text("Idle".into());
     ui.set_version_text(format!("v{}", env!("CARGO_PKG_VERSION")).into());
-
-    // Seed the AppData global with the initial config path.
-    ui.global::<AppData>()
-        .set_active_config_path(initial_config_path.into());
 
     Ok(ui)
 }
@@ -97,11 +94,7 @@ fn wire_tray(
                 send_log(&ui_tx, "No operation running.");
                 return;
             }
-            cancel_requested.cancel();
-            send_log(
-                &ui_tx,
-                "Cancel requested; Vykar will stop when the current file, upload, or storage operation returns.",
-            );
+            cancel_requested.request(&ui_tx);
         }
     });
     tray.on_quit_clicked({
@@ -221,9 +214,7 @@ pub(crate) fn wire_settings_tab(
     let autostart_on = match autostart::is_enabled() {
         Ok(v) => v,
         Err(e) => {
-            let _ = ui_tx.send(log_entry_now(format!(
-                "Could not detect autostart state: {e}"
-            )));
+            send_log(ui_tx, format!("Could not detect autostart state: {e}"));
             false
         }
     };
@@ -266,12 +257,8 @@ pub(crate) fn wire_settings_tab(
             pref.store(checked, Ordering::Relaxed);
             // Capture live UI state so we never overwrite config_path / window
             // size with stale or default values.
-            if let Some(s) = ui_weak
-                .upgrade()
-                .and_then(|ui| event_consumer::capture_gui_state(&ui, &pref))
-            {
-                state::save(&s);
-                ui_state::set_last_gui_state(s);
+            if let Some(ui) = ui_weak.upgrade() {
+                ui_state::persist_gui_state(&ui, &pref);
             }
         }
     });
@@ -279,9 +266,25 @@ pub(crate) fn wire_settings_tab(
     autostart_on
 }
 
-/// Wire close-to-tray behavior: both the window-manager close and the in-app
-/// Ctrl/Cmd-W path persist GUI state and hide (rather than quit) the window,
-/// or quit if no tray icon exists yet.
+/// Persist GUI state and hide (rather than quit) the window, or quit if no
+/// tray icon exists yet: without one there is no way back to a hidden window.
+/// Returns false when it quits instead.
+fn hide_to_tray(ui_weak: &Weak<MainWindow>, ui_tx: &Sender<UiEvent>, pref: &AtomicBool) -> bool {
+    if !tray::is_installed() {
+        let _ = ui_tx.send(UiEvent::Quit);
+        return false;
+    }
+    if let Some(ui) = ui_weak.upgrade() {
+        password_dialog::cancel_pending(&ui);
+        ui_state::persist_gui_state(&ui, pref);
+        ui.invoke_release_focus();
+        let _ = ui.hide();
+    }
+    true
+}
+
+/// Wire close-to-tray behavior for the window-manager close and the in-app
+/// Ctrl/Cmd-W path.
 pub(crate) fn wire_window_lifecycle(
     ui: &MainWindow,
     ui_tx: &Sender<UiEvent>,
@@ -292,21 +295,11 @@ pub(crate) fn wire_window_lifecycle(
         let pref = start_in_background_pref.clone();
         let ui_tx = ui_tx.clone();
         move || {
-            // Without a tray there would be no way back to a hidden window.
-            if !tray::is_installed() {
-                let _ = ui_tx.send(UiEvent::Quit);
-                return slint::CloseRequestResponse::KeepWindowShown;
+            if hide_to_tray(&ui_weak, &ui_tx, &pref) {
+                slint::CloseRequestResponse::HideWindow
+            } else {
+                slint::CloseRequestResponse::KeepWindowShown
             }
-            if let Some(ui) = ui_weak.upgrade() {
-                password_dialog::cancel_pending(&ui);
-                if let Some(s) = event_consumer::capture_gui_state(&ui, &pref) {
-                    state::save(&s);
-                    ui_state::set_last_gui_state(s);
-                }
-                ui.invoke_release_focus();
-                let _ = ui.hide();
-            }
-            slint::CloseRequestResponse::HideWindow
         }
     });
 
@@ -315,19 +308,7 @@ pub(crate) fn wire_window_lifecycle(
         let pref = start_in_background_pref.clone();
         let ui_tx = ui_tx.clone();
         move || {
-            if !tray::is_installed() {
-                let _ = ui_tx.send(UiEvent::Quit);
-                return;
-            }
-            if let Some(ui) = ui_weak.upgrade() {
-                password_dialog::cancel_pending(&ui);
-                if let Some(s) = event_consumer::capture_gui_state(&ui, &pref) {
-                    state::save(&s);
-                    ui_state::set_last_gui_state(s);
-                }
-                ui.invoke_release_focus();
-                let _ = ui.hide();
-            }
+            hide_to_tray(&ui_weak, &ui_tx, &pref);
         }
     });
 }

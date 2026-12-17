@@ -7,14 +7,19 @@ use std::path::Path;
 
 use crossbeam_channel::Sender;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
-use vykar_core::config::edit::{Editability, EditableConfig, NewRepository, NewSource};
+use vykar_core::config::edit::{EditableConfig, NewRepository, NewSource, PassphraseSourceKind};
 use vykar_core::config::{contains_placeholder, expand_tilde};
 use vykar_core::storage::{ParsedUrl, compose_repo_url};
 use zeroize::Zeroizing;
 
+use crate::config_forms::may_save_form;
+use crate::form_common::{
+    Backend, UrlKind, check_passcommand, check_passphrase, classify_url, passphrase_index,
+    passphrase_kind, placeholder_refusal, presence, readonly_of, starts_with_ignore_case,
+};
 use crate::messages::{AppCommand, SetupAccess, SetupRequest, SetupSecret, SetupTarget};
-use crate::repo_settings::{UrlKind, classify_url, display_region};
-use crate::worker::setup::{NOT_EMPTY, UNAVAILABLE};
+use crate::repo_helpers::{FOLDER_MISSING, NOT_EMPTY};
+use crate::repo_settings::display_region;
 use crate::{FormState, MainWindow, Page, ReviewRow, SetupStep, ui_state};
 
 const PLAIN_HTTP: &str = "Plain HTTP needs 'plain HTTP (insecure)'.";
@@ -25,9 +30,8 @@ const NOTE_EXISTING: &str =
 
 /// Values of the location step as typed.
 #[derive(Clone, Default)]
-pub(crate) struct LocationForm {
-    /// 0 local, 1 S3, 2 REST, 3 SFTP (ComboBox index).
-    pub kind: i32,
+struct LocationForm {
+    pub kind: Backend,
     pub label: String,
     /// Local folder.
     pub path: String,
@@ -50,7 +54,6 @@ pub(crate) struct LocationForm {
 
 impl fmt::Debug for LocationForm {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let presence = |s: &str| if s.is_empty() { "<empty>" } else { "<set>" };
         f.debug_struct("LocationForm")
             .field("kind", &self.kind)
             .field("label", &self.label)
@@ -73,15 +76,8 @@ impl fmt::Debug for LocationForm {
     }
 }
 
-pub(crate) fn placeholder_refusal(what: &str) -> String {
-    format!(
-        "The {what} contains a ${{...}} placeholder, which Vykar would replace from the \
-         environment. Set it in the Configuration editor if that is intended."
-    )
-}
-
 /// Names of the raw entries: text labels, and the url text of unlabelled ones.
-pub(crate) fn existing_names(cfg: &EditableConfig) -> Vec<String> {
+fn existing_names(cfg: &EditableConfig) -> Vec<String> {
     cfg.repositories
         .items
         .iter()
@@ -91,7 +87,7 @@ pub(crate) fn existing_names(cfg: &EditableConfig) -> Vec<String> {
 }
 
 /// "backup", then "backup-2", "backup-3", ...: the first not in `names`.
-pub(crate) fn suggest_label(names: &[String]) -> String {
+fn suggest_label(names: &[String]) -> String {
     let free = |candidate: &String| !names.contains(candidate);
     // names.len() + 1 candidates: one of them is free.
     std::iter::once("backup".to_string())
@@ -101,7 +97,7 @@ pub(crate) fn suggest_label(names: &[String]) -> String {
 }
 
 /// Trimmed, non-empty, no `${` placeholder, not one of `names`. Ok is the trimmed label.
-pub(crate) fn check_label(label: &str, names: &[String]) -> Result<String, String> {
+fn check_label(label: &str, names: &[String]) -> Result<String, String> {
     let label = label.trim();
     if label.is_empty() {
         return Err("Enter a name for the repository.".into());
@@ -119,11 +115,6 @@ fn compose(parsed: &ParsedUrl) -> Result<String, String> {
     compose_repo_url(parsed).map_err(|_| NOT_A_URL.to_string())
 }
 
-fn starts_with_ignore_case(s: &str, prefix: &str) -> bool {
-    s.get(..prefix.len())
-        .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
-}
-
 fn non_empty(s: &str) -> Option<String> {
     let s = s.trim();
     (!s.is_empty()).then(|| s.to_string())
@@ -131,14 +122,11 @@ fn non_empty(s: &str) -> Option<String> {
 
 /// The entry to add (passphrase None). Err is the sentence to show; it never
 /// contains a secret or the composed URL.
-pub(crate) fn new_repository(
-    form: &LocationForm,
-    names: &[String],
-) -> Result<NewRepository, String> {
+fn new_repository(form: &LocationForm, names: &[String]) -> Result<NewRepository, String> {
     let label = check_label(&form.label, names)?;
     let fields: &[(&str, &str)] = match form.kind {
-        0 => &[("folder", &form.path)],
-        1 => &[
+        Backend::Local => &[("folder", &form.path)],
+        Backend::S3 => &[
             ("endpoint", &form.endpoint),
             ("bucket", &form.bucket),
             ("path prefix", &form.prefix),
@@ -146,11 +134,11 @@ pub(crate) fn new_repository(
             ("access key ID", &form.access_key_id),
             ("secret access key", &form.secret_access_key),
         ],
-        2 => &[
+        Backend::Rest => &[
             ("server URL", &form.rest_url),
             ("access token", &form.access_token),
         ],
-        _ => &[
+        Backend::Sftp => &[
             ("host", &form.sftp_host),
             ("user", &form.sftp_user),
             ("path", &form.sftp_path),
@@ -165,7 +153,7 @@ pub(crate) fn new_repository(
         ..NewRepository::default()
     };
     match form.kind {
-        0 => {
+        Backend::Local => {
             let path = form.path.trim();
             if path.is_empty() {
                 return Err("Choose a folder.".into());
@@ -177,7 +165,7 @@ pub(crate) fn new_repository(
                 path: path.to_string(),
             })?;
         }
-        1 => {
+        Backend::S3 => {
             let endpoint = form.endpoint.trim().trim_end_matches('/');
             if endpoint.is_empty() {
                 return Err("Enter the endpoint.".into());
@@ -214,7 +202,7 @@ pub(crate) fn new_repository(
             repo.secret_access_key = Some(secret);
             repo.allow_insecure_http = http;
         }
-        2 => {
+        Backend::Rest => {
             let url = form.rest_url.trim();
             let http = if starts_with_ignore_case(url, "https://") {
                 false
@@ -232,7 +220,7 @@ pub(crate) fn new_repository(
             repo.access_token = non_empty(&form.access_token);
             repo.allow_insecure_http = http;
         }
-        _ => {
+        Backend::Sftp => {
             let host = form.sftp_host.trim();
             if host.is_empty() {
                 return Err("Enter the host.".into());
@@ -265,8 +253,8 @@ pub(crate) fn new_repository(
     Ok(repo)
 }
 
-/// The flow's passphrase choice: `source` is 1 for a stored passphrase, 2
-/// for a command, as on the settings pages; ignored when `inherit`.
+/// The flow's passphrase choice: `source` (the ComboBox index) selects a
+/// command, anything else a stored passphrase; ignored when `inherit`.
 fn setup_access(
     inherit: bool,
     source: i32,
@@ -276,12 +264,12 @@ fn setup_access(
     if inherit {
         return Ok(SetupAccess::Inherit);
     }
-    if source == 2 {
+    if passphrase_kind(source) == Some(PassphraseSourceKind::Command) {
         return Ok(SetupAccess::Command(
             check_passcommand(command, "")?.to_string(),
         ));
     }
-    check_passphrase(pass)?;
+    check_passphrase(pass, "")?;
     Ok(SetupAccess::Typed(SetupSecret(Zeroizing::new(
         pass.to_string(),
     ))))
@@ -296,32 +284,9 @@ fn form_access(g: &FormState<'_>) -> Result<SetupAccess, String> {
     )
 }
 
-/// A typed passcommand, trimmed. A placeholder is refused unless the command
-/// is the `saved` one.
-pub(crate) fn check_passcommand<'a>(command: &'a str, saved: &str) -> Result<&'a str, String> {
-    let command = command.trim();
-    if command.is_empty() {
-        return Err("Enter a command that prints the passphrase.".into());
-    }
-    if command != saved && contains_placeholder(command) {
-        return Err(placeholder_refusal("command"));
-    }
-    Ok(command)
-}
-
-pub(crate) fn check_passphrase(pass: &str) -> Result<(), String> {
-    if pass.is_empty() {
-        return Err("Enter the passphrase.".into());
-    }
-    if contains_placeholder(pass) {
-        return Err(placeholder_refusal("passphrase"));
-    }
-    Ok(())
-}
-
 /// Open the wizard by itself: no repositories items and no sources items in
 /// the raw view, and both lists editable.
-pub(crate) fn should_auto_open(cfg: &EditableConfig) -> bool {
+fn should_auto_open(cfg: &EditableConfig) -> bool {
     cfg.repositories.items.is_empty()
         && cfg.sources.items.is_empty()
         && cfg.repositories.editability.is_editable()
@@ -381,12 +346,7 @@ fn summary(
 
 /// The read-only sentence for adding repositories ("" when editable).
 fn repositories_readonly(cfg: &EditableConfig) -> String {
-    match &cfg.repositories.editability {
-        Editability::ReadOnly(reason) => {
-            crate::config_forms::read_only_sentence(&reason.to_string())
-        }
-        Editability::Editable => String::new(),
-    }
+    readonly_of(&cfg.repositories.editability)
 }
 
 /// Seed repositories_readonly from a ConfigForms config.
@@ -399,17 +359,13 @@ pub(crate) fn seed_forms(g: &FormState<'_>, config: &Result<EditableConfig, Stri
 }
 
 fn cached_names() -> Vec<String> {
-    ui_state::with_config_forms(|forms| {
-        forms
-            .and_then(|f| f.config.as_ref().ok())
-            .map(existing_names)
-            .unwrap_or_default()
-    })
+    ui_state::with_editable_config(|cfg| cfg.map(existing_names).unwrap_or_default())
 }
 
 fn location_form(g: &FormState<'_>) -> LocationForm {
     LocationForm {
-        kind: g.get_ar_kind(),
+        // The ComboBox only offers the four backends.
+        kind: Backend::from_index(g.get_ar_kind()).unwrap_or(Backend::Sftp),
         label: g.get_ar_label().into(),
         path: g.get_ar_path().into(),
         endpoint: g.get_ar_endpoint().into(),
@@ -435,7 +391,7 @@ fn reset(ui: &MainWindow) {
     let empty = SharedString::default;
     g.set_ar_flow(false);
     g.set_ar_first_run(false);
-    g.set_ar_kind(0);
+    g.set_ar_kind(Backend::Local.index());
     g.set_ar_label(empty());
     g.set_ar_path(empty());
     g.set_ar_endpoint(empty());
@@ -453,7 +409,7 @@ fn reset(ui: &MainWindow) {
     g.set_ar_sftp_key(empty());
     g.set_ar_insecure(false);
     g.set_ar_inherit_passphrase(false);
-    g.set_ar_passphrase_source(1);
+    g.set_ar_passphrase_source(passphrase_index(PassphraseSourceKind::Stored));
     g.set_ar_passphrase(empty());
     g.set_ar_passcommand(empty());
     g.set_ar_target(0);
@@ -498,16 +454,6 @@ fn first_run_source(g: &FormState<'_>) -> Option<NewSource> {
     })
 }
 
-/// The checks the disabled Next button already makes: no unsaved editor text
-/// and no form save in flight.
-fn may_send(ui: &MainWindow, g: &FormState<'_>) -> bool {
-    if ui.get_editor_dirty() {
-        g.set_ar_error("Save or discard the YAML editor changes first.".into());
-        return false;
-    }
-    !g.get_any_saving()
-}
-
 pub(crate) fn next(ui: &MainWindow, tx: &Sender<AppCommand>) {
     let g = ui.global::<FormState>();
     if g.get_ar_busy() {
@@ -527,7 +473,7 @@ pub(crate) fn next(ui: &MainWindow, tx: &Sender<AppCommand>) {
             ui.set_setup_step(SetupStep::RepoLocation);
         }
         SetupStep::RepoLocation => {
-            if !may_send(ui, &g) {
+            if !may_save_form(ui, |msg| g.set_ar_error(msg)) {
                 return;
             }
             match new_repository(&location_form(&g), &cached_names()) {
@@ -563,7 +509,7 @@ pub(crate) fn next(ui: &MainWindow, tx: &Sender<AppCommand>) {
             ui.set_setup_step(SetupStep::RepoFinish);
         }
         SetupStep::RepoFinish => {
-            if !may_send(ui, &g) {
+            if !may_save_form(ui, |msg| g.set_ar_error(msg)) {
                 return;
             }
             let Some(repo) = ui_state::setup_repo() else {
@@ -628,10 +574,12 @@ pub(crate) fn apply_probe_result(ui: &MainWindow, target: SetupTarget) {
         SetupTarget::New => (1, NOTE_NEW),
         SetupTarget::Existing => (2, NOTE_EXISTING),
         SetupTarget::NotEmpty => return g.set_ar_error(NOT_EMPTY.into()),
-        SetupTarget::Unavailable => return g.set_ar_error(UNAVAILABLE.into()),
+        SetupTarget::Unavailable => return g.set_ar_error(FOLDER_MISSING.into()),
         SetupTarget::Refused(msg) => return g.set_ar_error(msg.into()),
     };
-    g.set_ar_inherit_passphrase(g.get_saved_passphrase_source() != 0);
+    g.set_ar_inherit_passphrase(
+        g.get_saved_passphrase_source() != passphrase_index(PassphraseSourceKind::Prompt),
+    );
     g.set_ar_target(code);
     g.set_ar_target_note(note.into());
     ui.set_setup_step(SetupStep::RepoPassphrase);
@@ -667,11 +615,7 @@ pub(crate) fn after_forms(ui: &MainWindow) {
     if !ui_state::take_auto_open_pending() {
         return;
     }
-    let open_it = ui_state::with_config_forms(|forms| {
-        forms
-            .and_then(|f| f.config.as_ref().ok())
-            .is_some_and(should_auto_open)
-    });
+    let open_it = ui_state::with_editable_config(|cfg| cfg.is_some_and(should_auto_open));
     if open_it && !ui.get_setup_active() {
         open(ui, true);
     }
@@ -700,7 +644,7 @@ mod tests {
 
     fn local(path: &str) -> LocationForm {
         LocationForm {
-            kind: 0,
+            kind: Backend::Local,
             label: "backup".into(),
             path: path.into(),
             ..LocationForm::default()
@@ -709,7 +653,7 @@ mod tests {
 
     fn s3(endpoint: &str, insecure: bool) -> LocationForm {
         LocationForm {
-            kind: 1,
+            kind: Backend::S3,
             label: "cloud".into(),
             endpoint: endpoint.into(),
             bucket: "b".into(),
@@ -722,7 +666,7 @@ mod tests {
 
     fn rest(url: &str, insecure: bool) -> LocationForm {
         LocationForm {
-            kind: 2,
+            kind: Backend::Rest,
             label: "server".into(),
             rest_url: url.into(),
             access_token: "rest-token-value".into(),
@@ -733,7 +677,7 @@ mod tests {
 
     fn sftp(host: &str, port: &str, path: &str) -> LocationForm {
         LocationForm {
-            kind: 3,
+            kind: Backend::Sftp,
             label: "nas".into(),
             sftp_host: host.into(),
             sftp_port: port.into(),
@@ -1027,11 +971,12 @@ mod tests {
     #[test]
     fn passphrase_rules() {
         assert_eq!(
-            check_passphrase("${PW}"),
+            check_passphrase("${PW}", ""),
             Err(placeholder_refusal("passphrase"))
         );
-        assert!(check_passphrase("").is_err());
-        assert_eq!(check_passphrase("pw"), Ok(()));
+        assert_eq!(check_passphrase("${PW}", "${PW}"), Ok(()));
+        assert!(check_passphrase("", "").is_err());
+        assert_eq!(check_passphrase("pw", ""), Ok(()));
     }
 
     #[test]

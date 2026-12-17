@@ -5,6 +5,8 @@ export global Style {
     out property <length> section_gap: 12px;
     out property <length> card_gap: 8px;
     out property <length> card_padding: 12px;
+    // The label column of forms and setting rows.
+    out property <length> label_width: 145px;
     // Use a family with distinct regular and bold faces on macOS.
     out property <string> ui_font: Platform.os == OperatingSystemType.macos ? "Helvetica Neue" : "";
     private property <bool> dark: Palette.color-scheme == ColorScheme.dark;
@@ -14,12 +16,45 @@ export global Style {
     out property <color> link: dark ? #82caff : #005b9c;
     out property <color> warning: dark ? #ffcf75 : #875000;
     out property <color> error: dark ? #ff9999 : #aa2020;
+    // Card borders and dividers.
+    out property <brush> divider: Palette.foreground.transparentize(88%);
+    out property <color> backdrop: #00000080;
+    out property <brush> sidebar: Palette.background.darker(0.04);
 }
 
-// Include the layout gaps on both sides in the space between groups.
+// The 16px bold text of section and dialog headings.
+export component HeadingText inherits Text {
+    font-size: 16px;
+    font-weight: 700;
+    wrap: word-wrap;
+}
+
+// The outer layout of a page or window.
+export component PageFrame inherits VerticalLayout {
+    padding: Style.page_padding;
+    spacing: Style.section_gap;
+}
+
+// The press, selection and hover highlight behind a clickable row.
+export component HoverSurface inherits Rectangle {
+    in property <bool> hover;
+    in property <bool> pressed;
+    in property <bool> selected;
+    in property <brush> tone: Palette.foreground;
+    background: root.tone;
+    border-radius: 4px;
+    opacity: root.pressed ? 0.30 : root.selected ? 0.14 : root.hover ? 0.08 : 0;
+    animate opacity { duration: 120ms; }
+}
+
+export component Divider inherits Rectangle {
+    height: 1px;
+    background: Style.divider;
+}
+
+// An empty row: the layout gaps on both sides double the space between groups.
 export component GroupBreak inherits Rectangle {
-    in property <length> surrounding_gap: Style.section_gap;
-    height: max(0px, 2 * (Style.section_gap - root.surrounding_gap));
+    height: 0px;
 }
 
 // Start with a plain row so a single item never looks selected.
@@ -32,9 +67,11 @@ export component StripedRow inherits Rectangle {
 // Let overlay scrollbars use the page margin without moving the card edge.
 export component PageScroll inherits Rectangle {
     in-out property <length> content-y <=> scroll.content-y;
-    out property <length> visible-height <=> scroll.visible-height;
-    out property <length> content-height <=> scroll.content-height;
     vertical-stretch: 1;
+    // Scroll so that content at y (from the top) is in view, as far as the content allows.
+    public function reveal(y: length) {
+        scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height, -y));
+    }
     scroll := ScrollView {
         x: 0px;
         width: root.width + 10px;
@@ -54,6 +91,17 @@ export component Note inherits Text {
     wrap: word-wrap;
 }
 
+// Secondary text at body size.
+export component Hint inherits Text {
+    color: Style.secondary;
+    wrap: word-wrap;
+}
+
+export component ErrorText inherits Text {
+    color: Style.error;
+    wrap: word-wrap;
+}
+
 export component PageTitle inherits Text {
     font-weight: 700;
     font-size: 20px;
@@ -70,11 +118,18 @@ export component Icon inherits Image {
     colorize: Style.secondary;
 }
 
+// The expand or collapse chevron of a disclosure row.
+export component Disclosure inherits Icon {
+    in property <bool> expanded;
+    width: 16px;
+    source: root.expanded ? @image-url("../icons/chevron-down.svg") : @image-url("../icons/chevron-right.svg");
+}
+
 export component Card inherits Rectangle {
     background: Style.card;
     border-radius: 10px;
     border-width: 1px;
-    border-color: Palette.foreground.transparentize(88%);
+    border-color: Style.divider;
 }
 
 export component Banner inherits Card {
@@ -117,7 +172,7 @@ export component DetailRow inherits HorizontalLayout {
     spacing: 8px;
     Text {
         text: root.label;
-        width: 130px;
+        width: Style.label_width;
         vertical-alignment: center;
         wrap: word-wrap;
         color: Style.secondary;
@@ -130,13 +185,32 @@ export component DetailRow inherits HorizontalLayout {
     @children
 }
 
+// A bold label and its value on one line, as in the Restore and Diff headers.
+export component LabeledValue inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <color> value_color: Palette.foreground;
+    spacing: 4px;
+    Text { text: root.label; vertical-alignment: center; font-weight: 700; }
+    Text { text: root.value; vertical-alignment: center; overflow: elide; color: root.value_color; }
+}
+
+// The status line and buttons at the bottom of a window.
+export component WindowFooter inherits HorizontalLayout {
+    in property <string> status;
+    spacing: 8px;
+    Text { text: root.status; vertical-alignment: center; color: Palette.foreground; }
+    Rectangle { horizontal-stretch: 1; }
+    @children
+}
+
 export component SectionHeading inherits HorizontalLayout {
     in property <string> title;
     in property <image> icon;
     in property <string> badge;
     spacing: 8px;
     if root.icon.width > 0: Icon { source: root.icon; }
-    Text { text: root.title; font-size: 16px; font-weight: 700; vertical-alignment: center; wrap: word-wrap; }
+    HeadingText { text: root.title; vertical-alignment: center; }
     // Keep the heading height stable as badges appear and disappear.
     Badge { visible: root.badge != ""; text: root.badge; }
     Rectangle { horizontal-stretch: 1; }
@@ -151,6 +225,6 @@ export component SectionCard inherits ContentCard {
     accessible-role: groupbox;
     accessible-label: root.title;
     SectionHeading { title: root.title; icon: root.icon; badge: root.badge; }
-    if root.hint != "": Text { text: root.hint; color: Style.secondary; wrap: word-wrap; }
+    if root.hint != "": Hint { text: root.hint; }
     @children
 }

@@ -2,59 +2,42 @@
 //! duplicate-folder check and the pending-source lines (pure, also used by
 //! the worker), plus the UI glue that drives the setup shell's sources step.
 
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
-use vykar_core::config::edit::{Editability, EditableConfig, NewSource, SourceView};
+use slint::{ComponentHandle, SharedString};
+use vykar_core::config::edit::{EditableConfig, NewSource, SourceView};
 use vykar_core::config::{ResolvedRepo, contains_placeholder, expand_tilde, label_from_path};
 
+use crate::form_common::{
+    check_new_folder, placeholder_refusal, readonly_of, source_display_name, string_model,
+};
 use crate::{FormState, MainWindow, SetupStep};
 use crate::{source_page, ui_state};
 
-pub(crate) const NO_FOLDER: &str = "Choose at least one folder.";
+const NO_FOLDER: &str = "Choose at least one folder.";
 
-/// `path` with `~` expanded and trailing separators trimmed; a path that is
-/// only separators is kept as is.
-pub(crate) fn comparable(path: &str) -> String {
-    let expanded = expand_tilde(path);
-    let trimmed = expanded.trim_end_matches(['/', '\\']);
-    if trimmed.is_empty() {
-        expanded
-    } else {
-        trimmed.to_string()
-    }
-}
-
-/// Refusal for the folders of a new source, or Ok. Checks: the list is not
-/// empty, no path is empty after trimming and no path appears twice (compared
-/// as `comparable`). A folder of another source is allowed: each source keeps
-/// its own snapshots and file cache.
-pub(crate) fn check_new_sources(new: &[String]) -> Result<(), String> {
+/// Refusal for the folders of a new source, or Ok: the list is not empty and
+/// each path passes `check_new_folder` against the ones before it.
+fn check_new_sources(new: &[String]) -> Result<(), String> {
     if new.is_empty() {
         return Err(NO_FOLDER.into());
     }
-    if new.iter().any(|p| p.trim().is_empty()) {
-        return Err("A folder path is empty.".into());
-    }
     let mut seen: Vec<String> = Vec::new();
     for path in new {
-        let key = comparable(path);
-        if seen.contains(&key) {
-            return Err(format!("{path} is listed twice."));
-        }
-        seen.push(key);
+        check_new_folder(&seen, path)?;
+        seen.push(path.clone());
     }
     Ok(())
 }
 
 /// The default name of a source whose first folder is `first`: its folder
 /// name after `~` expansion.
-pub(crate) fn default_label(first: &str) -> String {
+fn default_label(first: &str) -> String {
     label_from_path(&expand_tilde(first))
 }
 
 /// The name after the first folder changed from `old_first` to `new_first`:
 /// the default of `new_first` ("" for none) while `current` is blank or still
 /// the default of `old_first`; None keeps what the user typed.
-pub(crate) fn follow_first_folder(
+fn follow_first_folder(
     current: &str,
     old_first: Option<&str>,
     new_first: Option<&str>,
@@ -84,13 +67,13 @@ pub(crate) fn existing_labels(resolved: &[String], cfg: Option<&EditableConfig>)
 
 /// Trimmed, non-empty, no `${` placeholder, not in `existing` (exact match,
 /// as core compares labels). Ok is the trimmed label.
-pub(crate) fn check_source_label(label: &str, existing: &[String]) -> Result<String, String> {
+fn check_source_label(label: &str, existing: &[String]) -> Result<String, String> {
     let label = label.trim();
     if label.is_empty() {
         return Err("Enter a name for the source.".into());
     }
     if contains_placeholder(label) {
-        return Err(crate::add_repository::placeholder_refusal("name"));
+        return Err(placeholder_refusal("name"));
     }
     if existing.iter().any(|l| l == label) {
         return Err(format!("A source named {label} already exists."));
@@ -128,43 +111,23 @@ pub(crate) fn check_add_source(
     check_source_label(&new.label, &existing_labels(&resolved, cfg)).map(|_| ())
 }
 
-/// One display line per raw `sources` item: a plain entry's path text, a rich
-/// entry's label text or derived label (source_page::rich_label, as the
-/// sidebar names it), or "source N" (1-based) when neither is decided.
-pub(crate) fn pending_source_lines(cfg: &EditableConfig) -> Vec<String> {
+/// One display line per raw `sources` item: a plain entry's path text, else
+/// its name as the sidebar shows it (`source_display_name`).
+fn pending_source_lines(cfg: &EditableConfig) -> Vec<String> {
     cfg.sources
         .items
         .iter()
         .enumerate()
         .map(|(i, item)| match &item.source {
             SourceView::Plain { path } => path.text().to_string(),
-            SourceView::Rich {
-                label: Some(label), ..
-            } if label.as_text().is_some() => label.text().to_string(),
-            _ => {
-                source_page::rich_label(&item.source).unwrap_or_else(|| format!("source {}", i + 1))
-            }
+            source => source_display_name(source, i),
         })
         .collect()
 }
 
 /// The read-only sentence for adding sources ("" when editable).
-pub(crate) fn sources_readonly(cfg: &EditableConfig) -> String {
-    match &cfg.sources.editability {
-        Editability::ReadOnly(reason) => {
-            crate::config_forms::read_only_sentence(&reason.to_string())
-        }
-        Editability::Editable => String::new(),
-    }
-}
-
-pub(crate) fn string_model(items: Vec<String>) -> ModelRc<SharedString> {
-    ModelRc::new(VecModel::from(
-        items
-            .into_iter()
-            .map(SharedString::from)
-            .collect::<Vec<_>>(),
-    ))
+fn sources_readonly(cfg: &EditableConfig) -> String {
+    readonly_of(&cfg.sources.editability)
 }
 
 /// Seed sources_readonly and sources_pending from a ConfigForms config.
@@ -211,24 +174,23 @@ pub(crate) fn close(ui: &MainWindow) {
     ui.set_setup_active(false);
 }
 
-/// Append a picked folder (ignored when empty or already in the list) and
-/// let the name follow the first folder.
+/// Append a picked folder (refused as `check_new_folder`) and let the name
+/// follow the first folder.
 pub(crate) fn add_folder(ui: &MainWindow, path: String) {
-    if path.is_empty() {
-        return;
-    }
     let change = ui_state::with_new_sources(|v| {
-        if v.contains(&path) {
-            None
-        } else {
-            let old_first = v.first().cloned();
-            v.push(path);
-            Some((old_first, v.first().cloned()))
-        }
+        check_new_folder(v, &path)?;
+        let old_first = v.first().cloned();
+        v.push(path);
+        Ok::<_, String>((old_first, v.first().cloned()))
     });
-    if let Some((old_first, new_first)) = change {
-        publish_list(ui);
-        update_label(ui, old_first, new_first);
+    let g = ui.global::<FormState>();
+    match change {
+        Ok((old_first, new_first)) => {
+            g.set_src_error(SharedString::default());
+            publish_list(ui);
+            update_label(ui, old_first, new_first);
+        }
+        Err(msg) => g.set_src_error(msg.into()),
     }
 }
 
@@ -316,7 +278,7 @@ mod tests {
         );
         assert_eq!(
             check_source_label("${X}", &docs),
-            Err(crate::add_repository::placeholder_refusal("name"))
+            Err(placeholder_refusal("name"))
         );
         let taken = Err("A source named docs already exists.".into());
         assert_eq!(check_source_label("docs", &docs), taken);
@@ -387,10 +349,19 @@ mod tests {
         assert_eq!(check(&[]), Err("Choose at least one folder.".into()));
         assert_eq!(check(&[""]), Err("A folder path is empty.".into()));
         assert_eq!(check(&["  "]), Err("A folder path is empty.".into()));
-        assert_eq!(check(&["/a", "/a"]), Err("/a is listed twice.".into()));
-        assert_eq!(check(&["/a", "/a/"]), Err("/a/ is listed twice.".into()));
-        assert_eq!(check(&["~/x/", "~/x"]), Err("~/x is listed twice.".into()));
-        assert_eq!(check(&["/", "/"]), Err("/ is listed twice.".into()));
+        assert_eq!(
+            check(&["/a", "/a"]),
+            Err("/a is already in the list.".into())
+        );
+        assert_eq!(
+            check(&["/a", "/a/"]),
+            Err("/a/ is already in the list.".into())
+        );
+        assert_eq!(
+            check(&["~/x/", "~/x"]),
+            Err("~/x is already in the list.".into())
+        );
+        assert_eq!(check(&["/", "/"]), Err("/ is already in the list.".into()));
         assert_eq!(check(&["/a", "/b"]), Ok(()));
     }
 
@@ -440,7 +411,7 @@ mod tests {
     fn sources_readonly_sentence() {
         assert_eq!(
             sources_readonly(&parse("sources: [/a]\n")),
-            crate::config_forms::read_only_sentence(&ReadOnlyReason::FlowStyle.to_string())
+            crate::form_common::sentence(&ReadOnlyReason::FlowStyle)
         );
         assert_eq!(sources_readonly(&parse("sources:\n  - /a\n")), "");
         assert_eq!(sources_readonly(&parse("")), "");

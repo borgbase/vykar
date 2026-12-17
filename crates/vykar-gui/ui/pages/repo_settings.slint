@@ -2,9 +2,9 @@ import { SettingRow } from "../components/setting_row.slint";
 import { CompressionFields, PassphraseSourceBox } from "../components/compression.slint";
 import { PasscommandField } from "../components/passcommand.slint";
 import { RetentionFields, ScheduleFields } from "../components/policy.slint";
-import { Page } from "../components/types.slint";
-import { Note, Style, PageScroll, GroupBreak, DetailRow, SectionCard } from "../components/style.slint";
-import { VerticalBox, Button, CheckBox, LineEdit } from "std-widgets.slint";
+import { Page, Pages } from "../components/types.slint";
+import { Note, Hint, Style, PageScroll, GroupBreak, DetailRow, SectionCard, PageFrame } from "../components/style.slint";
+import { Button, CheckBox, LineEdit } from "std-widgets.slint";
 import { RepoInfo } from "../components/types.slint";
 import { FormState } from "../components/config_forms.slint";
 import { FormHeader } from "../components/form_header.slint";
@@ -34,12 +34,9 @@ export component RepoSettingsPage inherits Rectangle {
     property <bool> compression_editable: root.editable && FormState.rs_compression_readonly == "";
 
     property <int> open_row;
-    VerticalBox {
-        padding: Style.page_padding;
-        spacing: Style.section_gap;
-
+    PageFrame {
         FormHeader {
-            title: root.repo.name + " — Repository settings";
+            title: Pages.title(Page.repo_settings, root.repo.name);
             dirty: FormState.repo_settings_dirty;
             can_save: self.dirty && root.editable && !root.editor_dirty;
             saving: FormState.repo_settings_saving;
@@ -58,11 +55,7 @@ export component RepoSettingsPage inherits Rectangle {
             retry_clicked => { root.retry_clicked(); }
         }
 
-        if FormState.rs_missing != "": Text {
-            text: FormState.rs_missing;
-            color: Style.secondary;
-            wrap: word-wrap;
-        }
+        if FormState.rs_missing != "": Hint { text: FormState.rs_missing; }
 
         scroll := PageScroll {
             property <string> identity: root.repo.name;
@@ -131,7 +124,7 @@ export component RepoSettingsPage inherits Rectangle {
                     triggered => {
                         root.open_row = root.policy_target == Page.schedule ? 3 : root.policy_target == Page.retention ? 4
                             : !FormState.repo_settings.enc_inherit ? 1 : 2;
-                        scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height, -settings.y));
+                        scroll.reveal(settings.y);
                         root.policy_target = Page.home;
                     }
                 }
@@ -148,7 +141,7 @@ export component RepoSettingsPage inherits Rectangle {
                         : FormState.repo_settings.enc_source == 0 ? "Ask when needed"
                         : FormState.repo_settings.enc_source == 1 ? "Stored in the configuration file" : "From a command";
                     inherited: FormState.rs_enc_inherited;
-                    destination: "Passphrase & compression";
+                    destination: Pages.name(Page.passphrase);
                     open_global => { root.open_passphrase(); }
                     editable: root.encryption_editable;
                     can_reset: root.encryption_editable && (FormState.rs_enc_inheritable || FormState.repo_settings_baseline.enc_inherit);
@@ -208,7 +201,7 @@ export component RepoSettingsPage inherits Rectangle {
                         : FormState.repo_settings.comp_algorithm == 2 ? "lz4"
                         : (FormState.repo_settings.comp_algorithm == 0 ? "auto, " : "") + "zstd level " + FormState.repo_settings.comp_level;
                     inherited: FormState.rs_comp_inherited;
-                    destination: "Passphrase & compression";
+                    destination: Pages.name(Page.passphrase);
                     open_global => { root.open_passphrase(); }
                     editable: root.compression_editable;
                     customize => { FormState.repo_settings.comp_inherit = false; }
@@ -243,7 +236,7 @@ export component RepoSettingsPage inherits Rectangle {
                     custom: !FormState.rs_schedule.inherit;
                     summary: FormState.rs_schedule.readonly == "" ? FormState.describe_schedule(FormState.rs_schedule.value) : "See Configuration editor";
                     inherited: FormState.default_schedule_brief;
-                    destination: "Schedule";
+                    destination: Pages.name(Page.schedule);
                     open_global => { root.open_schedule(); }
                     editable: root.editable && FormState.rs_schedule.readonly == "" && FormState.rs_schedule.value.mode == 0;
                     customize => { FormState.rs_schedule.inherit = false; }
@@ -273,7 +266,7 @@ export component RepoSettingsPage inherits Rectangle {
                     custom: !FormState.rs_retention.inherit;
                     summary: FormState.rs_retention.readonly == "" ? FormState.describe_retention(FormState.rs_retention.value) : "See Configuration editor";
                     inherited: FormState.retention_brief;
-                    destination: "Snapshot retention";
+                    destination: Pages.name(Page.retention);
                     open_global => { root.open_retention(); }
                     editable: root.editable && FormState.rs_retention.readonly == "";
                     customize => { FormState.rs_retention.inherit = false; }

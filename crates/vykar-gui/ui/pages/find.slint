@@ -1,7 +1,7 @@
 import { TextLink } from "../components/text_link.slint";
-import { Style, PageTitle, SectionCard, ContentCard, StripedRow } from "../components/style.slint";
-import { VerticalBox, HorizontalBox, Button, LineEdit, ScrollView } from "std-widgets.slint";
-import { FindSnapshotGroup } from "../components/types.slint";
+import { Style, PageTitle, SectionCard, ContentCard, StripedRow, Hint, Note, PageFrame } from "../components/style.slint";
+import { HorizontalBox, Button, LineEdit, ScrollView } from "std-widgets.slint";
+import { FindSnapshotGroup, Page, Pages } from "../components/types.slint";
 
 export component FindPage inherits Rectangle {
     in property <string> repo_name;
@@ -20,14 +20,11 @@ export component FindPage inherits Rectangle {
     property <length> col_status_width: 100px;
     property <length> row_h_padding: 8px;
 
-    VerticalBox {
-        padding: Style.page_padding;
-        spacing: Style.section_gap;
-
+    PageFrame {
         HorizontalBox {
             padding: 0px;
             spacing: 8px;
-            PageTitle { text: root.repo_name != "" ? root.repo_name + " — Find files" : "Find files"; }
+            PageTitle { text: Pages.title(Page.find, root.repo_name); }
         }
 
         SectionCard {
@@ -57,21 +54,14 @@ export component FindPage inherits Rectangle {
                 }
             }
 
-            Text {
+            Note {
                 text: "Names match regardless of case. Use * within a name or ** across folders.";
-                wrap: word-wrap;
-                color: Style.secondary;
-                font-size: 12px;
             }
         }
 
         ContentCard {
             vertical-stretch: 1;
-            if root.groups.length == 0: Text {
-                text: root.status_text;
-                color: Style.secondary;
-                wrap: word-wrap;
-            }
+            if root.groups.length == 0: Hint { text: root.status_text; }
             // Shared column header — sticky above the scrolling result groups.
             if root.groups.length > 0: Rectangle {
                 background: Style.row_stripe;

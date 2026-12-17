@@ -1,8 +1,8 @@
-import { SectionCard, Style } from "style.slint";
-import { Button, LineEdit } from "std-widgets.slint";
+import { SectionCard, Style, ErrorText } from "style.slint";
+import { LineEdit } from "std-widgets.slint";
 import { FormState } from "config_forms.slint";
 import { AdvancedNote } from "advanced_note.slint";
-import { RemoveButton } from "pattern_list.slint";
+import { FolderList } from "pattern_list.slint";
 
 // The sources step of the setup shell: the folders and the name of one new source.
 export component SourcesStep inherits VerticalLayout {
@@ -20,37 +20,13 @@ export component SourcesStep inherits VerticalLayout {
             open_advanced => { root.open_advanced(); }
         }
 
-        VerticalLayout {
-            alignment: start;
-            spacing: 4px;
-            for path[i] in FormState.src_new: HorizontalLayout {
-                spacing: 8px;
-                Text {
-                    text: path;
-                    overflow: elide;
-                    vertical-alignment: center;
-                    horizontal-stretch: 1;
-                }
-                RemoveButton {
-                    label: "Remove folder " + path;
-                    tooltip: "Remove this folder";
-                    enabled: !FormState.src_saving;
-                    clicked => { FormState.src_remove_folder(i); }
-                }
-            }
-            if FormState.src_new.length == 0: Text {
-                text: "No folders chosen yet.";
-                color: Style.secondary;
-            }
-        }
-
-        HorizontalLayout {
-            alignment: start;
-            Button {
-                text: "Add folder…";
-                enabled: !FormState.src_picking && !FormState.src_saving && root.blocked == "";
-                clicked => { FormState.src_add_folder(); }
-            }
+        FolderList {
+            folders: FormState.src_new;
+            enabled: !FormState.src_saving;
+            can_add: !FormState.src_picking && !FormState.src_saving && root.blocked == "";
+            empty_text: "No folders chosen yet.";
+            add => { FormState.src_add_folder(); }
+            remove(i) => { FormState.src_remove_folder(i); }
         }
     }
 
@@ -65,9 +41,5 @@ export component SourcesStep inherits VerticalLayout {
         }
     }
 
-    if FormState.src_error != "": Text {
-        text: FormState.src_error;
-        color: Style.error;
-        wrap: word-wrap;
-    }
+    if FormState.src_error != "": ErrorText { text: FormState.src_error; }
 }

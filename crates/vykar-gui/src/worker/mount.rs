@@ -1,14 +1,12 @@
-use vykar_core::app::OpsError;
-use vykar_core::app::SkipKind;
 use vykar_core::commands::mount::{self, MountProgressEvent, MountRequest};
 use vykar_core::repo::Repo;
 use vykar_core::repo::control::CancelToken;
 
 use crate::messages::UiEvent;
-use crate::repo_helpers::{DialogPrompt, PassphraseRun, find_repo_for_snapshot, send_log};
+use crate::repo_helpers::{PassphraseRun, find_repo_for_snapshot};
 
 use super::WorkerContext;
-use super::shared::OpGuard;
+use super::shared::{OpGuard, log_prompt_canceled};
 
 pub(crate) struct MountHandle {
     cancel: CancelToken,
@@ -27,7 +25,7 @@ impl MountHandle {
 pub(super) fn handle_start_mount(
     ctx: &mut WorkerContext,
     repo_name: String,
-    snapshot_name: Option<String>,
+    snapshot_name: String,
 ) {
     if let Some(h) = ctx.mount.take() {
         h.stop();
@@ -55,80 +53,32 @@ pub(super) fn handle_start_mount(
     // Open the repository here, with [`mount::open_options`] and the mount's
     // token, so a wrong entry re-prompts instead of failing on the thread; the
     // handle goes to the mount thread.
-    let repo: Repo = match &snapshot_name {
-        Some(snap) => {
-            match find_repo_for_snapshot(
-                &ctx.runtime.repos,
-                &repo_name,
-                snap,
-                &mut ctx.service,
-                mount::open_options(),
-                &mount_cancel,
-            ) {
-                Ok(PassphraseRun::Ran((_, repo))) => repo,
-                Ok(PassphraseRun::Canceled) => {
-                    send_log(
-                        &ctx.ui_tx,
-                        format!("[{repo_name}] passphrase prompt canceled; mount skipped."),
-                    );
-                    // Reset the optimistic is_mount_active set by the UI on click.
-                    let _ = ctx.ui_tx.send(UiEvent::MountStopped);
-                    return;
-                }
-                Err(e) => {
-                    guard.fail(format!("[{repo_name}] mount failed: {e}"));
-                    let _ = ctx.ui_tx.send(UiEvent::MountFailed {
-                        message: format!("{e}"),
-                    });
-                    return;
-                }
-            }
+    let repo: Repo = match find_repo_for_snapshot(
+        &ctx.runtime.repos,
+        &repo_name,
+        &snapshot_name,
+        &mut ctx.service,
+        mount::open_options(),
+        &mount_cancel,
+    ) {
+        Ok(PassphraseRun::Ran((_, repo))) => repo,
+        Ok(PassphraseRun::Canceled) => {
+            log_prompt_canceled(&ctx.ui_tx, &repo_name);
+            // Reset the optimistic is_mount_active set by the UI on click.
+            let _ = ctx.ui_tx.send(UiEvent::MountStopped);
+            return;
         }
-        None => {
-            // Plain `select_repo`: the guard is the single logger here
-            // (`select_repo_or_log` would log a second, redundant line).
-            let repo = match vykar_core::config::select_repo(&ctx.runtime.repos, &repo_name) {
-                Some(r) => r,
-                None => {
-                    guard.fail(format!("no repository matching '{repo_name}'"));
-                    let _ = ctx.ui_tx.send(UiEvent::MountFailed {
-                        message: format!("no repository matching '{repo_name}'"),
-                    });
-                    return;
-                }
-            };
-            // Open before spawning the mount thread so a wrong entry
-            // re-prompts (and is never cached) instead of failing async. The
-            // opened repository goes to the mount thread.
-            let outcome = ctx
-                .service
-                .passphrase(&repo.config, repo.label.as_deref(), &mut DialogPrompt)
-                .open::<OpsError>(mount::open_options(), &mount_cancel);
-            match outcome {
-                Ok(opened) => opened,
-                Err(OpsError::Skipped(r)) if r.kind == SkipKind::PassphrasePromptCanceled => {
-                    send_log(
-                        &ctx.ui_tx,
-                        format!("[{repo_name}] passphrase prompt canceled; mount skipped."),
-                    );
-                    // Reset the optimistic is_mount_active set by the UI on click.
-                    let _ = ctx.ui_tx.send(UiEvent::MountStopped);
-                    return;
-                }
-                Err(e) => {
-                    guard.fail(format!("[{repo_name}] mount failed: {e}"));
-                    let _ = ctx.ui_tx.send(UiEvent::MountFailed {
-                        message: format!("{e}"),
-                    });
-                    return;
-                }
-            }
+        Err(e) => {
+            guard.fail(format!("[{repo_name}] mount failed: {e}"));
+            let _ = ctx.ui_tx.send(UiEvent::MountFailed {
+                message: format!("{e}"),
+            });
+            return;
         }
     };
 
     let thread_cancel = mount_cancel.clone();
     let ui_tx = ctx.ui_tx.clone();
-    let snap_opt = snapshot_name.clone();
 
     let join = std::thread::Builder::new()
         .name("vykar-gui-mount".into())
@@ -148,7 +98,7 @@ pub(super) fn handle_start_mount(
                 MountProgressEvent::SnapshotLoaded { .. } => {}
             };
             let req = MountRequest {
-                snapshot: snap_opt.as_deref(),
+                snapshot: Some(&snapshot_name),
                 address: "127.0.0.1:0",
                 cache_size: 256,
                 source_filter: &[],
@@ -200,7 +150,7 @@ mod tests {
         let mut h = snapshot_harness();
 
         let ((), opens) = vykar_core::testing::count_repo_opens(|| {
-            handle_start_mount(&mut h.ctx, "nas".into(), Some("latest".into()))
+            handle_start_mount(&mut h.ctx, "nas".into(), "latest".into())
         });
         assert_eq!(opens, 1);
 
@@ -249,7 +199,7 @@ mod tests {
     fn single_snapshot_mount_of_a_missing_snapshot_fails() {
         let mut h = snapshot_harness();
 
-        handle_start_mount(&mut h.ctx, "nas".into(), Some("deadbeef".into()));
+        handle_start_mount(&mut h.ctx, "nas".into(), "deadbeef".into());
 
         assert!(h.ctx.mount.is_none());
         let events: Vec<UiEvent> = h.ui_rx.try_iter().collect();

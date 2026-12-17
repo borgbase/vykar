@@ -1,10 +1,10 @@
 import { SettingRow } from "../components/setting_row.slint";
 import { TextLink } from "../components/text_link.slint";
-import { PatternList, RemovableRow } from "../components/pattern_list.slint";
+import { PatternList, FolderList } from "../components/pattern_list.slint";
 import { RetentionFields } from "../components/policy.slint";
-import { Page } from "../components/types.slint";
-import { Note, Style, PageScroll, GroupBreak, SectionCard } from "../components/style.slint";
-import { VerticalBox, Button, CheckBox, ComboBox } from "std-widgets.slint";
+import { Page, Pages } from "../components/types.slint";
+import { Note, Hint, Style, PageScroll, GroupBreak, SectionCard, PageFrame } from "../components/style.slint";
+import { Button, CheckBox, ComboBox } from "std-widgets.slint";
 import { SourceInfo } from "../components/types.slint";
 import { SourceDetails } from "../components/source_row.slint";
 import { FormState } from "../components/config_forms.slint";
@@ -49,12 +49,9 @@ export component SourcePage inherits Rectangle {
         });
     }
 
-    VerticalBox {
-        padding: Style.page_padding;
-        spacing: Style.section_gap;
-
+    PageFrame {
         if root.found: FormHeader {
-            title: root.source.label + " — Source settings";
+            title: Pages.title(Page.source, root.source.label);
             dirty: FormState.sf_dirty;
             can_save: self.dirty && root.editable && !root.editor_dirty;
             saving: FormState.sf_saving;
@@ -66,10 +63,8 @@ export component SourcePage inherits Rectangle {
             open_advanced => { root.open_advanced(); }
         }
 
-        if root.found && root.unresolved: Text {
+        if root.found && root.unresolved: Hint {
             text: "No repository backs up this source yet. The values below are as written in the configuration file.";
-            color: Style.secondary;
-            wrap: word-wrap;
         }
 
         if root.form_on && FormState.sf_convert_note != "": Note {
@@ -90,26 +85,13 @@ export component SourcePage inherits Rectangle {
             if root.form_on: SectionCard {
                 title: "Folders";
                 icon: @image-url("../icons/folder.svg");
-                for folder[i] in FormState.sf_folders: RemovableRow {
-                    row_index: i;
-                    text: folder;
-                    remove_label: "Remove folder " + folder;
+                FolderList {
+                    folders: FormState.sf_folders;
                     enabled: root.editable;
-                    remove => { FormState.sf_remove_folder(i); }
-                }
-                if FormState.sf_folder_hint != "": Note {
-                    text: FormState.sf_folder_hint;
-                }
-                if FormState.sf_folders.length == 0: Note {
-                    text: "No folders.";
-                }
-                HorizontalLayout {
-                    alignment: start;
-                    Button {
-                        text: "Add folder…";
-                        enabled: root.editable && !FormState.sf_picking;
-                        clicked => { FormState.sf_add_folder(); }
-                    }
+                    can_add: root.editable && !FormState.sf_picking;
+                    hint: FormState.sf_folder_hint;
+                    add => { FormState.sf_add_folder(); }
+                    remove(i) => { FormState.sf_remove_folder(i); }
                 }
             }
 
@@ -121,7 +103,7 @@ export component SourcePage inherits Rectangle {
                     running: root.target_patterns;
                     interval: 1ms;
                     triggered => {
-                        scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height, -patterns.y));
+                        scroll.reveal(patterns.y);
                         root.policy_target = Page.home;
                     }
                 }
@@ -137,7 +119,7 @@ export component SourcePage inherits Rectangle {
                     alignment: start;
                     spacing: 4px;
                     Note { text: "Global exclusions also apply ·"; vertical-alignment: center; }
-                    TextLink { text: "Exclusions & file handling →"; clicked => { root.open_exclusions(); } }
+                    TextLink { text: Pages.name(Page.exclusions) + " →"; clicked => { root.open_exclusions(); } }
                 }
             }
 
@@ -195,7 +177,7 @@ export component SourcePage inherits Rectangle {
                     interval: 1ms;
                     triggered => {
                         root.open_row = root.policy_target == Page.retention ? 3 : !FormState.sf_values.eip_inherit ? 1 : 2;
-                        scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height, -settings.y));
+                        scroll.reveal(settings.y);
                         root.policy_target = Page.home;
                     }
                 }
@@ -209,7 +191,7 @@ export component SourcePage inherits Rectangle {
                     summary: FormState.sf_eip.length == 0 ? "No markers" : FormState.sf_eip[0]
                         + (FormState.sf_eip.length > 1 ? " and " + (FormState.sf_eip.length - 1) + " more" : "");
                     inherited: FormState.sf_eip_global;
-                    destination: "Exclusions & file handling";
+                    destination: Pages.name(Page.exclusions);
                     open_global => { root.open_exclusions(); }
                     editable: root.editable;
                     customize => { FormState.sf_values.eip_inherit = false; }
@@ -241,7 +223,7 @@ export component SourcePage inherits Rectangle {
                     custom: root.custom_options;
                     summary: FormState.describe_options(FormState.sf_values);
                     inherited: root.global_options();
-                    destination: "Exclusions & file handling";
+                    destination: Pages.name(Page.exclusions);
                     open_global => { root.open_exclusions(); }
                     editable: root.editable && FormState.sf_options_readonly == "";
                     reset => {
@@ -295,7 +277,7 @@ export component SourcePage inherits Rectangle {
                     summary: FormState.sf_retention.readonly == "" ? FormState.describe_retention(FormState.sf_retention.value) : "See Configuration editor";
                     inherited: FormState.retention_brief;
                     inherited_summary: FormState.sf_retention_summary == "" ? "" : "Repository rules apply";
-                    destination: "Snapshot retention";
+                    destination: Pages.name(Page.retention);
                     open_global => { root.open_retention(); }
                     editable: root.editable && FormState.sf_retention.readonly == "";
                     customize => { FormState.sf_retention.inherit = false; }
@@ -327,7 +309,7 @@ export component SourcePage inherits Rectangle {
                 GridLayout {
                     spacing: 8px;
                     Row {
-                        Text { width: 150px; text: "Hooks"; color: Style.secondary; }
+                        Text { width: Style.label_width; text: "Hooks"; color: Style.secondary; }
                         Text {
                             text: root.source.detail_hooks == "" ? "None" : root.source.detail_hooks;
                             wrap: word-wrap;
@@ -384,7 +366,7 @@ export component SourcePage inherits Rectangle {
             HorizontalLayout {
                 alignment: start;
                 TextLink {
-                    text: "Go to Overview";
+                    text: "Go to " + Pages.name(Page.home);
                     clicked => { root.open_overview(); }
                 }
             }

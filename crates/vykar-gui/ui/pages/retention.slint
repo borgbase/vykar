@@ -1,6 +1,6 @@
 import { OverrideList, RetentionFields } from "../components/policy.slint";
-import { Style, PageScroll, SectionCard } from "../components/style.slint";
-import { VerticalBox } from "std-widgets.slint";
+import { PageScroll, SectionCard, Hint, PageFrame } from "../components/style.slint";
+import { Page, Pages } from "../components/types.slint";
 import { FormState } from "../components/config_forms.slint";
 import { FormHeader } from "../components/form_header.slint";
 
@@ -11,17 +11,11 @@ export component RetentionPage inherits Rectangle {
 
     property <bool> editable: FormState.loaded && FormState.unavailable == ""
         && FormState.retention_readonly == "" && !FormState.any_saving;
-    property <bool> no_rules: !FormState.retention.last_on && !FormState.retention.hourly_on
-        && !FormState.retention.daily_on && !FormState.retention.weekly_on
-        && !FormState.retention.monthly_on && !FormState.retention.yearly_on
-        && FormState.retention.keep_within == "";
+    property <bool> no_rules: FormState.no_retention_rules(FormState.retention);
 
-    VerticalBox {
-        padding: Style.page_padding;
-        spacing: Style.section_gap;
-
+    PageFrame {
         FormHeader {
-            title: "Snapshot retention";
+            title: Pages.name(Page.retention);
             dirty: FormState.retention_dirty;
             can_save: self.dirty && root.editable && !root.editor_dirty;
             saving: FormState.retention_saving;
@@ -46,10 +40,8 @@ export component RetentionPage inherits Rectangle {
                     text: "Without rules, Vykar keeps all snapshots unless custom rules apply.";
                     wrap: word-wrap;
                 }
-                if !root.no_rules: Text {
+                if !root.no_rules: Hint {
                     text: "Zero keeps nothing for that period. Vykar refuses to prune if it would delete every snapshot.";
-                    color: Style.secondary;
-                    wrap: word-wrap;
                 }
 
                 RetentionFields {

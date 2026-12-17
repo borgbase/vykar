@@ -1,6 +1,5 @@
-import { Palette } from "std-widgets.slint";
 import { TextLink } from "text_link.slint";
-import { Badge, Note, Style } from "style.slint";
+import { Badge, Divider, Note, Style } from "style.slint";
 
 // The page owns the open row. Closing an editor never changes its draft.
 export component SettingRow inherits VerticalLayout {
@@ -26,11 +25,11 @@ export component SettingRow inherits VerticalLayout {
     callback open_global();
 
     spacing: Style.card_gap;
-    Rectangle { height: 1px; background: Palette.foreground; opacity: 0.12; }
+    Divider { }
     HorizontalLayout {
         spacing: 6px;
         min-height: 32px;
-        Text { text: root.title; width: 145px; wrap: word-wrap; font-weight: 700; vertical-alignment: center; }
+        Text { text: root.title; width: Style.label_width; wrap: word-wrap; font-weight: 700; vertical-alignment: center; }
         HorizontalLayout {
             spacing: 4px;
             horizontal-stretch: 1;

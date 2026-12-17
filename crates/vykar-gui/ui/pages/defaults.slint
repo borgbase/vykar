@@ -1,11 +1,12 @@
-import { VerticalBox, Button, CheckBox, LineEdit } from "std-widgets.slint";
+import { CheckBox, LineEdit } from "std-widgets.slint";
 import { FormState } from "../components/config_forms.slint";
+import { Page, Pages } from "../components/types.slint";
 import { FormHeader } from "../components/form_header.slint";
 import { AdvancedNote } from "../components/advanced_note.slint";
 import { CompressionFields, PassphraseSourceBox } from "../components/compression.slint";
 import { PasscommandField } from "../components/passcommand.slint";
 import { OverrideList } from "../components/policy.slint";
-import { Note, Style, PageScroll, SectionCard } from "../components/style.slint";
+import { Note, PageScroll, SectionCard, PageFrame } from "../components/style.slint";
 import { PatternList } from "../components/pattern_list.slint";
 
 export component DefaultsPage inherits Rectangle {
@@ -15,11 +16,9 @@ export component DefaultsPage inherits Rectangle {
     callback override_clicked(string, bool);
     property <bool> ready: FormState.loaded && FormState.unavailable == "";
 
-    VerticalBox {
-        padding: Style.page_padding;
-        spacing: Style.section_gap;
+    PageFrame {
         FormHeader {
-            title: root.source_defaults ? "Exclusions & file handling" : "Passphrase & compression";
+            title: Pages.name(root.source_defaults ? Page.exclusions : Page.passphrase);
             dirty: FormState.defaults_dirty;
             can_save: self.dirty && !root.editor_dirty && !FormState.any_saving;
             saving: FormState.defaults_saving;

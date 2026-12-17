@@ -1,5 +1,5 @@
-import { Style, ContentCard, Icon } from "components/style.slint";
-import { VerticalBox, HorizontalBox, Button, ListView, Palette } from "std-widgets.slint";
+import { Style, ContentCard, Icon, PageFrame, LabeledValue, WindowFooter, Disclosure, HoverSurface } from "components/style.slint";
+import { HorizontalBox, Button, ListView, Palette } from "std-widgets.slint";
 
 // check_state: 0=unchecked, 1=checked, 2=partial
 export struct TreeRowData {
@@ -37,36 +37,18 @@ export component RestoreWindow inherits Window {
     preferred-width: 900px;
     preferred-height: 600px;
 
-    VerticalBox {
-        padding: Style.page_padding;
-        spacing: Style.section_gap;
-
+    PageFrame {
         ContentCard {
             HorizontalLayout {
                 spacing: 12px;
-                HorizontalLayout {
-                    spacing: 4px;
-                    Text { text: "Snapshot:"; vertical-alignment: center; font-weight: 700; }
-                    Text { text: root.snapshot_name; vertical-alignment: center; }
-                }
-                HorizontalLayout {
-                    spacing: 4px;
-                    Text { text: "Repository:"; vertical-alignment: center; font-weight: 700; }
-                    Text { text: root.repo_name; vertical-alignment: center; }
-                }
+                LabeledValue { label: "Snapshot:"; value: root.snapshot_name; }
+                LabeledValue { label: "Repository:"; value: root.repo_name; }
                 Rectangle { horizontal-stretch: 1; }
             }
 
             // Source root (shown when source_paths are available)
             if root.source_root_text != "": HorizontalLayout {
-                spacing: 4px;
-                Text { text: "Original folder:"; vertical-alignment: center; font-weight: 700; }
-                Text {
-                    text: root.source_root_text;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    color: Style.secondary;
-                }
+                LabeledValue { label: "Original folder:"; value: root.source_root_text; value_color: Style.secondary; }
                 Rectangle { horizontal-stretch: 1; }
             }
         }
@@ -90,9 +72,8 @@ export component RestoreWindow inherits Window {
                 for row[row_idx] in root.tree_rows: Rectangle {
                     height: 28px;
                     // Hover highlight — declared first so it sits behind the interactive layout
-                    Rectangle {
-                        background: ta.has-hover ? Palette.background.darker(3%) : transparent;
-                        opacity: 0.5;
+                    HoverSurface {
+                        hover: ta.has-hover;
                         ta := TouchArea { }
                     }
                     HorizontalLayout {
@@ -109,12 +90,12 @@ export component RestoreWindow inherits Window {
                             mouse-cursor: pointer;
                             enabled: !root.busy;
                             clicked => { root.toggle_expanded(row.node_index); }
-                            Text {
-                                text: row.expanded ? "v" : ">";
-                                font-size: 10px;
-                                color: Palette.foreground;
-                                vertical-alignment: center;
-                                horizontal-alignment: center;
+                            Disclosure {
+                                expanded: row.expanded;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                width: 14px;
+                                height: 14px;
                             }
                         }
                         if !row.is_dir: Rectangle { width: 20px; }
@@ -138,7 +119,7 @@ export component RestoreWindow inherits Window {
                                 // Checkmark for checked state
                                 if row.check_state == 1: Text {
                                     text: "x";
-                                    color: white;
+                                    color: Palette.accent-foreground;
                                     font-size: 12px;
                                     horizontal-alignment: center;
                                     vertical-alignment: center;
@@ -149,7 +130,7 @@ export component RestoreWindow inherits Window {
                                     y: (parent.height - 2px) / 2;
                                     width: parent.width - 6px;
                                     height: 2px;
-                                    background: white;
+                                    background: Palette.accent-foreground;
                                 }
                             }
                         }
@@ -197,15 +178,8 @@ export component RestoreWindow inherits Window {
             }
         }
 
-        HorizontalBox {
-            padding: 0px;
-            spacing: 8px;
-            Text {
-                vertical-alignment: center;
-                text: root.status_text;
-                color: Palette.foreground;
-            }
-            Rectangle { horizontal-stretch: 1; }
+        WindowFooter {
+            status: root.status_text;
             Button {
                 text: "Close";
                 clicked => { root.cancel_clicked(); }

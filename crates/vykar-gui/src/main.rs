@@ -21,8 +21,10 @@ mod config_forms;
 mod config_helpers;
 mod controllers;
 mod defaults;
+mod dialog;
 mod event_consumer;
 mod file_tree;
+mod form_common;
 mod messages;
 mod progress;
 mod repo_helpers;
@@ -36,7 +38,7 @@ mod ui_state;
 mod update_check;
 mod view_models;
 mod worker;
-use messages::{AppCommand, UiEvent, log_entry_now};
+use messages::{AppCommand, UiEvent};
 
 const APP_TITLE: &str = "Vykar Backup";
 
@@ -59,7 +61,7 @@ fn main() {
         let msg = format!("{APP_TITLE} failed to start:\n\n{e}");
         tinyfiledialogs::message_box_ok(
             &format!("{APP_TITLE} \u{2014} Error"),
-            &msg,
+            &dialog::dialog_text(&msg),
             tinyfiledialogs::MessageBoxIcon::Error,
         );
         std::process::exit(1);
@@ -76,9 +78,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let gui_state = state::load();
     let runtime = config_helpers::resolve_or_create_config(gui_state.config_path.as_deref())?;
 
-    // Compute the initial active config path for the AppData global.
-    let initial_config_path = dunce::canonicalize(runtime.source.path())
-        .unwrap_or_else(|_| runtime.source.path().to_path_buf())
+    // The initial active config path, for GUI state persistence.
+    let initial_config_path = config_helpers::canonical_path(runtime.source.path())
         .display()
         .to_string();
 
@@ -105,9 +106,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let _scheduler_lock = scheduler_lock;
 
     if !scheduler_lock_held {
-        let _ = ui_tx.send(log_entry_now(
+        repo_helpers::send_log(
+            &ui_tx,
             "Scheduler disabled \u{2014} another vykar scheduler is already running (daemon or GUI).",
-        ));
+        );
     }
 
     let (sched_notify_tx, sched_notify_rx) = crossbeam_channel::bounded::<()>(1);
@@ -158,9 +160,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     bootstrap::wire_window_lifecycle(&ui, &ui_tx, &start_in_background_pref);
 
     if !tray_ready {
-        let _ = ui_tx.send(log_entry_now(
+        repo_helpers::send_log(
+            &ui_tx,
             "No system tray host found; the tray icon will appear once one starts.",
-        ));
+        );
     }
     if !tray_ready || !autostart::should_start_hidden(gui_state.start_in_background, autostart_on) {
         ui.show()?;
@@ -178,7 +181,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Persist GUI state. Eager saves (config change, window hide) cover most
     // paths; this final capture handles Cmd-Q on macOS where the event loop
     // exits without triggering on_close_requested.
-    let final_state = event_consumer::capture_gui_state(&ui, &start_in_background_pref)
+    let final_state = ui_state::capture_gui_state(&ui, &start_in_background_pref)
         .or_else(ui_state::last_gui_state);
     if let Some(s) = final_state {
         state::save(&s);

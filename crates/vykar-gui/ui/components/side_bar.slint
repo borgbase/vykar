@@ -1,4 +1,4 @@
-import { Style, Icon } from "style.slint";
+import { Style, Icon, HoverSurface } from "style.slint";
 import { Palette } from "std-widgets.slint";
 
 export component SideBarSection inherits VerticalLayout {
@@ -35,23 +35,10 @@ export component SideBarItem inherits Rectangle {
         text: @markdown("\{root.tooltip_text}");
     }
 
-    states [
-        pressed when touch.pressed: {
-            state.opacity: 0.35;
-        }
-        selected when root.selected: {
-            state.opacity: 0.14;
-        }
-        hover when touch.has-hover: {
-            state.opacity: 0.08;
-        }
-    ]
-
-    state := Rectangle {
-        opacity: 0;
-        background: Palette.foreground;
-        border-radius: 4px;
-        animate opacity { duration: 120ms; }
+    HoverSurface {
+        hover: touch.has-hover;
+        pressed: touch.pressed;
+        selected: root.selected;
     }
 
     HorizontalLayout {
@@ -92,20 +79,10 @@ export component SideBarActionRow inherits Rectangle {
     min-height: 26px;
     border-radius: 4px;
 
-    states [
-        pressed when touch.pressed: {
-            state.opacity: 0.30;
-        }
-        hover when touch.has-hover: {
-            state.opacity: 0.08;
-        }
-    ]
-
-    state := Rectangle {
-        opacity: 0;
-        background: Style.link;
-        border-radius: 4px;
-        animate opacity { duration: 120ms; }
+    HoverSurface {
+        hover: touch.has-hover;
+        pressed: touch.pressed;
+        tone: Style.link;
     }
 
     HorizontalLayout {

@@ -1,7 +1,6 @@
 import { AdvancedNote } from "advanced_note.slint";
-import { TextLink } from "text_link.slint";
 import { FormState } from "config_forms.slint";
-import { Style, PageTitle, Badge } from "style.slint";
+import { Style, PageTitle, Badge, Hint, Note, ErrorText } from "style.slint";
 import { HorizontalBox, Button } from "std-widgets.slint";
 
 // Title row of a config form page: Discard and Save.
@@ -47,32 +46,20 @@ export component FormHeader inherits VerticalLayout {
     status := VerticalLayout {
         spacing: 4px;
 
-        if FormState.any_saving: Text {
+        if FormState.any_saving: Hint {
             text: "Settings are read-only until the current save finishes.";
-            color: Style.secondary;
-            wrap: word-wrap;
         }
         if !FormState.loaded: Text {
             text: "Loading configuration…";
             color: Style.secondary;
         }
-        if FormState.loaded && FormState.unavailable != "": HorizontalLayout {
-            spacing: 6px;
-            Text {
-                text: "The form cannot read the configuration: " + FormState.unavailable + ".";
-                color: Style.error;
-                wrap: word-wrap;
-                horizontal-stretch: 1;
-            }
-            TextLink {
-                text: "Open Configuration editor";
-                clicked => { root.open_advanced(); }
-            }
+        if FormState.loaded && FormState.unavailable != "": AdvancedNote {
+            text: "The form cannot read the configuration: " + FormState.unavailable + ".";
+            tone: Style.error;
+            open_advanced => { root.open_advanced(); }
         }
-        if FormState.loaded && FormState.unavailable == "" && root.editor_dirty && !FormState.editor_saving: Text {
+        if FormState.loaded && FormState.unavailable == "" && root.editor_dirty && !FormState.editor_saving: Hint {
             text: "Save or discard changes in the Configuration editor first.";
-            color: Style.secondary;
-            wrap: word-wrap;
         }
         if FormState.loaded && FormState.unavailable == "" && root.readonly != "": VerticalLayout {
             spacing: 2px;
@@ -80,17 +67,8 @@ export component FormHeader inherits VerticalLayout {
                 text: root.readonly;
                 open_advanced => { root.open_advanced(); }
             }
-            if root.raw != "": Text {
-                text: root.raw;
-                color: Style.secondary;
-                font-size: 12px;
-                wrap: word-wrap;
-            }
+            if root.raw != "": Note { text: root.raw; }
         }
-        if root.error != "": Text {
-            text: root.error;
-            color: Style.error;
-            wrap: word-wrap;
-        }
+        if root.error != "": ErrorText { text: root.error; }
     }
 }

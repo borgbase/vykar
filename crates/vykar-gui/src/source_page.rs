@@ -6,6 +6,7 @@ use slint::SharedString;
 use vykar_core::config::edit::{EditableConfig, RawScalar, SourceDefaultsView, SourceView};
 use vykar_core::config::{expand_tilde, label_from_path, plain_group_label};
 
+use crate::form_common::{TOGGLES, resolve, source_display_name};
 use crate::messages::SourceInfoData;
 
 /// Shown for hooks, retention and command dumps of a raw row: the view only
@@ -155,32 +156,18 @@ pub(crate) fn raw_source_infos(cfg: &EditableConfig) -> Vec<SourceInfoData> {
                 RawSource::Rich(i) | RawSource::Other(i) => i,
             };
             let source = items.get(index).map(|i| &i.source);
-            let label = entry
-                .label
-                .or_else(|| match source {
-                    Some(SourceView::Rich { label: Some(l), .. }) => {
-                        l.as_text().map(str::to_string)
-                    }
-                    _ => None,
-                })
-                .unwrap_or_else(|| format!("source {}", index + 1));
+            let label = entry.label.unwrap_or_else(|| match source {
+                Some(s) => source_display_name(s, index),
+                None => format!("source {}", index + 1),
+            });
             match (entry.target, source) {
                 (RawSource::PlainGroup, _) => {
                     let paths: Vec<&str> =
                         plain_paths(cfg).into_iter().map(RawScalar::text).collect();
                     SourceInfoData {
-                        label: label.into(),
-                        paths: paths.join(", ").into(),
-                        excludes: SharedString::default(),
-                        target_repos: "(all)".into(),
-                        target_repo_names: Vec::new(),
-                        detail_paths: paths.join("\n").into(),
-                        detail_excludes: SharedString::default(),
                         detail_exclude_if_present: default_eip.clone().into(),
                         detail_flags: options(None, None, None, defaults),
-                        detail_hooks: SharedString::default(),
-                        detail_retention: SharedString::default(),
-                        detail_command_dumps: SharedString::default(),
+                        ..SourceInfoData::new(label, &paths, Vec::new())
                     }
                 }
                 (
@@ -204,16 +191,6 @@ pub(crate) fn raw_source_infos(cfg: &EditableConfig) -> Vec<SourceInfoData> {
                     let repos: Vec<String> = texts(repos).into_iter().map(str::to_string).collect();
                     let set = |on: bool| SharedString::from(if on { SET_IN_FILE } else { "" });
                     SourceInfoData {
-                        label: label.into(),
-                        paths: paths.join(", ").into(),
-                        excludes: exclude.join(", ").into(),
-                        target_repos: if repos.is_empty() {
-                            "(all)".into()
-                        } else {
-                            repos.join(", ").into()
-                        },
-                        target_repo_names: repos,
-                        detail_paths: paths.join("\n").into(),
                         detail_excludes: exclude.join("\n").into(),
                         detail_exclude_if_present: exclude_if_present
                             .as_deref()
@@ -228,66 +205,49 @@ pub(crate) fn raw_source_infos(cfg: &EditableConfig) -> Vec<SourceInfoData> {
                         detail_hooks: set(*has_hooks),
                         detail_retention: set(*has_retention),
                         detail_command_dumps: set(*has_command_dumps),
+                        ..SourceInfoData::new(label, &paths, repos)
                     }
                 }
                 _ => SourceInfoData {
                     label: label.into(),
-                    paths: SharedString::default(),
-                    excludes: SharedString::default(),
-                    target_repos: SharedString::default(),
-                    target_repo_names: Vec::new(),
                     detail_paths: "This entry cannot be shown here. See the Configuration editor."
                         .into(),
-                    detail_excludes: SharedString::default(),
-                    detail_exclude_if_present: SharedString::default(),
-                    detail_flags: SharedString::default(),
-                    detail_hooks: SharedString::default(),
-                    detail_retention: SharedString::default(),
-                    detail_command_dumps: SharedString::default(),
+                    ..SourceInfoData::default()
                 },
             }
         })
         .collect()
 }
 
-/// "one_file_system, git_ignore, xattrs" style list of the toggles that are
-/// on, as `collect_source_summaries` writes it. Each toggle: own value, else
-/// the top-level one, else the built-in default (xattrs on, the others off).
-/// A value `as_bool` cannot read is shown as `name: <raw text>`.
+/// The labels of the toggles that are on, as the resolved rows show them
+/// (`view_models::build_source_model_data`). Each toggle: own value, else
+/// the top-level one, else the built-in default. A value `as_bool` cannot
+/// read is shown as `label: <raw text>`.
 fn options(
     one_file_system: Option<&RawScalar>,
     git_ignore: Option<&RawScalar>,
     xattrs: Option<&RawScalar>,
     defaults: &SourceDefaultsView,
 ) -> SharedString {
-    use crate::defaults::{BUILTIN_GIT_IGNORE, BUILTIN_ONE_FILE_SYSTEM, BUILTIN_XATTRS};
-    let toggles = [
-        (
-            "one_file_system",
-            one_file_system.or(defaults.one_file_system.as_ref()),
-            BUILTIN_ONE_FILE_SYSTEM,
-        ),
-        (
-            "git_ignore",
-            git_ignore.or(defaults.git_ignore.as_ref()),
-            BUILTIN_GIT_IGNORE,
-        ),
-        (
-            "xattrs",
-            xattrs.or(defaults.xattrs.as_ref()),
-            BUILTIN_XATTRS,
-        ),
+    let own = [one_file_system, git_ignore, xattrs];
+    let global = [
+        defaults.one_file_system.as_ref(),
+        defaults.git_ignore.as_ref(),
+        defaults.xattrs.as_ref(),
     ];
-    let mut out = Vec::new();
-    for (name, value, default) in toggles {
-        match value.map(|r| (r.as_bool(), r.text())) {
-            None if default => out.push(name.to_string()),
-            Some((Some(true), _)) => out.push(name.to_string()),
-            Some((None, text)) => out.push(format!("{name}: {text}")),
-            _ => {}
-        }
-    }
-    out.join(", ").into()
+    TOGGLES
+        .iter()
+        .zip(own.into_iter().zip(global))
+        .filter_map(
+            |(toggle, (own, global))| match resolve(own, global, toggle.builtin) {
+                Ok(true) => Some(toggle.label.to_string()),
+                Ok(false) => None,
+                Err(text) => Some(format!("{}: {text}", toggle.label)),
+            },
+        )
+        .collect::<Vec<_>>()
+        .join(", ")
+        .into()
 }
 
 /// The list the sidebar shows, and whether it is the raw one: the resolved
@@ -392,7 +352,7 @@ mod tests {
         );
         std::fs::write(&path, &text).unwrap();
         let repos = vykar_core::config::load_and_resolve(&path).unwrap();
-        let (items, _) = crate::view_models::build_source_model_data(&repos);
+        let items = crate::view_models::build_source_model_data(&repos);
         let cfg = parse(&text);
         let mut found: Vec<(String, Option<RawSource>)> = items
             .iter()
@@ -435,10 +395,13 @@ mod tests {
         assert_eq!(rows.len(), 4);
 
         let r = info(&rows, "r");
-        assert_eq!(r.detail_flags, "one_file_system, git_ignore");
-        assert_eq!(r.target_repos, "nas");
+        assert_eq!(
+            r.detail_flags,
+            "Stay on one file system, Respect .gitignore files"
+        );
+        assert!(!r.all_repos);
         assert_eq!(r.target_repo_names, ["nas"]);
-        assert_eq!(r.excludes, "*.tmp");
+        assert_eq!(r.detail_excludes, "*.tmp");
         assert_eq!(r.paths, "/data/r");
         assert!(!r.detail_hooks.is_empty());
         assert!(r.detail_retention.is_empty());
@@ -446,16 +409,23 @@ mod tests {
         // An Other item exists, so the plain group's label is not decided.
         let plain = rows.first().unwrap();
         assert_eq!(plain.label, "source 1");
-        assert_eq!(plain.target_repos, "(all)");
-        assert_eq!(plain.detail_flags, "git_ignore, xattrs");
+        assert!(plain.all_repos);
+        assert_eq!(
+            plain.detail_flags,
+            "Respect .gitignore files, Back up extended attributes"
+        );
         assert_eq!(plain.detail_paths, "/plain");
 
         let v = info(&rows, "v");
-        assert_eq!(v.detail_flags, "one_file_system: ${X}, git_ignore, xattrs");
+        assert_eq!(
+            v.detail_flags,
+            "Stay on one file system: ${X}, Respect .gitignore files, Back up extended attributes"
+        );
 
         let other = rows.last().unwrap();
         assert_eq!(other.label, "source 4");
-        assert!(other.target_repos.is_empty());
+        assert!(!other.all_repos);
+        assert!(other.target_repo_names.is_empty());
     }
 
     #[test]
@@ -470,17 +440,7 @@ mod tests {
     fn row(label: &str) -> SourceInfoData {
         SourceInfoData {
             label: label.into(),
-            paths: SharedString::default(),
-            excludes: SharedString::default(),
-            target_repos: SharedString::default(),
-            target_repo_names: Vec::new(),
-            detail_paths: SharedString::default(),
-            detail_excludes: SharedString::default(),
-            detail_exclude_if_present: SharedString::default(),
-            detail_flags: SharedString::default(),
-            detail_hooks: SharedString::default(),
-            detail_retention: SharedString::default(),
-            detail_command_dumps: SharedString::default(),
+            ..SourceInfoData::default()
         }
     }
 

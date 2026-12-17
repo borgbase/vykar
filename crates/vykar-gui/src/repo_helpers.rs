@@ -101,7 +101,12 @@ fn run_with_prompt<T>(
     mut f: impl FnMut(&str) -> Result<T, VykarError>,
 ) -> Result<PassphraseRun<T>, VykarError> {
     let mut pass = service.passphrase(&repo.config, repo.label.as_deref(), prompt);
-    match pass.with(|p| f(p).map_err(OpsError::from)) {
+    into_run(pass.with(|p| f(p).map_err(OpsError::from)))
+}
+
+/// A passphrase-guarded outcome: a dismissed prompt is `Canceled`.
+fn into_run<T>(outcome: Result<T, OpsError>) -> Result<PassphraseRun<T>, VykarError> {
+    match outcome {
         Ok(v) => Ok(PassphraseRun::Ran(v)),
         Err(OpsError::Skipped(r)) if r.kind == SkipKind::PassphrasePromptCanceled => {
             Ok(PassphraseRun::Canceled)
@@ -112,20 +117,6 @@ fn run_with_prompt<T>(
     }
 }
 
-pub(crate) fn select_repos<'a>(
-    repos: &'a [ResolvedRepo],
-    selector: &str,
-) -> Result<Vec<&'a ResolvedRepo>, VykarError> {
-    let selector = selector.trim();
-    if selector.is_empty() {
-        return Ok(repos.iter().collect());
-    }
-
-    let repo = config::select_repo(repos, selector)
-        .ok_or_else(|| VykarError::Config(format!("no repository matching '{selector}'")))?;
-    Ok(vec![repo])
-}
-
 /// Open the repo holding `snapshot` (`latest` or an exact name) with
 /// `opts`, observing `cancel`. The open runs under the service's passphrase
 /// policy with the dialog ([`RepoPassphrase::open`]): a wrong dialog entry
@@ -133,43 +124,27 @@ pub(crate) fn select_repos<'a>(
 /// and resolved again, and the value is cached once the repository accepted
 /// it. The snapshot is checked on the open handle's manifest.
 ///
-/// Returns [`PassphraseRun::Canceled`] if the user dismisses the prompt for a
-/// candidate repo. A candidate whose manifest does not hold the snapshot is
-/// skipped; other errors propagate.
+/// Returns [`PassphraseRun::Canceled`] if the user dismisses the prompt.
 ///
 /// [`RepoPassphrase::open`]: vykar_core::app::passphrase::RepoPassphrase::open
 pub(crate) fn find_repo_for_snapshot<'a>(
     repos: &'a [ResolvedRepo],
-    selector: &str,
+    repo_name: &str,
     snapshot: &str,
     service: &mut AppService,
     opts: OpenOptions,
     cancel: &CancelToken,
 ) -> Result<PassphraseRun<(&'a ResolvedRepo, Repo)>, VykarError> {
-    for repo in select_repos(repos, selector)? {
-        let opened = service
-            .passphrase(&repo.config, repo.label.as_deref(), &mut DialogPrompt)
-            .open::<OpsError>(opts.clone(), cancel);
-        let handle = match opened {
-            Ok(handle) => handle,
-            // Callers pass a concrete repo name, so multiple candidates are
-            // rare; a canceled prompt aborts the lookup rather than falling
-            // through to the next candidate.
-            Err(OpsError::Skipped(r)) if r.kind == SkipKind::PassphrasePromptCanceled => {
-                return Ok(PassphraseRun::Canceled);
-            }
-            Err(OpsError::Engine(e)) => return Err(e),
-            // Unreachable without hooks; kept as an error rather than a panic.
-            Err(e) => return Err(VykarError::Other(e.to_string())),
-        };
-        match handle.manifest().resolve_snapshot(snapshot) {
-            Ok(_) => return Ok(PassphraseRun::Ran((repo, handle))),
-            Err(VykarError::SnapshotNotFound(_)) => continue,
-            Err(e) => return Err(e),
-        }
-    }
-
-    Err(VykarError::SnapshotNotFound(snapshot.to_string()))
+    let repo = config::select_repo(repos, repo_name)
+        .ok_or_else(|| VykarError::Config(format!("no repository matching '{repo_name}'")))?;
+    let opened = service
+        .passphrase(&repo.config, repo.label.as_deref(), &mut DialogPrompt)
+        .open::<OpsError>(opts, cancel);
+    let PassphraseRun::Ran(handle) = into_run(opened)? else {
+        return Ok(PassphraseRun::Canceled);
+    };
+    handle.manifest().resolve_snapshot(snapshot)?;
+    Ok(PassphraseRun::Ran((repo, handle)))
 }
 
 pub(crate) fn send_log(ui_tx: &Sender<UiEvent>, message: impl Into<String>) {
@@ -264,6 +239,13 @@ pub(crate) enum InitTarget {
     NotEmpty,
     Invalid(String),
 }
+
+/// What a [`InitTarget::NotEmpty`] target is told, on Overview and in setup.
+pub(crate) const NOT_EMPTY: &str =
+    "This folder is not empty and is not a Vykar repository. Choose an empty or new folder.";
+/// What an [`InitTarget::Unavailable`] target is told, on Overview and in setup.
+pub(crate) const FOLDER_MISSING: &str =
+    "This folder and its parent do not exist. Is the drive connected?";
 
 /// OS-generated files that don't make a directory "non-empty" for init.
 const IGNORED_DIR_ENTRIES: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini"];

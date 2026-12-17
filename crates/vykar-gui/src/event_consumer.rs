@@ -1,18 +1,17 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use crossbeam_channel::Receiver;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, StandardListViewItem, VecModel};
 
+use crate::MainWindow;
 use crate::controllers;
 use crate::controllers::navigation;
 use crate::messages::{AppCommand, SnapshotRefresh, UiEvent};
-use crate::state;
 use crate::ui_state;
-use crate::view_models::to_find_groups_model;
-use crate::{AppData, MainWindow};
+use crate::view_models::{table_row, to_find_groups_model};
 
 thread_local! {
     static LOG_MODEL: RefCell<Option<Rc<VecModel<ModelRc<StandardListViewItem>>>>> = const { RefCell::new(None) };
@@ -30,23 +29,18 @@ fn ensure_log_model(ui: &MainWindow) -> Rc<VecModel<ModelRc<StandardListViewItem
     })
 }
 
-pub(crate) const MAX_LOG_ROWS: usize = 2_000;
-pub(crate) const TRIM_TARGET: usize = 1_800;
+const MAX_LOG_ROWS: usize = 2_000;
+const TRIM_TARGET: usize = 1_800;
 
 /// Insert a 3-column log row (Date, Time, Event) at position 0 (newest first).
 /// Trims the model to `TRIM_TARGET` rows when it exceeds `MAX_LOG_ROWS`.
-pub(crate) fn prepend_log_entry(
+fn prepend_log_entry(
     model: &Rc<VecModel<ModelRc<StandardListViewItem>>>,
     date: &str,
     timestamp: &str,
     message: &str,
 ) {
-    let row: Vec<StandardListViewItem> = vec![
-        StandardListViewItem::from(SharedString::from(date)),
-        StandardListViewItem::from(SharedString::from(timestamp)),
-        StandardListViewItem::from(SharedString::from(message)),
-    ];
-    model.insert(0, ModelRc::new(VecModel::from(row)));
+    model.insert(0, table_row([date, timestamp, message]));
     if model.row_count() > MAX_LOG_ROWS {
         // Keep the first TRIM_TARGET rows (newest) and drop the rest.
         let keep: Vec<_> = (0..TRIM_TARGET)
@@ -71,7 +65,7 @@ fn append_log_now(ui: &MainWindow, message: &str) {
 
 /// Clamp `idx` against `len`. Returns `0` for negative or out-of-range indices,
 /// `idx` otherwise. `len == 0` always yields `0`.
-pub(crate) fn clamp_repo_index(idx: i32, len: usize) -> i32 {
+fn clamp_repo_index(idx: i32, len: usize) -> i32 {
     if len == 0 || idx < 0 || (idx as usize) >= len {
         0
     } else {
@@ -82,7 +76,7 @@ pub(crate) fn clamp_repo_index(idx: i32, len: usize) -> i32 {
 /// Resolve the selected repo index against the repo labels that actually
 /// loaded. If `pending_name` is set, look it up in `labels` (0 on miss);
 /// otherwise clamp `prev_idx` into range.
-pub(crate) fn resolve_repo_index(
+fn resolve_repo_index(
     labels: &[impl AsRef<str>],
     prev_idx: i32,
     pending_name: Option<&str>,
@@ -100,51 +94,6 @@ pub(crate) fn resolve_repo_index(
     clamp_repo_index(prev_idx, labels.len())
 }
 
-pub(crate) fn capture_gui_state(
-    ui: &MainWindow,
-    start_in_background_pref: &AtomicBool,
-) -> Option<state::GuiState> {
-    let win_size = ui.window().size();
-    let scale = ui.window().scale_factor();
-    if win_size.width == 0 || win_size.height == 0 {
-        return None;
-    }
-    if !scale.is_finite() || scale <= 0.0 {
-        return None;
-    }
-    #[allow(
-        clippy::cast_precision_loss,
-        reason = "window dimensions are small u32 values; f32 mantissa is sufficient"
-    )]
-    let w = win_size.width as f32 / scale;
-    #[allow(
-        clippy::cast_precision_loss,
-        reason = "window dimensions are small u32 values; f32 mantissa is sufficient"
-    )]
-    let h = win_size.height as f32 / scale;
-    if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
-        return None;
-    }
-    let config_path_str = ui.global::<AppData>().get_active_config_path().to_string();
-    let config_path = if config_path_str.is_empty() {
-        None
-    } else {
-        Some(config_path_str)
-    };
-    // Persist the selected repo by name, not index — survives config reordering
-    // and filtered (failed-to-load) repos. Falls back to any still-pending name
-    // if the model hasn't been populated yet.
-    let last_repo_name = ui_state::current_repo_name(ui).or_else(ui_state::pending_repo_name);
-    Some(state::GuiState {
-        config_path,
-        window_width: Some(w),
-        window_height: Some(h),
-        start_in_background: Some(start_in_background_pref.load(Ordering::Relaxed)),
-        last_repo_name,
-        last_source_label: ui_state::selected_source(),
-    })
-}
-
 /// Borrowed context handed to the per-domain event handlers. Groups the
 /// long-lived channels/handles so handlers stay 2-3 args instead of 6.
 struct EventCtx<'a> {
@@ -154,36 +103,17 @@ struct EventCtx<'a> {
 }
 
 fn apply_config_info(ctx: &EventCtx, path: String, schedule_brief: String) {
-    ctx.ui
-        .global::<AppData>()
-        .set_active_config_path(path.clone().into());
+    ui_state::set_config_path(path.clone());
     ctx.ui.set_config_path(path.into());
-    ctx.ui
-        .set_schedule_brief(crate::config_forms::display_schedule(&schedule_brief));
+    ctx.ui.set_schedule_brief(schedule_brief.into());
     // Eagerly persist so Cmd-Q keeps the config path.
-    if let Some(s) = capture_gui_state(ctx.ui, ctx.prefs) {
-        state::save(&s);
-        ui_state::set_last_gui_state(s);
-    }
-}
-
-fn apply_repo_names(ctx: &EventCtx, names: Vec<SharedString>) {
-    // RepoNames is derived from the full configured repo list and arrives
-    // before RepoModelData (which is filtered to repos that loaded
-    // successfully). Clamp defensively so the index is never out-of-range
-    // against `names`; the authoritative resolution (by repo name) happens
-    // when RepoModelData arrives.
-    let clamped = clamp_repo_index(ctx.ui.get_current_repo_index(), names.len());
-    if clamped != ctx.ui.get_current_repo_index() {
-        ui_state::replace_snapshot_data(ctx.ui, Vec::new());
-        ctx.ui.set_current_repo_index(clamped);
-    }
+    ui_state::persist_gui_state(ctx.ui, ctx.prefs);
 }
 
 /// The repository whose snapshot table to reload after a `RepoModelData`,
 /// if any: `current` is the selected repo once the model is applied,
 /// `current_has_error` whether its card is in an error state.
-pub(crate) fn snapshot_refresh_target(
+fn snapshot_refresh_target(
     refresh: &SnapshotRefresh,
     current: Option<String>,
     current_has_error: bool,
@@ -199,7 +129,6 @@ pub(crate) fn snapshot_refresh_target(
 fn apply_repo_model(
     ctx: &EventCtx,
     items: Vec<crate::messages::RepoInfoData>,
-    labels: Vec<SharedString>,
     snapshots: SnapshotRefresh,
 ) {
     ctx.ui.set_repo_loading(false);
@@ -208,27 +137,18 @@ fn apply_repo_model(
     // against the filtered labels.
     let pending = ui_state::take_pending_repo_name();
     let prev_idx = ctx.ui.get_current_repo_index();
-    let new_idx = resolve_repo_index(&labels, prev_idx, pending.as_deref());
+    let names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
+    let new_idx = resolve_repo_index(&names, prev_idx, pending.as_deref());
     // Capture the resolved repo's error state before `replace_repo_model` moves
     // `items`: `snapshot_refresh_target` decides with it below.
     let resolved_has_error = items
         .get(new_idx as usize)
         .map(|i| i.has_error)
         .unwrap_or(false);
-    ui_state::replace_repo_model(items, labels);
-    if new_idx != prev_idx {
-        ctx.ui.set_current_repo_index(new_idx);
-    }
-
+    ui_state::replace_repo_model(items);
     // Rebuild the per-repo source model now that the current repo's name is
     // resolvable.
-    let current_repo = ui_state::current_repo_name(ctx.ui);
-    ui_state::retain_snapshots_for(
-        ctx.ui,
-        current_repo.as_deref().filter(|_| !resolved_has_error),
-    );
-    ui_state::refresh_repo_source_model(current_repo.as_deref());
-    crate::repo_settings::seed(ctx.ui, false);
+    let current_repo = ui_state::select_repo(ctx.ui, new_idx, !resolved_has_error);
 
     // Reload the resolved repo's snapshot table once, as the model asks:
     // - after startup, a config apply or Retry, unless its card is in an error
@@ -240,18 +160,14 @@ fn apply_repo_model(
     //   An action on another repo reloads nothing: the user switched repo while
     //   it was queued or running, and that switch reloaded the table already.
     if let Some(name) = snapshot_refresh_target(&snapshots, current_repo, resolved_has_error) {
-        let _ = ctx.app_tx.send(AppCommand::RefreshSnapshots {
-            repo_selector: name,
-        });
+        let _ = ctx
+            .app_tx
+            .send(AppCommand::RefreshSnapshots { repo_name: name });
     }
 }
 
-fn apply_source_model(
-    ctx: &EventCtx,
-    source_items: Vec<crate::messages::SourceInfoData>,
-    labels: Vec<SharedString>,
-) {
-    crate::tray::set_source_labels(labels);
+fn apply_source_model(ctx: &EventCtx, source_items: Vec<crate::messages::SourceInfoData>) {
+    crate::tray::set_source_labels(source_items.iter().map(|s| s.label.clone()).collect());
 
     let current_repo = ui_state::current_repo_name(ctx.ui);
     ui_state::replace_source_model(source_items, current_repo.as_deref());
@@ -268,7 +184,7 @@ fn apply_find_results(ctx: &EventCtx, groups: Vec<crate::messages::FindSnapshotG
 }
 
 fn handle_quit(ctx: &EventCtx) {
-    if let Some(s) = capture_gui_state(ctx.ui, ctx.prefs) {
+    if let Some(s) = ui_state::capture_gui_state(ctx.ui, ctx.prefs) {
         ui_state::set_last_gui_state(s);
     }
     // Best-effort: stop any active mount so the listener is released cleanly.
@@ -350,11 +266,7 @@ pub(crate) fn spawn(
                     }
                     UiEvent::ErrorStatus(message) => {
                         ui.set_status_error(true);
-                        let summary = if let Some((counts, _)) =
-                            message.split_once(" repositories failed to load:")
-                        {
-                            format!("{counts} repositories failed to load. See Overview.")
-                        } else if message.to_lowercase().contains("connection refused") {
+                        let summary = if message.to_lowercase().contains("connection refused") {
                             "Connection refused. Check the backup server or view the log.".into()
                         } else {
                             message
@@ -374,23 +286,13 @@ pub(crate) fn spawn(
                         ui_state::set_repo_schedules(repo_schedules);
                         apply_config_info(&ctx, path, schedule_brief);
                     }
-                    UiEvent::RepoNames(names) => apply_repo_names(&ctx, names),
-                    UiEvent::RepoModelData {
-                        items,
-                        labels,
-                        snapshots,
-                    } => apply_repo_model(&ctx, items, labels, snapshots),
-                    UiEvent::SourceModelData { items, labels } => {
-                        apply_source_model(&ctx, items, labels)
+                    UiEvent::RepoModelData { items, snapshots } => {
+                        apply_repo_model(&ctx, items, snapshots)
                     }
-                    UiEvent::SnapshotTableData {
-                        repo_selector,
-                        data,
-                    } => {
+                    UiEvent::SourceModelData { items } => apply_source_model(&ctx, items),
+                    UiEvent::SnapshotTableData { repo_name, data } => {
                         // A refresh may finish after the user switches repositories.
-                        if ui_state::current_repo_name(&ui).as_deref()
-                            != Some(repo_selector.as_str())
-                        {
+                        if ui_state::current_repo_name(&ui).as_deref() != Some(repo_name.as_str()) {
                             return;
                         }
                         // Reverse once to newest-first; both the Snapshots table
@@ -427,28 +329,9 @@ pub(crate) fn spawn(
                             controllers::restore::handle_restore_finished(rw, success, message);
                         });
                     }
-                    UiEvent::DiffResultsData {
-                        repo_name,
-                        snapshot_a,
-                        snapshot_b,
-                        base_snapshot,
-                        target_snapshot,
-                        rows,
-                        error,
-                    } => {
+                    UiEvent::DiffResultsData(results) => {
                         controllers::diff::with_window(|dw| {
-                            controllers::diff::handle_diff_results(
-                                dw,
-                                controllers::diff::DiffResultsView {
-                                    repo_name,
-                                    snapshot_a,
-                                    snapshot_b,
-                                    base_snapshot,
-                                    target_snapshot,
-                                    rows,
-                                    error,
-                                },
-                            );
+                            controllers::diff::handle_diff_results(dw, results);
                         });
                     }
                     UiEvent::FindResultsData {

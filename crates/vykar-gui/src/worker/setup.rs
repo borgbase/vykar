@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use vykar_core::commands::{info, init};
+use vykar_core::commands::info;
 use vykar_core::config::edit::{
     self as config_edit, ConfigEdit, EditableConfig, NewRepository, NewSource,
 };
@@ -16,23 +16,20 @@ use vykar_types::error::VykarError;
 use zeroize::Zeroizing;
 
 use crate::messages::{SetupAccess, SetupRequest, SetupTarget, UiEvent};
-use crate::repo_helpers::{InitTarget, classify_init_target, send_log};
+use crate::repo_helpers::{FOLDER_MISSING, InitTarget, NOT_EMPTY, classify_init_target, send_log};
 
 use super::WorkerContext;
 use super::config_cmds::{ApplyScope, cleanup_tmp, commit_staged, read_for_edit, stage_candidate};
+use super::repo_setup::init_logged;
 use super::shared::OpGuard;
 
-pub(crate) const WRONG_PASSPHRASE: &str = "The passphrase is not correct for this repository.";
-pub(crate) const NO_LONGER_THERE: &str =
+const WRONG_PASSPHRASE: &str = "The passphrase is not correct for this repository.";
+const NO_LONGER_THERE: &str =
     "No repository was found at this location any more. Go back and check it.";
-pub(crate) const NOT_EMPTY: &str =
-    "This folder is not empty and is not a Vykar repository. Choose an empty or new folder.";
-pub(crate) const UNAVAILABLE: &str =
-    "This folder and its parent do not exist. Is the drive connected?";
 const NO_LABEL: &str = "The new repository needs a name.";
 const NOT_FOUND_AFTER_CHECK: &str =
     "The new repository was not found in the checked configuration.";
-pub(crate) const COMMAND_FAILED: &str =
+const COMMAND_FAILED: &str =
     "The command did not print a passphrase. Check it, or go back and choose another option.";
 
 fn old_format(from: u32) -> String {
@@ -222,18 +219,15 @@ fn create_or_verify(
 ) -> Result<(), String> {
     match probe_target(repo, &ctx.cancel_requested.current()) {
         SetupTarget::New if expect_existing => Err(NO_LONGER_THERE.into()),
-        SetupTarget::New => match init::run(&repo.config, pass) {
-            Ok(_) => {
-                send_log(&ctx.ui_tx, format!("[{label}] Repository initialized."));
-                Ok(())
-            }
+        SetupTarget::New => match init_logged(&ctx.ui_tx, label, repo, pass) {
+            Ok(true) => Ok(()),
             // Created by someone else since the check: treated as existing.
-            Err(VykarError::RepoAlreadyExists(_)) => verify(repo, pass),
+            Ok(false) => verify(repo, pass),
             Err(e) => Err(format!("The repository could not be created: {e}")),
         },
         SetupTarget::Existing => verify(repo, pass),
         SetupTarget::NotEmpty => Err(NOT_EMPTY.into()),
-        SetupTarget::Unavailable => Err(UNAVAILABLE.into()),
+        SetupTarget::Unavailable => Err(FOLDER_MISSING.into()),
         SetupTarget::Refused(msg) => Err(msg),
     }
 }
@@ -250,31 +244,26 @@ fn verify(repo: &ResolvedRepo, pass: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
+    use vykar_core::commands::init;
     use vykar_core::config::minimal_config_template;
     use vykar_core::testing::{TEST_PASSPHRASE, with_cheap_kdf, with_quick_cipher_selection};
 
     use super::super::config_cmds::{CHANGED_ON_DISK, STALE_FORM};
-    use super::super::test_support::{Harness, harness, yaml_str};
+    use super::super::test_support::{
+        Harness, config_path, fetch_queued, harness, no_tmp_file, single, yaml_str,
+    };
     use super::*;
-    use crate::messages::{AppCommand, SetupSecret};
+    use crate::messages::SetupSecret;
 
     fn setup_harness(template: &str) -> Harness {
         let template = template.to_string();
         harness(move |tmp| template.replace("{tmp}", &tmp.display().to_string()))
     }
 
-    fn config_path(h: &Harness) -> PathBuf {
-        h.tmp.path().join("config.yaml")
-    }
-
     fn read(h: &Harness) -> Vec<u8> {
         std::fs::read(config_path(h)).unwrap()
-    }
-
-    fn no_tmp_file(h: &Harness) -> bool {
-        !h.tmp.path().join("config.yaml.tmp").exists()
     }
 
     fn path_in(h: &Harness, name: &str) -> String {
@@ -304,16 +293,10 @@ mod tests {
     /// Run a probe; exactly one SetupProbeResult is sent.
     fn probe(request: SetupRequest, h: &mut Harness) -> SetupTarget {
         handle_setup_probe(&mut h.ctx, request);
-        let results: Vec<SetupTarget> = h
-            .ui_rx
-            .try_iter()
-            .filter_map(|e| match e {
-                UiEvent::SetupProbeResult(t) => Some(t),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(results.len(), 1, "{results:?}");
-        results.into_iter().next().unwrap()
+        single(h.ui_rx.try_iter(), |e| match e {
+            UiEvent::SetupProbeResult(t) => Some(t),
+            _ => None,
+        })
     }
 
     /// Run a commit with the cheap KDF; exactly one SetupCommitResult is sent.
@@ -334,16 +317,10 @@ mod tests {
                 )
             })
         });
-        let results: Vec<Option<String>> = h
-            .ui_rx
-            .try_iter()
-            .filter_map(|e| match e {
-                UiEvent::SetupCommitResult { error } => Some(error),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(results.len(), 1, "{results:?}");
-        results.into_iter().next().unwrap()
+        single(h.ui_rx.try_iter(), |e| match e {
+            UiEvent::SetupCommitResult { error } => Some(error),
+            _ => None,
+        })
     }
 
     /// A commit that must be refused: the config file stays byte-identical
@@ -359,12 +336,6 @@ mod tests {
         assert_eq!(read(h), before, "file changed");
         assert!(no_tmp_file(h));
         error
-    }
-
-    fn fetch_queued(h: &Harness) -> bool {
-        h.app_rx
-            .try_iter()
-            .any(|c| matches!(c, AppCommand::FetchAllRepoInfo { .. }))
     }
 
     fn init_repo_at(url: &str) {

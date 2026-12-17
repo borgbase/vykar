@@ -1,6 +1,7 @@
 //! Navigation resumes only after a discard or a successful save.
-use crate::{FormState, MainWindow, Page, config_forms, messages::FormsData, ui_state};
-use slint::{ComponentHandle, Model, SharedString};
+use crate::ui_state;
+use crate::{FormState, MainWindow, Page, config_forms, messages::FormsData};
+use slint::{ComponentHandle, SharedString};
 use std::cell::RefCell;
 
 pub(crate) enum Destination {
@@ -53,11 +54,13 @@ fn page_saving(ui: &MainWindow) -> bool {
     let g = ui.global::<FormState>();
     match ui.get_current_page() {
         Page::Source => {
-            g.get_sf_saving() && ui_state::saving_source() == ui_state::selected_source()
+            g.get_sf_saving()
+                && ui_state::pending(ui_state::Pending::SavingSource) == ui_state::selected_source()
         }
         Page::RepoSettings => {
             g.get_repo_settings_saving()
-                && ui_state::saving_repo() == ui_state::current_repo_name(ui)
+                && ui_state::pending(ui_state::Pending::SavingRepo)
+                    == ui_state::current_repo_name(ui)
         }
         Page::Exclusions | Page::Passphrase => g.get_defaults_saving(),
         Page::Schedule => g.get_schedule_saving(),
@@ -65,6 +68,13 @@ fn page_saving(ui: &MainWindow) -> bool {
         Page::Advanced => g.get_editor_saving(),
         _ => false,
     }
+}
+
+/// Switch to `page`, dropping the Saved note and the new-repository hint.
+pub(crate) fn show(ui: &MainWindow, page: Page) {
+    ui.global::<FormState>().set_saved(false);
+    ui.set_setup_added_repo(SharedString::default());
+    ui.set_current_page(page);
 }
 
 pub(crate) fn guard(ui: &MainWindow, destination: Destination) -> bool {
@@ -149,8 +159,8 @@ fn resume(ui: &MainWindow, success: bool, dest: Option<Destination>) {
     match dest {
         Destination::Page(page) => ui.invoke_select_page(page),
         Destination::Repository(name, page) => {
-            if let Some(i) = ui.get_repo_model().iter().position(|r| r.name == name) {
-                ui.invoke_select_repo_and_page(i as i32, page);
+            if let Some(i) = ui_state::repo_index(&name) {
+                ui.invoke_select_repo_and_page(i, page);
             }
         }
         Destination::Source(name) => ui.invoke_open_source(name),

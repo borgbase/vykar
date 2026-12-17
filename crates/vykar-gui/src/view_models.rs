@@ -1,3 +1,6 @@
+use std::cmp::Ordering;
+use std::collections::HashMap;
+
 use crossbeam_channel::Sender;
 use slint::{ModelRc, SharedString, StandardListViewItem, VecModel};
 use vykar_core::app::views;
@@ -32,8 +35,8 @@ impl From<&SourceInfoData> for SourceInfo {
             observation: SharedString::default(),
             label: d.label.clone(),
             paths: d.paths.clone(),
-            excludes: d.excludes.clone(),
-            target_repos: d.target_repos.clone(),
+            target_repos: d.target_repo_names.join(", ").into(),
+            all_repos: d.all_repos,
             expanded: false,
             detail_paths: d.detail_paths.clone(),
             detail_excludes: d.detail_excludes.clone(),
@@ -46,18 +49,32 @@ impl From<&SourceInfoData> for SourceInfo {
     }
 }
 
-pub(crate) fn to_table_model(rows: Vec<Vec<String>>) -> ModelRc<ModelRc<StandardListViewItem>> {
-    let outer: Vec<ModelRc<StandardListViewItem>> = rows
+/// One row of a StandardTableView.
+pub(crate) fn table_row<S: Into<SharedString>>(
+    cells: impl IntoIterator<Item = S>,
+) -> ModelRc<StandardListViewItem> {
+    let items: Vec<StandardListViewItem> = cells
         .into_iter()
-        .map(|row| {
-            let items: Vec<StandardListViewItem> = row
-                .into_iter()
-                .map(|cell| StandardListViewItem::from(SharedString::from(cell)))
-                .collect();
-            ModelRc::new(VecModel::from(items))
-        })
+        .map(|cell| StandardListViewItem::from(cell.into()))
         .collect();
+    ModelRc::new(VecModel::from(items))
+}
+
+pub(crate) fn to_table_model(rows: Vec<Vec<String>>) -> ModelRc<ModelRc<StandardListViewItem>> {
+    let outer: Vec<ModelRc<StandardListViewItem>> = rows.into_iter().map(table_row).collect();
     ModelRc::new(VecModel::from(outer))
+}
+
+/// Order two cells of a sortable table column. Missing values (None) sort
+/// last in either direction.
+pub(crate) fn cmp_column<K: Ord>(a: Option<K>, b: Option<K>, ascending: bool) -> Ordering {
+    match (a, b) {
+        (Some(a), Some(b)) if ascending => a.cmp(&b),
+        (Some(a), Some(b)) => b.cmp(&a),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
 }
 
 pub(crate) fn to_find_groups_model(groups: Vec<FindSnapshotGroup>) -> ModelRc<UiFindSnapshotGroup> {
@@ -81,62 +98,41 @@ pub(crate) fn to_find_groups_model(groups: Vec<FindSnapshotGroup>) -> ModelRc<Ui
     ModelRc::new(VecModel::from(items))
 }
 
-pub(crate) fn collect_repo_names(repos: &[ResolvedRepo]) -> Vec<SharedString> {
-    repos
-        .iter()
-        .map(|repo| SharedString::from(repo.label_or_url().to_string()))
-        .collect()
-}
-
-pub(crate) fn build_source_model_data(
-    repos: &[ResolvedRepo],
-) -> (Vec<SourceInfoData>, Vec<SharedString>) {
+pub(crate) fn build_source_model_data(repos: &[ResolvedRepo]) -> Vec<SourceInfoData> {
     let mut items = Vec::new();
-    let mut labels = Vec::new();
+    // The first source of each label, as collect_source_summaries keeps it.
+    let mut retention = HashMap::new();
+    for source in repos.iter().flat_map(|r| &r.sources) {
+        retention
+            .entry(source.label.as_str())
+            .or_insert(source.retention.as_ref());
+    }
 
     for s in views::collect_source_summaries(repos) {
-        labels.push(SharedString::from(s.label.clone()));
         items.push(SourceInfoData {
-            label: s.label.into(),
-            paths: s.paths.join(", ").into(),
-            excludes: s.excludes.join(", ").into(),
-            target_repos: s.target_repos.into(),
-            target_repo_names: s.target_repo_names,
-            detail_paths: s.paths.join("\n").into(),
             detail_excludes: s.excludes.join("\n").into(),
             detail_exclude_if_present: s.exclude_if_present.join("\n").into(),
             detail_flags: s
                 .options
                 .iter()
-                .map(|name| match name.as_str() {
-                    "one_file_system" => "Stay on one file system",
-                    "git_ignore" => "Respect .gitignore files",
-                    "xattrs" => "Back up extended attributes",
-                    other => other,
-                })
+                .map(|key| crate::form_common::toggle_label(key).unwrap_or(key))
                 .collect::<Vec<_>>()
                 .join(", ")
                 .into(),
             detail_hooks: s.hooks.join("\n").into(),
-            detail_retention: s
-                .retention
-                .iter()
-                .map(|rule| match rule.split_once(": ") {
-                    Some(("keep_last", count)) => format!("Keep last {count}"),
-                    Some(("keep_within", duration)) => format!("Keep everything within {duration}"),
-                    Some((key, count)) if key.starts_with("keep_") => {
-                        format!("Keep {count} {}", key.trim_start_matches("keep_"))
-                    }
-                    _ => rule.clone(),
-                })
-                .collect::<Vec<_>>()
-                .join(", ")
+            detail_retention: retention
+                .get(s.label.as_str())
+                .copied()
+                .flatten()
+                .map(crate::config_forms::resolved_retention)
+                .unwrap_or_default()
                 .into(),
             detail_command_dumps: s.command_dumps.join("\n").into(),
+            ..SourceInfoData::new(s.label, &s.paths, s.target_repo_names)
         });
     }
 
-    (items, labels)
+    items
 }
 
 /// Build the per-repo sources model: those targeting the given repo, or all repos.
@@ -157,10 +153,8 @@ pub(crate) fn build_repo_source_model(
 }
 
 pub(crate) fn send_structured_data(ui_tx: &Sender<UiEvent>, repos: &[ResolvedRepo]) {
-    let _ = ui_tx.send(UiEvent::RepoNames(collect_repo_names(repos)));
-
-    let (items, labels) = build_source_model_data(repos);
-    let _ = ui_tx.send(UiEvent::SourceModelData { items, labels });
+    let items = build_source_model_data(repos);
+    let _ = ui_tx.send(UiEvent::SourceModelData { items });
 }
 
 #[cfg(test)]
@@ -168,20 +162,8 @@ mod tests {
     use super::*;
 
     fn source(label: &str, target_repo_names: &[&str]) -> SourceInfoData {
-        SourceInfoData {
-            label: label.into(),
-            paths: SharedString::default(),
-            excludes: SharedString::default(),
-            target_repos: target_repo_names.join(", ").into(),
-            target_repo_names: target_repo_names.iter().map(|s| (*s).to_string()).collect(),
-            detail_paths: SharedString::default(),
-            detail_excludes: SharedString::default(),
-            detail_exclude_if_present: SharedString::default(),
-            detail_flags: SharedString::default(),
-            detail_hooks: SharedString::default(),
-            detail_retention: SharedString::default(),
-            detail_command_dumps: SharedString::default(),
-        }
+        let repos = target_repo_names.iter().map(|s| (*s).to_string()).collect();
+        SourceInfoData::new(label, &[] as &[&str], repos)
     }
 
     fn labels_of(model: &[SourceInfo]) -> Vec<String> {
@@ -234,5 +216,14 @@ mod tests {
     fn no_selected_repo_shows_only_untargeted_sources() {
         let items = vec![source("docs", &["main"]), source("any", &[])];
         assert_eq!(labels_of(&build_repo_source_model(&items, None)), ["any"]);
+    }
+
+    #[test]
+    fn missing_column_values_sort_last_in_both_directions() {
+        let mut values = vec![Some(2), None, Some(1), None, Some(3)];
+        values.sort_by(|a, b| cmp_column(*a, *b, true));
+        assert_eq!(values, [Some(1), Some(2), Some(3), None, None]);
+        values.sort_by(|a, b| cmp_column(*a, *b, false));
+        assert_eq!(values, [Some(3), Some(2), Some(1), None, None]);
     }
 }

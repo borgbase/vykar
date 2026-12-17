@@ -1,0 +1,42 @@
+import { Style, Card, Icon, PageFrame, HeadingText } from "style.slint";
+
+// A centred card over the dimmed window: icon and title, then the children.
+// Rendered inside MainWindow rather than as a separate OS window, which window
+// managers can stack below the main window or mis-size (#193).
+export component ModalDialog inherits PopupWindow {
+    // Slint resizes a popup to its preferred size, so this is what keeps the
+    // backdrop covering the window when it is resized.
+    in property <length> host-width;
+    in property <length> host-height;
+    in property <string> title;
+    in property <image> icon;
+    in property <color> icon_tone: Style.secondary;
+
+    x: 0px;
+    y: 0px;
+    preferred-width: root.host-width;
+    preferred-height: root.host-height;
+    close-policy: PopupClosePolicy.no-auto-close;
+
+    Rectangle {
+        background: Style.backdrop;
+        Card {
+            width: min(460px, root.width - 32px);
+            height: content.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            content := PageFrame {
+                HorizontalLayout {
+                    spacing: 8px;
+                    Icon { source: root.icon; colorize: root.icon_tone; }
+                    HeadingText {
+                        text: root.title;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                }
+                @children
+            }
+        }
+    }
+}

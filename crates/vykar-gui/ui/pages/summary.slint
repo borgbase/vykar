@@ -1,8 +1,8 @@
 import { TextLink } from "../components/text_link.slint";
 import { FormState } from "../components/config_forms.slint";
-import { Style, Banner, PageTitle, ContentCard, StripedRow, SectionHeading, Icon, Badge } from "../components/style.slint";
-import { VerticalBox, Button, ScrollView, Palette } from "std-widgets.slint";
-import { RepoInfo, RecentSnapshot, SourceInfo } from "../components/types.slint";
+import { Style, Banner, PageTitle, ContentCard, StripedRow, SectionHeading, Icon, Badge, Hint, PageFrame, HeadingText } from "../components/style.slint";
+import { Button, ScrollView, Palette } from "std-widgets.slint";
+import { RepoInfo, RecentSnapshot, SourceInfo, Page, Pages } from "../components/types.slint";
 import { SourceRow } from "../components/source_row.slint";
 import { RepoErrorBanner } from "../components/repo_banner.slint";
 
@@ -16,10 +16,10 @@ component MetricCard inherits ContentCard {
     HorizontalLayout {
         spacing: 6px;
         Icon { source: root.icon; width: 16px; }
-        Text { text: root.caption; color: Style.secondary; wrap: word-wrap; vertical-alignment: center; }
+        Hint { text: root.caption; vertical-alignment: center; }
     }
-    Text { text: root.value; font-size: 16px; font-weight: 700; wrap: word-wrap; }
-    Text { text: root.detail; color: Style.secondary; wrap: word-wrap; }
+    HeadingText { text: root.value; }
+    Hint { text: root.detail; }
 }
 
 // A content-sized preview of up to three snapshots. The full table lives on Snapshots.
@@ -74,6 +74,31 @@ component RecentRow inherits HorizontalLayout {
     }
 }
 
+// "<title>: <value>" with Edit and a Global or Custom badge.
+component PolicyRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> value;
+    in property <string> edit_label;
+    in property <string> badge;
+    callback edit();
+    spacing: 12px;
+    vertical-stretch: 0;
+    Text { text: root.title + ":"; font-weight: 700; vertical-alignment: center; }
+    Text {
+        text: root.value;
+        vertical-alignment: center;
+        horizontal-stretch: 0;
+        wrap: word-wrap;
+    }
+    TextLink {
+        text: "Edit";
+        accessible-label: root.edit_label;
+        clicked => { root.edit(); }
+    }
+    if root.badge != "": Badge { text: root.badge; }
+    Rectangle { horizontal-stretch: 1; }
+}
+
 component SummaryHeading inherits SectionHeading {
     callback view_all();
     TextLink {
@@ -100,19 +125,15 @@ export component SummaryPage inherits Rectangle {
     callback retention_clicked();
     callback schedule_clicked();
     callback toggle_source_expanded(int);
-    callback backup_source(int);
 
-    VerticalBox {
-        padding: Style.page_padding;
-        spacing: Style.section_gap;
-
+    PageFrame {
         // Header: name + URL + actions
         HorizontalLayout {
             spacing: 12px;
             VerticalLayout {
                 horizontal-stretch: 1;
                 spacing: 2px;
-                PageTitle { text: root.repo.name + " — Summary"; }
+                PageTitle { text: Pages.title(Page.summary, root.repo.name); }
                 Text { text: root.repo.url; color: Style.secondary; overflow: elide; }
             }
             VerticalLayout {
@@ -198,42 +219,21 @@ export component SummaryPage inherits Rectangle {
                 detail: root.repo.chunks;
             }
         }
-        HorizontalLayout {
-            spacing: 12px;
-            vertical-stretch: 0;
-            Text { text: "Schedule:"; font-weight: 700; vertical-alignment: center; }
-            Text {
-                text: root.repo.schedule;
-                vertical-alignment: center;
-                horizontal-stretch: 0;
-                wrap: word-wrap;
-            }
-            TextLink {
-                text: "Edit";
-                accessible-label: "Edit schedule";
-                clicked => { root.schedule_clicked(); }
-            }
-            if FormState.rs_present && root.repo.schedule != "—": Badge { text: FormState.rs_schedule.saved_inherit ? "Global" : "Custom"; }
-            Rectangle { horizontal-stretch: 1; }
+        PolicyRow {
+            title: Pages.name(Page.schedule);
+            value: root.repo.schedule;
+            edit_label: "Edit schedule";
+            badge: !FormState.rs_present || root.repo.schedule == "—" ? ""
+                : FormState.rs_schedule.saved_inherit ? "Global" : "Custom";
+            edit => { root.schedule_clicked(); }
         }
 
-        if FormState.rs_present: HorizontalLayout {
-            spacing: 12px;
-            vertical-stretch: 0;
-            Text { text: "Snapshot retention:"; font-weight: 700; vertical-alignment: center; }
-            Text {
-                text: FormState.rs_retention_brief;
-                vertical-alignment: center;
-                horizontal-stretch: 0;
-                wrap: word-wrap;
-            }
-            TextLink {
-                text: "Edit";
-                accessible-label: "Edit snapshot retention";
-                clicked => { root.retention_clicked(); }
-            }
-            Badge { text: FormState.rs_retention.saved_inherit ? "Global" : "Custom"; }
-            Rectangle { horizontal-stretch: 1; }
+        if FormState.rs_present: PolicyRow {
+            title: Pages.name(Page.retention);
+            value: FormState.rs_retention_brief;
+            edit_label: "Edit snapshot retention";
+            badge: FormState.rs_retention.saved_inherit ? "Global" : "Custom";
+            edit => { root.retention_clicked(); }
         }
 
         if !root.repo.has_error: ContentCard {
@@ -269,10 +269,7 @@ export component SummaryPage inherits Rectangle {
                     alignment: start;
                     for source[idx] in root.source_model: SourceRow {
                         source: source;
-                        operation_busy: root.operation_busy;
-                        show_backup: false;
                         toggle_expanded => { root.toggle_source_expanded(idx); }
-                        backup_clicked => { root.backup_source(idx); }
                     }
                 }
             }

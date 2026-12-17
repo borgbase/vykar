@@ -1,11 +1,11 @@
 import { TextLink } from "../components/text_link.slint";
-import { Style, PageTitle, SectionCard } from "../components/style.slint";
-import { VerticalBox, HorizontalBox, Button, TextEdit } from "std-widgets.slint";
+import { Style, PageTitle, SectionCard, Note, Hint, ErrorText, PageFrame } from "../components/style.slint";
+import { Page, Pages } from "../components/types.slint";
+import { HorizontalBox, Button, TextEdit } from "std-widgets.slint";
 
 export component AdvancedPage inherits Rectangle {
     in property <string> config_path;
     in-out property <string> editor_text;
-    in property <string> editor_baseline;
     in property <string> editor_status;
     in-out property <bool> editor_dirty;
     in property <string> editor_font_family;
@@ -19,14 +19,11 @@ export component AdvancedPage inherits Rectangle {
     callback discard_clicked();
     callback text_edited(string);
 
-    VerticalBox {
-        padding: Style.page_padding;
-        spacing: Style.section_gap;
-
+    PageFrame {
         HorizontalBox {
             padding: 0px;
             spacing: 8px;
-            PageTitle { text: "Configuration editor"; }
+            PageTitle { text: Pages.name(Page.advanced); }
             // Config editing stays available even while an operation runs
             // (e.g. startup repo probing on an unreachable repo). Worker
             // commands are processed serially, so a queued reload/save applies
@@ -69,11 +66,8 @@ export component AdvancedPage inherits Rectangle {
 
             HorizontalLayout {
                 spacing: 4px;
-                Text {
+                Note {
                     text: "Edit the YAML here or click the path to open it in your system editor.";
-                    wrap: word-wrap;
-                    color: Style.secondary;
-                    font-size: 12px;
                     vertical-alignment: center;
                     horizontal-stretch: 0;
                 }
@@ -96,15 +90,9 @@ export component AdvancedPage inherits Rectangle {
                 root.text_edited(new_text);
             }
         }
-        if root.form_save_pending: Text {
+        if root.form_save_pending: Hint {
             text: "The editor is read-only until the current save finishes.";
-            color: Style.secondary;
-            wrap: word-wrap;
         }
-        if root.editor_status != "": Text {
-            text: root.editor_status;
-            color: Style.error;
-            wrap: word-wrap;
-        }
+        if root.editor_status != "": ErrorText { text: root.editor_status; }
     }
 }

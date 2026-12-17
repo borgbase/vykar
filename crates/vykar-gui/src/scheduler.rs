@@ -8,7 +8,8 @@ use vykar_core::app::service::RepoSelection;
 use vykar_core::config::ScheduleConfig;
 use vykar_types::error::VykarError;
 
-use crate::messages::{AppCommand, UiEvent, log_entry_now};
+use crate::messages::{AppCommand, UiEvent};
+use crate::repo_helpers::send_log;
 
 // Bounds post-wake latency: after system sleep or a wall-clock jump the loop
 // re-evaluates wall-clock state within this many seconds regardless of how
@@ -18,7 +19,7 @@ const MAX_WAIT: Duration = Duration::from_secs(60);
 /// Time to wait before re-checking the scheduler state. Returns `ZERO` if
 /// `next_run` has already passed, otherwise the remaining duration clamped
 /// to [`MAX_WAIT`].
-pub(crate) fn capped_wait(next_run: SystemTime, now: SystemTime) -> Duration {
+fn capped_wait(next_run: SystemTime, now: SystemTime) -> Duration {
     next_run
         .duration_since(now)
         .unwrap_or(Duration::ZERO)
@@ -29,10 +30,13 @@ pub(crate) fn capped_wait(next_run: SystemTime, now: SystemTime) -> Duration {
 /// Only that repo loses its slot; the others stay on schedule.
 pub(crate) fn send_cadence_errors(ui_tx: &Sender<UiEvent>, errors: Vec<(String, VykarError)>) {
     for (repo, e) in errors {
-        let _ = ui_tx.send(log_entry_now(format!(
-            "[{repo}] scheduler error: {e}. This repository will not run automatically \
-             until the config is fixed and reloaded."
-        )));
+        send_log(
+            ui_tx,
+            format!(
+                "[{repo}] scheduler error: {e}. This repository will not run automatically \
+                 until the config is fixed and reloaded."
+            ),
+        );
     }
 }
 
@@ -216,10 +220,7 @@ mod tests {
         ScheduleConfig {
             enabled,
             every: Some(every.to_string()),
-            cron: None,
-            on_startup: false,
-            jitter_seconds: 0,
-            passphrase_prompt_timeout_seconds: 300,
+            ..Default::default()
         }
     }
 

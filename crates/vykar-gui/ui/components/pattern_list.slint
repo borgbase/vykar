@@ -1,4 +1,4 @@
-import { Icon, StripedRow } from "style.slint";
+import { Icon, StripedRow, Note, Style } from "style.slint";
 import { Button, LineEdit } from "std-widgets.slint";
 
 // A trash-icon button with a tooltip.
@@ -38,6 +38,39 @@ export component RemovableRow inherits StripedRow {
             tooltip: root.remove_tooltip;
             enabled: root.enabled;
             clicked => { root.remove(); }
+        }
+    }
+}
+
+// The folders of a source, each with Remove, and Add folder….
+export component FolderList inherits VerticalLayout {
+    in property <[string]> folders;
+    in property <bool> enabled;
+    in property <bool> can_add;
+    in property <string> hint;
+    in property <string> empty_text: "No folders.";
+    callback add();
+    callback remove(int);
+    spacing: Style.card_gap;
+    if root.folders.length > 0: VerticalLayout {
+        spacing: 4px;
+        for folder[i] in root.folders: RemovableRow {
+            row_index: i;
+            text: folder;
+            remove_label: "Remove folder " + folder;
+            remove_tooltip: "Remove this folder";
+            enabled: root.enabled;
+            remove => { root.remove(i); }
+        }
+    }
+    if root.hint != "": Note { text: root.hint; }
+    if root.folders.length == 0: Note { text: root.empty_text; }
+    HorizontalLayout {
+        alignment: start;
+        Button {
+            text: "Add folder…";
+            enabled: root.can_add;
+            clicked => { root.add(); }
         }
     }
 }

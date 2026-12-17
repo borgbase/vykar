@@ -1,8 +1,11 @@
 //! Best-effort GitHub release check run once at startup.
 //!
 //! Fetches the latest published release tag from the GitHub API, compares it to
-//! the compiled-in version, and reports a newer release if one exists. All
-//! failures (network, parse, odd tags) resolve to `None` — we never notify on
+//! the compiled-in version, and reports a newer release if one exists. Only
+//! stable releases are offered: `releases/latest` never returns a pre-release,
+//! and a tag with a pre-release suffix is refused anyway. A pre-release build
+//! (`0.31.0-beta.5`) counts as older than its stable version. All failures
+//! (network, parse, odd tags) resolve to `None` — we never notify on
 //! uncertainty.
 
 use std::time::Duration;
@@ -63,23 +66,42 @@ fn parse_release(body: &str, current: &str) -> Option<UpdateInfo> {
     })
 }
 
-/// Parse `major.minor.patch` into a tuple. Returns `None` on any unexpected
-/// shape (extra segments, non-numeric, pre-release suffixes).
-fn parse_version(v: &str) -> Option<(u64, u64, u64)> {
-    let mut parts = v.split('.');
+/// A parsed `major.minor.patch[-pre][+build]`. Build metadata is ignored.
+#[derive(Debug, PartialEq)]
+struct Version {
+    core: (u64, u64, u64),
+    pre_release: bool,
+}
+
+/// Returns `None` on any unexpected shape (missing or extra segments,
+/// non-numeric parts, an empty suffix).
+fn parse_version(v: &str) -> Option<Version> {
+    let v = v.split_once('+').map_or(v, |(v, _)| v);
+    let (core, pre_release) = match v.split_once('-') {
+        Some((_, "")) => return None,
+        Some((core, _)) => (core, true),
+        None => (v, false),
+    };
+    let mut parts = core.split('.');
     let major = parts.next()?.parse().ok()?;
     let minor = parts.next()?.parse().ok()?;
     let patch = parts.next()?.parse().ok()?;
     if parts.next().is_some() {
         return None;
     }
-    Some((major, minor, patch))
+    Some(Version {
+        core: (major, minor, patch),
+        pre_release,
+    })
 }
 
-/// `true` only when both parse cleanly and `latest` is strictly greater.
+/// `true` when `latest` is a stable release newer than `current`. A
+/// pre-release `current` is older than the stable release of the same core.
 fn is_newer(latest: &str, current: &str) -> bool {
     match (parse_version(latest), parse_version(current)) {
-        (Some(l), Some(c)) => l > c,
+        (Some(l), Some(c)) if !l.pre_release => {
+            l.core > c.core || (l.core == c.core && c.pre_release)
+        }
         _ => false,
     }
 }
@@ -114,6 +136,40 @@ mod tests {
         assert!(!is_newer("abc", "0.16.2"));
         assert!(!is_newer("0.16.2.1", "0.16.2"));
         assert!(!is_newer("", "0.16.2"));
+    }
+
+    #[test]
+    fn pre_release_current_is_older_than_its_stable() {
+        assert!(is_newer("0.31.0", "0.31.0-beta.5"));
+        assert!(is_newer("0.31.1", "0.31.0-beta.5"));
+        assert!(is_newer("1.0.0", "0.31.0-rc.1"));
+        assert!(!is_newer("0.30.9", "0.31.0-beta.5"));
+        assert!(!is_newer("0.30.0", "0.31.0-beta.5"));
+    }
+
+    #[test]
+    fn pre_release_tag_refused() {
+        assert!(!is_newer("0.32.0-beta.1", "0.31.0"));
+        assert!(!is_newer("0.31.0-rc.1", "0.31.0-beta.5"));
+        assert!(!is_newer("1.0.0-alpha", "0.31.0-beta.5"));
+    }
+
+    #[test]
+    fn build_metadata_ignored() {
+        assert!(is_newer("0.31.1+abc", "0.31.0"));
+        assert!(!is_newer("0.31.0+abc", "0.31.0"));
+        assert!(is_newer("0.31.0", "0.31.0-beta.5+abc"));
+        assert!(!is_newer("0.31.1-", "0.31.0"));
+    }
+
+    #[test]
+    fn parse_release_offers_stable_to_pre_release_build() {
+        let body = r#"{"tag_name": "v0.31.0", "html_url": "https://example.test/r"}"#;
+        let info = parse_release(body, "0.31.0-beta.5").expect("stable release");
+        assert_eq!(info.version, "0.31.0");
+
+        let pre = r#"{"tag_name": "v0.32.0-beta.1"}"#;
+        assert!(parse_release(pre, "0.31.0-beta.5").is_none());
     }
 
     #[test]

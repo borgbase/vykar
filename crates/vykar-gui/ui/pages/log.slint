@@ -1,5 +1,6 @@
-import { PageTitle, ContentCard, StripedRow, Style } from "../components/style.slint";
-import { VerticalBox, ListView } from "std-widgets.slint";
+import { PageTitle, ContentCard, StripedRow, Hint, PageFrame } from "../components/style.slint";
+import { Page, Pages } from "../components/types.slint";
+import { ListView } from "std-widgets.slint";
 
 component LogRow inherits HorizontalLayout {
     in property <bool> header;
@@ -30,16 +31,12 @@ component LogRow inherits HorizontalLayout {
 export component LogPage inherits Rectangle {
     in property <[[StandardListViewItem]]> log_rows;
 
-    VerticalBox {
-        padding: Style.page_padding;
-        spacing: Style.section_gap;
-        PageTitle { text: "Log"; }
+    PageFrame {
+        PageTitle { text: Pages.name(Page.log); }
         ContentCard {
             vertical-stretch: 1;
-            if root.log_rows.length == 0: Text {
+            if root.log_rows.length == 0: Hint {
                 text: "Activity will appear here when Vykar runs a task.";
-                color: Style.secondary;
-                wrap: word-wrap;
             }
             LogRow { header: true; }
             ListView {

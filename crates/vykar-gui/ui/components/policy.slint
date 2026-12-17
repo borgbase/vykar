@@ -1,8 +1,7 @@
 import { AdvancedNote } from "advanced_note.slint";
-import { Style, SectionCard } from "style.slint";
-import { RetentionValues, ScheduleValues } from "config_forms.slint";
+import { Style, SectionCard, Hint } from "style.slint";
+import { RetentionValues, ScheduleValues, ConfigOverride, FormState } from "config_forms.slint";
 import { Button, CheckBox, SpinBox, LineEdit, Switch, ComboBox } from "std-widgets.slint";
-import { ConfigOverride } from "types.slint";
 
 export component OverrideList inherits SectionCard {
     in property <[ConfigOverride]> items;
@@ -13,7 +12,7 @@ export component OverrideList inherits SectionCard {
         spacing: 10px;
         Button {
             text: item.name + (item.is_source ? " (source)" : " (repository)") + " ›";
-            clicked => { root.open(item.name, item.is_source); }
+            clicked => { root.open(item.target, item.is_source); }
         }
         Text { text: item.detail; horizontal-stretch: 1; wrap: word-wrap; vertical-alignment: center; }
     }
@@ -31,13 +30,9 @@ export component RetentionFields inherits VerticalLayout {
     in property <bool> editable;
     spacing: 8px;
     in property <bool> custom;
-    if root.custom: Text {
-        text: !root.values.last_on && !root.values.hourly_on && !root.values.daily_on
-            && !root.values.weekly_on && !root.values.monthly_on && !root.values.yearly_on
-            && root.values.keep_within == "" ? "No rules selected. Pruning keeps all snapshots in this scope."
+    if root.custom: Hint {
+        text: FormState.no_retention_rules(root.values) ? "No rules selected. Pruning keeps all snapshots in this scope."
             : "Pruning deletes snapshots outside these rules. Zero keeps none for that period.";
-        wrap: word-wrap;
-        color: Style.secondary;
     }
     GridLayout {
         spacing: 8px;
@@ -122,10 +117,8 @@ export component RetentionFields inherits VerticalLayout {
                 placeholder-text: "e.g. 2d, 1w, 6m";
                 enabled: root.editable;
             }
-            Text {
-                wrap: word-wrap;
+            Hint {
                 text: "Use h, d, w, m (months) or y. A number alone means days.";
-                color: Style.secondary;
                 vertical-alignment: center;
             }
         }

@@ -1,34 +1,48 @@
-// Keep in sync with `state::Page` in Rust. Ordinals are persisted: append only.
 export enum Page {
-    summary,        // per-repository Summary (was "overview"; ordinal 0)
+    summary,        // per-repository Summary
     snapshots,
     find,
-    sources,        // retired list page (ordinal 3, reserved): opens Overview
     advanced,
     log,
     settings,
     retention,
     schedule,
     repo_settings,
-    home,           // top-level Overview (ordinal 10)
-    source,         // one source's page (ordinal 11)
-    exclusions,     // Exclusions & file handling (ordinal 12)
-    passphrase,     // Passphrase & compression (ordinal 13)
+    home,           // top-level Overview
+    source,         // one source's page
+    exclusions,     // Exclusions & file handling
+    passphrase,     // Passphrase & compression
 }
 
-// Steps of the setup shell; not persisted.
+// One name per page for the sidebar, page headings, the window title and links.
+export global Pages {
+    public pure function name(page: Page) -> string {
+        return page == Page.home ? "Overview"
+            : page == Page.summary ? "Summary"
+            : page == Page.snapshots ? "Snapshots"
+            : page == Page.find ? "Find files"
+            : page == Page.repo_settings ? "Repository settings"
+            : page == Page.source ? "Source settings"
+            : page == Page.schedule ? "Schedule"
+            : page == Page.retention ? "Snapshot retention"
+            : page == Page.exclusions ? "Exclusions & file handling"
+            : page == Page.passphrase ? "Passphrase & compression"
+            : page == Page.advanced ? "Configuration editor"
+            : page == Page.log ? "Log"
+            : "App settings";
+    }
+    // A page of one repository or source: "<subject> — <page>".
+    public pure function title(page: Page, subject: string) -> string {
+        return subject == "" ? self.name(page) : subject + " — " + self.name(page);
+    }
+}
+
+// Steps of the setup shell.
 export enum SetupStep {
     sources,
     repo_location,
     repo_passphrase,
     repo_finish,
-}
-
-// An entry with its own retention or schedule (Overridden by).
-export struct ConfigOverride {
-    detail: string,
-    name: string,
-    is_source: bool,
 }
 
 export struct RepoInfo {
@@ -67,8 +81,8 @@ export struct SourceInfo {
     observation: string,
     label: string,
     paths: string,
-    excludes: string,
     target_repos: string,
+    all_repos: bool,
     expanded: bool,
     detail_paths: string,
     detail_excludes: string,

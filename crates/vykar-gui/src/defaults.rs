@@ -1,34 +1,33 @@
 //! Exclusions & file handling and Passphrase & compression share one defaults form.
-use slint::{Model, ModelRc, SharedString};
-use vykar_core::compress::DEFAULT_ZSTD_LEVEL;
+use slint::SharedString;
 use vykar_core::config::edit::{
     ConfigEdit, DefaultsForm, EditableConfig, FieldEdit, PassphraseSource, PassphraseSourceKind,
     RawScalar, SourceView,
 };
 
-use crate::add_sources::string_model;
+use crate::form_common::{
+    TOGGLES, check_passcommand, check_passphrase, compression_settings, compression_text,
+    compression_values, diff_edit, on_off, passphrase_index, passphrase_kind, passphrase_text,
+    readonly_of, repo_display_name, repo_target, resolve, sentence, source_display_name,
+    string_model, strings,
+};
 use crate::messages::FormsData;
 use crate::{ConfigOverride, DefaultsValues, FormState, repo_settings, ui_state};
 
-/// Built-in values of the source toggles when no default is configured.
-pub(crate) const BUILTIN_ONE_FILE_SYSTEM: bool = false;
-pub(crate) const BUILTIN_GIT_IGNORE: bool = false;
-pub(crate) const BUILTIN_XATTRS: bool = true;
-
 fn values(cfg: &EditableConfig) -> DefaultsValues {
     let source = &cfg.source_defaults;
-    let flag = |raw: &Option<RawScalar>, builtin| {
-        raw.as_ref().and_then(RawScalar::as_bool).unwrap_or(builtin)
-    };
-    let compression = cfg.compression.view.form();
+    // An unreadable value makes core refuse the section (the page shows its
+    // read-only sentence instead), so the fallback is never displayed.
+    let [ofs, gi, xattrs] = TOGGLES;
+    let flag =
+        |raw: &Option<RawScalar>, builtin| resolve(None, raw.as_ref(), builtin).unwrap_or(builtin);
+    let (algorithm, level) = compression_values(cfg.compression.view.form().as_ref());
     DefaultsValues {
-        one_file_system: flag(&source.one_file_system, BUILTIN_ONE_FILE_SYSTEM),
-        git_ignore: flag(&source.git_ignore, BUILTIN_GIT_IGNORE),
-        xattrs: flag(&source.xattrs, BUILTIN_XATTRS),
-        algorithm: compression.map_or(0, |f| repo_settings::algorithm_index(f.algorithm)),
-        level: compression
-            .and_then(|f| f.zstd_level)
-            .unwrap_or(DEFAULT_ZSTD_LEVEL),
+        one_file_system: flag(&source.one_file_system, ofs.builtin),
+        git_ignore: flag(&source.git_ignore, gi.builtin),
+        xattrs: flag(&source.xattrs, xattrs.builtin),
+        algorithm,
+        level,
     }
 }
 
@@ -46,20 +45,13 @@ fn patterns(cfg: &EditableConfig, marker: bool) -> Vec<String> {
         .collect()
 }
 
-fn repo_name(names: &[String], index: usize) -> String {
-    names
-        .get(index)
-        .cloned()
-        .unwrap_or_else(|| format!("repository {}", index + 1))
-}
-
-fn passphrase_scope(cfg: &EditableConfig, names: &[String]) -> String {
+fn passphrase_scope(cfg: &EditableConfig) -> String {
     let repos = &cfg.repositories.items;
     let custom: Vec<_> = repos
         .iter()
         .enumerate()
         .filter(|(_, repo)| repo.encryption.present)
-        .map(|(index, _)| repo_name(names, index))
+        .map(|(index, repo)| repo_display_name(repo, index))
         .collect();
     if repos.is_empty() {
         "You can use the global passphrase settings when adding a repository.".into()
@@ -100,20 +92,10 @@ fn overrides(cfg: &EditableConfig, names: &[String]) -> Vec<ConfigOverride> {
                     if exclude.len() == 1 { "" } else { "s" }
                 ));
             }
-            for (name, flag) in [
-                ("Stay on one file system", one_file_system),
-                ("Respect .gitignore files", git_ignore),
-                ("Back up extended attributes", xattrs),
-            ] {
+            for (toggle, flag) in TOGGLES.iter().zip([one_file_system, git_ignore, xattrs]) {
                 if let Some(flag) = flag {
-                    details.push(format!(
-                        "{name} {}",
-                        match flag.as_bool() {
-                            Some(true) => "On",
-                            Some(false) => "Off",
-                            None => "Custom",
-                        }
-                    ))
+                    let value = flag.as_bool().map_or("Custom", on_off);
+                    details.push(format!("{} {value}", toggle.label))
                 }
             }
             if let Some(markers) = exclude_if_present {
@@ -130,10 +112,10 @@ fn overrides(cfg: &EditableConfig, names: &[String]) -> Vec<ConfigOverride> {
                     )
                 })
             }
+            let name: SharedString = source_display_name(&item.source, i).into();
             items.push(ConfigOverride {
-                name: crate::source_page::rich_label(&item.source)
-                    .unwrap_or_else(|| format!("source {}", i + 1))
-                    .into(),
+                target: name.clone(),
+                name,
                 detail: details.join(" · ").into(),
                 is_source: true,
             });
@@ -147,22 +129,20 @@ fn overrides(cfg: &EditableConfig, names: &[String]) -> Vec<ConfigOverride> {
                     if repo.compression.present {
                         details.push(format!(
                             "Compression {}",
-                            repo.compression.view.form().map_or_else(
-                                || "Custom".to_string(),
-                                |f| repo_settings::compression_text(&f)
-                            )
+                            repo.compression
+                                .view
+                                .form()
+                                .map_or_else(|| "Custom".to_string(), |f| compression_text(&f))
                         ))
                     }
                     if repo.encryption.present {
                         let enc = &repo.encryption.view;
-                        details.push(format!(
-                            "Passphrase {}",
-                            repo_settings::source_text(enc.source())
-                        ));
+                        details.push(format!("Passphrase {}", passphrase_text(enc.source())));
                     }
                     details.join(" · ").into()
                 },
-                name: repo_name(names, i).into(),
+                name: repo_display_name(repo, i).into(),
+                target: repo_target(names, cfg.repositories.items.len(), repo, i).into(),
                 is_source: false,
             });
         }
@@ -175,13 +155,13 @@ pub(crate) fn seed(g: &FormState<'_>, data: &FormsData) {
     g.set_default_passphrase(SharedString::default());
     g.set_default_passcommand(SharedString::default());
     g.set_default_passcommand_baseline(SharedString::default());
-    g.set_saved_passphrase_source(0);
+    g.set_saved_passphrase_source(passphrase_index(PassphraseSourceKind::Prompt));
     let Ok(cfg) = &data.config else { return };
-    let source = repo_settings::source_index(cfg.encryption.view.source());
+    let source = passphrase_index(cfg.encryption.view.source());
     g.set_saved_passphrase_source(source);
     g.set_default_passphrase_source(source);
-    g.set_default_passphrase_scope(passphrase_scope(cfg, &data.repo_names).into());
-    let mut readonly = repo_settings::readonly_of(&cfg.encryption.editability);
+    g.set_default_passphrase_scope(passphrase_scope(cfg).into());
+    let mut readonly = readonly_of(&cfg.encryption.editability);
     match saved_command(cfg) {
         Ok(command) => {
             g.set_default_passcommand(command.as_str().into());
@@ -191,12 +171,8 @@ pub(crate) fn seed(g: &FormState<'_>, data: &FormsData) {
         Err(_) => {}
     }
     g.set_defaults_passphrase_readonly(readonly.into());
-    g.set_defaults_source_readonly(
-        repo_settings::readonly_of(&cfg.source_defaults_editability).into(),
-    );
-    g.set_defaults_compression_readonly(
-        repo_settings::readonly_of(&cfg.compression.editability).into(),
-    );
+    g.set_defaults_source_readonly(readonly_of(&cfg.source_defaults_editability).into());
+    g.set_defaults_compression_readonly(readonly_of(&cfg.compression.editability).into());
     let (sources, repos) = overrides(cfg, &data.repo_names)
         .into_iter()
         .partition(|item| item.is_source);
@@ -216,17 +192,12 @@ pub(crate) fn discard(g: &FormState<'_>) {
     }
 }
 
-fn strings(model: ModelRc<SharedString>) -> Vec<String> {
-    model.iter().map(|s| s.to_string()).collect()
-}
-
 pub(crate) fn change_list(g: &FormState<'_>, marker: bool, update: impl FnOnce(&mut Vec<String>)) {
-    let mut excludes = strings(g.get_default_patterns());
-    let mut markers = strings(g.get_default_markers());
+    let mut excludes = strings(&g.get_default_patterns());
+    let mut markers = strings(&g.get_default_markers());
     update(if marker { &mut markers } else { &mut excludes });
-    let dirty = ui_state::with_config_forms(|data| {
-        data.and_then(|d| d.config.as_ref().ok())
-            .is_some_and(|cfg| patterns(cfg, false) != excludes || patterns(cfg, true) != markers)
+    let dirty = ui_state::with_editable_config(|cfg| {
+        cfg.is_some_and(|cfg| patterns(cfg, false) != excludes || patterns(cfg, true) != markers)
     });
     g.set_default_patterns(string_model(excludes));
     g.set_default_markers(string_model(markers));
@@ -235,11 +206,7 @@ pub(crate) fn change_list(g: &FormState<'_>, marker: bool, update: impl FnOnce(&
 }
 
 fn changed<T: PartialEq>(old: T, new: T) -> FieldEdit<T> {
-    if old == new {
-        FieldEdit::Keep
-    } else {
-        FieldEdit::Set(new)
-    }
+    diff_edit(Some(old), Some(new))
 }
 
 // Restore implicit defaults without rewriting unchanged explicit values.
@@ -261,23 +228,20 @@ fn form(
     let compression = if old.algorithm == v.algorithm && old.level == v.level {
         FieldEdit::Keep
     } else {
-        repo_settings::compression_settings(
+        compression_settings(
             v.algorithm,
             v.level,
             cfg.compression.view.zstd_level.is_some(),
         )?
     };
+    let [ofs, gi, xattrs] = TOGGLES;
     Ok(DefaultsForm {
         passphrase_source: None,
         exclude_patterns: changed(patterns(cfg, false), excludes),
         exclude_if_present: changed(patterns(cfg, true), markers),
-        one_file_system: flag_edit(
-            old.one_file_system,
-            v.one_file_system,
-            BUILTIN_ONE_FILE_SYSTEM,
-        ),
-        git_ignore: flag_edit(old.git_ignore, v.git_ignore, BUILTIN_GIT_IGNORE),
-        xattrs: flag_edit(old.xattrs, v.xattrs, BUILTIN_XATTRS),
+        one_file_system: flag_edit(old.one_file_system, v.one_file_system, ofs.builtin),
+        git_ignore: flag_edit(old.git_ignore, v.git_ignore, gi.builtin),
+        xattrs: flag_edit(old.xattrs, v.xattrs, xattrs.builtin),
         compression,
     })
 }
@@ -289,8 +253,7 @@ fn saved_command(cfg: &EditableConfig) -> Result<String, String> {
     if view.source() != PassphraseSourceKind::Command {
         return Ok(String::new());
     }
-    repo_settings::seed_text("passcommand", &view.passcommand)
-        .map_err(|r| repo_settings::sentence(&r))
+    repo_settings::seed_text("passcommand", &view.passcommand).map_err(|r| sentence(&r))
 }
 
 // Never prefill the stored passphrase: a blank field keeps it. The command is
@@ -303,27 +266,29 @@ fn passphrase_edit(
     command: &str,
     saved_command: &str,
 ) -> Result<Option<PassphraseSource>, String> {
-    let source = match selected {
-        0 if saved == 0 => return Ok(None),
-        0 => PassphraseSource::Prompt,
-        1 if saved == 1 && pass.is_empty() => return Ok(None),
-        1 => {
-            crate::add_repository::check_passphrase(pass)?;
+    use PassphraseSourceKind::{Command, Prompt, Stored};
+    let unchanged = passphrase_kind(selected) == passphrase_kind(saved);
+    let source = match passphrase_kind(selected) {
+        Some(Prompt) if unchanged => return Ok(None),
+        Some(Prompt) => PassphraseSource::Prompt,
+        Some(Stored) if unchanged && pass.is_empty() => return Ok(None),
+        Some(Stored) => {
+            check_passphrase(pass, "")?;
             PassphraseSource::Stored(pass.to_owned())
         }
-        2 if saved == 2 && command == saved_command => return Ok(None),
-        2 => PassphraseSource::Command(
-            crate::add_repository::check_passcommand(command, saved_command)?.to_owned(),
-        ),
-        _ => return Err("Choose a passphrase source.".into()),
+        Some(Command) if unchanged && command == saved_command => return Ok(None),
+        Some(Command) => {
+            PassphraseSource::Command(check_passcommand(command, saved_command)?.to_owned())
+        }
+        None => return Err("Choose a passphrase source.".into()),
     };
     Ok(Some(source))
 }
 
 pub(crate) fn edit(g: &FormState<'_>) -> Result<ConfigEdit, String> {
     let v = g.get_defaults();
-    let excludes = strings(g.get_default_patterns());
-    let markers = strings(g.get_default_markers());
+    let excludes = strings(&g.get_default_patterns());
+    let markers = strings(&g.get_default_markers());
     let passphrase_source = passphrase_edit(
         g.get_saved_passphrase_source(),
         g.get_default_passphrase_source(),
@@ -331,10 +296,8 @@ pub(crate) fn edit(g: &FormState<'_>) -> Result<ConfigEdit, String> {
         g.get_default_passcommand().as_str(),
         g.get_default_passcommand_baseline().as_str(),
     )?;
-    ui_state::with_config_forms(|data| {
-        let cfg = data
-            .and_then(|d| d.config.as_ref().ok())
-            .ok_or(repo_settings::UNAVAILABLE)?;
+    ui_state::with_editable_config(|cfg| {
+        let cfg = cfg.ok_or(crate::form_common::UNAVAILABLE)?;
         let mut settings = form(cfg, v, excludes, markers)?;
         settings.passphrase_source = passphrase_source;
         Ok(ConfigEdit::UpdateDefaults(settings))
@@ -344,15 +307,16 @@ pub(crate) fn edit(g: &FormState<'_>) -> Result<ConfigEdit, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vykar_core::compress::DEFAULT_ZSTD_LEVEL;
     use vykar_core::config::edit::apply;
 
     #[test]
     fn compression_overrides_do_not_block_passphrase_inheritance() {
         let cfg = EditableConfig::parse("repositories:\n  - url: /a\n    compression:\n      algorithm: none\n  - url: /b\n    encryption:\n      mode: auto\n").unwrap();
-        let scope = passphrase_scope(&cfg, &["first".into(), "second".into()]);
+        let scope = passphrase_scope(&cfg);
         assert!(scope.starts_with("1 of 2"));
-        assert!(scope.contains("second"));
-        assert!(!scope.contains("first"));
+        assert!(scope.contains("/b"));
+        assert!(!scope.contains("/a"));
     }
 
     #[test]
@@ -371,7 +335,7 @@ mod tests {
     #[test]
     fn override_list_reports_method_without_credentials() {
         let cfg=EditableConfig::parse("repositories:\n  - url: /repo\n    encryption:\n      passcommand: 'fetch private-key'\n").unwrap();
-        let rows = overrides(&cfg, &["office".into()]);
+        let rows = overrides(&cfg, &[]);
         let detail = rows.first().unwrap().detail.as_str();
         assert!(detail.contains("command"));
         assert!(!detail.contains("private-key"));
@@ -427,6 +391,18 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_toggle_makes_the_section_read_only() {
+        // Core refuses the section, so the page never shows the built-in
+        // value `values` falls back to; a save of another section keeps it.
+        let text = "one_file_system: ${OFS}\nxattrs:\n  enabled: 5\n";
+        let cfg = EditableConfig::parse(text).unwrap();
+        let sentence = readonly_of(&cfg.source_defaults_editability);
+        assert!(sentence.contains("one_file_system"), "{sentence}");
+        let edit = form(&cfg, values(&cfg), vec![], vec![]).unwrap();
+        assert_eq!(edit, DefaultsForm::default());
+    }
+
+    #[test]
     fn unchanged_values_leave_implicit_defaults_absent() {
         let cfg = EditableConfig::parse("").unwrap();
         let v = values(&cfg);
@@ -466,13 +442,13 @@ mod tests {
         let text =
             format!("exclude_patterns: ['*.tmp']\ngit_ignore: true # keep\n{encryption}{lists}");
         let cfg = EditableConfig::parse(&text).unwrap();
-        let overrides = overrides(&cfg, &["backup".into()]);
+        let overrides = overrides(&cfg, &[]);
         assert_eq!(
             overrides
                 .iter()
                 .map(|item| item.name.as_str())
                 .collect::<Vec<_>>(),
-            ["docs", "backup"]
+            ["docs", "/repo"]
         );
         let mut v = values(&cfg);
         v.algorithm = 3;

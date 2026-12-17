@@ -1,18 +1,19 @@
 import { TextLink } from "text_link.slint";
-import { Style } from "style.slint";
-// A grey sentence with an "Open Configuration editor" link.
+import { Style, Hint } from "style.slint";
+import { Page, Pages } from "types.slint";
+// A sentence with an "Open Configuration editor" link.
 export component AdvancedNote inherits HorizontalLayout {
     in property <string> text;
+    in property <color> tone: Style.secondary;
     callback open_advanced();
     spacing: 6px;
-    Text {
+    Hint {
         text: root.text;
-        color: Style.secondary;
-        wrap: word-wrap;
+        color: root.tone;
         horizontal-stretch: 1;
     }
     TextLink {
-        text: "Open Configuration editor";
+        text: "Open " + Pages.name(Page.advanced);
         clicked => { root.open_advanced(); }
     }
 }

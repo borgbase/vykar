@@ -9,13 +9,14 @@ use vykar_types::error::VykarError;
 
 use crate::messages::{RepoInfoData, SnapshotRefresh, UiEvent};
 use crate::repo_helpers::{
-    InitTarget, PassphraseRun, classify_init_target, run_with_passphrase, send_log,
+    FOLDER_MISSING, InitTarget, NOT_EMPTY, PassphraseRun, classify_init_target,
+    run_with_passphrase, send_log,
 };
 use vykar_common::display::format_bytes;
 
 use super::WorkerContext;
 use super::repo_setup::{init_repo_interactive, needs_upgrade_card, upgrade_repo_interactive};
-use super::shared::{OpGuard, select_repo_or_fail};
+use super::shared::{OpGuard, RepoFailures, log_prompt_canceled, select_repo_or_fail};
 
 /// Placeholder shown for metric cells of a repo that failed to load.
 const METRIC_PLACEHOLDER: &str = "\u{2014}"; // em dash
@@ -35,7 +36,7 @@ fn load_error(message: &str) -> &'static str {
 
 fn compression_change(original: u64, compressed: u64) -> SharedString {
     if original == 0 {
-        return "—".into();
+        return METRIC_PLACEHOLDER.into();
     }
     // Round to the nearest percent without overflowing for large repositories.
     let difference = u128::from(original.abs_diff(compressed));
@@ -97,7 +98,7 @@ fn ok_repo_info(repo_name: &str, url: &str, stats: &InfoStats) -> RepoInfoData {
                     "Compact has refused since {}: {}",
                     r.first
                         .with_timezone(&chrono::Local)
-                        .format("%Y-%m-%d %H:%M:%S"),
+                        .format(super::DATE_TIME_FORMAT),
                     r.detail
                 )
                 .into()
@@ -122,6 +123,20 @@ pub(super) fn error_repo_info(repo_name: &str, url: &str, error: &str) -> RepoIn
         error: error.into(),
         warning: SharedString::default(),
     }
+}
+
+/// Log `log` for `repo_name` and return its error card showing `card`, with
+/// `footer` as the footer failure reason (`None`: log only).
+pub(super) fn error_card(
+    ui_tx: &crossbeam_channel::Sender<UiEvent>,
+    repo_name: &str,
+    url: &str,
+    log: &str,
+    card: &str,
+    footer: Option<String>,
+) -> (RepoInfoData, Option<String>) {
+    send_log(ui_tx, format!("[{repo_name}] {log}"));
+    (error_repo_info(repo_name, url, card), footer)
 }
 
 /// Probe a single repository and return its card data plus an optional footer
@@ -161,13 +176,13 @@ fn fetch_one_repo_info(
         probe(&repo_name, &url, &repo.config, pass)
     });
 
+    let card = |log: &str, card: &str, footer: Option<String>| {
+        error_card(ui_tx, &repo_name, &url, log, card, footer)
+    };
     match outcome {
         Ok(PassphraseRun::Ran(data)) => (data, None),
         Ok(PassphraseRun::Canceled) => {
-            send_log(
-                ui_tx,
-                format!("[{repo_name}] passphrase prompt canceled; skipping."),
-            );
+            log_prompt_canceled(ui_tx, &repo_name);
             (
                 error_repo_info(&repo_name, &url, "Passphrase required"),
                 None,
@@ -179,36 +194,18 @@ fn fetch_one_repo_info(
             }
             // Expected for removable drives: log only, keep the footer clean.
             InitTarget::Unavailable => {
-                send_log(
-                    ui_tx,
-                    format!("[{repo_name}] repository path not available (drive not connected?)."),
-                );
-                (
-                    error_repo_info(&repo_name, &url, "Not available (drive not connected?)"),
-                    None,
-                )
+                card(FOLDER_MISSING, "Not available (drive not connected?)", None)
             }
-            InitTarget::NotEmpty => {
-                send_log(
-                    ui_tx,
-                    format!("[{repo_name}] folder is not empty and not a vykar repository."),
-                );
-                (
-                    error_repo_info(
-                        &repo_name,
-                        &url,
-                        "Folder not empty – not a vykar repository",
-                    ),
-                    Some("folder not empty – not a vykar repository".to_string()),
-                )
-            }
-            InitTarget::Invalid(reason) => {
-                send_log(
-                    ui_tx,
-                    format!("[{repo_name}] invalid repository path: {reason}"),
-                );
-                (error_repo_info(&repo_name, &url, &reason), Some(reason))
-            }
+            InitTarget::NotEmpty => card(
+                NOT_EMPTY,
+                "Folder not empty – not a vykar repository",
+                Some(NOT_EMPTY.to_string()),
+            ),
+            InitTarget::Invalid(reason) => card(
+                &format!("invalid repository path: {reason}"),
+                &reason,
+                Some(reason.clone()),
+            ),
         },
         Err(VykarError::RepoNeedsUpgrade { from, to }) => upgrade_repo_interactive(
             ui_tx,
@@ -218,19 +215,14 @@ fn fetch_one_repo_info(
             (from, to),
             probe_pass,
         ),
-        Err(ref e) if e.is_passphrase_failure() => {
-            send_log(ui_tx, format!("[{repo_name}] incorrect passphrase: {e}"));
-            (
-                error_repo_info(&repo_name, &url, "Incorrect passphrase"),
-                Some("incorrect passphrase".to_string()),
-            )
-        }
+        Err(ref e) if e.is_passphrase_failure() => card(
+            &format!("incorrect passphrase: {e}"),
+            "Incorrect passphrase",
+            Some("incorrect passphrase".to_string()),
+        ),
         Err(e) => {
-            send_log(ui_tx, format!("[{repo_name}] info failed: {e}"));
-            (
-                error_repo_info(&repo_name, &url, load_error(&e.to_string())),
-                Some(load_error(&e.to_string()).into()),
-            )
+            let reason = load_error(&e.to_string());
+            card(&format!("info failed: {e}"), reason, Some(reason.into()))
         }
     }
 }
@@ -240,19 +232,13 @@ fn fetch_one_repo_info(
 /// "Loading…" row until their first result arrives). `snapshots` tells the
 /// UI whether to reload the snapshot table.
 fn emit_repo_model(ctx: &WorkerContext, snapshots: SnapshotRefresh) {
-    let mut items = Vec::new();
-    let mut labels = Vec::new();
-    for repo in &ctx.runtime.repos {
-        if let Some(data) = ctx.repo_info.get(&repo.config.repository.url) {
-            labels.push(data.name.clone());
-            items.push(data.clone());
-        }
-    }
-    let _ = ctx.ui_tx.send(UiEvent::RepoModelData {
-        items,
-        labels,
-        snapshots,
-    });
+    let items = ctx
+        .runtime
+        .repos
+        .iter()
+        .filter_map(|repo| ctx.repo_info.get(&repo.config.repository.url).cloned())
+        .collect();
+    let _ = ctx.ui_tx.send(UiEvent::RepoModelData { items, snapshots });
 }
 
 /// Probe every repository. `after_backup`: a multi-repo backup ran, so the
@@ -276,8 +262,7 @@ pub(super) fn handle_fetch_all_repo_info(ctx: &mut WorkerContext, after_backup: 
     }
 
     let total = ctx.runtime.repos.len();
-    // The log retains the failure reasons. The status bar shows a short summary.
-    let mut failures: Vec<(String, String)> = Vec::new();
+    let mut failures = RepoFailures::default();
     for (i, repo) in ctx.runtime.repos.iter().enumerate() {
         if ctx.cancel_requested.is_cancelled() {
             send_log(&ctx.ui_tx, "Repository info fetch cancelled.");
@@ -296,22 +281,19 @@ pub(super) fn handle_fetch_all_repo_info(ctx: &mut WorkerContext, after_backup: 
             repo,
         );
         if let Some(reason) = failure {
-            failures.push((repo_name, reason));
+            failures.push(repo_name, reason);
         }
         ctx.repo_info
             .insert(repo.config.repository.url.clone(), data);
     }
 
-    if !failures.is_empty() {
-        let detail = failures
-            .iter()
-            .map(|(name, reason)| format!("[{name}] {reason}"))
-            .collect::<Vec<_>>()
-            .join("; ");
-        guard.fail(format!(
-            "{} of {total} repositories failed to load: {detail}",
-            failures.len()
-        ));
+    // The log keeps the reasons; the status bar points to the cards.
+    if let Some(detail) = failures.detail() {
+        let counts = format!("{} of {total} repositories", failures.count());
+        guard.fail_with_status(
+            format!("{counts} failed to load: {detail}"),
+            format!("{counts} failed to load. See Overview."),
+        );
     }
 
     emit_repo_model(
@@ -390,9 +372,7 @@ fn fetch_single_repo_info(ctx: &mut WorkerContext, repo_name: String, retry: boo
 
 #[cfg(test)]
 mod tests {
-    use vykar_core::commands::init;
-
-    use super::super::test_support::{Harness, drain_models, harness, yaml_str};
+    use super::super::test_support::{Harness, drain_models, harness, init_first_repo, yaml_str};
     use super::*;
 
     /// `nas` initialized at `<tmp>/repo` and `other` at `<tmp>/volume/repo`,
@@ -411,14 +391,25 @@ mod tests {
                 yaml_str(&tmp.join("cache").display().to_string()),
             )
         });
-        vykar_core::testing::with_cheap_kdf(|| {
-            init::run(
-                &h.ctx.runtime.repos.first().unwrap().config,
-                vykar_core::testing::TEST_PASSPHRASE,
-            )
-        })
-        .unwrap();
+        init_first_repo(&h);
         h
+    }
+
+    /// The status bar gets the short summary from the worker; the log keeps the reasons.
+    #[test]
+    fn failed_fetch_shows_a_short_status_and_logs_the_reasons() {
+        let mut h = two_repo_harness();
+        let other = h.tmp.path().join("volume/repo");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("file.txt"), b"x").unwrap();
+        handle_fetch_all_repo_info(&mut h.ctx, false);
+        let (logs, errors, _) = drain_models(&h);
+        assert_eq!(
+            errors,
+            ["1 of 2 repositories failed to load. See Overview."]
+        );
+        let full = format!("1 of 2 repositories failed to load: [other] {NOT_EMPTY}");
+        assert!(logs.contains(&full), "{logs:?}");
     }
 
     #[test]
@@ -458,7 +449,7 @@ mod tests {
         // Guard: the fetch of every repo does probe `other`.
         assert!(
             logs.iter()
-                .any(|l| l.starts_with("[other] repository path not available")),
+                .any(|l| *l == format!("[other] {}", crate::repo_helpers::FOLDER_MISSING)),
             "{logs:?}"
         );
         assert!(errors.is_empty(), "{errors:?}");

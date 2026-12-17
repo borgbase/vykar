@@ -68,7 +68,7 @@ pub(crate) enum AppCommand {
         repo_name: String,
     },
     RefreshSnapshots {
-        repo_selector: String,
+        repo_name: String,
     },
     FetchSnapshotContents {
         repo_name: String,
@@ -127,7 +127,7 @@ pub(crate) enum AppCommand {
     },
     StartMount {
         repo_name: String,
-        snapshot_name: Option<String>,
+        snapshot_name: String,
     },
     StopMount,
 }
@@ -260,12 +260,12 @@ pub(crate) struct SnapshotRowData {
     pub repo_name: SharedString,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct SourceInfoData {
     pub label: SharedString,
     pub paths: SharedString,
-    pub excludes: SharedString,
-    pub target_repos: SharedString,
+    /// The source targets every repository (no `repos` list).
+    pub all_repos: bool,
     /// Resolved list of repo names the source targets. Empty means "all repos".
     pub target_repo_names: Vec<String>,
     pub detail_paths: SharedString,
@@ -275,6 +275,25 @@ pub(crate) struct SourceInfoData {
     pub detail_hooks: SharedString,
     pub detail_retention: SharedString,
     pub detail_command_dumps: SharedString,
+}
+
+impl SourceInfoData {
+    /// A source with its folders and target repositories (empty: all); the
+    /// other details empty.
+    pub(crate) fn new<S: std::borrow::Borrow<str>>(
+        label: impl Into<SharedString>,
+        paths: &[S],
+        repos: Vec<String>,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            paths: paths.join(", ").into(),
+            detail_paths: paths.join("\n").into(),
+            all_repos: repos.is_empty(),
+            target_repo_names: repos,
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -299,6 +318,19 @@ pub(crate) struct DiffResultRow {
     pub old_size_bytes: Option<u64>,
     pub new_size_bytes: Option<u64>,
     pub delta_bytes: i64,
+}
+
+/// The outcome of comparing `snapshot_a` with `snapshot_b` as requested.
+#[derive(Debug, Clone)]
+pub(crate) struct DiffResults {
+    pub repo_name: String,
+    pub snapshot_a: String,
+    pub snapshot_b: String,
+    /// The resolved snapshot names; empty when the comparison failed first.
+    pub base_snapshot: String,
+    pub target_snapshot: String,
+    pub rows: Vec<DiffResultRow>,
+    pub error: Option<String>,
 }
 
 /// Which form an edit came from; routes ConfigEditResult.
@@ -368,19 +400,16 @@ pub(crate) enum UiEvent {
         /// Resolved cadences by repository name, independent of probe order.
         repo_schedules: std::collections::HashMap<String, SharedString>,
     },
-    RepoNames(Vec<SharedString>),
     RepoModelData {
         items: Vec<RepoInfoData>,
-        labels: Vec<SharedString>,
         /// Whether and for which repository the UI reloads the snapshot table.
         snapshots: SnapshotRefresh,
     },
     SourceModelData {
         items: Vec<SourceInfoData>,
-        labels: Vec<SharedString>,
     },
     SnapshotTableData {
-        repo_selector: String,
+        repo_name: String,
         data: Vec<SnapshotRowData>,
     },
     SnapshotContentsData {
@@ -396,15 +425,7 @@ pub(crate) enum UiEvent {
         success: bool,
         message: String,
     },
-    DiffResultsData {
-        repo_name: String,
-        snapshot_a: String,
-        snapshot_b: String,
-        base_snapshot: String,
-        target_snapshot: String,
-        rows: Vec<DiffResultRow>,
-        error: Option<String>,
-    },
+    DiffResultsData(DiffResults),
     FindResultsData {
         generation: i32,
         repo_name: String,

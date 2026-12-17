@@ -6,10 +6,3 @@ import { VykarTray } from "tray.slint";
 
 export { MainWindow, RestoreWindow, DiffWindow, VykarTray, RepoInfo, RecentSnapshot, SourceInfo, TreeRowData, ConfigOverride }
 export { FormState, ReviewRow, DefaultsValues, RetentionValues, ScheduleValues, RepoSettingsValues, SourceFormValues, SourceRepoChoice }
-
-export global AppData {
-    // Label caches — written by event consumer, read by MainWindow callbacks.
-    in-out property <[string]> repo-labels: [];
-    // Config path for GUI state persistence.
-    in-out property <string> active-config-path: "";
-}

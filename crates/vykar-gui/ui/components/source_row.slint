@@ -1,61 +1,53 @@
-import { Style } from "style.slint";
-import { Button } from "std-widgets.slint";
+import { Style, Disclosure } from "style.slint";
 import { SourceInfo } from "types.slint";
+
+component DetailBlock inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    spacing: 2px;
+    Text { text: root.label; font-weight: 700; color: Style.secondary; }
+    Text { text: root.value; wrap: word-wrap; }
+}
 
 // What a source resolves to: folders, exclusions, options, targets, hooks.
 export component SourceDetails inherits VerticalLayout {
     in property <SourceInfo> source;
     spacing: 6px;
-    VerticalLayout {
-        spacing: 2px;
-        Text { text: "Folders"; font-weight: 700; color: Style.secondary; }
-        Text { text: root.source.detail_paths; wrap: word-wrap; }
+    DetailBlock { label: "Folders"; value: root.source.detail_paths; }
+    if root.source.detail_excludes != "": DetailBlock {
+        label: "Exclude patterns";
+        value: root.source.detail_excludes;
     }
-    if root.source.detail_excludes != "": VerticalLayout {
-        spacing: 2px;
-        Text { text: "Exclude patterns"; font-weight: 700; color: Style.secondary; }
-        Text { text: root.source.detail_excludes; wrap: word-wrap; }
+    if root.source.detail_exclude_if_present != "": DetailBlock {
+        label: "Skip folders containing";
+        value: root.source.detail_exclude_if_present;
     }
-    if root.source.detail_exclude_if_present != "": VerticalLayout {
-        spacing: 2px;
-        Text { text: "Skip folders containing"; font-weight: 700; color: Style.secondary; }
-        Text { text: root.source.detail_exclude_if_present; wrap: word-wrap; }
+    if root.source.detail_flags != "": DetailBlock {
+        label: "Options";
+        value: root.source.detail_flags;
     }
-    if root.source.detail_flags != "": VerticalLayout {
-        spacing: 2px;
-        Text { text: "Options"; font-weight: 700; color: Style.secondary; }
-        Text { text: root.source.detail_flags; }
+    if root.source.all_repos || root.source.target_repos != "": DetailBlock {
+        label: "Repositories";
+        value: root.source.all_repos ? "All repositories" : root.source.target_repos;
     }
-    if root.source.target_repos != "": VerticalLayout {
-        spacing: 2px;
-        Text { text: "Repositories"; font-weight: 700; color: Style.secondary; }
-        Text { text: root.source.target_repos == "(all)" ? "All repositories" : root.source.target_repos; wrap: word-wrap; }
+    if root.source.detail_command_dumps != "": DetailBlock {
+        label: "Command dumps";
+        value: root.source.detail_command_dumps;
     }
-    if root.source.detail_command_dumps != "": VerticalLayout {
-        spacing: 2px;
-        Text { text: "Command dumps"; font-weight: 700; color: Style.secondary; }
-        Text { text: root.source.detail_command_dumps; wrap: word-wrap; }
+    if root.source.detail_hooks != "": DetailBlock {
+        label: "Hooks";
+        value: root.source.detail_hooks;
     }
-    if root.source.detail_hooks != "": VerticalLayout {
-        spacing: 2px;
-        Text { text: "Hooks"; font-weight: 700; color: Style.secondary; }
-        Text { text: root.source.detail_hooks; wrap: word-wrap; }
-    }
-    if root.source.detail_retention != "": VerticalLayout {
-        spacing: 2px;
-        Text { text: "Snapshot retention"; font-weight: 700; color: Style.secondary; }
-        Text { text: root.source.detail_retention; wrap: word-wrap; }
+    if root.source.detail_retention != "": DetailBlock {
+        label: "Snapshot retention";
+        value: root.source.detail_retention;
     }
 }
 
 export component SourceRow inherits Rectangle {
     in property <SourceInfo> source;
-    in property <bool> operation_busy;
-    in property <bool> show_backup: true;
-    in property <string> backup_label: "Back up";
 
     callback toggle_expanded();
-    callback backup_clicked();
 
     VerticalLayout {
         spacing: 0px;
@@ -69,15 +61,7 @@ export component SourceRow inherits Rectangle {
                 clicked => { root.toggle_expanded(); }
                 HorizontalLayout {
                     spacing: 12px;
-                    Text {
-                        text: "›";
-                        horizontal-alignment: center;
-                        transform-rotation: root.source.expanded ? 90deg : 0deg;
-                        vertical-alignment: center;
-                        font-size: 16px;
-                        width: 14px;
-                        color: Style.secondary;
-                    }
+                    Disclosure { expanded: root.source.expanded; width: 14px; }
                     VerticalLayout {
                         horizontal-stretch: 1;
                         spacing: 4px;
@@ -88,15 +72,6 @@ export component SourceRow inherits Rectangle {
                             overflow: elide;
                         }
                     }
-                }
-            }
-            if root.show_backup: VerticalLayout {
-                alignment: center;
-                Button {
-                    text: root.backup_label;
-                    primary: true;
-                    enabled: !root.operation_busy;
-                    clicked => { root.backup_clicked(); }
                 }
             }
         }

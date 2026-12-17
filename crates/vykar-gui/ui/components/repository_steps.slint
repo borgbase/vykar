@@ -1,19 +1,14 @@
-import { DetailRow, Note, Style } from "style.slint";
+import { DetailRow, Note, Style, ErrorText } from "style.slint";
+import { Page, Pages } from "types.slint";
 import { Button, CheckBox, ComboBox, LineEdit } from "std-widgets.slint";
 import { FormState } from "config_forms.slint";
 import { AdvancedNote } from "advanced_note.slint";
 import { NewPassphraseSourceBox } from "compression.slint";
 import { PasscommandField } from "passcommand.slint";
 
-component ErrorLine inherits Text {
-    text: FormState.ar_error;
-    color: Style.error;
-    wrap: word-wrap;
-}
-
 component FieldLabel inherits Text {
     vertical-alignment: center;
-    min-width: 130px;
+    min-width: Style.label_width;
 }
 
 // Where the repository is: a local folder, an S3-compatible bucket, a
@@ -192,7 +187,7 @@ export component RepoLocationStep inherits VerticalLayout {
         enabled: root.inputs_enabled;
     }
 
-    if FormState.ar_error != "": ErrorLine { }
+    if FormState.ar_error != "": ErrorText { text: FormState.ar_error; }
 }
 
 // The repository's passphrase: chosen for a new one, entered for an existing one.
@@ -214,8 +209,8 @@ export component PassphraseStep inherits VerticalLayout {
     }
     if FormState.ar_inherit_passphrase: Note {
         text: (FormState.saved_passphrase_source == 2
-            ? "Vykar will run the command saved in Passphrase & compression."
-            : "Vykar will use the passphrase saved in Passphrase & compression.")
+            ? "Vykar will run the command saved in " + Pages.name(Page.passphrase) + "."
+            : "Vykar will use the passphrase saved in " + Pages.name(Page.passphrase) + ".")
             + (FormState.ar_target == 1 ? " Keep a separate copy of the passphrase somewhere safe." : "");
     }
     if !FormState.ar_inherit_passphrase: HorizontalLayout {
@@ -260,7 +255,7 @@ export component PassphraseStep inherits VerticalLayout {
         text: "Vykar creates the repository with the passphrase this command prints. Without it the backups cannot be restored, so keep the password manager entry safe.";
     }
 
-    if FormState.ar_error != "": ErrorLine { }
+    if FormState.ar_error != "": ErrorText { text: FormState.ar_error; }
 }
 
 // What the last step writes.
@@ -273,5 +268,5 @@ export component FinishStep inherits VerticalLayout {
         value: item.value;
     }
 
-    if FormState.ar_error != "": ErrorLine { }
+    if FormState.ar_error != "": ErrorText { text: FormState.ar_error; }
 }

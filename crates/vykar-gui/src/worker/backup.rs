@@ -1,7 +1,8 @@
+use crossbeam_channel::Sender;
 use vykar_core::app::SkipKind;
 use vykar_core::app::scheduler::CycleId;
-use vykar_core::app::service::{AppEvent, CycleReport, CycleRequest, RepoSelection};
-use vykar_core::app::{OpsError, operations};
+use vykar_core::app::service::{AppEvent, CycleRequest, RepoSelection};
+use vykar_core::app::{OpsError, OpsResult, operations};
 use vykar_core::commands::backup::BackupProgressEvent;
 use vykar_core::config;
 use vykar_core::repo::control::FnMutSink;
@@ -11,7 +12,10 @@ use crate::progress::{BackupStatusTracker, format_check_status, format_step_outc
 use crate::repo_helpers::{DialogPrompt, log_backup_report, send_log};
 
 use super::WorkerContext;
-use super::shared::{BackupWork, OpGuard, run_selection_with_progress};
+use super::shared::{
+    BackupWork, OpGuard, RepoFailures, log_prompt_canceled, run_selection_with_progress,
+    select_repo_or_log,
+};
 
 /// Full cycle over every repository (tray "Back up all & prune"). The scheduler treats
 /// it like an ad-hoc trigger: only the slots it overran move.
@@ -47,14 +51,13 @@ fn select_repo_indices(repos: &[config::ResolvedRepo], only: Option<&[String]>) 
 
 /// Run a full cycle over the configured repositories, optionally restricted to
 /// `only` (per-repo schedules). Names are matched as produced by
-/// `ResolvedRepo::label_or_url`. Returns the core report (`None` when nothing
-/// matched); handlers ignore it, tests read it.
+/// `ResolvedRepo::label_or_url`.
 fn run_backup_cycle(
     ctx: &mut WorkerContext,
     scheduled: bool,
     work: BackupWork,
     only: Option<&[String]>,
-) -> Option<CycleReport> {
+) {
     let status = if scheduled {
         "Running scheduled backup cycle…"
     } else {
@@ -84,14 +87,11 @@ fn run_backup_cycle(
                 ),
             );
         }
-        return None;
+        return;
     }
 
     let mut any_snapshots_created = false;
-    // Per-repo failures, aggregated into a single `guard.fail` after the loop so
-    // a partial failure shows one red status naming the failed repos (rather than
-    // a per-iteration flash that a later success would visually overwrite).
-    let mut failures: Vec<(String, String)> = Vec::new();
+    let mut failures = RepoFailures::default();
     let total = selected.len();
     // `OpGuard` installed this operation's token; it is not renewed until the next one.
     let cancel = ctx.cancel_requested.current();
@@ -178,7 +178,7 @@ fn run_backup_cycle(
                         })
                         .collect::<Vec<_>>()
                         .join(", ");
-                    failures.push((repo_name, reason));
+                    failures.push(repo_name, reason);
                 }
             }
         }),
@@ -188,15 +188,10 @@ fn run_backup_cycle(
         send_log(&ctx.ui_tx, "Backup cancelled by user.");
     }
 
-    if !failures.is_empty() {
-        let detail = failures
-            .iter()
-            .map(|(name, reason)| format!("[{name}] {reason}"))
-            .collect::<Vec<_>>()
-            .join("; ");
+    if let Some(detail) = failures.detail() {
         guard.fail(format!(
             "Backup failed for {} of {total} repositories: {detail}",
-            failures.len()
+            failures.count()
         ));
     }
 
@@ -205,7 +200,6 @@ fn run_backup_cycle(
             .app_tx
             .send(AppCommand::FetchAllRepoInfo { after_backup: true });
     }
-    Some(report)
 }
 
 pub(super) fn handle_backup_repo(ctx: &mut WorkerContext, repo_name: String) {
@@ -215,15 +209,8 @@ pub(super) fn handle_backup_repo(ctx: &mut WorkerContext, repo_name: String) {
         return;
     }
 
-    let repo = match config::select_repo(&ctx.runtime.repos, &repo_name_sel) {
-        Some(r) => r,
-        None => {
-            send_log(
-                &ctx.ui_tx,
-                format!("No repository matching '{repo_name_sel}'."),
-            );
-            return;
-        }
+    let Some(repo) = select_repo_or_log(ctx, &ctx.runtime.repos, &repo_name_sel) else {
+        return;
     };
 
     let rn = repo.label_or_url().to_string();
@@ -245,30 +232,38 @@ pub(super) fn handle_backup_repo(ctx: &mut WorkerContext, repo_name: String) {
         &repo.sources,
     );
 
+    let (created, failure) = log_backup_outcome(&ctx.ui_tx, &rn, outcome);
+    if created {
+        let _ = ctx.app_tx.send(AppCommand::RefreshRepoAfterAction {
+            repo_name: rn.clone(),
+        });
+    }
+    if let Some(reason) = failure {
+        guard.fail(format!("[{rn}] backup failed: {reason}"));
+    }
+}
+
+/// Log a single-repository backup's outcome. Returns whether it created a
+/// snapshot, and the reason if it failed; a skip is not a failure.
+fn log_backup_outcome(
+    ui_tx: &Sender<UiEvent>,
+    repo_name: &str,
+    outcome: OpsResult<operations::BackupRunReport>,
+) -> (bool, Option<String>) {
     match outcome {
         Ok(report) => {
-            if !report.created.is_empty() {
-                let _ = ctx.app_tx.send(AppCommand::RefreshRepoAfterAction {
-                    repo_name: rn.clone(),
-                });
-            }
-            log_backup_report(&ctx.ui_tx, &rn, &report);
-            if let Some(summary) = report.failure_summary() {
-                guard.fail(format!("[{rn}] backup failed: {summary}"));
-            }
+            log_backup_report(ui_tx, repo_name, &report);
+            (!report.created.is_empty(), report.failure_summary())
         }
         Err(OpsError::Skipped(r)) if r.kind == SkipKind::PassphrasePromptCanceled => {
-            send_log(
-                &ctx.ui_tx,
-                format!("[{rn}] passphrase prompt canceled; skipping."),
-            );
+            log_prompt_canceled(ui_tx, repo_name);
+            (false, None)
         }
         Err(OpsError::Skipped(reason)) => {
-            send_log(&ctx.ui_tx, format!("[{rn}] backup skipped: {reason}"));
+            send_log(ui_tx, format!("[{repo_name}] backup skipped: {reason}"));
+            (false, None)
         }
-        Err(e) => {
-            guard.fail(format!("[{rn}] backup failed: {e}"));
-        }
+        Err(e) => (false, Some(e.to_string())),
     }
 }
 
@@ -290,12 +285,9 @@ pub(super) fn handle_backup_source(ctx: &mut WorkerContext, source_label: String
     );
 
     let mut any_backed_up = false;
-    // Repos that actually carry the source (attempted), and per-repo failures
-    // aggregated into a single `guard.fail` after the loop — mirrors
-    // `handle_backup_all` so a partial failure shows one red status naming the
-    // failed repos rather than a misleading all-red state.
+    // Repos that actually carry the source.
     let mut attempted = 0usize;
-    let mut failures: Vec<(String, String)> = Vec::new();
+    let mut failures = RepoFailures::default();
     let total = ctx
         .runtime
         .repos
@@ -333,44 +325,18 @@ pub(super) fn handle_backup_source(ctx: &mut WorkerContext, source_label: String
             &matching_sources,
         );
 
-        match outcome {
-            Ok(report) => {
-                if !report.created.is_empty() {
-                    any_backed_up = true;
-                }
-                log_backup_report(&ctx.ui_tx, &repo_name, &report);
-                if let Some(summary) = report.failure_summary() {
-                    failures.push((repo_name.clone(), summary));
-                }
-            }
-            Err(OpsError::Skipped(r)) if r.kind == SkipKind::PassphrasePromptCanceled => {
-                send_log(
-                    &ctx.ui_tx,
-                    format!("[{repo_name}] passphrase prompt canceled; skipping."),
-                );
-            }
-            Err(OpsError::Skipped(reason)) => {
-                send_log(
-                    &ctx.ui_tx,
-                    format!("[{repo_name}] backup skipped: {reason}"),
-                );
-            }
-            Err(e) => {
-                send_log(&ctx.ui_tx, format!("[{repo_name}] backup failed: {e}"));
-                failures.push((repo_name.clone(), format!("{e}")));
-            }
+        let (created, failure) = log_backup_outcome(&ctx.ui_tx, &repo_name, outcome);
+        any_backed_up |= created;
+        if let Some(reason) = failure {
+            send_log(&ctx.ui_tx, format!("[{repo_name}] backup failed: {reason}"));
+            failures.push(repo_name, reason);
         }
     }
 
-    if !failures.is_empty() {
-        let detail = failures
-            .iter()
-            .map(|(name, reason)| format!("[{name}] {reason}"))
-            .collect::<Vec<_>>()
-            .join("; ");
+    if let Some(detail) = failures.detail() {
         guard.fail(format!(
             "Backup failed for {} of {attempted} repositories with source '{source_label}': {detail}",
-            failures.len()
+            failures.count()
         ));
     }
 
@@ -391,7 +357,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::worker::test_support::{self, Harness, drain};
+    use crate::worker::test_support::{self, Harness, drain, nas_yaml, yaml_str};
 
     fn two_repos() -> Vec<config::ResolvedRepo> {
         let yaml = "repositories:\n  \
@@ -428,19 +394,8 @@ mod tests {
     /// hook would surface as an error (in a cycle, as an unavailable-repo skip).
     fn harness(before_backup: &str) -> Harness {
         test_support::harness(|tmp| {
-            let repo = tmp.join("volume").join("repo");
-            let source = tmp.join("source");
-            std::fs::create_dir_all(&source).unwrap();
-            format!(
-                "repositories:\n  - url: '{}'\n    label: nas\n\
-                 encryption:\n  mode: aes256gcm\n  passphrase: gui-test\n\
-                 cache_dir: '{}'\n\
-                 hooks:\n  before_backup: {before_backup}\n\
-                 sources:\n  - path: '{}'\n    label: src\n",
-                repo.display(),
-                tmp.join("cache").display(),
-                source.display(),
-            )
+            let hooks = format!("hooks:\n  before_backup: {}\n", yaml_str(before_backup));
+            nas_yaml(tmp, &tmp.join("volume").join("repo"), &hooks)
         })
     }
 
@@ -493,19 +448,11 @@ mod tests {
         "finally_backup",
     ];
 
-    /// YAML single-quoted scalar.
-    fn quoted(value: &str) -> String {
-        format!("'{}'", value.replace('\'', "''"))
-    }
-
     /// The shared unavailable-repository fixture: `nas` at `<tmp>/volume/repo`
     /// (not created), with every backup hook appending its name to
     /// `<tmp>/hooks.log`. `before_backup` replaces that hook's command.
     fn unavailable_harness(before_backup: Option<&dyn Fn(&Path) -> String>) -> Harness {
         test_support::harness(|tmp| {
-            let source = tmp.join("source");
-            std::fs::create_dir_all(&source).unwrap();
-            std::fs::write(source.join("a.txt"), b"data").unwrap();
             let log = tmp.join("hooks.log");
             let hooks = FIXTURE_HOOKS
                 .iter()
@@ -514,20 +461,14 @@ mod tests {
                         Some(build) if *name == "before_backup" => build(tmp),
                         _ => test_support::cmd_append(&log, name),
                     };
-                    format!("  {name}: {}\n", quoted(&cmd))
+                    format!("  {name}: {}\n", yaml_str(&cmd))
                 })
                 .collect::<Vec<_>>()
                 .concat();
-            format!(
-                "repositories:\n  - url: {}\n    label: nas\n\
-                 encryption:\n  mode: aes256gcm\n  passphrase: {}\n\
-                 cache_dir: {}\n\
-                 hooks:\n{hooks}\
-                 sources:\n  - path: {}\n    label: src\n",
-                quoted(&tmp.join("volume").join("repo").display().to_string()),
-                quoted(vykar_core::testing::TEST_PASSPHRASE),
-                quoted(&tmp.join("cache").display().to_string()),
-                quoted(&source.display().to_string()),
+            nas_yaml(
+                tmp,
+                &tmp.join("volume").join("repo"),
+                &format!("hooks:\n{hooks}"),
             )
         })
     }
@@ -562,7 +503,7 @@ mod tests {
         assert!(
             !logs
                 .iter()
-                .any(|l| l.contains("FAILED") || l.contains("drive not connected")),
+                .any(|l| l.contains("FAILED") || l.contains(crate::repo_helpers::FOLDER_MISSING)),
             "{logs:?}"
         );
         assert_eq!(hook_log(&h), vec!["before_backup", "finally_backup"]);
@@ -590,13 +531,7 @@ mod tests {
         let mut h = unavailable_harness(Some(&mount));
         let volume = h.tmp.path().join("volume");
         std::fs::create_dir_all(volume.join("repo")).unwrap();
-        vykar_core::testing::with_cheap_kdf(|| {
-            vykar_core::commands::init::run(
-                &h.ctx.runtime.repos.first().unwrap().config,
-                vykar_core::testing::TEST_PASSPHRASE,
-            )
-        })
-        .unwrap();
+        test_support::init_first_repo(&h);
         std::fs::rename(&volume, h.tmp.path().join("store")).unwrap();
 
         handle_backup_all(&mut h.ctx);
@@ -616,45 +551,12 @@ mod tests {
         );
     }
 
-    /// `nas` at `<tmp>/repo`, initialized, with one source and every backup
-    /// hook appending its name to `<tmp>/hooks.log`.
+    /// [`test_support::initialized_harness`] with every backup hook appending
+    /// its name to `<tmp>/hooks.log`.
     fn initialized_harness() -> Harness {
-        let h = test_support::harness(|tmp| {
-            let source = tmp.join("source");
-            std::fs::create_dir_all(&source).unwrap();
-            std::fs::write(source.join("a.txt"), b"data").unwrap();
-            let log = tmp.join("hooks.log");
-            let hooks = FIXTURE_HOOKS
-                .iter()
-                .map(|name| {
-                    format!(
-                        "  {name}: {}\n",
-                        quoted(&test_support::cmd_append(&log, name))
-                    )
-                })
-                .collect::<Vec<_>>()
-                .concat();
-            format!(
-                "repositories:\n  - url: {}\n    label: nas\n\
-                 encryption:\n  mode: aes256gcm\n  passphrase: {}\n\
-                 cache_dir: {}\n\
-                 hooks:\n{hooks}\
-                 sources:\n  - path: {}\n    label: src\n",
-                quoted(&tmp.join("repo").display().to_string()),
-                quoted(vykar_core::testing::TEST_PASSPHRASE),
-                quoted(&tmp.join("cache").display().to_string()),
-                quoted(&source.display().to_string()),
-            )
-        });
-        std::fs::create_dir_all(h.tmp.path().join("repo")).unwrap();
-        vykar_core::testing::with_cheap_kdf(|| {
-            vykar_core::commands::init::run(
-                &h.ctx.runtime.repos.first().unwrap().config,
-                vykar_core::testing::TEST_PASSPHRASE,
-            )
+        test_support::initialized_harness(|tmp| {
+            test_support::logging_hooks(&tmp.join("hooks.log"), &FIXTURE_HOOKS)
         })
-        .unwrap();
-        h
     }
 
     /// A single-repo backup refreshes that repository only; a backup cycle and
@@ -734,14 +636,38 @@ mod tests {
         let mut h = test_support::harness(conformance::config_yaml);
         conformance::init_present(&h.ctx.runtime.repos);
 
-        let report = run_backup_cycle(&mut h.ctx, true, BackupWork::Cycle, None).unwrap();
+        run_backup_cycle(&mut h.ctx, true, BackupWork::Cycle, None);
         let (logs, errors) = drain(&h.ui_rx);
 
         assert!(errors.is_empty(), "{errors:?} {logs:?}");
-        assert_eq!(
-            conformance::summary(&report, &h.ctx.runtime.repos),
-            conformance::EXPECTED_SUMMARY
-        );
+        // The step outcomes as logged, in the summary's words. An unavailable
+        // repository is told by its skipped steps only.
+        let logged: Vec<String> = logs
+            .iter()
+            .filter_map(|line| {
+                let (label, rest) = line.strip_prefix('[')?.split_once("] ")?;
+                if rest.starts_with("snapshot ") {
+                    return Some(format!("{label} backup ok"));
+                }
+                let (step, outcome) = rest.split_once(": ")?;
+                if !["backup", "prune", "compact", "check"].contains(&step) {
+                    return None;
+                }
+                let word = match outcome {
+                    "ok" => "ok",
+                    o if o.starts_with("ok (partial") => "partial",
+                    o if o.starts_with("skipped") => "skipped",
+                    _ => "failed",
+                };
+                Some(format!("{label} {step} {word}"))
+            })
+            .collect();
+        let expected: Vec<&str> = conformance::EXPECTED_SUMMARY
+            .iter()
+            .copied()
+            .filter(|l| !l.ends_with(" unavailable"))
+            .collect();
+        assert_eq!(logged, expected, "{logs:?}");
         assert_eq!(
             conformance::hook_logs(h.tmp.path()),
             conformance::EXPECTED_HOOKS
@@ -843,10 +769,10 @@ mod tests {
                  encryption:\n  mode: aes256gcm\n  passphrase: gui-test\n\
                  cache_dir: {}\n\
                  sources:\n  - path: {}\n    label: src\n    repos:\n      - b\n",
-                quoted(&tmp.join("a").display().to_string()),
-                quoted(&tmp.join("b").display().to_string()),
-                quoted(&tmp.join("cache").display().to_string()),
-                quoted(&source.display().to_string()),
+                yaml_str(&tmp.join("a").display().to_string()),
+                yaml_str(&tmp.join("b").display().to_string()),
+                yaml_str(&tmp.join("cache").display().to_string()),
+                yaml_str(&source.display().to_string()),
             )
         });
         handle_backup_source(&mut h.ctx, "src".into());

@@ -1,12 +1,7 @@
-import { Style, PageScroll, PageTitle, SectionCard, Icon, Badge } from "../components/style.slint";
-import { VerticalBox, Button, Palette } from "std-widgets.slint";
-import { RepoInfo, SourceInfo } from "../components/types.slint";
+import { Style, PageScroll, PageTitle, SectionCard, Icon, Badge, Divider, Hint, Note, PageFrame, HoverSurface } from "../components/style.slint";
+import { Button, Palette } from "std-widgets.slint";
+import { RepoInfo, SourceInfo, Page, Pages } from "../components/types.slint";
 import { FormState } from "../components/config_forms.slint";
-
-component Divider inherits Rectangle {
-    height: 1px;
-    background: Palette.foreground.transparentize(90%);
-}
 
 // Keep the navigation and backup targets in separate layout cells.
 // Reserve the same trailing column in every section so values line up.
@@ -27,11 +22,9 @@ component OverviewRow inherits HorizontalLayout {
     spacing: 8px;
     Rectangle {
         horizontal-stretch: 1;
-        Rectangle {
-            opacity: touch.pressed ? 0.30 : touch.has-hover ? 0.12 : 0;
-            background: Palette.foreground;
-            border-radius: 4px;
-            animate opacity { duration: 120ms; }
+        HoverSurface {
+            hover: touch.has-hover;
+            pressed: touch.pressed;
         }
         HorizontalLayout {
             padding-right: root.automation ? root.action_width + 8px : 0px;
@@ -75,7 +68,7 @@ component OverviewRow inherits HorizontalLayout {
                     color: root.failed ? Style.error : Palette.foreground;
                     wrap: word-wrap;
                 }
-                if root.note != "": Text { text: root.note; color: Style.secondary; wrap: word-wrap; }
+                if root.note != "": Hint { text: root.note; }
             }
         }
         if root.detail != "": Tooltip { text: @markdown("\{root.detail}"); }
@@ -112,19 +105,14 @@ export component HomePage inherits Rectangle {
     callback backup_repo(int);
     callback backup_source(/* label */ string);
 
-    VerticalBox {
-        padding: Style.page_padding;
-        spacing: Style.section_gap;
-
+    PageFrame {
         HorizontalLayout {
             spacing: 12px;
-            PageTitle { text: "Overview"; min-width: 100px; }
-            if root.repo_model.length > 0: Text {
+            PageTitle { text: Pages.name(Page.home); min-width: 100px; }
+            if root.repo_model.length > 0: Hint {
                 text: "Also compacts and checks repositories.";
-                color: Style.secondary;
                 vertical-alignment: center;
                 horizontal-alignment: right;
-                wrap: word-wrap;
             }
             Button {
                 text: "Back up all & prune";
@@ -149,21 +137,16 @@ export component HomePage inherits Rectangle {
                         text: "No repositories yet";
                         font-weight: 700;
                     }
-                    Text {
+                    Hint {
                         text: "Choose Add repository in the sidebar to set up your first repository.";
-                        color: Style.secondary;
-                        wrap: word-wrap;
                     }
-                    if root.config_path != "": Text {
+                    if root.config_path != "": Note {
                         text: "Configuration file:\n" + root.config_path;
-                        font-size: 12px;
-                        color: Style.secondary;
-                        wrap: word-wrap;
                     }
                     HorizontalLayout {
                         alignment: start;
                         Button {
-                            text: "Configuration editor";
+                            text: Pages.name(Page.advanced);
                             clicked => { root.open_advanced(); }
                         }
                     }
@@ -200,7 +183,7 @@ export component HomePage inherits Rectangle {
                             name: source.label;
                             detail: source.paths;
                             status: root.repo_loading ? "Loading snapshots…" : source.observation;
-                            note: source.target_repos == "(all)" ? "All repositories" : source.target_repos;
+                            note: source.all_repos ? "All repositories" : source.target_repos;
                             can_backup: !root.operation_busy;
                             open => { root.open_source(source.label); }
                             backup => { root.backup_source(source.label); }
@@ -213,17 +196,14 @@ export component HomePage inherits Rectangle {
                         text: "No sources yet";
                         font-weight: 700;
                     }
-                    Text {
+                    Hint {
                         text: "Choose Add source in the sidebar to select folders to back up.";
-                        color: Style.secondary;
                     }
                 }
                 if root.source_model.length == 0 && root.sources_pending.length > 0: VerticalLayout {
                     spacing: 4px;
-                    Text {
+                    Hint {
                         text: "Sources take effect once a repository is added:";
-                        color: Style.secondary;
-                        wrap: word-wrap;
                     }
                     for line in root.sources_pending: Text {
                         text: line;
@@ -240,7 +220,7 @@ export component HomePage inherits Rectangle {
                     OverviewRow {
                         icon: @image-url("../icons/calendar.svg");
                         automation: true;
-                        name: "Schedule";
+                        name: Pages.name(Page.schedule);
                         status: !FormState.loaded ? "Loading…"
                             : FormState.unavailable != "" ? "The configuration could not be read."
                             : FormState.default_schedule_brief;
@@ -253,7 +233,7 @@ export component HomePage inherits Rectangle {
                     OverviewRow {
                         icon: @image-url("../icons/archive.svg");
                         automation: true;
-                        name: "Snapshot retention";
+                        name: Pages.name(Page.retention);
                         status: !FormState.loaded ? "Loading…"
                             : FormState.unavailable != "" ? "The configuration could not be read."
                             : FormState.retention_brief;

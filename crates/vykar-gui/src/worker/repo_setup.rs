@@ -8,12 +8,14 @@ use vykar_types::error::VykarError;
 
 use crate::APP_TITLE;
 use crate::controllers;
+use crate::dialog::dialog_text;
 use crate::messages::{RepoInfoData, UiEvent};
 use crate::repo_helpers::{
     PassphraseRun, run_with_passphrase, run_with_passphrase_after_refusal, send_log,
 };
 
-use super::repo_info::{error_repo_info, probe};
+use super::repo_info::{error_card, error_repo_info, probe};
+use super::shared::log_prompt_canceled;
 
 /// Offer to initialize an uninitialized repo, then re-probe it. Returns the
 /// resulting card (success, declined, or failed) plus an optional footer failure
@@ -27,27 +29,29 @@ pub(super) fn init_repo_interactive(
     url: &str,
     probe_pass: Option<zeroize::Zeroizing<String>>,
 ) -> (RepoInfoData, Option<String>) {
+    let card = |log: &str, card: &str, footer: Option<String>| {
+        error_card(ui_tx, repo_name, url, log, card, footer)
+    };
     let confirmed = tinyfiledialogs::message_box_yes_no(
         &format!("{APP_TITLE} - Repository Not Initialized"),
-        &format!(
+        &dialog_text(&format!(
             "Repository {repo_name} at {url} is not initialized.\n\
              Would you like to initialize it now?",
-        ),
+        )),
         tinyfiledialogs::MessageBoxIcon::Question,
         tinyfiledialogs::YesNo::Yes,
     );
     if confirmed == tinyfiledialogs::YesNo::No {
-        send_log(
-            ui_tx,
-            format!("[{repo_name}] Repository initialization skipped."),
+        return card(
+            "Repository initialization skipped.",
+            "Not initialized",
+            None,
         );
-        return (error_repo_info(repo_name, url, "Not initialized"), None);
     }
 
     // Reuse a configured probe result to avoid running a passcommand twice.
     // A passphrase typed to open a repository isn't a choice of a new key.
-    let encryption = &repo.config.encryption;
-    let configured = if encryption.passphrase.is_some() || encryption.passcommand.is_some() {
+    let configured = if passphrase::has_configured_source(&repo.config) {
         probe_pass
     } else {
         None
@@ -58,15 +62,10 @@ pub(super) fn init_repo_interactive(
     };
     let init_pass = match outcome {
         Ok(Some(pass)) if pass.is_empty() => {
-            send_log(
-                ui_tx,
-                format!(
-                    "[{repo_name}] encryption.passphrase / passcommand resolved to an empty \
-                     passphrase; refusing to initialize."
-                ),
-            );
-            return (
-                error_repo_info(repo_name, url, "Empty passphrase configured"),
+            return card(
+                "encryption.passphrase / passcommand resolved to an empty passphrase; \
+                 refusing to initialize.",
+                "Empty passphrase configured",
                 Some("empty passphrase configured".to_string()),
             );
         }
@@ -78,42 +77,27 @@ pub(super) fn init_repo_interactive(
             )
             .map(zeroize::Zeroizing::new)
             .filter(|pass| !pass.is_empty()) else {
-                send_log(
-                    ui_tx,
-                    format!("[{repo_name}] Init cancelled (no passphrase)."),
-                );
-                return (error_repo_info(repo_name, url, "Not initialized"), None);
+                return card("Init cancelled (no passphrase).", "Not initialized", None);
             };
             pass
         }
         Err(e) => {
-            send_log(
-                ui_tx,
-                format!("[{repo_name}] passphrase resolution failed: {e}"),
-            );
-            return (
-                error_repo_info(repo_name, url, &format!("{e}")),
-                Some(format!("{e}")),
+            return card(
+                &format!("passphrase resolution failed: {e}"),
+                &e.to_string(),
+                Some(e.to_string()),
             );
         }
     };
 
     let retry_pass = init_pass.clone();
-    match init::run(&repo.config, &init_pass) {
-        Ok(_) => {
-            send_log(ui_tx, format!("[{repo_name}] Repository initialized."));
-            service.remember(&repo.config, init_pass);
-        }
-        Err(VykarError::RepoAlreadyExists(_)) => {
-            send_log(
-                ui_tx,
-                format!("[{repo_name}] Repository was initialized concurrently."),
-            );
-        }
+    match init_logged(ui_tx, repo_name, repo, &init_pass) {
+        Ok(true) => service.remember(&repo.config, init_pass),
+        Ok(false) => {}
         Err(init_err) => {
-            send_log(ui_tx, format!("[{repo_name}] init failed: {init_err}"));
-            return (
-                error_repo_info(repo_name, url, &format!("Init failed: {init_err}")),
+            return card(
+                &format!("init failed: {init_err}"),
+                &format!("Init failed: {init_err}"),
                 Some(format!("init failed: {init_err}")),
             );
         }
@@ -122,13 +106,35 @@ pub(super) fn init_repo_interactive(
     // Re-probe with the init passphrase to populate the card.
     match probe(repo_name, url, &repo.config, &retry_pass) {
         Ok(data) => (data, None),
-        Err(e) => {
-            send_log(ui_tx, format!("[{repo_name}] info failed after init: {e}"));
-            (
-                error_repo_info(repo_name, url, &format!("{e}")),
-                Some(format!("info failed after init: {e}")),
-            )
+        Err(e) => card(
+            &format!("info failed after init: {e}"),
+            &e.to_string(),
+            Some(format!("info failed after init: {e}")),
+        ),
+    }
+}
+
+/// Create the repository and log it. `Ok(false)`: another client created it
+/// since the caller checked.
+pub(super) fn init_logged(
+    ui_tx: &crossbeam_channel::Sender<UiEvent>,
+    repo_name: &str,
+    repo: &config::ResolvedRepo,
+    pass: &str,
+) -> Result<bool, VykarError> {
+    match init::run(&repo.config, pass) {
+        Ok(_) => {
+            send_log(ui_tx, format!("[{repo_name}] Repository initialized."));
+            Ok(true)
         }
+        Err(VykarError::RepoAlreadyExists(_)) => {
+            send_log(
+                ui_tx,
+                format!("[{repo_name}] Repository was initialized concurrently."),
+            );
+            Ok(false)
+        }
+        Err(e) => Err(e),
     }
 }
 
@@ -197,10 +203,9 @@ pub(super) fn upgrade_repo_interactive(
     // Closed until the upgrade succeeds: every other way out is an answer.
     offer_closed.insert(url.to_string(), from);
 
-    // No quotes or backticks: tinyfiledialogs drops them on some platforms.
     let confirmed = confirm_upgrade(
         &format!("{APP_TITLE} - Upgrade Repository"),
-        &format!(
+        &dialog_text(&format!(
             "Repository {repo_name} at {url} uses an older repository format (v{from}), \
              which this version of Vykar can only upgrade.\n\n\
              Upgrading it to format v{to} cannot be undone: older versions of Vykar can \
@@ -209,7 +214,7 @@ pub(super) fn upgrade_repo_interactive(
              The upgrade can take a long time on a large repository and cannot be \
              cancelled here; keep Vykar open until it finishes.\n\n\
              Upgrade the repository now?",
-        ),
+        )),
     );
     if !confirmed {
         send_log(
@@ -296,26 +301,26 @@ pub(super) fn upgrade_repo_interactive(
             );
         }
         Ok(PassphraseRun::Canceled) => {
-            send_log(
-                ui_tx,
-                format!("[{repo_name}] passphrase prompt canceled; repository not upgraded."),
-            );
+            log_prompt_canceled(ui_tx, repo_name);
             return (needs_upgrade(), None);
         }
         Err(ref e) if e.is_passphrase_failure() => {
-            send_log(
+            return error_card(
                 ui_tx,
-                format!("[{repo_name}] incorrect passphrase; repository not upgraded: {e}"),
-            );
-            return (
-                error_repo_info(repo_name, url, "Incorrect passphrase"),
+                repo_name,
+                url,
+                &format!("incorrect passphrase; repository not upgraded: {e}"),
+                "Incorrect passphrase",
                 Some("incorrect passphrase".to_string()),
             );
         }
         Err(e) => {
-            send_log(ui_tx, format!("[{repo_name}] upgrade failed: {e}"));
-            return (
-                error_repo_info(repo_name, url, &format!("Upgrade failed: {e}")),
+            return error_card(
+                ui_tx,
+                repo_name,
+                url,
+                &format!("upgrade failed: {e}"),
+                &format!("Upgrade failed: {e}"),
                 Some(format!("upgrade failed: {e}")),
             );
         }
@@ -330,16 +335,14 @@ pub(super) fn upgrade_repo_interactive(
         Ok(PassphraseRun::Canceled) => {
             (error_repo_info(repo_name, url, "Passphrase required"), None)
         }
-        Err(e) => {
-            send_log(
-                ui_tx,
-                format!("[{repo_name}] info failed after upgrade: {e}"),
-            );
-            (
-                error_repo_info(repo_name, url, &format!("{e}")),
-                Some(format!("info failed after upgrade: {e}")),
-            )
-        }
+        Err(e) => error_card(
+            ui_tx,
+            repo_name,
+            url,
+            &format!("info failed after upgrade: {e}"),
+            &e.to_string(),
+            Some(format!("info failed after upgrade: {e}")),
+        ),
     }
 }
 
@@ -463,10 +466,15 @@ mod tests {
             "{}",
             c.error
         );
-        let (_, errors) = drain(&h.ui_rx);
+        let (logs, errors) = drain(&h.ui_rx);
+        assert_eq!(
+            errors,
+            ["1 of 1 repositories failed to load. See Overview."]
+        );
         assert!(
-            errors.iter().any(|m| m.contains("upgrade failed")),
-            "{errors:?}"
+            logs.iter()
+                .any(|m| m.contains("failed to load: [old] upgrade failed")),
+            "{logs:?}"
         );
         assert_eq!(std::fs::read(repo.join("config")).unwrap(), config);
 

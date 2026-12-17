@@ -16,7 +16,7 @@ use vykar_types::error::Result;
 use crate::cancel::CancelSlot;
 use crate::messages::UiEvent;
 use crate::progress::BackupStatusTracker;
-use crate::repo_helpers::{DialogPrompt, send_log};
+use crate::repo_helpers::{DialogPrompt, PassphraseRun, find_repo_for_snapshot, send_log};
 use crate::scheduler::{SchedulerState, send_cadence_errors};
 
 use super::WorkerContext;
@@ -125,8 +125,14 @@ impl<'a> OpGuard<'a> {
     /// terminal failure path of an operation).
     pub(super) fn fail(&mut self, msg: impl Into<String>) {
         let msg = msg.into();
-        send_log(self.ui_tx, msg.clone());
-        self.failed = Some(msg);
+        self.fail_with_status(msg.clone(), msg);
+    }
+
+    /// [`OpGuard::fail`] with a short `status` for the status bar; the log
+    /// gets the full `msg`.
+    pub(super) fn fail_with_status(&mut self, msg: impl Into<String>, status: impl Into<String>) {
+        send_log(self.ui_tx, msg);
+        self.failed = Some(status.into());
     }
 }
 
@@ -191,9 +197,100 @@ pub(super) fn select_repo_or_fail<'r>(
     }
 }
 
-/// Logged when the user dismisses a passphrase prompt mid-operation. One
-/// constant so the four conventional handlers cannot drift apart.
-const PASSPHRASE_CANCELLED: &str = "passphrase prompt canceled; skipping.";
+/// Log a dismissed passphrase prompt: the user's choice, not a failure.
+pub(super) fn log_prompt_canceled(ui_tx: &Sender<UiEvent>, repo_name: &str) {
+    send_log(
+        ui_tx,
+        format!("[{repo_name}] passphrase prompt canceled; skipping."),
+    );
+}
+
+/// Per-repository failures of an operation over several repositories,
+/// reported once at the end, so a partial failure shows one red status naming
+/// the failed repositories.
+#[derive(Default)]
+pub(super) struct RepoFailures(Vec<(String, String)>);
+
+impl RepoFailures {
+    pub(super) fn push(&mut self, repo_name: impl Into<String>, reason: impl Into<String>) {
+        self.0.push((repo_name.into(), reason.into()));
+    }
+
+    pub(super) fn count(&self) -> usize {
+        self.0.len()
+    }
+
+    /// `[name] reason; …`, or `None` when nothing failed.
+    pub(super) fn detail(&self) -> Option<String> {
+        (!self.0.is_empty()).then(|| {
+            self.0
+                .iter()
+                .map(|(name, reason)| format!("[{name}] {reason}"))
+                .collect::<Vec<_>>()
+                .join("; ")
+        })
+    }
+}
+
+/// The outcome arms shared by [`with_open_repo_op`] and
+/// [`with_hooked_repo_op`]: a dismissed prompt or a hook skip is logged, any
+/// other error fails the guard. `Err` carries a short reason.
+fn finish_repo_op<T>(
+    guard: &mut OpGuard<'_>,
+    repo_name: &str,
+    command_name: &str,
+    outcome: OpsResult<T>,
+) -> std::result::Result<T, String> {
+    match outcome {
+        Ok(value) => Ok(value),
+        Err(OpsError::Skipped(r)) if r.kind == SkipKind::PassphrasePromptCanceled => {
+            log_prompt_canceled(guard.ui_tx, repo_name);
+            Err("passphrase required".to_string())
+        }
+        Err(OpsError::Skipped(reason)) => {
+            send_log(
+                guard.ui_tx,
+                format!("[{repo_name}] {command_name} skipped: {reason}"),
+            );
+            Err(reason.message)
+        }
+        Err(e) => {
+            guard.fail(format!("[{repo_name}] {command_name} failed: {e}"));
+            Err(e.to_string())
+        }
+    }
+}
+
+/// [`find_repo_for_snapshot`] under `guard`, for restore and snapshot
+/// contents: a dismissed prompt is logged, a failure fails the guard. `Err`
+/// carries the reason for the caller's result event.
+pub(super) fn open_snapshot_repo<'r>(
+    guard: &mut OpGuard<'_>,
+    repos: &'r [ResolvedRepo],
+    service: &mut AppService,
+    repo_name: &str,
+    snapshot: &str,
+    cancel: &CancelToken,
+) -> std::result::Result<(&'r ResolvedRepo, Repo), String> {
+    match find_repo_for_snapshot(
+        repos,
+        repo_name,
+        snapshot,
+        service,
+        OpenOptions::new(),
+        cancel,
+    ) {
+        Ok(PassphraseRun::Ran(opened)) => Ok(opened),
+        Ok(PassphraseRun::Canceled) => {
+            log_prompt_canceled(guard.ui_tx, repo_name);
+            Err("Passphrase required".to_string())
+        }
+        Err(e) => {
+            guard.fail(format!("Failed to resolve snapshot: {e}"));
+            Err(e.to_string())
+        }
+    }
+}
 
 /// Guard + repo-select + open scaffold shared by the conventional worker
 /// handlers (delete, diff, find); prune uses [`with_hooked_repo_op`]. The
@@ -242,20 +339,7 @@ pub(super) fn with_open_repo_op<T>(
     let outcome = pass
         .open::<OpsError>(OpenOptions::new(), &cancel)
         .and_then(|mut r| run(repo, &mut r, &cancel).map_err(OpsError::from));
-
-    match outcome {
-        Ok(value) => Ok(value),
-        // A dismissed prompt is the user's choice, not a failure: log it and
-        // leave the status bar clean.
-        Err(OpsError::Skipped(r)) if r.kind == SkipKind::PassphrasePromptCanceled => {
-            send_log(&ctx.ui_tx, format!("[{repo_name}] {PASSPHRASE_CANCELLED}"));
-            Err("passphrase required".to_string())
-        }
-        Err(e) => {
-            guard.fail(format!("[{repo_name}] {label} failed: {e}"));
-            Err(e.to_string())
-        }
-    }
+    finish_repo_op(&mut guard, repo_name, label, outcome)
 }
 
 /// [`with_open_repo_op`] for a hookable command: the repo-level hooks for
@@ -296,25 +380,7 @@ pub(super) fn with_hooked_repo_op<T>(
             run(repo, &mut r, &cancel).map_err(OpsError::from)
         },
     );
-
-    match outcome {
-        Ok(value) => Ok(value),
-        Err(OpsError::Skipped(r)) if r.kind == SkipKind::PassphrasePromptCanceled => {
-            send_log(ui_tx, format!("[{repo_name}] {PASSPHRASE_CANCELLED}"));
-            Err("passphrase required".to_string())
-        }
-        Err(OpsError::Skipped(reason)) => {
-            send_log(
-                ui_tx,
-                format!("[{repo_name}] {command_name} skipped: {reason}"),
-            );
-            Err(reason.message)
-        }
-        Err(e) => {
-            guard.fail(format!("[{repo_name}] {command_name} failed: {e}"));
-            Err(e.to_string())
-        }
-    }
+    finish_repo_op(&mut guard, repo_name, command_name, outcome)
 }
 
 /// Backup of `sources` with progress in the status bar, through the app
@@ -466,10 +532,7 @@ mod tests {
         let schedule = config::ScheduleConfig {
             enabled: true,
             every: Some("1h".into()),
-            cron: None,
-            on_startup: false,
-            jitter_seconds: 0,
-            passphrase_prompt_timeout_seconds: 300,
+            ..Default::default()
         };
         let past = SystemTime::now() - std::time::Duration::from_secs(2 * 3600);
         assert!(

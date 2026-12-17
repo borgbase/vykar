@@ -7,7 +7,6 @@ use crate::view_models::send_structured_data;
 use vykar_core::config::ResolvedRepo;
 use vykar_core::config::edit::{self as config_edit, ConfigEdit, EditableConfig};
 use vykar_core::{repo::sessions, storage};
-use vykar_types::error::Result;
 
 use super::WorkerContext;
 use super::shared::select_repo_or_log;
@@ -30,8 +29,7 @@ pub(super) fn handle_open_config_file(ctx: &WorkerContext) {
 }
 
 pub(super) fn handle_reload_config(ctx: &mut WorkerContext) {
-    let config_path = dunce::canonicalize(ctx.runtime.source.path())
-        .unwrap_or_else(|_| ctx.runtime.source.path().to_path_buf());
+    let config_path = ctx.runtime.source.path().to_path_buf();
     apply_config(ctx, config_path, false, ApplyScope::Full);
 }
 
@@ -238,37 +236,6 @@ pub(super) fn cleanup_tmp(ctx: &WorkerContext, path: &Path) {
 /// "Clear sessions": the lock files vykar 0.24 or an interrupted upgrade
 /// left under `locks/`, then every session marker (the user confirmed).
 pub(super) fn handle_clear_repo_sessions(ctx: &mut WorkerContext, repo_name: String) {
-    handle_repo_recovery_action(ctx, repo_name, "sessions", |storage| {
-        let locks = sessions::clear_legacy_locks(storage)?;
-        // The lock files are gone whatever happens to the markers: say so
-        // in the failure too.
-        let removed = sessions::clear_all_sessions(storage).map_err(|e| {
-            if locks > 0 {
-                vykar_types::error::VykarError::Other(format!(
-                    "{e} ({locks} leftover lock file(s) were removed)"
-                ))
-            } else {
-                e
-            }
-        })?;
-        let mut msg = format!("cleared {removed} session file(s)");
-        if locks > 0 {
-            msg.push_str(&format!(", {locks} leftover lock file(s)"));
-        }
-        Ok(msg)
-    });
-}
-
-/// Run `action` on `repo_name`'s storage and log its outcome: the text it
-/// returns, or the failure of `action_label`.
-fn handle_repo_recovery_action<F>(
-    ctx: &mut WorkerContext,
-    repo_name: String,
-    action_label: &str,
-    action: F,
-) where
-    F: FnOnce(&dyn vykar_core::storage::StorageBackend) -> Result<String>,
-{
     let repo = match select_repo_or_log(ctx, &ctx.runtime.repos, &repo_name) {
         Some(r) => r,
         None => return,
@@ -288,8 +255,28 @@ fn handle_repo_recovery_action<F>(
             return;
         }
     };
+    let storage = backend.as_ref();
 
-    match action(backend.as_ref()) {
+    let outcome = sessions::clear_legacy_locks(storage).and_then(|locks| {
+        // The lock files are gone whatever happens to the markers: say so
+        // in the failure too.
+        let removed = sessions::clear_all_sessions(storage).map_err(|e| {
+            if locks > 0 {
+                vykar_types::error::VykarError::Other(format!(
+                    "{e} ({locks} leftover lock file(s) were removed)"
+                ))
+            } else {
+                e
+            }
+        })?;
+        let mut msg = format!("cleared {removed} session file(s)");
+        if locks > 0 {
+            msg.push_str(&format!(", {locks} leftover lock file(s)"));
+        }
+        Ok(msg)
+    });
+
+    match outcome {
         Ok(done) => {
             send_log(&ctx.ui_tx, format!("[{repo_name}] {done}."));
             let _ = ctx
@@ -299,7 +286,7 @@ fn handle_repo_recovery_action<F>(
         Err(e) => {
             send_log(
                 &ctx.ui_tx,
-                format!("[{repo_name}] clear {action_label} failed: {e}"),
+                format!("[{repo_name}] clear sessions failed: {e}"),
             );
         }
     }
@@ -336,7 +323,7 @@ pub(super) fn apply_config(
         ctx.upgrade_offer_closed.clear();
     }
 
-    let canonical = dunce::canonicalize(&config_path).unwrap_or_else(|_| config_path.clone());
+    let canonical = config_helpers::canonical_path(&config_path);
     ctx.config_display_path = canonical.clone();
     super::rebuild_scheduler_state(ctx, false);
     send_structured_data(&ctx.ui_tx, &ctx.runtime.repos);
@@ -369,7 +356,9 @@ mod tests {
     };
 
     use super::super::repo_setup::needs_upgrade_card;
-    use super::super::test_support::{Harness, harness, snapshot_harness};
+    use super::super::test_support::{
+        Harness, config_path, fetch_queued, harness, no_tmp_file, single, snapshot_harness,
+    };
     use super::*;
 
     const BASE: &str = "# top comment\n\
@@ -392,16 +381,8 @@ mod tests {
         })
     }
 
-    fn config_path(h: &Harness) -> PathBuf {
-        h.tmp.path().join("config.yaml")
-    }
-
     fn read(h: &Harness) -> String {
         std::fs::read_to_string(config_path(h)).unwrap()
-    }
-
-    fn no_tmp_file(h: &Harness) -> bool {
-        !h.tmp.path().join("config.yaml.tmp").exists()
     }
 
     fn events(h: &Harness) -> Vec<UiEvent> {
@@ -410,15 +391,10 @@ mod tests {
 
     /// The single ConfigEditResult among `events`.
     fn edit_result(events: &[UiEvent]) -> (FormId, Option<String>) {
-        let results: Vec<_> = events
-            .iter()
-            .filter_map(|e| match e {
-                UiEvent::ConfigEditResult { form, error } => Some((*form, error.clone())),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(results.len(), 1, "results: {results:?}");
-        results.into_iter().next().unwrap()
+        single(events.iter(), |e| match e {
+            UiEvent::ConfigEditResult { form, error } => Some((*form, error.clone())),
+            _ => None,
+        })
     }
 
     fn forms_revisions(events: &[UiEvent]) -> Vec<u64> {
@@ -436,12 +412,6 @@ mod tests {
             .iter()
             .filter(|e| matches!(e, UiEvent::ConfigText(_)))
             .count()
-    }
-
-    fn fetch_queued(h: &Harness) -> bool {
-        h.app_rx
-            .try_iter()
-            .any(|c| matches!(c, AppCommand::FetchAllRepoInfo { .. }))
     }
 
     fn logs(events: &[UiEvent]) -> Vec<String> {
@@ -734,9 +704,9 @@ sources:
             })
             .unwrap();
         assert_eq!(brief, "per-repo");
-        assert_eq!(schedules.get("nas").unwrap().as_str(), "1h");
+        assert_eq!(schedules.get("nas").unwrap().as_str(), "Every hour");
         assert_eq!(schedules.get("usb").unwrap().as_str(), "Off");
-        assert_eq!(schedules.get("archive").unwrap().as_str(), "12h");
+        assert_eq!(schedules.get("archive").unwrap().as_str(), "Every 12 hours");
     }
 
     #[test]
@@ -768,13 +738,13 @@ sources:
                     repo_schedules,
                     ..
                 } => {
-                    assert_eq!(repo_schedules.get("nas").unwrap().as_str(), "2h");
+                    assert_eq!(repo_schedules.get("nas").unwrap().as_str(), "Every 2 hours");
                     Some(schedule_brief.as_str())
                 }
                 _ => None,
             })
             .collect();
-        assert_eq!(briefs, ["2h"]);
+        assert_eq!(briefs, ["Every 2 hours"]);
         assert!(!fetch_queued(&h));
     }
 
@@ -1099,8 +1069,8 @@ sources:
         events
             .iter()
             .filter_map(|e| match e {
-                UiEvent::SourceModelData { labels, .. } => {
-                    Some(labels.iter().map(|l| l.to_string()).collect())
+                UiEvent::SourceModelData { items } => {
+                    Some(items.iter().map(|i| i.label.to_string()).collect())
                 }
                 _ => None,
             })
@@ -1230,7 +1200,7 @@ sources:
             FormId::Sources,
             rev,
         );
-        assert_eq!(error, format!("{path}/ is listed twice."));
+        assert_eq!(error, format!("{path}/ is already in the list."));
     }
 
     #[test]

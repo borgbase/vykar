@@ -1,17 +1,14 @@
 use crossbeam_channel::Sender;
 use vykar_core::app::views::SnapshotRowView;
 use vykar_core::commands::list;
-use vykar_core::repo::OpenOptions;
 
 use crate::messages::{SnapshotRowData, UiEvent};
-use crate::repo_helpers::{
-    PassphraseRun, find_repo_for_snapshot, run_with_passphrase, select_repos, send_log,
-};
+use crate::repo_helpers::{PassphraseRun, run_with_passphrase, send_log};
 
 use super::WorkerContext;
-use super::shared::OpGuard;
+use super::shared::{OpGuard, log_prompt_canceled, open_snapshot_repo, select_repo_or_fail};
 
-pub(super) fn handle_refresh_snapshots(ctx: &mut WorkerContext, repo_selector: String) {
+pub(super) fn handle_refresh_snapshots(ctx: &mut WorkerContext, repo_name: String) {
     let mut guard = OpGuard::ui(
         &ctx.ui_tx,
         &ctx.cancel_requested,
@@ -19,92 +16,48 @@ pub(super) fn handle_refresh_snapshots(ctx: &mut WorkerContext, repo_selector: S
         "Loading snapshots…",
     );
 
-    let repos_to_scan = match select_repos(&ctx.runtime.repos, &repo_selector) {
-        Ok(repos) => repos,
-        Err(e) => {
-            guard.fail(format!("Failed to select repository: {e}"));
-            return;
-        }
+    let Some(repo) = select_repo_or_fail(&mut guard, &ctx.runtime.repos, &repo_name) else {
+        return;
     };
 
-    let mut data = Vec::new();
-    // Aggregate per-repo failures into a single `guard.fail` after the loop so a
-    // partial failure yields "N of M refreshed; [X] failed: …" rather than a
-    // misleading all-red status when only some repos failed.
-    let total = repos_to_scan.len();
-    let mut failures: Vec<(String, String)> = Vec::new();
-
-    for repo in repos_to_scan {
-        if ctx.cancel_requested.is_cancelled() {
-            break;
-        }
-        let repo_name = repo.label_or_url().to_string();
-        let outcome = run_with_passphrase(&mut ctx.service, repo, |pass| {
-            list::list_snapshots_with_stats(&repo.config, pass)
-        });
-
-        let listing = match outcome {
-            Ok(PassphraseRun::Ran(listing)) => listing,
-            Ok(PassphraseRun::Canceled) => {
-                send_log(
-                    &ctx.ui_tx,
-                    format!("[{repo_name}] passphrase prompt canceled; skipping."),
-                );
-                continue;
-            }
-            Err(e) => {
-                send_log(
-                    &ctx.ui_tx,
-                    format!("[{repo_name}] snapshot listing failed: {e}"),
-                );
-                failures.push((repo_name.clone(), format!("{e}")));
-                continue;
-            }
-        };
-
-        // Say so rather than rendering a silently short snapshot table.
-        if let Some(msg) = vykar_core::repo::snapshot_cache::describe_skipped(&listing.hidden) {
-            send_log(&ctx.ui_tx, format!("[{repo_name}] {msg}"));
-        }
-
-        let mut snapshots = listing.snapshots;
-        snapshots.sort_by_key(|(s, _)| s.time);
-        for (s, stats) in snapshots {
-            let row = SnapshotRowView::new(&s, stats.as_ref());
-            data.push(SnapshotRowData {
-                id: row.id.into(),
-                hostname: row.hostname.into(),
-                time_str: row.time.into(),
-                label: row.label.into(),
-                files: row.files.into(),
-                size: row.size.into(),
-                added: row.added.into(),
-                nfiles: row.nfiles,
-                size_bytes: row.size_bytes,
-                added_bytes: row.added_bytes,
-                time_epoch: row.time_epoch,
-                repo_name: repo_name.clone().into(),
-            });
-        }
-    }
-
-    if !failures.is_empty() {
-        let detail = failures
-            .iter()
-            .map(|(name, reason)| format!("[{name}] {reason}"))
-            .collect::<Vec<_>>()
-            .join("; ");
-        let refreshed = total.saturating_sub(failures.len());
-        guard.fail(format!(
-            "{refreshed} of {total} repositories refreshed; {} failed: {detail}",
-            failures.len()
-        ));
-    }
-
-    let _ = ctx.ui_tx.send(UiEvent::SnapshotTableData {
-        repo_selector,
-        data,
+    let outcome = run_with_passphrase(&mut ctx.service, repo, |pass| {
+        list::list_snapshots_with_stats(&repo.config, pass)
     });
+
+    let mut data = Vec::new();
+    match outcome {
+        Ok(PassphraseRun::Ran(listing)) => {
+            // Say so rather than rendering a silently short snapshot table.
+            if let Some(msg) = vykar_core::repo::snapshot_cache::describe_skipped(&listing.hidden) {
+                send_log(&ctx.ui_tx, format!("[{repo_name}] {msg}"));
+            }
+            let mut snapshots = listing.snapshots;
+            snapshots.sort_by_key(|(s, _)| s.time);
+            for (s, stats) in snapshots {
+                let row = SnapshotRowView::new(&s, stats.as_ref());
+                data.push(SnapshotRowData {
+                    id: row.id.into(),
+                    hostname: row.hostname.into(),
+                    time_str: row.time.into(),
+                    label: row.label.into(),
+                    files: row.files.into(),
+                    size: row.size.into(),
+                    added: row.added.into(),
+                    nfiles: row.nfiles,
+                    size_bytes: row.size_bytes,
+                    added_bytes: row.added_bytes,
+                    time_epoch: row.time_epoch,
+                    repo_name: repo_name.clone().into(),
+                });
+            }
+        }
+        Ok(PassphraseRun::Canceled) => log_prompt_canceled(&ctx.ui_tx, &repo_name),
+        Err(e) => guard.fail(format!("[{repo_name}] snapshot listing failed: {e}")),
+    }
+
+    let _ = ctx
+        .ui_tx
+        .send(UiEvent::SnapshotTableData { repo_name, data });
 }
 
 pub(super) fn handle_fetch_snapshot_contents(
@@ -122,66 +75,49 @@ pub(super) fn handle_fetch_snapshot_contents(
     // start.
     let cancel = ctx.cancel_requested.current();
 
-    match find_repo_for_snapshot(
+    let (repo, mut handle) = match open_snapshot_repo(
+        &mut guard,
         &ctx.runtime.repos,
+        &mut ctx.service,
         &repo_name,
         &snapshot_name,
-        &mut ctx.service,
-        OpenOptions::new(),
         &cancel,
     ) {
-        Ok(PassphraseRun::Ran((repo, mut handle))) => {
-            let mut items = Vec::new();
-            let listed = list::for_each_listed_item_on_repo(
-                &mut handle,
-                &snapshot_name,
-                None,
-                &cancel,
-                |item| {
-                    items.push(item);
-                    Ok(())
-                },
-            );
-            match listed {
-                Ok(source_paths) => {
-                    send_log(
-                        &ctx.ui_tx,
-                        format!(
-                            "Loaded {} item(s) from snapshot {} in [{}]",
-                            items.len(),
-                            snapshot_name,
-                            repo.label_or_url()
-                        ),
-                    );
-
-                    let _ = ctx.ui_tx.send(UiEvent::SnapshotContentsData {
-                        repo_name: repo_name.clone(),
-                        snapshot_name: snapshot_name.clone(),
-                        items,
-                        source_paths,
-                        error: None,
-                    });
-                }
-                Err(e) => {
-                    guard.fail(format!("Failed to load snapshot items: {e}"));
-                    send_contents_error(&ctx.ui_tx, repo_name, snapshot_name, e.to_string());
-                }
-            }
+        Ok(opened) => opened,
+        Err(message) => {
+            send_contents_error(&ctx.ui_tx, repo_name, snapshot_name, message);
+            return;
         }
-        Ok(PassphraseRun::Canceled) => {
+    };
+
+    let mut items = Vec::new();
+    let listed =
+        list::for_each_listed_item_on_repo(&mut handle, &snapshot_name, None, &cancel, |item| {
+            items.push(item);
+            Ok(())
+        });
+    match listed {
+        Ok(source_paths) => {
             send_log(
                 &ctx.ui_tx,
-                format!("[{repo_name}] passphrase prompt canceled; skipping."),
+                format!(
+                    "Loaded {} item(s) from snapshot {} in [{}]",
+                    items.len(),
+                    snapshot_name,
+                    repo.label_or_url()
+                ),
             );
-            send_contents_error(
-                &ctx.ui_tx,
+
+            let _ = ctx.ui_tx.send(UiEvent::SnapshotContentsData {
                 repo_name,
                 snapshot_name,
-                "Passphrase required".to_string(),
-            );
+                items,
+                source_paths,
+                error: None,
+            });
         }
         Err(e) => {
-            guard.fail(format!("Failed to resolve snapshot: {e}"));
+            guard.fail(format!("Failed to load snapshot items: {e}"));
             send_contents_error(&ctx.ui_tx, repo_name, snapshot_name, e.to_string());
         }
     }
@@ -205,44 +141,15 @@ fn send_contents_error(
 
 #[cfg(test)]
 mod tests {
-    use vykar_core::commands::init;
-
-    use super::super::test_support::{Harness, harness, snapshot_harness, yaml_str};
+    use super::super::test_support::{initialized_harness, snapshot_harness};
     use super::*;
-
-    /// A worker over an initialized repo `nas` (AES-256-GCM, the test
-    /// passphrase in its config) with one source.
-    fn initialized_harness() -> Harness {
-        let h = harness(|tmp| {
-            let source = tmp.join("source");
-            std::fs::create_dir_all(&source).unwrap();
-            format!(
-                "repositories:\n  - url: {}\n    label: nas\n\
-                 encryption:\n  mode: aes256gcm\n  passphrase: {}\n\
-                 cache_dir: {}\n\
-                 sources:\n  - path: {}\n    label: src\n",
-                yaml_str(&tmp.join("repo").display().to_string()),
-                yaml_str(vykar_core::testing::TEST_PASSPHRASE),
-                yaml_str(&tmp.join("cache").display().to_string()),
-                yaml_str(&source.display().to_string()),
-            )
-        });
-        vykar_core::testing::with_cheap_kdf(|| {
-            init::run(
-                &h.ctx.runtime.repos.first().unwrap().config,
-                vykar_core::testing::TEST_PASSPHRASE,
-            )
-        })
-        .unwrap();
-        h
-    }
 
     /// A failed contents fetch reaches the restore window as an error event
     /// (instead of leaving it on "Loading contents…"), and the footer still
     /// gets its error.
     #[test]
     fn contents_fetch_failure_reaches_the_restore_window() {
-        let mut h = initialized_harness();
+        let mut h = initialized_harness(|_| String::new());
 
         handle_fetch_snapshot_contents(&mut h.ctx, "nas".into(), "deadbeef".into());
 

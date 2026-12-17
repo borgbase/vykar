@@ -1,5 +1,6 @@
-import { PageTitle, SectionCard, Style } from "../components/style.slint";
-import { VerticalBox, CheckBox } from "std-widgets.slint";
+import { PageTitle, SectionCard, Style, Hint, PageFrame } from "../components/style.slint";
+import { Page, Pages } from "../components/types.slint";
+import { CheckBox } from "std-widgets.slint";
 
 export component SettingsPage inherits Rectangle {
     in-out property <bool> start_at_login;
@@ -9,10 +10,8 @@ export component SettingsPage inherits Rectangle {
     callback start_at_login_toggled(bool);
     callback start_in_background_toggled(bool);
 
-    VerticalBox {
-        padding: Style.page_padding;
-        spacing: Style.section_gap;
-        PageTitle { text: "App settings"; }
+    PageFrame {
+        PageTitle { text: Pages.name(Page.settings); }
         Text { text: "Changes take effect immediately."; color: Style.secondary; }
         SectionCard {
             title: "Startup";
@@ -29,10 +28,8 @@ export component SettingsPage inherits Rectangle {
                 enabled: root.start_in_background_enabled;
                 toggled => { root.start_in_background_toggled(self.checked); }
             }
-            if root.start_at_login: Text {
+            if root.start_at_login: Hint {
                 text: "Starting at login always opens Vykar in the background.";
-                color: Style.secondary;
-                wrap: word-wrap;
             }
         }
         Rectangle { vertical-stretch: 1; }

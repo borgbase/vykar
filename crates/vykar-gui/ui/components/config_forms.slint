@@ -1,4 +1,12 @@
-import { ConfigOverride } from "types.slint";
+// An entry with its own retention or schedule (Overridden by).
+export struct ConfigOverride {
+    detail: string,
+    name: string,
+    // What the link navigates by: the resolved name, which can differ from
+    // the raw config text in name (~ expanded, ${…} substituted).
+    target: string,
+    is_source: bool,
+}
 
 export struct ReviewRow {
     label: string,
@@ -85,15 +93,28 @@ export struct SourceRepoChoice {
 // State of the config form pages. Each form is a values struct that widgets
 // bind field by field with <=>, plus the baseline its dirty state compares to.
 export global FormState {
+    // An override is dirty when inheritance changed, or its own value did while it does not inherit.
+    pure function override_dirty(inherit: bool, saved_inherit: bool, value_changed: bool) -> bool {
+        return inherit != saved_inherit || (!inherit && value_changed);
+    }
+    // Source 1 stores a passphrase, 2 runs a command.
+    pure function passphrase_dirty(source: int, saved_source: int, passphrase_changed: bool, passcommand_changed: bool) -> bool {
+        return source != saved_source || (source == 1 && passphrase_changed) || (source == 2 && passcommand_changed);
+    }
+    public pure function no_retention_rules(v: RetentionValues) -> bool {
+        return !v.last_on && !v.hourly_on && !v.daily_on && !v.weekly_on && !v.monthly_on && !v.yearly_on
+            && v.keep_within == "";
+    }
+
     in-out property <RetentionOverride> sf_retention;
-    out property <bool> sf_retention_dirty: root.sf_retention.inherit != root.sf_retention.saved_inherit
-        || (!root.sf_retention.inherit && root.sf_retention.value != root.sf_retention.baseline);
+    out property <bool> sf_retention_dirty: root.override_dirty(root.sf_retention.inherit, root.sf_retention.saved_inherit,
+        root.sf_retention.value != root.sf_retention.baseline);
     in-out property <RetentionOverride> rs_retention;
-    out property <bool> rs_retention_dirty: root.rs_retention.inherit != root.rs_retention.saved_inherit
-        || (!root.rs_retention.inherit && root.rs_retention.value != root.rs_retention.baseline);
+    out property <bool> rs_retention_dirty: root.override_dirty(root.rs_retention.inherit, root.rs_retention.saved_inherit,
+        root.rs_retention.value != root.rs_retention.baseline);
     in-out property <ScheduleOverride> rs_schedule;
-    out property <bool> rs_schedule_dirty: root.rs_schedule.inherit != root.rs_schedule.saved_inherit
-        || (!root.rs_schedule.inherit && root.rs_schedule.value != root.rs_schedule.baseline);
+    out property <bool> rs_schedule_dirty: root.override_dirty(root.rs_schedule.inherit, root.rs_schedule.saved_inherit,
+        root.rs_schedule.value != root.rs_schedule.baseline);
     in-out property <bool> saved;
     in-out property <bool> loaded;          // false until the first ConfigForms
     in-out property <string> unavailable;   // non-empty: parse/read failure
@@ -116,9 +137,8 @@ export global FormState {
     in-out property <string> default_passphrase;
     in-out property <string> default_passcommand;
     in-out property <string> default_passcommand_baseline;
-    out property <bool> default_passphrase_dirty: root.default_passphrase_source != root.saved_passphrase_source
-        || (root.default_passphrase_source == 1 && root.default_passphrase != "")
-        || (root.default_passphrase_source == 2 && root.default_passcommand != root.default_passcommand_baseline);
+    out property <bool> default_passphrase_dirty: root.passphrase_dirty(root.default_passphrase_source, root.saved_passphrase_source,
+        root.default_passphrase != "", root.default_passcommand != root.default_passcommand_baseline);
     out property <bool> defaults_dirty: root.loaded && root.unavailable == "" && (root.default_passphrase_dirty
         || root.default_lists_dirty || root.defaults != root.defaults_baseline);
     in-out property <[ConfigOverride]> source_overrides;
@@ -193,9 +213,8 @@ export global FormState {
     in-out property <RepoSettingsValues> repo_settings;
     in-out property <RepoSettingsValues> repo_settings_baseline;
     out property <bool> rs_passphrase_dirty: root.repo_settings.enc_inherit != root.repo_settings_baseline.enc_inherit
-        || root.repo_settings.enc_source != root.repo_settings_baseline.enc_source
-        || (root.repo_settings.enc_source == 1 && root.rs_passphrase != root.rs_passphrase_baseline)
-        || (root.repo_settings.enc_source == 2 && root.rs_passcommand != root.rs_passcommand_baseline);
+        || root.passphrase_dirty(root.repo_settings.enc_source, root.repo_settings_baseline.enc_source,
+            root.rs_passphrase != root.rs_passphrase_baseline, root.rs_passcommand != root.rs_passcommand_baseline);
     out property <bool> rs_compression_dirty: root.repo_settings.comp_inherit != root.repo_settings_baseline.comp_inherit
         || root.repo_settings.comp_algorithm != root.repo_settings_baseline.comp_algorithm
         || root.repo_settings.comp_level != root.repo_settings_baseline.comp_level;

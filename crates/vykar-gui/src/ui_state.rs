@@ -1,17 +1,19 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use slint::{ComponentHandle, Model, ModelRc, SharedString, StandardListViewItem, VecModel};
 
-use vykar_core::config::edit::NewRepository;
+use vykar_core::config::edit::{EditableConfig, NewRepository};
 
+use crate::controllers::navigation;
 use crate::messages::{
     FormsData, RepoInfoData, SnapshotRowData, SnapshotSelection, SourceInfoData,
 };
 use crate::state;
-use crate::view_models::{build_repo_source_model, repo_card};
-use crate::{AppData, MainWindow, Page, RepoInfo, SourceInfo, source_form, source_page};
+use crate::view_models::{build_repo_source_model, cmp_column, repo_card, table_row};
+use crate::{MainWindow, Page, RepoInfo, SourceInfo, repo_settings, source_form, source_page};
 
 /// Glyph prefixed onto the ID cell when a snapshot row is selected.
 const SELECTED_PREFIX: &str = "● ";
@@ -26,16 +28,17 @@ pub(crate) struct SelectedSnapshot {
     pub snapshot_id: String,
 }
 
-pub(crate) struct UiState {
+struct UiState {
     snapshot_data: Vec<SnapshotRowData>,
     snapshot_selection: SnapshotSelection,
     observations: HashMap<String, Option<HashMap<String, chrono::DateTime<chrono::Utc>>>>,
     source_cache: Vec<SourceInfoData>,
     pending_repo_name: Option<String>,
+    /// The active config file, for GUI state persistence.
+    config_path: String,
     last_gui_state: Option<state::GuiState>,
     snapshot_rows: Rc<VecModel<ModelRc<StandardListViewItem>>>,
     recent_snapshot_rows: Rc<VecModel<crate::RecentSnapshot>>,
-    repo_labels: Rc<VecModel<SharedString>>,
     repo_model: Rc<VecModel<RepoInfo>>,
     repo_schedules: HashMap<String, SharedString>,
     source_model: Rc<VecModel<SourceInfo>>,
@@ -47,22 +50,14 @@ pub(crate) struct UiState {
     selected_source: Option<String>,
     /// The last ConfigForms; the form pages were seeded from it.
     forms: Option<FormsData>,
-    /// (forms revision, repository name) the Settings page was last seeded for.
-    repo_form_key: Option<(u64, Option<String>)>,
-    /// The repository a pending "Remove from configuration" removes.
-    removing_repo: Option<String>,
+    /// The key the Settings page was last seeded for.
+    repo_form_key: Option<FormKey>,
     /// The source form as it is being edited.
     source_form: Option<source_form::Live>,
-    /// The source label a pending "Remove source" removes.
-    removing_source: Option<String>,
-    /// The source label a pending source form save edits.
-    saving_source: Option<String>,
-    /// The repository a pending Settings save edits.
-    saving_repo: Option<String>,
+    /// What each in-flight config edit is about, until its result arrives.
+    pending: HashMap<Pending, String>,
     /// The Add source step's folder list.
     new_sources: Vec<String>,
-    /// The label a pending Add source save adds.
-    adding_source: Option<String>,
     /// The entry the setup flow's location step checked.
     setup_repo: Option<NewRepository>,
     /// True until the first ConfigForms decided whether the wizard opens.
@@ -70,17 +65,21 @@ pub(crate) struct UiState {
 }
 
 impl UiState {
-    fn new(pending_repo_name: Option<String>, selected_source: Option<String>) -> Self {
+    fn new(
+        pending_repo_name: Option<String>,
+        selected_source: Option<String>,
+        config_path: String,
+    ) -> Self {
         Self {
             snapshot_data: Vec::new(),
             snapshot_selection: SnapshotSelection::default(),
             observations: HashMap::new(),
             source_cache: Vec::new(),
             pending_repo_name,
+            config_path,
             last_gui_state: None,
             snapshot_rows: Rc::new(VecModel::default()),
             recent_snapshot_rows: Rc::new(VecModel::default()),
-            repo_labels: Rc::new(VecModel::default()),
             repo_model: Rc::new(VecModel::default()),
             repo_schedules: HashMap::new(),
             source_model: Rc::new(VecModel::default()),
@@ -90,13 +89,9 @@ impl UiState {
             selected_source,
             forms: None,
             repo_form_key: None,
-            removing_repo: None,
             source_form: None,
-            removing_source: None,
-            saving_source: None,
-            saving_repo: None,
+            pending: HashMap::new(),
             new_sources: Vec::new(),
-            adding_source: None,
             setup_repo: None,
             auto_open_pending: true,
         }
@@ -140,10 +135,10 @@ impl UiState {
     }
 
     fn schedule_for(&self, name: &str) -> SharedString {
-        let Some(brief) = self.repo_schedules.get(name) else {
-            return "—".into();
-        };
-        crate::config_forms::display_schedule(brief.as_str())
+        self.repo_schedules
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| "—".into())
     }
 
     // Schedule-only edits do not re-probe repositories. Refresh existing cards
@@ -166,15 +161,17 @@ impl UiState {
         ui.set_source_model(ModelRc::from(self.source_model.clone()));
         ui.set_repo_source_model(ModelRc::from(self.repo_source_model.clone()));
         ui.set_source_nav_model(ModelRc::from(self.source_nav.clone()));
-        ui.global::<AppData>()
-            .set_repo_labels(ModelRc::from(self.repo_labels.clone()));
     }
 
     /// Rebuild the sidebar's source list from the last resolved list and the
     /// last ConfigForms. Returns the rows, whether they are the raw ones and
     /// the selected label's index in them (-1 when absent).
+    fn editable_config(&self) -> Option<&EditableConfig> {
+        self.forms.as_ref().and_then(|f| f.config.as_ref().ok())
+    }
+
     fn rebuild_source_nav(&mut self) -> (Vec<SourceInfo>, bool, i32) {
-        let raw = self.forms.as_ref().and_then(|f| f.config.as_ref().ok());
+        let raw = self.editable_config();
         let (items, unresolved) = source_page::nav_sources(&self.source_cache, raw);
         self.source_nav_labels = items.iter().map(|d| d.label.to_string()).collect();
         let index =
@@ -194,8 +191,7 @@ impl UiState {
             .iter()
             .map(|d| d.label.to_string())
             .collect();
-        let raw = self.forms.as_ref().and_then(|f| f.config.as_ref().ok());
-        crate::add_sources::existing_labels(&resolved, raw)
+        crate::add_sources::existing_labels(&resolved, self.editable_config())
     }
 
     /// Select the sidebar source at `index`; false when out of range.
@@ -217,8 +213,9 @@ pub(crate) fn install(
     ui: &MainWindow,
     pending_repo_name: Option<String>,
     selected_source: Option<String>,
+    config_path: String,
 ) {
-    let state = UiState::new(pending_repo_name, selected_source);
+    let state = UiState::new(pending_repo_name, selected_source, config_path);
     state.install_models(ui);
     UI_STATE.with(|cell| {
         *cell.borrow_mut() = Some(state);
@@ -270,6 +267,14 @@ pub(crate) fn take_auto_open_pending() -> bool {
     with_state_mut(|state| std::mem::take(&mut state.auto_open_pending))
 }
 
+pub(crate) fn config_path() -> String {
+    with_state(|state| state.config_path.clone())
+}
+
+pub(crate) fn set_config_path(path: String) {
+    with_state_mut(|state| state.config_path = path);
+}
+
 pub(crate) fn set_last_gui_state(gui_state: state::GuiState) {
     with_state_mut(|state| {
         state.last_gui_state = Some(gui_state);
@@ -278,6 +283,56 @@ pub(crate) fn set_last_gui_state(gui_state: state::GuiState) {
 
 pub(crate) fn last_gui_state() -> Option<state::GuiState> {
     with_state(|state| state.last_gui_state.clone())
+}
+
+/// The window's size and selections, for gui_state.json; None while the
+/// window has no usable size.
+pub(crate) fn capture_gui_state(
+    ui: &MainWindow,
+    start_in_background_pref: &AtomicBool,
+) -> Option<state::GuiState> {
+    let win_size = ui.window().size();
+    let scale = ui.window().scale_factor();
+    if win_size.width == 0 || win_size.height == 0 {
+        return None;
+    }
+    if !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "window dimensions are small u32 values; f32 mantissa is sufficient"
+    )]
+    let w = win_size.width as f32 / scale;
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "window dimensions are small u32 values; f32 mantissa is sufficient"
+    )]
+    let h = win_size.height as f32 / scale;
+    if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    let config_path = Some(config_path()).filter(|p| !p.is_empty());
+    // Persist the selected repo by name, not index — survives config reordering
+    // and filtered (failed-to-load) repos. Falls back to any still-pending name
+    // if the model hasn't been populated yet.
+    let last_repo_name = current_repo_name(ui).or_else(pending_repo_name);
+    Some(state::GuiState {
+        config_path,
+        window_width: Some(w),
+        window_height: Some(h),
+        start_in_background: Some(start_in_background_pref.load(Ordering::Relaxed)),
+        last_repo_name,
+        last_source_label: selected_source(),
+    })
+}
+
+/// Capture the GUI state, save it and keep it for the final save at exit.
+pub(crate) fn persist_gui_state(ui: &MainWindow, start_in_background_pref: &AtomicBool) {
+    if let Some(s) = capture_gui_state(ui, start_in_background_pref) {
+        state::save(&s);
+        set_last_gui_state(s);
+    }
 }
 
 pub(crate) fn set_config_forms(data: FormsData) {
@@ -290,23 +345,30 @@ pub(crate) fn with_config_forms<R>(f: impl FnOnce(Option<&FormsData>) -> R) -> R
     with_state(|state| f(state.forms.as_ref()))
 }
 
-pub(crate) fn repo_form_key() -> Option<(u64, Option<String>)> {
+/// [`with_config_forms`] for its parsed config (None before the first
+/// ConfigForms or when it failed to parse).
+pub(crate) fn with_editable_config<R>(f: impl FnOnce(Option<&EditableConfig>) -> R) -> R {
+    with_state(|state| f(state.editable_config()))
+}
+
+/// (forms revision, selected repository name or source label) a form was
+/// seeded for.
+pub(crate) type FormKey = (u64, Option<String>);
+
+/// The key of a form seeded now for `selected`.
+pub(crate) fn form_key(selected: Option<String>) -> FormKey {
+    (config_forms_revision(), selected)
+}
+
+pub(crate) fn repo_form_key() -> Option<FormKey> {
     with_state(|state| state.repo_form_key.clone())
 }
 
-pub(crate) fn set_repo_form_key(key: Option<(u64, Option<String>)>) {
+pub(crate) fn set_repo_form_key(key: Option<FormKey>) {
     with_state_mut(|state| state.repo_form_key = key);
 }
 
-pub(crate) fn set_removing_repo(name: Option<String>) {
-    with_state_mut(|state| state.removing_repo = name);
-}
-
-pub(crate) fn take_removing_repo() -> Option<String> {
-    with_state_mut(|state| state.removing_repo.take())
-}
-
-pub(crate) fn source_form_key() -> Option<(u64, Option<String>)> {
+pub(crate) fn source_form_key() -> Option<FormKey> {
     with_state(|state| state.source_form.as_ref().map(|live| live.key.clone()))
 }
 
@@ -319,49 +381,43 @@ pub(crate) fn with_source_form<R>(f: impl FnOnce(&mut Option<source_form::Live>)
     with_state_mut(|state| f(&mut state.source_form))
 }
 
-pub(crate) fn set_removing_source(label: Option<String>) {
-    with_state_mut(|state| state.removing_source = label);
+/// An in-flight config edit whose subject the result handler needs.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum Pending {
+    /// The repository a "Remove from configuration" removes.
+    RemovingRepo,
+    /// The repository a Settings save edits.
+    SavingRepo,
+    /// The source label a "Remove source" removes.
+    RemovingSource,
+    /// The source label a source form save edits.
+    SavingSource,
+    /// The label an Add source save adds.
+    AddingSource,
 }
 
-pub(crate) fn take_removing_source() -> Option<String> {
-    with_state_mut(|state| state.removing_source.take())
+pub(crate) fn set_pending(slot: Pending, subject: Option<String>) {
+    with_state_mut(|state| match subject {
+        Some(subject) => {
+            state.pending.insert(slot, subject);
+        }
+        None => {
+            state.pending.remove(&slot);
+        }
+    });
 }
 
-pub(crate) fn set_saving_source(label: Option<String>) {
-    with_state_mut(|state| state.saving_source = label);
+pub(crate) fn take_pending(slot: Pending) -> Option<String> {
+    with_state_mut(|state| state.pending.remove(&slot))
 }
 
-pub(crate) fn take_saving_source() -> Option<String> {
-    with_state_mut(|state| state.saving_source.take())
-}
-
-pub(crate) fn saving_source() -> Option<String> {
-    with_state(|state| state.saving_source.clone())
-}
-
-pub(crate) fn set_saving_repo(name: Option<String>) {
-    with_state_mut(|state| state.saving_repo = name);
-}
-
-pub(crate) fn take_saving_repo() -> Option<String> {
-    with_state_mut(|state| state.saving_repo.take())
-}
-
-pub(crate) fn saving_repo() -> Option<String> {
-    with_state(|state| state.saving_repo.clone())
+pub(crate) fn pending(slot: Pending) -> Option<String> {
+    with_state(|state| state.pending.get(&slot).cloned())
 }
 
 /// Labels a new source must not take.
 pub(crate) fn existing_source_labels() -> Vec<String> {
     with_state(|state| state.existing_source_labels())
-}
-
-pub(crate) fn set_adding_source(label: Option<String>) {
-    with_state_mut(|state| state.adding_source = label);
-}
-
-pub(crate) fn take_adding_source() -> Option<String> {
-    with_state_mut(|state| state.adding_source.take())
 }
 
 /// Forget the selected source (after it was removed).
@@ -374,18 +430,11 @@ pub(crate) fn with_new_sources<R>(f: impl FnOnce(&mut Vec<String>) -> R) -> R {
     with_state_mut(|state| f(&mut state.new_sources))
 }
 
-/// Drop one repository's row from the sidebar labels and the repo model.
+/// Drop one repository's row from the repo model.
 pub(crate) fn remove_repo(name: &str) {
     with_state(|state| {
-        if let Some(pos) = state
-            .repo_labels
-            .iter()
-            .position(|label| label.as_str() == name)
-        {
-            state.repo_labels.remove(pos);
-            if pos < state.repo_model.row_count() {
-                state.repo_model.remove(pos);
-            }
+        if let Some(pos) = state.repo_model.iter().position(|repo| repo.name == name) {
+            state.repo_model.remove(pos);
         }
     });
 }
@@ -398,14 +447,10 @@ pub(crate) fn config_forms_revision() -> u64 {
 /// The seeded top-level schedule has neither `every` nor `cron`.
 pub(crate) fn schedule_every_absent() -> bool {
     with_state(|state| {
-        state
-            .forms
-            .as_ref()
-            .and_then(|f| f.config.as_ref().ok())
-            .is_none_or(|c| {
-                !c.schedule.present
-                    || (c.schedule.view.every.is_none() && c.schedule.view.cron.is_none())
-            })
+        state.editable_config().is_none_or(|c| {
+            !c.schedule.present
+                || (c.schedule.view.every.is_none() && c.schedule.view.cron.is_none())
+        })
     })
 }
 
@@ -415,9 +460,9 @@ pub(crate) fn repo_name_at(index: i32) -> Option<String> {
     }
     with_state(|state| {
         state
-            .repo_labels
+            .repo_model
             .row_data(index as usize)
-            .map(|label| label.to_string())
+            .map(|repo| repo.name.to_string())
     })
 }
 
@@ -425,13 +470,31 @@ pub(crate) fn current_repo_name(ui: &MainWindow) -> Option<String> {
     repo_name_at(ui.get_current_repo_index())
 }
 
+/// Index of the repository named `name` in the repo model.
+pub(crate) fn repo_index(name: &str) -> Option<i32> {
+    with_state(|state| state.repo_model.iter().position(|r| r.name == name)).map(|i| i as i32)
+}
+
+/// Make the repository at `index` current: drop the snapshot rows of other
+/// repositories (all rows unless `keep_snapshots`), rebuild its source list
+/// and seed its Settings form. Returns its name.
+pub(crate) fn select_repo(ui: &MainWindow, index: i32, keep_snapshots: bool) -> Option<String> {
+    if ui.get_current_repo_index() != index {
+        ui.set_current_repo_index(index);
+    }
+    let name = current_repo_name(ui);
+    retain_snapshots_for(ui, name.as_deref().filter(|_| keep_snapshots));
+    refresh_repo_source_model(name.as_deref());
+    repo_settings::seed(ui, false);
+    name
+}
+
 pub(crate) fn set_repo_schedules(schedules: HashMap<String, SharedString>) {
     with_state_mut(|state| state.update_schedules(schedules));
 }
 
-pub(crate) fn replace_repo_model(items: Vec<RepoInfoData>, labels: Vec<SharedString>) {
+pub(crate) fn replace_repo_model(items: Vec<RepoInfoData>) {
     with_state_mut(|state| {
-        state.repo_labels.set_vec(labels);
         let repo_rows: Vec<RepoInfo> = items
             .iter()
             .map(|item| repo_card(item, state.schedule_for(item.name.as_str())))
@@ -469,8 +532,8 @@ pub(crate) fn refresh_repo_source_model(current_repo: Option<&str>) {
 }
 
 /// Expand or collapse a row of the Summary page's source list.
-pub(crate) fn toggle_source_expanded(idx: i32) -> bool {
-    with_state(|state| toggle_source_row_expanded(&state.repo_source_model, idx))
+pub(crate) fn toggle_source_expanded(idx: i32) {
+    with_state(|state| toggle_source_row_expanded(&state.repo_source_model, idx));
 }
 
 /// Rebuild the sidebar's source list from the last resolved list and the
@@ -492,9 +555,8 @@ pub(crate) fn select_source(ui: &MainWindow, index: i32) -> bool {
     if !with_state_mut(|state| state.select_source_at(index)) {
         return false;
     }
-    ui.set_setup_added_repo(SharedString::default());
     ui.set_current_source_index(index);
-    ui.set_current_page(Page::Source);
+    navigation::show(ui, Page::Source);
     source_form::seed(ui, false);
     true
 }
@@ -511,17 +573,14 @@ pub(crate) fn selected_source() -> Option<String> {
     with_state(|state| state.selected_source.clone())
 }
 
-pub(crate) fn toggle_source_row_expanded(model: &Rc<VecModel<SourceInfo>>, idx: i32) -> bool {
-    if idx < 0 {
-        return false;
-    }
-    let idx = idx as usize;
-    let Some(mut item) = model.row_data(idx) else {
-        return false;
+fn toggle_source_row_expanded(model: &Rc<VecModel<SourceInfo>>, idx: i32) {
+    let Ok(idx) = usize::try_from(idx) else {
+        return;
     };
-    item.expanded.toggle();
-    model.set_row_data(idx, item);
-    true
+    if let Some(mut item) = model.row_data(idx) {
+        item.expanded.toggle();
+        model.set_row_data(idx, item);
+    }
 }
 
 impl UiState {
@@ -620,22 +679,22 @@ pub(crate) fn selected_snapshots(expected: usize) -> Option<Vec<SelectedSnapshot
     })
 }
 
-pub(crate) fn selected_snapshots_by_repo() -> std::collections::BTreeMap<String, Vec<String>> {
+/// The selected snapshots' repository and ids; None when none is selected.
+/// The table holds one repository's snapshots.
+pub(crate) fn selected_snapshot_ids() -> Option<(String, Vec<String>)> {
     with_state(|state| {
-        let mut by_repo: std::collections::BTreeMap<String, Vec<String>> =
-            std::collections::BTreeMap::new();
-        for (idx, selected) in state.snapshot_selection.selected.iter().enumerate() {
-            if !*selected {
-                continue;
-            }
-            if let Some(row) = state.snapshot_data.get(idx) {
-                by_repo
-                    .entry(row.repo_name.to_string())
-                    .or_default()
-                    .push(row.id.to_string());
-            }
-        }
-        by_repo
+        let rows: Vec<&SnapshotRowData> = state
+            .snapshot_selection
+            .selected
+            .iter()
+            .zip(&state.snapshot_data)
+            .filter_map(|(selected, row)| selected.then_some(row))
+            .collect();
+        let repo_name = rows.first()?.repo_name.to_string();
+        Some((
+            repo_name,
+            rows.iter().map(|row| row.id.to_string()).collect(),
+        ))
     })
 }
 
@@ -680,7 +739,7 @@ fn snapshot_table_row(row: &SnapshotRowData, selected: bool) -> ModelRc<Standard
     } else {
         row.id.clone()
     };
-    standard_row([
+    table_row([
         id,
         row.time_str.clone(),
         row.hostname.clone(),
@@ -691,13 +750,7 @@ fn snapshot_table_row(row: &SnapshotRowData, selected: bool) -> ModelRc<Standard
     ])
 }
 
-fn standard_row<const N: usize>(cells: [SharedString; N]) -> ModelRc<StandardListViewItem> {
-    let items: Vec<StandardListViewItem> =
-        cells.into_iter().map(StandardListViewItem::from).collect();
-    ModelRc::new(VecModel::from(items))
-}
-
-pub(crate) fn apply_snapshot_selection(
+fn apply_snapshot_selection(
     selection: &mut SnapshotSelection,
     len: usize,
     row: i32,
@@ -752,39 +805,18 @@ pub(crate) fn apply_snapshot_selection(
         .collect()
 }
 
-pub(crate) fn sort_snapshot_data(
-    data: &mut [SnapshotRowData],
-    col_idx: i32,
-    ascending: bool,
-) -> bool {
+fn sort_snapshot_data(data: &mut [SnapshotRowData], col_idx: i32, ascending: bool) -> bool {
     // Columns: 0=ID, 1=Time, 2=Host, 3=Label, 4=Files, 5=Size, 6=Added
+    let asc = ascending;
     match col_idx {
-        0 => data.sort_by(|a, b| a.id.cmp(&b.id)),
-        1 => data.sort_by_key(|row| row.time_epoch),
-        2 => data.sort_by(|a, b| a.hostname.cmp(&b.hostname)),
-        3 => data.sort_by(|a, b| a.label.cmp(&b.label)),
-        4 => data.sort_by(|a, b| match (a.nfiles, b.nfiles) {
-            (Some(a), Some(b)) => a.cmp(&b),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => std::cmp::Ordering::Equal,
-        }),
-        5 => data.sort_by(|a, b| match (a.size_bytes, b.size_bytes) {
-            (Some(a), Some(b)) => a.cmp(&b),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => std::cmp::Ordering::Equal,
-        }),
-        6 => data.sort_by(|a, b| match (a.added_bytes, b.added_bytes) {
-            (Some(a), Some(b)) => a.cmp(&b),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => std::cmp::Ordering::Equal,
-        }),
+        0 => data.sort_by(|a, b| cmp_column(Some(&a.id), Some(&b.id), asc)),
+        1 => data.sort_by(|a, b| cmp_column(Some(a.time_epoch), Some(b.time_epoch), asc)),
+        2 => data.sort_by(|a, b| cmp_column(Some(&a.hostname), Some(&b.hostname), asc)),
+        3 => data.sort_by(|a, b| cmp_column(Some(&a.label), Some(&b.label), asc)),
+        4 => data.sort_by(|a, b| cmp_column(a.nfiles, b.nfiles, asc)),
+        5 => data.sort_by(|a, b| cmp_column(a.size_bytes, b.size_bytes, asc)),
+        6 => data.sort_by(|a, b| cmp_column(a.added_bytes, b.added_bytes, asc)),
         _ => return false,
-    }
-    if !ascending {
-        data.reverse();
     }
     true
 }
@@ -795,13 +827,13 @@ mod tests {
 
     #[test]
     fn schedule_updates_match_loaded_cards_by_name() {
-        let mut state = UiState::new(None, None);
+        let mut state = UiState::new(None, None, String::new());
         state.repo_model.push(RepoInfo {
             name: "usb".into(),
             ..Default::default()
         });
         state.update_schedules(HashMap::from([
-            ("nas".to_owned(), "6h".into()),
+            ("nas".to_owned(), "Every 6 hours".into()),
             ("usb".to_owned(), "Off".into()),
         ]));
         assert_eq!(
@@ -809,7 +841,7 @@ mod tests {
             "Off"
         );
         assert_eq!(state.schedule_for("nas").as_str(), "Every 6 hours");
-        state.update_schedules(HashMap::from([("usb".to_owned(), "2h".into())]));
+        state.update_schedules(HashMap::from([("usb".to_owned(), "Every 2 hours".into())]));
         assert_eq!(
             state.repo_model.row_data(0).unwrap().schedule.as_str(),
             "Every 2 hours"
@@ -854,8 +886,8 @@ mod tests {
             observation: SharedString::default(),
             label: label.into(),
             paths: SharedString::default(),
-            excludes: SharedString::default(),
             target_repos: SharedString::default(),
+            all_repos: false,
             expanded,
             detail_paths: SharedString::default(),
             detail_excludes: SharedString::default(),
@@ -890,7 +922,7 @@ mod tests {
     #[test]
     fn switching_or_losing_a_repository_clears_snapshots_and_selection() {
         for target in [Some("usb"), None] {
-            let mut state = UiState::new(None, None);
+            let mut state = UiState::new(None, None, String::new());
             state.replace_snapshot_data(vec![snapshot("a", "nas", 10, None, None)]);
             apply_snapshot_selection(&mut state.snapshot_selection, 1, 0, false, false);
             state.retain_snapshots_for(Some("nas"));
@@ -907,7 +939,7 @@ mod tests {
 
     #[test]
     fn recent_snapshots_keep_restore_targets_when_the_full_table_is_sorted() {
-        let mut state = UiState::new(None, None);
+        let mut state = UiState::new(None, None, String::new());
         state.snapshot_data = vec![
             snapshot("d", "nas", 40, None, None),
             snapshot("c", "usb", 30, None, None),
@@ -957,7 +989,9 @@ mod tests {
             source_info("two", false),
         ]));
 
-        assert!(toggle_source_row_expanded(&model, 1));
+        toggle_source_row_expanded(&model, 1);
+        toggle_source_row_expanded(&model, 2);
+        toggle_source_row_expanded(&model, -1);
 
         assert_eq!(model.row_count(), 2);
         assert!(!model.row_data(0).unwrap().expanded);
@@ -966,7 +1000,7 @@ mod tests {
 
     #[test]
     fn overview_distinguishes_empty_and_unreachable_repositories() {
-        let mut state = UiState::new(None, None);
+        let mut state = UiState::new(None, None, String::new());
         state.source_cache = vec![source_data("docs")];
         state.observations.insert("a".into(), Some(HashMap::new()));
         state.observations.insert("b".into(), None);
@@ -990,17 +1024,7 @@ mod tests {
     fn source_data(label: &str) -> SourceInfoData {
         SourceInfoData {
             label: label.into(),
-            paths: SharedString::default(),
-            excludes: SharedString::default(),
-            target_repos: SharedString::default(),
-            target_repo_names: Vec::new(),
-            detail_paths: SharedString::default(),
-            detail_excludes: SharedString::default(),
-            detail_exclude_if_present: SharedString::default(),
-            detail_flags: SharedString::default(),
-            detail_hooks: SharedString::default(),
-            detail_retention: SharedString::default(),
-            detail_command_dumps: SharedString::default(),
+            ..SourceInfoData::default()
         }
     }
 
@@ -1010,7 +1034,7 @@ mod tests {
 
     #[test]
     fn source_nav_uses_raw_rows_when_nothing_resolves() {
-        let mut state = UiState::new(None, Some("docs".into()));
+        let mut state = UiState::new(None, Some("docs".into()), String::new());
         state.forms = Some(FormsData {
             revision: 1,
             repo_names: Vec::new(),
@@ -1027,7 +1051,7 @@ mod tests {
 
     #[test]
     fn source_nav_selection_follows_the_label() {
-        let mut state = UiState::new(None, Some("r".into()));
+        let mut state = UiState::new(None, Some("r".into()), String::new());
         state.source_cache = vec![source_data("docs"), source_data("r")];
         let (rows, unresolved, index) = state.rebuild_source_nav();
         assert_eq!(nav_labels(&rows), ["docs", "r"]);
@@ -1045,7 +1069,7 @@ mod tests {
 
     #[test]
     fn select_source_stores_the_label() {
-        let mut state = UiState::new(None, None);
+        let mut state = UiState::new(None, None, String::new());
         state.source_cache = vec![source_data("docs"), source_data("r")];
         state.rebuild_source_nav();
         assert!(state.select_source_at(1));
@@ -1057,7 +1081,7 @@ mod tests {
 
     #[test]
     fn existing_source_labels_combine_cache_and_forms() {
-        let mut state = UiState::new(None, None);
+        let mut state = UiState::new(None, None, String::new());
         state.source_cache = vec![source_data("a")];
         state.forms = Some(FormsData {
             revision: 1,

@@ -8,6 +8,7 @@ use crossbeam_channel::{Receiver, Sender};
 use vykar_core::app;
 
 use crate::cancel::CancelSlot;
+use crate::config_forms;
 use crate::messages::{AppCommand, RepoInfoData, UiEvent};
 use crate::repo_helpers::send_log;
 use crate::scheduler;
@@ -24,6 +25,9 @@ mod shared;
 mod snapshots;
 #[cfg(test)]
 mod test_support;
+
+/// How the worker shows a local date and time.
+const DATE_TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 
 pub(super) struct WorkerContext {
     /// Passphrase policy and the backup cycle; caches accepted passphrases.
@@ -141,13 +145,20 @@ fn rebuild_scheduler_state(ctx: &mut WorkerContext, honor_on_startup: bool) {
         .repos
         .iter()
         .map(|repo| {
-            let brief = app::scheduler::schedule_brief(&repo.config.schedule, false);
+            let brief = config_forms::resolved_cadence(&repo.config.schedule);
             (repo.label_or_url().to_string(), brief.into())
         })
         .collect();
+    // Core decides whether the repositories share one cadence.
+    let schedule_brief = match app::scheduler::repos_schedule_brief(&schedules, false) {
+        per_repo if per_repo == "per-repo" => per_repo,
+        _ => schedules
+            .first()
+            .map_or_else(|| "Off".into(), |s| config_forms::resolved_cadence(s)),
+    };
     let _ = ctx.ui_tx.send(UiEvent::ConfigInfo {
         path: ctx.config_display_path.display().to_string(),
-        schedule_brief: app::scheduler::repos_schedule_brief(&schedules, false),
+        schedule_brief,
         repo_schedules,
     });
 }
@@ -164,8 +175,7 @@ pub(crate) fn run_worker(
     scheduler_lock_held: bool,
     sched_notify_tx: Sender<()>,
 ) {
-    let config_display_path = dunce::canonicalize(runtime.source.path())
-        .unwrap_or_else(|_| runtime.source.path().to_path_buf());
+    let config_display_path = crate::config_helpers::canonical_path(runtime.source.path());
 
     let mut ctx = WorkerContext {
         service: app::AppService::new(),
@@ -209,8 +219,8 @@ pub(crate) fn run_worker(
             AppCommand::RefreshRepoAfterAction { repo_name } => {
                 repo_info::handle_refresh_repo_after_action(&mut ctx, repo_name)
             }
-            AppCommand::RefreshSnapshots { repo_selector } => {
-                snapshots::handle_refresh_snapshots(&mut ctx, repo_selector)
+            AppCommand::RefreshSnapshots { repo_name } => {
+                snapshots::handle_refresh_snapshots(&mut ctx, repo_name)
             }
             AppCommand::FetchSnapshotContents {
                 repo_name,

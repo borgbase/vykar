@@ -1,7 +1,7 @@
 import { TextLink } from "../components/text_link.slint";
 import { OverrideList, ScheduleFields } from "../components/policy.slint";
-import { Style, PageScroll, SectionCard } from "../components/style.slint";
-import { VerticalBox } from "std-widgets.slint";
+import { PageScroll, SectionCard, Hint, PageFrame } from "../components/style.slint";
+import { Page, Pages } from "../components/types.slint";
 import { FormState } from "../components/config_forms.slint";
 import { FormHeader } from "../components/form_header.slint";
 
@@ -18,12 +18,9 @@ export component SchedulePage inherits Rectangle {
         && FormState.schedule_readonly == "" && FormState.schedule.mode == 0 && !FormState.any_saving;
     property <bool> valid: FormState.schedule.interval >= 1;
 
-    VerticalBox {
-        padding: Style.page_padding;
-        spacing: Style.section_gap;
-
+    PageFrame {
         FormHeader {
-            title: "Schedule";
+            title: Pages.name(Page.schedule);
             dirty: FormState.schedule_dirty;
             can_save: self.dirty && root.valid && root.editable && !root.editor_dirty;
             saving: FormState.schedule_saving;
@@ -46,31 +43,25 @@ export component SchedulePage inherits Rectangle {
                     editable: root.editable;
                 }
 
-                if root.editable && FormState.schedule_drops_deprecated: Text {
+                if root.editable && FormState.schedule_drops_deprecated: Hint {
                     text: "Saving removes the deprecated passphrase_prompt_timeout_seconds setting, which has no effect.";
-                    color: Style.secondary;
-                    wrap: word-wrap;
                 }
 
                 if !root.scheduler_external && FormState.schedule.mode == 0: Text {
                     text: "Current schedule: " + root.schedule_brief;
                 }
 
-                if root.scheduler_external: Text {
+                if root.scheduler_external: Hint {
                     text: "Another Vykar window or the daemon manages scheduled backups.";
-                    color: Style.secondary;
-                    wrap: word-wrap;
                 }
 
                 if FormState.schedule.enabled && !root.start_at_login && !root.scheduler_external: HorizontalLayout {
                     spacing: 6px;
-                    Text {
+                    Hint {
                         text: "Scheduled backups only run while Vykar is running.";
-                        color: Style.secondary;
-                        wrap: word-wrap;
                     }
                     TextLink {
-                        text: "Enable Start at login in App settings.";
+                        text: "Enable Start at login in " + Pages.name(Page.settings) + ".";
                         clicked => { root.open_settings(); }
                     }
                     Rectangle { horizontal-stretch: 1; }

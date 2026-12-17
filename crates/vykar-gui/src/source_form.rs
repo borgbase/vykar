@@ -9,17 +9,17 @@ use vykar_core::config::edit::{
     SourceDefaultsView, SourceForm, SourceView,
 };
 
-use crate::add_sources::{comparable, string_model};
-use crate::config_forms::read_only_sentence;
-use crate::defaults::{BUILTIN_GIT_IGNORE, BUILTIN_ONE_FILE_SYSTEM, BUILTIN_XATTRS};
+use crate::config_forms::SourcePolicy;
+use crate::form_common::{
+    SELECTION_CHANGED, TOGGLES, UNAVAILABLE, add_pattern, check_new_folder, diff_edit, on_off,
+    read_only_sentence, remove_at, repo_display_name, resolve, sentence, string_model,
+    toggle_index, toggle_value,
+};
 use crate::source_page::{RawSource, raw_source_for};
-use crate::ui_state;
+use crate::ui_state::{self, FormKey};
 use crate::{FormState, MainWindow, Page, SourceFormValues, SourceRepoChoice};
 
 pub(crate) const NO_SELECTION: &str = "No source is selected.";
-pub(crate) const SELECTION_CHANGED: &str =
-    "The selection changed; check the values and save again.";
-const UNAVAILABLE: &str = "The configuration is not available.";
 const UNMATCHED: &str = "its entry in the configuration file cannot be identified \
     (its label or first folder uses ${...}, or two entries have the same name)";
 const SEVERAL_PLAIN: &str = "This source is made of several plain folder entries; \
@@ -68,6 +68,28 @@ pub(crate) struct Toggles {
     pub git_ignore: i32,
     pub xattrs: i32,
     pub eip_inherit: bool,
+}
+
+impl From<SourceFormValues> for Toggles {
+    fn from(v: SourceFormValues) -> Self {
+        Self {
+            one_file_system: v.one_file_system,
+            git_ignore: v.git_ignore,
+            xattrs: v.xattrs,
+            eip_inherit: v.eip_inherit,
+        }
+    }
+}
+
+impl From<Toggles> for SourceFormValues {
+    fn from(t: Toggles) -> Self {
+        Self {
+            one_file_system: t.one_file_system,
+            git_ignore: t.git_ignore,
+            xattrs: t.xattrs,
+            eip_inherit: t.eip_inherit,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,10 +177,6 @@ pub(crate) enum Seeded {
     },
 }
 
-fn sentence(reason: &ReadOnlyReason) -> String {
-    read_only_sentence(&reason.to_string())
-}
-
 fn unmatched() -> Seeded {
     Seeded::ReadOnly {
         sentence: read_only_sentence(UNMATCHED),
@@ -175,15 +193,6 @@ struct Inherited {
     eip_global: String,
 }
 
-/// A top-level toggle: absent is the built-in default, `None` when the
-/// value cannot be read (placeholder, not a bool).
-fn inherited_flag(raw: Option<&RawScalar>, default: bool) -> Option<bool> {
-    match raw {
-        None => Some(default),
-        Some(r) => r.as_bool(),
-    }
-}
-
 fn inherited(defaults: &SourceDefaultsView) -> Inherited {
     let eip: Vec<String> = defaults
         .exclude_if_present
@@ -197,10 +206,14 @@ fn inherited(defaults: &SourceDefaultsView) -> Inherited {
     } else {
         eip.join(", ")
     };
+    // A top-level toggle: absent is the built-in default, None when the value
+    // cannot be read (placeholder, not a bool).
+    let [ofs, gi, xattrs] = TOGGLES;
+    let flag = |raw: &Option<RawScalar>, builtin| resolve(None, raw.as_ref(), builtin).ok();
     Inherited {
-        one_file_system: inherited_flag(defaults.one_file_system.as_ref(), BUILTIN_ONE_FILE_SYSTEM),
-        git_ignore: inherited_flag(defaults.git_ignore.as_ref(), BUILTIN_GIT_IGNORE),
-        xattrs: inherited_flag(defaults.xattrs.as_ref(), BUILTIN_XATTRS),
+        one_file_system: flag(&defaults.one_file_system, ofs.builtin),
+        git_ignore: flag(&defaults.git_ignore, gi.builtin),
+        xattrs: flag(&defaults.xattrs, xattrs.builtin),
         eip,
         eip_global,
     }
@@ -209,19 +222,14 @@ fn inherited(defaults: &SourceDefaultsView) -> Inherited {
 /// Both summaries use compact labels. Global values supply all three
 /// choices, while the custom summary omits inherited choices (index 0).
 pub(crate) fn options_summary(values: &SourceFormValues) -> String {
-    [
-        ("One file system", values.one_file_system),
-        (".gitignore", values.git_ignore),
-        ("Extended attributes", values.xattrs),
-    ]
-    .into_iter()
-    .filter_map(|(name, choice)| match choice {
-        1 => Some(format!("{name} On")),
-        2 => Some(format!("{name} Off")),
-        _ => None,
-    })
-    .collect::<Vec<_>>()
-    .join(", ")
+    TOGGLES
+        .iter()
+        .zip([values.one_file_system, values.git_ignore, values.xattrs])
+        .filter_map(|(toggle, choice)| {
+            toggle_value(choice).map(|on| format!("{} {}", toggle.short, on_off(on)))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Toggles and their notes from the entry's own values (`None`: inherits).
@@ -233,33 +241,21 @@ fn toggles_of(
     inh: &Inherited,
     page: &mut PageInfo,
 ) -> Toggles {
-    let globals = [
-        ("one_file_system", inh.one_file_system),
-        ("git_ignore", inh.git_ignore),
-        ("xattrs", inh.xattrs),
-    ];
-    // 0 inherits, 1 explicitly enables, 2 explicitly disables.
-    let values = own.map(|value| match value {
-        None => 0,
-        Some(true) => 1,
-        Some(false) => 2,
-    });
-    for ((name, global), local) in globals.into_iter().zip(own) {
+    let globals = [inh.one_file_system, inh.git_ignore, inh.xattrs];
+    for ((toggle, global), local) in TOGGLES.iter().zip(globals).zip(own) {
         if global.is_none() && local.is_none() && page.options_readonly.is_empty() {
-            page.options_readonly =
-                read_only_sentence(&format!("the global value of {name} cannot be read here"));
+            page.options_readonly = read_only_sentence(&format!(
+                "the global value of {} cannot be read here",
+                toggle.key
+            ));
         }
     }
-    let notes = globals.map(|(_, global)| match global {
-        Some(true) => "Global (On)",
-        Some(false) => "Global (Off)",
-        None => "Global (unknown)",
-    });
-    let [ofs_note, gi_note, xattrs_note] = notes;
-    page.ofs_note = ofs_note.to_string();
-    page.gi_note = gi_note.to_string();
-    page.xattrs_note = xattrs_note.to_string();
-    let [one_file_system, git_ignore, xattrs] = values;
+    let [ofs_note, gi_note, xattrs_note] =
+        globals.map(|global| format!("Global ({})", global.map_or("unknown", on_off)));
+    page.ofs_note = ofs_note;
+    page.gi_note = gi_note;
+    page.xattrs_note = xattrs_note;
+    let [one_file_system, git_ignore, xattrs] = own.map(toggle_index);
     Toggles {
         one_file_system,
         git_ignore,
@@ -279,7 +275,7 @@ fn plain_indices(cfg: &EditableConfig) -> Vec<usize> {
 }
 
 /// Seed the form for the source labelled `label` in `cfg`.
-pub(crate) fn source_seed(cfg: &EditableConfig, label: &str) -> Seeded {
+fn source_seed(cfg: &EditableConfig, label: &str) -> Seeded {
     // raw_source_for never returns Other (its label is never decided).
     let target = match raw_source_for(cfg, label) {
         None | Some(RawSource::Other(_)) => return unmatched(),
@@ -432,17 +428,8 @@ fn repo_block(cfg: &EditableConfig, repos: &[String]) -> RepoBlock {
         if label.is_some() && choices.iter().any(|c| c.label == label) {
             problem.get_or_insert(REPOS_DUPLICATE);
         }
-        let name = label
-            .clone()
-            .or_else(|| {
-                item.url
-                    .as_ref()
-                    .and_then(|u| u.as_text())
-                    .map(str::to_string)
-            })
-            .unwrap_or_else(|| format!("repository {}", n + 1));
         choices.push(RepoChoice {
-            name,
+            name: repo_display_name(item, n),
             label,
             unknown: false,
         });
@@ -488,7 +475,7 @@ pub(crate) struct RowView {
 
 /// Whether the user can choose specific repositories: the block is editable and a
 /// labelled repository exists to choose.
-pub(crate) fn can_limit(block: &RepoBlock) -> bool {
+fn can_limit(block: &RepoBlock) -> bool {
     block.readonly.is_empty() && block.choices.iter().any(|c| c.selectable() && !c.unknown)
 }
 
@@ -518,7 +505,7 @@ pub(crate) fn repo_rows(block: &RepoBlock, checked: &[bool]) -> Vec<RowView> {
 }
 
 /// NO_REPOS when there is no choice, else ALL_REPOS / SOME_REPOS.
-pub(crate) fn repos_mode(block: &RepoBlock, all: bool) -> &'static str {
+fn repos_mode(block: &RepoBlock, all: bool) -> &'static str {
     if block.choices.is_empty() {
         NO_REPOS
     } else if all && block.readonly.is_empty() && !can_limit(block) {
@@ -552,7 +539,7 @@ fn same_set(a: &[String], b: &[String]) -> bool {
 }
 
 /// The `repos` edit for the destination mode and the row flags.
-pub(crate) fn repos_edit(
+fn repos_edit(
     block: &RepoBlock,
     all: bool,
     checked: &[bool],
@@ -592,13 +579,7 @@ fn repos_dirty(block: &RepoBlock, all: bool, checked: &[bool]) -> bool {
 }
 
 fn toggle_edit(seed: i32, now: i32) -> FieldEdit<bool> {
-    if seed == now {
-        FieldEdit::Keep
-    } else if now == 0 {
-        FieldEdit::Remove
-    } else {
-        FieldEdit::Set(now == 1)
-    }
+    diff_edit(toggle_value(seed), toggle_value(now))
 }
 
 /// The edit for the form's current values; Ok(None) when nothing changed.
@@ -661,39 +642,14 @@ pub(crate) fn build_edit(
     }))
 }
 
-/// Ok when `path` can be added to `current`: not empty after trim and not
-/// already in `current` (compared with `add_sources::comparable`). A folder
-/// of another source is allowed. Err is the sentence.
-pub(crate) fn check_new_folder(current: &[String], path: &str) -> Result<(), String> {
-    if path.trim().is_empty() {
-        return Err("The folder path is empty.".into());
-    }
-    let key = comparable(path);
-    if current.iter().any(|p| comparable(p) == key) {
-        return Err("This folder is already in the list.".into());
-    }
-    Ok(())
-}
-
-/// Append a trimmed pattern; false (nothing changes) when empty or present.
-pub(crate) fn add_pattern(list: &mut Vec<String>, text: &str) -> bool {
-    let text = text.trim();
-    if text.is_empty() || list.iter().any(|p| p == text) {
-        return false;
-    }
-    list.push(text.to_string());
-    true
-}
-
 /// The confirmation text for removing the source `label`.
 pub(crate) fn remove_confirm_text(label: &str, has_retention: bool) -> String {
-    // tinyfiledialogs replaces the whole message if it contains ASCII quotes.
-    let label = label.replace(['\'', '\x60'], "’").replace('"', "”");
     let retention = if has_retention {
         "This source’s retention rules will be removed. Each repository’s retention rules will then apply."
     } else {
         "Each repository’s retention rules will continue to apply."
     };
+    let label = crate::dialog::dialog_text(label);
     format!(
         "Remove the source “{label}” from the configuration?\n\nNo snapshots are deleted. {retention}"
     )
@@ -744,22 +700,34 @@ fn folder_hint(paths: &[String]) -> &'static str {
 /// the live key. Never touches sf_saving; clears sf_error when it re-seeds.
 pub(crate) fn seed(ui: &MainWindow, force: bool) {
     let label = ui_state::selected_source();
-    let key = (ui_state::config_forms_revision(), label.clone());
+    let key = ui_state::form_key(label.clone());
     if !force && ui_state::source_form_key().as_ref() == Some(&key) {
         return;
     }
     // Only compute inside the borrow; every setter runs after it.
-    let seeded = ui_state::with_config_forms(|forms| {
-        let Some(cfg) = forms.and_then(|f| f.config.as_ref().ok()) else {
-            return Seeded::Unavailable;
+    let (seeded, policy) = ui_state::with_editable_config(|cfg| {
+        let Some(cfg) = cfg else {
+            return (Seeded::Unavailable, None);
         };
         let Some(label) = label.as_deref() else {
-            return Seeded::ReadOnly {
+            let no_selection = Seeded::ReadOnly {
                 sentence: NO_SELECTION.into(),
                 remove: Err(NO_SELECTION.into()),
             };
+            return (no_selection, None);
         };
-        source_seed(cfg, label)
+        let seeded = source_seed(cfg, label);
+        let policy = match &seeded {
+            Seeded::Found { seed, .. } => {
+                let index = match seed.target {
+                    Target::Rich { index, .. } => Some(index),
+                    Target::PlainGroup { .. } => None,
+                };
+                Some(SourcePolicy::of(cfg, index))
+            }
+            _ => None,
+        };
+        (seeded, policy)
     });
     let (seed, remove, readonly) = match seeded {
         Seeded::Unavailable => (None, Err(UNAVAILABLE.to_string()), String::new()),
@@ -774,24 +742,10 @@ pub(crate) fn seed(ui: &MainWindow, force: bool) {
     };
 
     let g = ui.global::<FormState>();
-    if let Some(seed) = &seed {
-        ui_state::with_config_forms(|data| {
-            if let Some(cfg) = data.and_then(|d| d.config.as_ref().ok()) {
-                let index = match seed.target {
-                    Target::Rich { index, .. } => Some(index),
-                    _ => None,
-                };
-                crate::config_forms::seed_source_policy(&g, cfg, index);
-            }
-        });
+    if let Some(policy) = policy {
+        policy.apply(&g);
     }
-    let t = seed.as_ref().map(|s| s.toggles).unwrap_or_default();
-    let values = SourceFormValues {
-        one_file_system: t.one_file_system,
-        git_ignore: t.git_ignore,
-        xattrs: t.xattrs,
-        eip_inherit: t.eip_inherit,
-    };
+    let values = SourceFormValues::from(seed.as_ref().map(|s| s.toggles).unwrap_or_default());
     g.set_sf_values(values.clone());
     g.set_sf_baseline(values);
 
@@ -907,9 +861,8 @@ enum ListKind {
     Eip,
 }
 
-/// Change one list of the live form with `f` (given the list and the other
-/// sources' folders; Ok(true) when it changed), then republish it. No-op
-/// when the live seed is None.
+/// Change one list of the live form with `f` (Ok(true) when it changed),
+/// then republish it. No-op when the live seed is None.
 fn change_list(
     ui: &MainWindow,
     kind: ListKind,
@@ -945,16 +898,6 @@ fn change_list(
     }
 }
 
-fn remove_at(list: &mut Vec<String>, index: i32) -> bool {
-    match usize::try_from(index) {
-        Ok(i) if i < list.len() => {
-            list.remove(i);
-            true
-        }
-        _ => false,
-    }
-}
-
 pub(crate) fn add_folder(ui: &MainWindow, path: String) {
     change_list(ui, ListKind::Folders, |list| {
         check_new_folder(list, &path)?;
@@ -983,20 +926,14 @@ pub(crate) fn remove_eip(ui: &MainWindow, index: i32) {
     change_list(ui, ListKind::Eip, |list| Ok(remove_at(list, index)));
 }
 
-/// Whether the live key equals (config_forms_revision(), selected_source()).
-pub(crate) fn key_matches() -> bool {
+/// Whether the live key is the one a form seeded now would have.
+fn key_matches() -> bool {
     ui_state::source_form_key() == Some(current_key())
 }
 
 fn current_key() -> FormKey {
-    (
-        ui_state::config_forms_revision(),
-        ui_state::selected_source(),
-    )
+    ui_state::form_key(ui_state::selected_source())
 }
-
-/// (forms revision, selected label) a source form was seeded for.
-pub(crate) type FormKey = (u64, Option<String>);
 
 /// A folder picked for the form seeded as `picked_for` still belongs in the
 /// live form: neither a re-seed nor a selection change happened meanwhile.
@@ -1040,8 +977,7 @@ pub(crate) fn after_removal(ui: &MainWindow, removed: Option<&str>) {
         return;
     }
     ui_state::clear_selected_source();
-    ui.set_setup_added_repo(SharedString::default());
-    ui.set_current_page(Page::Home);
+    crate::controllers::navigation::show(ui, Page::Home);
     ui_state::publish_source_nav(ui);
 }
 
@@ -1073,10 +1009,6 @@ mod tests {
             Seeded::ReadOnly { sentence, remove } => (sentence, remove),
             other => unreachable!("not read-only: {other:?}"),
         }
-    }
-
-    fn sentence_of(reason: &ReadOnlyReason) -> String {
-        read_only_sentence(&reason.to_string())
     }
 
     fn removal_at(index: usize) -> Result<Removal, String> {
@@ -1265,7 +1197,10 @@ mod tests {
 
         let cfg = parse("sources:\n  - {path: /a/x}\n");
         let (sentence, _) = read_only(&cfg, "x");
-        assert_eq!(sentence, sentence_of(&ReadOnlyReason::FlowStyle));
+        assert_eq!(
+            sentence,
+            crate::form_common::sentence(&ReadOnlyReason::FlowStyle)
+        );
 
         // An item the view cannot read is never matched: its raw-row name is
         // not a label, and the plain group's label is then undecided.
@@ -1691,7 +1626,7 @@ mod tests {
 
         let cfg = parse("sources: [/a]\n");
         let (_, remove) = read_only(&cfg, "a");
-        assert_eq!(remove, Err(sentence_of(&ReadOnlyReason::FlowStyle)));
+        assert_eq!(remove, Err(sentence(&ReadOnlyReason::FlowStyle)));
     }
 
     #[test]
@@ -1715,7 +1650,7 @@ mod tests {
         let current = strings(&["~/d/"]);
         assert_eq!(
             check_new_folder(&current, "~/d"),
-            Err("This folder is already in the list.".to_string())
+            Err("~/d is already in the list.".to_string())
         );
         assert!(check_new_folder(&[], "  ").is_err());
         assert_eq!(check_new_folder(&current, "/new"), Ok(()));

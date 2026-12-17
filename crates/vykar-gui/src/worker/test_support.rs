@@ -1,7 +1,7 @@
 //! Worker test harness shared by the handler tests.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use vykar_core::config;
 pub(super) use vykar_core::testing::cmd_append;
@@ -67,25 +67,39 @@ pub(super) fn yaml_str(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// A worker over an initialized repo `nas` (AES-256-GCM, the test passphrase
-/// in its config) holding one snapshot of a source with `a.txt` ("hello").
-/// The events of the setup are drained.
-pub(super) fn snapshot_harness() -> Harness {
-    let mut h = harness(|tmp| {
-        let source = tmp.join("source");
-        std::fs::create_dir_all(&source).unwrap();
-        std::fs::write(source.join("a.txt"), b"hello").unwrap();
-        format!(
-            "repositories:\n  - url: {}\n    label: nas\n\
-             encryption:\n  mode: aes256gcm\n  passphrase: {}\n\
-             cache_dir: {}\n\
-             sources:\n  - path: {}\n    label: src\n",
-            yaml_str(&tmp.join("repo").display().to_string()),
-            yaml_str(vykar_core::testing::TEST_PASSPHRASE),
-            yaml_str(&tmp.join("cache").display().to_string()),
-            yaml_str(&source.display().to_string()),
-        )
-    });
+/// The config of repo `nas` at `repo` (AES-256-GCM, the test passphrase in
+/// its config, the cache in `<tmp>/cache`) with source `src` at
+/// `<tmp>/source`, which is created holding `a.txt` ("hello"). `extra` is
+/// inserted before `sources:` (whole top-level blocks).
+pub(super) fn nas_yaml(tmp: &Path, repo: &Path, extra: &str) -> String {
+    let source = tmp.join("source");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(source.join("a.txt"), b"hello").unwrap();
+    format!(
+        "repositories:\n  - url: {}\n    label: nas\n\
+         encryption:\n  mode: aes256gcm\n  passphrase: {}\n\
+         cache_dir: {}\n\
+         {extra}\
+         sources:\n  - path: {}\n    label: src\n",
+        yaml_str(&repo.display().to_string()),
+        yaml_str(vykar_core::testing::TEST_PASSPHRASE),
+        yaml_str(&tmp.join("cache").display().to_string()),
+        yaml_str(&source.display().to_string()),
+    )
+}
+
+/// A `hooks:` block in which each of `names` appends its name to `log`.
+pub(super) fn logging_hooks(log: &Path, names: &[&str]) -> String {
+    let hooks = names
+        .iter()
+        .map(|name| format!("  {name}: {}\n", yaml_str(&cmd_append(log, name))))
+        .collect::<Vec<_>>()
+        .concat();
+    format!("hooks:\n{hooks}")
+}
+
+/// Initialize the first configured repository with the test passphrase.
+pub(super) fn init_first_repo(h: &Harness) {
     vykar_core::testing::with_cheap_kdf(|| {
         vykar_core::commands::init::run(
             &h.ctx.runtime.repos.first().unwrap().config,
@@ -93,10 +107,50 @@ pub(super) fn snapshot_harness() -> Harness {
         )
     })
     .unwrap();
+}
+
+/// A worker over [`nas_yaml`] at `<tmp>/repo`, initialized. `extra` gets the
+/// temp dir.
+pub(super) fn initialized_harness(extra: impl FnOnce(&Path) -> String) -> Harness {
+    let h = harness(|tmp| nas_yaml(tmp, &tmp.join("repo"), &extra(tmp)));
+    init_first_repo(&h);
+    h
+}
+
+/// [`initialized_harness`] holding one snapshot of `src`. The events of the
+/// setup are drained.
+pub(super) fn snapshot_harness() -> Harness {
+    let mut h = initialized_harness(|_| String::new());
     super::backup::handle_backup_repo(&mut h.ctx, "nas".into());
     let (logs, errors) = drain(&h.ui_rx);
     assert!(errors.is_empty(), "{errors:?} {logs:?}");
     h
+}
+
+pub(super) fn config_path(h: &Harness) -> PathBuf {
+    h.tmp.path().join("config.yaml")
+}
+
+/// No tmp file of a config write is left behind.
+pub(super) fn no_tmp_file(h: &Harness) -> bool {
+    !h.tmp.path().join("config.yaml.tmp").exists()
+}
+
+/// The worker queued a fetch of every repository's info.
+pub(super) fn fetch_queued(h: &Harness) -> bool {
+    h.app_rx
+        .try_iter()
+        .any(|c| matches!(c, AppCommand::FetchAllRepoInfo { .. }))
+}
+
+/// The one event among `events` that `pick` accepts; fails unless there is exactly one.
+pub(super) fn single<E, T: std::fmt::Debug>(
+    events: impl IntoIterator<Item = E>,
+    pick: impl FnMut(E) -> Option<T>,
+) -> T {
+    let mut found: Vec<T> = events.into_iter().filter_map(pick).collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    found.remove(0)
 }
 
 /// Log lines and red-status messages emitted so far.
@@ -112,7 +166,7 @@ pub(super) fn drain(rx: &crossbeam_channel::Receiver<UiEvent>) -> (Vec<String>, 
     (logs, errors)
 }
 
-/// Log lines, red-status messages and `RepoModelData` (labels, snapshot
+/// Log lines, red-status messages and `RepoModelData` (names, snapshot
 /// intent) emitted so far.
 #[allow(clippy::type_complexity)]
 pub(super) fn drain_models(
@@ -127,9 +181,10 @@ pub(super) fn drain_models(
         match event {
             UiEvent::LogEntry { message, .. } => logs.push(message),
             UiEvent::ErrorStatus(message) => errors.push(message),
-            UiEvent::RepoModelData {
-                labels, snapshots, ..
-            } => models.push((labels.iter().map(|l| l.to_string()).collect(), snapshots)),
+            UiEvent::RepoModelData { items, snapshots } => models.push((
+                items.iter().map(|i| i.name.to_string()).collect(),
+                snapshots,
+            )),
             _ => {}
         }
     }

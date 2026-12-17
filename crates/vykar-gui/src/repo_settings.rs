@@ -4,27 +4,27 @@
 use std::fmt;
 
 use slint::{ComponentHandle, SharedString};
-use vykar_core::compress::{DEFAULT_ZSTD_LEVEL, zstd_level_range};
-use vykar_core::config::CompressionAlgorithm;
+use vykar_core::compress::zstd_level_range;
 use vykar_core::config::contains_placeholder;
 use vykar_core::config::edit::{
     CompressionForm, Editability, EditableConfig, EncryptionEdit, FieldEdit, PassphraseSource,
     PassphraseSourceKind, RawScalar, ReadOnlyReason, RepositoryForm,
 };
-use vykar_core::storage::{ParsedUrl, parse_repo_url};
 
-use crate::config_forms::read_only_sentence;
+use crate::config_forms::RepoPolicy;
+use crate::form_common::{
+    Backend, UNAVAILABLE, UrlKind, check_passcommand, check_passphrase, classify_url,
+    compression_settings, compression_text, compression_values, diff_edit, passphrase_index,
+    passphrase_kind, passphrase_text, placeholder_refusal, presence, readonly_of, sentence,
+};
 use crate::messages::FormsData;
 use crate::ui_state;
 use crate::{FormState, MainWindow, Page, RepoSettingsValues};
 
 pub(crate) const NO_SELECTION: &str = "No repository is selected.";
-pub(crate) const NOT_FOUND: &str = "This repository is no longer in the configuration file.";
-pub(crate) const DISAGREE: &str = "The configuration file and the loaded repositories disagree. \
+const NOT_FOUND: &str = "This repository is no longer in the configuration file.";
+const DISAGREE: &str = "The configuration file and the loaded repositories disagree. \
                                    Reload the configuration in the Configuration editor.";
-pub(crate) const UNAVAILABLE: &str = "The configuration is not available.";
-pub(crate) const SELECTION_CHANGED: &str =
-    "The selection changed; check the values and save again.";
 const SFTP_READ_ONLY: &str = "SFTP connection settings are edited in the Configuration editor.";
 const UNKNOWN_READ_ONLY: &str = "The repository URL could not be classified (it may come from an \
                                  environment variable), so its connection settings are edited in \
@@ -33,65 +33,17 @@ const ENTRY_READ_ONLY: &str = "This repository entry cannot be edited here.";
 const NOT_INHERITABLE: &str = "This repository has custom encryption settings. Review them in the \
                                Configuration editor before using the global passphrase settings.";
 
-/// Backend of a raw (unexpanded) repository URL.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum UrlKind {
-    Local,
-    S3 { http: bool },
-    Rest { http: bool },
-    Sftp,
-    Unknown,
-}
-
-fn starts_with_ignore_case(s: &str, prefix: &str) -> bool {
-    s.get(..prefix.len())
-        .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
-}
-
-/// Classify without expanding placeholders. A URL with a placeholder goes by
-/// its literal scheme prefix only; one starting with a placeholder is Unknown.
-pub(crate) fn classify_url(raw: &str) -> UrlKind {
-    let raw = raw.trim();
-    if !contains_placeholder(raw) {
-        return match parse_repo_url(raw) {
-            Ok(ParsedUrl::Local { .. }) => UrlKind::Local,
-            Ok(ParsedUrl::S3 { endpoint, .. }) => UrlKind::S3 {
-                http: endpoint.starts_with("http://"),
-            },
-            Ok(ParsedUrl::Rest { .. }) => UrlKind::Rest {
-                http: starts_with_ignore_case(raw, "http://"),
-            },
-            Ok(ParsedUrl::Sftp { .. }) => UrlKind::Sftp,
-            Err(_) => UrlKind::Unknown,
-        };
-    }
-    if raw.starts_with("${") {
-        return UrlKind::Unknown;
-    }
-    let is = |prefix| starts_with_ignore_case(raw, prefix);
-    if is("s3://") || is("s3+https://") {
-        UrlKind::S3 { http: false }
-    } else if is("s3+http://") {
-        UrlKind::S3 { http: true }
-    } else if is("https://") {
-        UrlKind::Rest { http: false }
-    } else if is("http://") {
-        UrlKind::Rest { http: true }
-    } else if is("sftp://") {
-        UrlKind::Sftp
-    } else if is("file://") || !raw.contains("://") {
-        UrlKind::Local
-    } else {
-        UrlKind::Unknown
-    }
-}
-
 pub(crate) fn display_region(region: &str) -> &str {
     if region.is_empty() {
         "us-east-1 (default)"
     } else {
         region
     }
+}
+
+/// FormState.rs_connection: the backend's index; 3 (SFTP, unknown) is read-only.
+fn connection_index(kind: UrlKind) -> i32 {
+    kind.backend().unwrap_or(Backend::Sftp).index()
 }
 
 fn backend_name(kind: UrlKind) -> &'static str {
@@ -117,7 +69,6 @@ pub(crate) struct RepoSecrets {
 
 impl fmt::Debug for RepoSecrets {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let presence = |s: &str| if s.is_empty() { "<empty>" } else { "<set>" };
         f.debug_struct("RepoSecrets")
             .field("secret_access_key", &presence(&self.secret_access_key))
             .field("access_token", &presence(&self.access_token))
@@ -134,8 +85,7 @@ pub(crate) struct RepoPage {
     /// Raw text, placeholders verbatim; "" when not text.
     pub url: String,
     pub region: String,
-    /// 0 nothing to edit (local), 1 S3, 2 REST, 3 read-only.
-    pub connection: i32,
+    pub kind: UrlKind,
     /// Show the allow_insecure_http checkbox.
     pub insecure_scheme: bool,
     /// "" or the sentence for the whole entry; the other read-only fields
@@ -158,17 +108,6 @@ pub(crate) struct RepoSeed {
     pub values: RepoSettingsValues,
     pub secrets: RepoSecrets,
     pub page: RepoPage,
-}
-
-pub(crate) fn sentence(reason: &ReadOnlyReason) -> String {
-    read_only_sentence(&reason.to_string())
-}
-
-pub(crate) fn readonly_of(e: &Editability) -> String {
-    match e {
-        Editability::ReadOnly(r) => sentence(r),
-        Editability::Editable => String::new(),
-    }
 }
 
 /// A text field's seed: absent or null is "", text is kept verbatim.
@@ -200,61 +139,8 @@ fn seed_bool(field: &'static str, raw: &Option<RawScalar>) -> Result<bool, ReadO
     }
 }
 
-pub(crate) fn source_index(kind: PassphraseSourceKind) -> i32 {
-    match kind {
-        PassphraseSourceKind::Prompt => 0,
-        PassphraseSourceKind::Stored => 1,
-        PassphraseSourceKind::Command => 2,
-    }
-}
-
-pub(crate) fn source_text(kind: PassphraseSourceKind) -> &'static str {
-    match kind {
-        PassphraseSourceKind::Prompt => "Ask when needed",
-        PassphraseSourceKind::Stored => "Stored in the configuration file",
-        PassphraseSourceKind::Command => "From a command",
-    }
-}
-
-const ALGORITHMS: [CompressionAlgorithm; 4] = [
-    CompressionAlgorithm::Auto,
-    CompressionAlgorithm::None,
-    CompressionAlgorithm::Lz4,
-    CompressionAlgorithm::Zstd,
-];
-
-pub(crate) fn algorithm_index(a: CompressionAlgorithm) -> i32 {
-    match a {
-        CompressionAlgorithm::Auto => 0,
-        CompressionAlgorithm::None => 1,
-        CompressionAlgorithm::Lz4 => 2,
-        CompressionAlgorithm::Zstd => 3,
-    }
-}
-
-fn uses_level(a: CompressionAlgorithm) -> bool {
-    matches!(a, CompressionAlgorithm::Auto | CompressionAlgorithm::Zstd)
-}
-
-pub(crate) fn compression_text(form: &CompressionForm) -> String {
-    if form.algorithm == CompressionAlgorithm::Zstd {
-        format!(
-            "zstd level {}",
-            form.zstd_level.unwrap_or(DEFAULT_ZSTD_LEVEL)
-        )
-    } else if form.algorithm == CompressionAlgorithm::Auto {
-        format!(
-            "{}, zstd level {}",
-            form.algorithm.as_str(),
-            form.zstd_level.unwrap_or(DEFAULT_ZSTD_LEVEL)
-        )
-    } else {
-        form.algorithm.as_str().to_string()
-    }
-}
-
 /// Seed for entry `index` of `cfg`; None when there is no such entry.
-pub(crate) fn repo_seed(cfg: &EditableConfig, index: usize) -> Option<RepoSeed> {
+fn repo_seed(cfg: &EditableConfig, index: usize) -> Option<RepoSeed> {
     let entry = cfg.repositories.items.get(index)?;
     let text_of = |r: &Option<RawScalar>| {
         r.as_ref()
@@ -279,14 +165,10 @@ pub(crate) fn repo_seed(cfg: &EditableConfig, index: usize) -> Option<RepoSeed> 
 
     // Connection
     let conn = &entry.connection;
-    page.connection = match kind {
-        UrlKind::Local => 0,
-        UrlKind::S3 { .. } => 1,
-        UrlKind::Rest { .. } => 2,
-        UrlKind::Sftp | UrlKind::Unknown => 3,
-    };
+    page.kind = kind;
+    let s3 = matches!(kind, UrlKind::S3 { .. });
     // Display only, like the URL: "" when set but not text.
-    if page.connection == 1 {
+    if s3 {
         page.region =
             if !conn.region_present || conn.region.as_ref().is_some_and(RawScalar::is_null) {
                 display_region("").to_owned()
@@ -299,12 +181,12 @@ pub(crate) fn repo_seed(cfg: &EditableConfig, index: usize) -> Option<RepoSeed> 
         UrlKind::Unknown => page.connection_readonly = UNKNOWN_READ_ONLY.to_string(),
         _ => {
             let seeded = (|| -> Result<(), ReadOnlyReason> {
-                if page.connection == 1 {
+                if s3 {
                     values.access_key_id = seed_text("access_key_id", &conn.access_key_id)?.into();
                     secrets.secret_access_key =
                         seed_text("secret_access_key", &conn.secret_access_key)?;
                 }
-                if page.connection == 2 {
+                if matches!(kind, UrlKind::Rest { .. }) {
                     secrets.access_token = seed_text("access_token", &conn.access_token)?;
                 }
                 if page.insecure_scheme {
@@ -328,7 +210,7 @@ pub(crate) fn repo_seed(cfg: &EditableConfig, index: usize) -> Option<RepoSeed> 
     } else {
         cfg.encryption.view.source()
     };
-    values.enc_source = source_index(source);
+    values.enc_source = passphrase_index(source);
     if enc.present {
         let seeded = seed_text("passphrase", &enc.view.passphrase)
             .and_then(|p| Ok((p, seed_text("passcommand", &enc.view.passcommand)?)));
@@ -345,7 +227,7 @@ pub(crate) fn repo_seed(cfg: &EditableConfig, index: usize) -> Option<RepoSeed> 
         }
     }
     page.enc_inheritable = entry.encryption_inheritable;
-    page.enc_inherited = source_text(cfg.encryption.view.source()).to_string();
+    page.enc_inherited = passphrase_text(cfg.encryption.view.source()).to_string();
 
     // Compression
     let comp = &entry.compression;
@@ -357,12 +239,7 @@ pub(crate) fn repo_seed(cfg: &EditableConfig, index: usize) -> Option<RepoSeed> 
     } else {
         (top, false)
     };
-    let form = form.unwrap_or(CompressionForm {
-        algorithm: CompressionAlgorithm::Auto,
-        zstd_level: None,
-    });
-    values.comp_algorithm = algorithm_index(form.algorithm);
-    values.comp_level = form.zstd_level.unwrap_or(DEFAULT_ZSTD_LEVEL);
+    (values.comp_algorithm, values.comp_level) = compression_values(form.as_ref());
     page.comp_had_level = had_level;
     page.comp_inherited = top.map_or_else(
         || "(see the configuration file)".to_string(),
@@ -385,12 +262,16 @@ pub(crate) fn repo_seed(cfg: &EditableConfig, index: usize) -> Option<RepoSeed> 
 /// Keep when `now` (trimmed when `trim`) equals `base`, Remove when empty.
 fn text_edit(base: &str, now: &str, trim: bool) -> FieldEdit<String> {
     let v = if trim { now.trim() } else { now };
-    if v == base {
-        FieldEdit::Keep
-    } else if v.is_empty() {
-        FieldEdit::Remove
-    } else {
-        FieldEdit::Set(v.to_string())
+    let value = |s: &str| (!s.is_empty()).then(|| s.to_string());
+    diff_edit(value(base), value(v))
+}
+
+/// `edit`, refused when it writes a `${…}` placeholder; a saved one is kept
+/// (`text_edit` returns Keep for it), as in Add repository.
+fn no_new_placeholder(what: &str, edit: FieldEdit<String>) -> Result<FieldEdit<String>, String> {
+    match &edit {
+        FieldEdit::Set(v) if contains_placeholder(v) => Err(placeholder_refusal(what)),
+        _ => Ok(edit),
     }
 }
 
@@ -400,9 +281,10 @@ fn encryption_edit(
     ns: &RepoSecrets,
 ) -> Result<EncryptionEdit, String> {
     let (b, bs) = (&seed.values, &seed.secrets);
-    let same_secret = match n.enc_source {
-        1 => ns.passphrase == bs.passphrase,
-        2 => ns.passcommand == bs.passcommand,
+    let selected = passphrase_kind(n.enc_source);
+    let same_secret = match selected {
+        Some(PassphraseSourceKind::Stored) => ns.passphrase == bs.passphrase,
+        Some(PassphraseSourceKind::Command) => ns.passcommand == bs.passcommand,
         _ => true,
     };
     let unchanged = n.enc_inherit == b.enc_inherit
@@ -417,19 +299,13 @@ fn encryption_edit(
             Err(NOT_INHERITABLE.into())
         };
     }
-    let source = match n.enc_source {
-        1 => {
-            let p = ns.passphrase.as_str();
-            if p.is_empty() {
-                return Err("Enter the passphrase, or choose Ask when needed.".into());
-            }
-            if p != bs.passphrase && contains_placeholder(p) {
-                return Err(crate::add_repository::placeholder_refusal("passphrase"));
-            }
-            PassphraseSource::Stored(p.to_string())
+    let source = match selected {
+        Some(PassphraseSourceKind::Stored) => {
+            check_passphrase(&ns.passphrase, &bs.passphrase)?;
+            PassphraseSource::Stored(ns.passphrase.to_string())
         }
-        2 => PassphraseSource::Command(
-            crate::add_repository::check_passcommand(&ns.passcommand, &bs.passcommand)?.to_string(),
+        Some(PassphraseSourceKind::Command) => PassphraseSource::Command(
+            check_passcommand(&ns.passcommand, &bs.passcommand)?.to_string(),
         ),
         _ => PassphraseSource::Prompt,
     };
@@ -453,34 +329,6 @@ fn compression_edit(
     compression_settings(n.comp_algorithm, n.comp_level, seed.page.comp_had_level)
 }
 
-pub(crate) fn compression_settings(
-    index: i32,
-    level: i32,
-    had: bool,
-) -> Result<FieldEdit<CompressionForm>, String> {
-    let algorithm = usize::try_from(index)
-        .ok()
-        .and_then(|i| ALGORITHMS.get(i).copied())
-        .ok_or("Choose a compression algorithm.")?;
-    let write_level = if uses_level(algorithm) {
-        had || level != DEFAULT_ZSTD_LEVEL
-    } else {
-        had
-    };
-    let range = zstd_level_range();
-    if write_level && !range.contains(&level) {
-        return Err(format!(
-            "The zstd level must be between {} and {}.",
-            range.start(),
-            range.end()
-        ));
-    }
-    Ok(FieldEdit::Set(CompressionForm {
-        algorithm,
-        zstd_level: write_level.then_some(level),
-    }))
-}
-
 /// The edit for the page's current values, Ok(None) when nothing changed.
 /// Err is the message for the page's error line (never contains a value).
 pub(crate) fn repository_form(
@@ -495,13 +343,23 @@ pub(crate) fn repository_form(
     let (b, bs) = (&seed.values, &seed.secrets);
     let mut form = RepositoryForm::default();
     if page.connection_readonly.is_empty() {
-        match page.connection {
-            1 => {
-                form.access_key_id = text_edit(&b.access_key_id, &values.access_key_id, true);
-                form.secret_access_key =
-                    text_edit(&bs.secret_access_key, &secrets.secret_access_key, false);
+        match page.kind {
+            UrlKind::S3 { .. } => {
+                form.access_key_id = no_new_placeholder(
+                    "access key ID",
+                    text_edit(&b.access_key_id, &values.access_key_id, true),
+                )?;
+                form.secret_access_key = no_new_placeholder(
+                    "secret access key",
+                    text_edit(&bs.secret_access_key, &secrets.secret_access_key, false),
+                )?;
             }
-            2 => form.access_token = text_edit(&bs.access_token, &secrets.access_token, false),
+            UrlKind::Rest { .. } => {
+                form.access_token = no_new_placeholder(
+                    "access token",
+                    text_edit(&bs.access_token, &secrets.access_token, false),
+                )?;
+            }
             _ => {}
         }
         if page.insecure_scheme && values.allow_insecure_http != b.allow_insecure_http {
@@ -531,7 +389,7 @@ pub(crate) fn repository_form(
 /// when the list has one name per raw entry and the entry at that position
 /// is that repository (its label, or its URL when unlabelled, where the raw
 /// text is what the name was resolved from). Err is the sentence to show.
-pub(crate) fn raw_index(forms: &FormsData, name: Option<&str>) -> Result<usize, String> {
+fn raw_index(forms: &FormsData, name: Option<&str>) -> Result<usize, String> {
     let name = name.ok_or(NO_SELECTION)?;
     let cfg = forms.config.as_ref().map_err(|_| UNAVAILABLE)?;
     if forms.repo_names.len() != cfg.repositories.items.len() {
@@ -562,7 +420,7 @@ pub(crate) fn raw_index(forms: &FormsData, name: Option<&str>) -> Result<usize, 
 enum Seeded {
     Unavailable,
     Missing(String),
-    Found(Box<RepoSeed>),
+    Found(Box<RepoSeed>, Option<RepoPolicy>),
 }
 
 fn set_values(g: &FormState<'_>, v: &RepoSettingsValues, s: &RepoSecrets) {
@@ -583,7 +441,7 @@ fn set_page(g: &FormState<'_>, p: &RepoPage) {
     g.set_rs_backend(p.backend.as_str().into());
     g.set_rs_url(p.url.as_str().into());
     g.set_rs_region(p.region.as_str().into());
-    g.set_rs_connection(p.connection);
+    g.set_rs_connection(connection_index(p.kind));
     g.set_rs_insecure_scheme(p.insecure_scheme);
     g.set_rs_entry_readonly(p.entry_readonly.as_str().into());
     g.set_rs_connection_readonly(p.connection_readonly.as_str().into());
@@ -617,7 +475,7 @@ pub(crate) fn seed(ui: &MainWindow, force: bool) {
     g.set_zstd_max(*range.end());
 
     let name = ui_state::current_repo_name(ui);
-    let key = (ui_state::config_forms_revision(), name.clone());
+    let key = ui_state::form_key(name.clone());
     if !force && ui_state::repo_form_key().as_ref() == Some(&key) {
         return;
     }
@@ -633,22 +491,17 @@ pub(crate) fn seed(ui: &MainWindow, force: bool) {
             Err(msg) => Seeded::Missing(msg),
             Ok(i) => repo_seed(cfg, i).map_or_else(
                 || Seeded::Missing(DISAGREE.into()),
-                |s| Seeded::Found(Box::new(s)),
+                |s| Seeded::Found(Box::new(s), RepoPolicy::of(cfg, i)),
             ),
         }
     });
     ui_state::set_repo_form_key(Some(key));
 
     match seeded {
-        Seeded::Found(s) => {
-            ui_state::with_config_forms(|data| {
-                if let Some(data) = data
-                    && let Ok(cfg) = &data.config
-                    && let Ok(index) = raw_index(data, name.as_deref())
-                {
-                    crate::config_forms::seed_repo_policy(&g, cfg, index);
-                }
-            });
+        Seeded::Found(s, policy) => {
+            if let Some(policy) = policy {
+                policy.apply(&g);
+            }
             set_values(&g, &s.values, &s.secrets);
             set_page(&g, &s.page);
             g.set_rs_missing(SharedString::default());
@@ -675,17 +528,14 @@ pub(crate) fn after_removal(ui: &MainWindow, removed: Option<&str>) {
     if let Some(name) = removed {
         ui_state::remove_repo(name);
     }
-    ui_state::replace_snapshot_data(ui, Vec::new());
-    ui.set_current_repo_index(0);
+    ui_state::select_repo(ui, 0, false);
     ui.set_current_page(Page::Summary);
-    let current = ui_state::current_repo_name(ui);
-    ui_state::refresh_repo_source_model(current.as_deref());
-    seed(ui, false);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vykar_core::config::CompressionAlgorithm;
 
     fn parse(text: &str) -> EditableConfig {
         EditableConfig::parse(text).unwrap()
@@ -738,7 +588,7 @@ repositories:
     #[test]
     fn seed_s3_shows_placeholders_verbatim_and_keeps_them() {
         let seed = seed_of(S3);
-        assert_eq!(seed.page.connection, 1);
+        assert_eq!(connection_index(seed.page.kind), 1);
         assert_eq!(seed.page.connection_readonly, "");
         assert!(!seed.page.insecure_scheme);
         assert_eq!(seed.secrets.secret_access_key, "${S3_SECRET}");
@@ -764,12 +614,24 @@ repositories:
     #[test]
     fn seed_rest_token_from_rest_token_key() {
         let seed = seed_of("repositories:\n  - url: https://r/x\n    rest_token: tok\n");
-        assert_eq!(seed.page.connection, 2);
+        assert_eq!(connection_index(seed.page.kind), 2);
         assert_eq!(seed.secrets.access_token, "tok");
         let form = form_with(&seed, |_, s| s.access_token = "new".into())
             .unwrap()
             .unwrap();
         assert_eq!(form.access_token, FieldEdit::Set("new".into()));
+    }
+
+    #[test]
+    fn new_connection_placeholders_are_refused() {
+        let seed = seed_of("repositories:\n  - url: https://r/x\n    access_token: ${TOKEN}\n");
+        assert!(matches!(form_with(&seed, |_, _| {}), Ok(None)));
+        let err = form_with(&seed, |_, s| s.access_token = "${OTHER}".into()).unwrap_err();
+        assert_eq!(err, placeholder_refusal("access token"));
+
+        let seed = seed_of("repositories:\n  - url: s3://h/b\n");
+        let err = form_with(&seed, |v, _| v.access_key_id = "${KEY}".into()).unwrap_err();
+        assert_eq!(err, placeholder_refusal("access key ID"));
     }
 
     #[test]
@@ -836,7 +698,7 @@ repositories:
             let seed = seed_of(&format!(
                 "repositories:\n  - url: {url}\n    region: r\n    access_token: t\n"
             ));
-            assert_eq!(seed.page.connection, 3, "{url}");
+            assert_eq!(connection_index(seed.page.kind), 3, "{url}");
             assert_ne!(seed.page.connection_readonly, "", "{url}");
             let form = form_with(&seed, |v, s| {
                 s.access_token = "y".into();

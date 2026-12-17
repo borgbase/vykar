@@ -14,7 +14,7 @@ fn finish_secure_write(mut file: std::fs::File, contents: &[u8]) -> io::Result<(
 
 /// Create a new config file with owner-only permissions (0o600 on Unix).
 /// Fails with AlreadyExists if `path` already exists.
-pub(crate) fn create_new_config_secure(path: &Path, contents: &[u8]) -> io::Result<()> {
+fn create_new_config_secure(path: &Path, contents: &[u8]) -> io::Result<()> {
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -41,6 +41,11 @@ pub(crate) fn write_tmp_secure(path: &Path, contents: &[u8]) -> io::Result<()> {
     finish_secure_write(file, contents)
 }
 
+/// `path` canonicalized, or as given when that fails.
+pub(crate) fn canonical_path(path: &Path) -> PathBuf {
+    dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// Load and fully validate a config file: parse YAML and validate the schedule.
 /// An empty (repo-less) config is valid: the UI shows the Overview page, and
 /// the setup wizard when it has no sources either.
@@ -65,7 +70,7 @@ pub(crate) fn validate_config(
 /// then terminate. A silent exit here reads as a crash.
 fn exit_no_config() -> ! {
     tinyfiledialogs::message_box_ok(
-        "Vykar Backup",
+        crate::APP_TITLE,
         "No configuration file was selected.\n\nVykar needs a configuration file to run and will now exit.",
         tinyfiledialogs::MessageBoxIcon::Info,
     );
@@ -74,7 +79,7 @@ fn exit_no_config() -> ! {
 
 /// The saved config path from the GUI state, checked.
 #[derive(Debug)]
-pub(crate) enum SavedConfig {
+enum SavedConfig {
     /// No path saved: a first run.
     None,
     Loaded(PathBuf, Vec<config::ResolvedRepo>),
@@ -86,7 +91,7 @@ pub(crate) enum SavedConfig {
     },
 }
 
-pub(crate) fn check_saved_config(saved_config_path: Option<&str>) -> SavedConfig {
+fn check_saved_config(saved_config_path: Option<&str>) -> SavedConfig {
     let Some(saved) = saved_config_path else {
         return SavedConfig::None;
     };
@@ -105,7 +110,7 @@ pub(crate) fn check_saved_config(saved_config_path: Option<&str>) -> SavedConfig
 
 /// What startup does when the search paths found no config either.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum NoConfigAction {
+enum NoConfigAction {
     /// True first run: create the starter template here without asking.
     CreateStarter(PathBuf),
     /// The saved config cannot be used: ask before replacing it.
@@ -114,7 +119,7 @@ pub(crate) enum NoConfigAction {
     Pick,
 }
 
-pub(crate) fn no_config_action(saved: &SavedConfig, user_path: Option<PathBuf>) -> NoConfigAction {
+fn no_config_action(saved: &SavedConfig, user_path: Option<PathBuf>) -> NoConfigAction {
     match (saved, user_path) {
         (SavedConfig::None, Some(path)) => NoConfigAction::CreateStarter(path),
         (SavedConfig::None, None) => NoConfigAction::Pick,
@@ -124,7 +129,7 @@ pub(crate) fn no_config_action(saved: &SavedConfig, user_path: Option<PathBuf>) 
 
 /// Create the starter template at `user_path` (parent directories too, file
 /// 0600). Ok(None): no user-level path; the caller shows the picker.
-pub(crate) fn create_starter_config(user_path: Option<PathBuf>) -> io::Result<Option<PathBuf>> {
+fn create_starter_config(user_path: Option<PathBuf>) -> io::Result<Option<PathBuf>> {
     let Some(path) = user_path else {
         return Ok(None);
     };
@@ -159,8 +164,6 @@ fn ask_about_unusable_config(
             path.display()
         );
         if let Some(error) = error {
-            // No quotes or backticks: tinyfiledialogs drops them on some platforms.
-            let error = error.replace(['\'', '"', '`'], "");
             message.push_str(&format!("\n\n{error}"));
         }
     }
@@ -174,7 +177,7 @@ fn ask_about_unusable_config(
     }
     let choice = tinyfiledialogs::message_box_yes_no(
         "No configuration found",
-        &message,
+        &crate::dialog::dialog_text(&message),
         tinyfiledialogs::MessageBoxIcon::Question,
         tinyfiledialogs::YesNo::Yes,
     );

@@ -6,16 +6,17 @@ use vykar_core::app::views::format_mtime_nanos;
 use vykar_core::commands;
 use vykar_core::commands::find::{FileStatus, FindFilter, FindScope};
 use vykar_core::commands::restore::{RestoreOptions, RestoreRequest, RestoreSelection};
-use vykar_core::repo::OpenOptions;
 use vykar_core::repo::control::FnMutSink;
 
-use crate::messages::{AppCommand, DiffResultRow, FindResultRow, FindSnapshotGroup, UiEvent};
-use crate::repo_helpers::{PassphraseRun, find_repo_for_snapshot, send_log};
+use crate::messages::{
+    AppCommand, DiffResultRow, DiffResults, FindResultRow, FindSnapshotGroup, UiEvent,
+};
+use crate::repo_helpers::send_log;
 use vykar_common::display::format_bytes;
 use vykar_types::error::VykarError;
 
 use super::WorkerContext;
-use super::shared::{OpGuard, with_hooked_repo_op, with_open_repo_op};
+use super::shared::{OpGuard, open_snapshot_repo, with_hooked_repo_op, with_open_repo_op};
 
 pub(super) fn handle_restore_selected(
     ctx: &mut WorkerContext,
@@ -34,96 +35,86 @@ pub(super) fn handle_restore_selected(
     // start (see `with_open_repo_op`).
     let cancel = ctx.cancel_requested.current();
 
-    match find_repo_for_snapshot(
+    let (repo, mut handle) = match open_snapshot_repo(
+        &mut guard,
         &ctx.runtime.repos,
+        &mut ctx.service,
         &repo_name,
         &snapshot,
-        &mut ctx.service,
-        OpenOptions::new(),
         &cancel,
     ) {
-        Ok(PassphraseRun::Ran((repo, mut handle))) => {
-            let path_set: std::collections::HashSet<String> = paths.into_iter().collect();
-            let req = RestoreRequest {
-                snapshot: &snapshot,
-                dest: &dest,
-                selection: RestoreSelection::Paths(&path_set),
-                options: RestoreOptions {
-                    xattrs_enabled: repo.config.xattrs.enabled,
-                    ..Default::default()
-                },
-            };
-            match commands::restore::run_on_repo(&mut handle, &req, None, &cancel) {
-                Ok(stats) => {
-                    send_log(
-                        &ctx.ui_tx,
-                        format!(
-                            "Restored selected items from {} -> {} (files={}, dirs={}, symlinks={}, bytes={})",
-                            snapshot,
-                            dest,
-                            stats.files,
-                            stats.dirs,
-                            stats.symlinks,
-                            format_bytes(stats.total_bytes),
-                        ),
-                    );
-                    for w in &stats.warnings {
-                        send_log(&ctx.ui_tx, format!("warning: {w}"));
-                    }
-                    if stats.warnings_suppressed > 0 {
-                        send_log(
-                            &ctx.ui_tx,
-                            format!(
-                                "warning: {} additional metadata warnings suppressed",
-                                stats.warnings_suppressed
-                            ),
-                        );
-                    }
-                    let _ = ctx.ui_tx.send(UiEvent::RestoreFinished {
-                        success: true,
-                        message: format!(
-                            "files={}, dirs={}, symlinks={}, bytes={}",
-                            stats.files,
-                            stats.dirs,
-                            stats.symlinks,
-                            format_bytes(stats.total_bytes),
-                        ),
-                    });
-                }
-                Err(e) => {
-                    let message = if matches!(e, VykarError::RestoreSourceUnreadable(_))
-                        && !e.is_removed_during_read()
-                    {
-                        format!(
-                            "{e}. To restore the intact files, run \
-                             `vykar restore --continue-on-error` from the command line."
-                        )
-                    } else {
-                        e.to_string()
-                    };
-                    guard.fail(format!("Restore failed: {message}"));
-                    let _ = ctx.ui_tx.send(UiEvent::RestoreFinished {
-                        success: false,
-                        message,
-                    });
-                }
-            }
-        }
-        Ok(PassphraseRun::Canceled) => {
-            send_log(
-                &ctx.ui_tx,
-                format!("[{repo_name}] passphrase prompt canceled; restore skipped."),
-            );
+        Ok(opened) => opened,
+        Err(message) => {
             let _ = ctx.ui_tx.send(UiEvent::RestoreFinished {
                 success: false,
-                message: "Passphrase required".to_string(),
+                message,
+            });
+            return;
+        }
+    };
+
+    let path_set: std::collections::HashSet<String> = paths.into_iter().collect();
+    let req = RestoreRequest {
+        snapshot: &snapshot,
+        dest: &dest,
+        selection: RestoreSelection::Paths(&path_set),
+        options: RestoreOptions {
+            xattrs_enabled: repo.config.xattrs.enabled,
+            ..Default::default()
+        },
+    };
+    match commands::restore::run_on_repo(&mut handle, &req, None, &cancel) {
+        Ok(stats) => {
+            send_log(
+                &ctx.ui_tx,
+                format!(
+                    "Restored selected items from {} -> {} (files={}, dirs={}, symlinks={}, bytes={})",
+                    snapshot,
+                    dest,
+                    stats.files,
+                    stats.dirs,
+                    stats.symlinks,
+                    format_bytes(stats.total_bytes),
+                ),
+            );
+            for w in &stats.warnings {
+                send_log(&ctx.ui_tx, format!("warning: {w}"));
+            }
+            if stats.warnings_suppressed > 0 {
+                send_log(
+                    &ctx.ui_tx,
+                    format!(
+                        "warning: {} additional metadata warnings suppressed",
+                        stats.warnings_suppressed
+                    ),
+                );
+            }
+            let _ = ctx.ui_tx.send(UiEvent::RestoreFinished {
+                success: true,
+                message: format!(
+                    "files={}, dirs={}, symlinks={}, bytes={}",
+                    stats.files,
+                    stats.dirs,
+                    stats.symlinks,
+                    format_bytes(stats.total_bytes),
+                ),
             });
         }
         Err(e) => {
-            guard.fail(format!("Failed to resolve snapshot: {e}"));
+            let message = if matches!(e, VykarError::RestoreSourceUnreadable(_))
+                && !e.is_removed_during_read()
+            {
+                format!(
+                    "{e}. To restore the intact files, run \
+                     `vykar restore --continue-on-error` from the command line."
+                )
+            } else {
+                e.to_string()
+            };
+            guard.fail(format!("Restore failed: {message}"));
             let _ = ctx.ui_tx.send(UiEvent::RestoreFinished {
                 success: false,
-                message: format!("{e}"),
+                message,
             });
         }
     }
@@ -149,7 +140,7 @@ pub(super) fn handle_delete_snapshots(
     };
     let confirmed = tinyfiledialogs::message_box_yes_no(
         "Delete snapshots",
-        &prompt,
+        &crate::dialog::dialog_text(&prompt),
         tinyfiledialogs::MessageBoxIcon::Question,
         tinyfiledialogs::YesNo::No,
     );
@@ -204,7 +195,7 @@ fn send_diff_error(
     snapshot_b: String,
     message: String,
 ) {
-    let _ = ctx.ui_tx.send(UiEvent::DiffResultsData {
+    let _ = ctx.ui_tx.send(UiEvent::DiffResultsData(DiffResults {
         repo_name,
         snapshot_a,
         snapshot_b,
@@ -212,7 +203,7 @@ fn send_diff_error(
         target_snapshot: String::new(),
         rows: Vec::new(),
         error: Some(message),
-    });
+    }));
 }
 
 pub(super) fn handle_diff_snapshots(
@@ -257,7 +248,7 @@ pub(super) fn handle_diff_snapshots(
             rows.len(),
         ),
     );
-    let _ = ctx.ui_tx.send(UiEvent::DiffResultsData {
+    let _ = ctx.ui_tx.send(UiEvent::DiffResultsData(DiffResults {
         repo_name,
         snapshot_a,
         snapshot_b,
@@ -265,7 +256,7 @@ pub(super) fn handle_diff_snapshots(
         target_snapshot: result.target_snapshot,
         rows,
         error: None,
-    });
+    }));
 }
 
 pub(super) fn handle_prune_repo(ctx: &mut WorkerContext, repo_name: String) {
@@ -412,7 +403,7 @@ pub(super) fn handle_find_files(
             let local: DateTime<Local> = ts.with_timezone(&Local);
             FindSnapshotGroup {
                 snapshot_id: id,
-                snapshot_time: local.format("%Y-%m-%d %H:%M:%S").to_string(),
+                snapshot_time: local.format(super::DATE_TIME_FORMAT).to_string(),
                 rows,
             }
         })
@@ -437,45 +428,20 @@ pub(super) fn handle_find_files(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::worker::test_support::{Harness, cmd_append, drain, harness, snapshot_harness};
+    use crate::worker::test_support::{
+        Harness, cmd_append, drain, initialized_harness, snapshot_harness, yaml_str,
+    };
 
-    fn yaml_str(s: &str) -> String {
-        format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
-    }
-
-    /// A worker over an initialized repo `nas` (AES-256-GCM, the test
-    /// passphrase in its config) with one source and the given global hooks.
+    /// [`initialized_harness`] keeping one snapshot, with the given global hooks.
     fn prune_harness(hooks: &[(&str, String)]) -> Harness {
-        let h = harness(|tmp| {
-            let source = tmp.join("source");
-            std::fs::create_dir_all(&source).unwrap();
-            std::fs::write(source.join("a.txt"), b"a").unwrap();
+        initialized_harness(|_| {
             let hooks = hooks
                 .iter()
                 .map(|(k, v)| format!("  {k}: {}\n", yaml_str(v)))
                 .collect::<Vec<_>>()
                 .concat();
-            format!(
-                "repositories:\n  - url: {}\n    label: nas\n\
-                 encryption:\n  mode: aes256gcm\n  passphrase: {}\n\
-                 cache_dir: {}\n\
-                 retention:\n  keep_last: 1\n\
-                 hooks:\n{hooks}\
-                 sources:\n  - path: {}\n    label: src\n",
-                yaml_str(&tmp.join("repo").display().to_string()),
-                yaml_str(vykar_core::testing::TEST_PASSPHRASE),
-                yaml_str(&tmp.join("cache").display().to_string()),
-                yaml_str(&source.display().to_string()),
-            )
-        });
-        vykar_core::testing::with_cheap_kdf(|| {
-            commands::init::run(
-                &h.ctx.runtime.repos.first().unwrap().config,
-                vykar_core::testing::TEST_PASSPHRASE,
-            )
+            format!("retention:\n  keep_last: 1\nhooks:\n{hooks}")
         })
-        .unwrap();
-        h
     }
 
     /// Restoring selected items opens the repository once: the lookup's handle

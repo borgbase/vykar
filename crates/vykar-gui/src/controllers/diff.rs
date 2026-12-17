@@ -4,45 +4,37 @@ use slint::{ComponentHandle, ModelRc, StandardListViewItem, VecModel};
 use vykar_common::display::{format_optional_size, format_size_delta};
 use vykar_core::commands::diff::DiffChangeKind;
 
+use super::LazyWindow;
 use crate::DiffWindow;
-use crate::messages::DiffResultRow;
-use crate::view_models::to_table_model;
+use crate::messages::{DiffResultRow, DiffResults};
+use crate::view_models::{cmp_column, to_table_model};
 
 thread_local! {
-    static DIFF_HANDLE: RefCell<Option<DiffWindow>> = const { RefCell::new(None) };
+    static DIFF_HANDLE: LazyWindow<DiffWindow> = const { LazyWindow::new() };
     static DIFF_ROWS: RefCell<Vec<DiffResultRow>> = const { RefCell::new(Vec::new()) };
-}
-
-pub(crate) struct DiffResultsView {
-    pub repo_name: String,
-    pub snapshot_a: String,
-    pub snapshot_b: String,
-    pub base_snapshot: String,
-    pub target_snapshot: String,
-    pub rows: Vec<DiffResultRow>,
-    pub error: Option<String>,
+    /// The snapshot pair the window is waiting for, as requested.
+    static DIFF_REQUEST: RefCell<(String, String)> = const { RefCell::new((String::new(), String::new())) };
 }
 
 pub(crate) fn ensure_window() -> Option<DiffWindow> {
-    DIFF_HANDLE.with(|cell| {
-        let mut borrow = cell.borrow_mut();
-        if let Some(ref dw) = *borrow {
-            return Some(dw.clone_strong());
-        }
-        let dw = DiffWindow::new().ok()?;
-        wire_callbacks(&dw);
-        let handle = dw.clone_strong();
-        *borrow = Some(dw);
-        Some(handle)
+    DIFF_HANDLE.with(|handle| {
+        handle.ensure(|| {
+            let dw = DiffWindow::new().ok()?;
+            wire_callbacks(&dw);
+            Some(dw)
+        })
     })
 }
 
 pub(crate) fn with_window(f: impl FnOnce(&DiffWindow)) {
-    DIFF_HANDLE.with(|cell| {
-        if let Some(ref dw) = *cell.borrow() {
-            f(dw);
-        }
-    });
+    DIFF_HANDLE.with(|handle| handle.with(f));
+}
+
+fn clear_rows(dw: &DiffWindow) {
+    dw.set_diff_rows(ModelRc::new(
+        VecModel::<ModelRc<StandardListViewItem>>::default(),
+    ));
+    DIFF_ROWS.with(|cell| cell.borrow_mut().clear());
 }
 
 pub(crate) fn prepare_loading(
@@ -52,34 +44,31 @@ pub(crate) fn prepare_loading(
     snapshot_b: &str,
 ) {
     dw.set_repo_name(repo_name.into());
-    dw.set_snapshot_a(snapshot_a.into());
-    dw.set_snapshot_b(snapshot_b.into());
-    dw.set_base_snapshot("".into());
-    dw.set_target_snapshot("".into());
+    dw.set_base_snapshot(snapshot_a.into());
+    dw.set_target_snapshot(snapshot_b.into());
+    DIFF_REQUEST.with(|cell| *cell.borrow_mut() = (snapshot_a.to_string(), snapshot_b.to_string()));
     dw.set_status_text("Comparing snapshots…".into());
-    dw.set_diff_rows(ModelRc::new(
-        VecModel::<ModelRc<StandardListViewItem>>::default(),
-    ));
-    DIFF_ROWS.with(|cell| cell.borrow_mut().clear());
+    clear_rows(dw);
 }
 
-pub(crate) fn handle_diff_results(dw: &DiffWindow, result: DiffResultsView) {
-    if dw.get_repo_name() != result.repo_name
-        || dw.get_snapshot_a() != result.snapshot_a
-        || dw.get_snapshot_b() != result.snapshot_b
-    {
+pub(crate) fn handle_diff_results(dw: &DiffWindow, result: DiffResults) {
+    let requested = DIFF_REQUEST.with(|cell| {
+        let (a, b) = &*cell.borrow();
+        *a == result.snapshot_a && *b == result.snapshot_b
+    });
+    if dw.get_repo_name() != result.repo_name || !requested {
         return;
     }
 
-    dw.set_base_snapshot(result.base_snapshot.into());
-    dw.set_target_snapshot(result.target_snapshot.into());
+    // Empty when the comparison failed before resolving them.
+    if !result.base_snapshot.is_empty() && !result.target_snapshot.is_empty() {
+        dw.set_base_snapshot(result.base_snapshot.into());
+        dw.set_target_snapshot(result.target_snapshot.into());
+    }
 
     if let Some(error) = result.error {
-        dw.set_diff_rows(ModelRc::new(
-            VecModel::<ModelRc<StandardListViewItem>>::default(),
-        ));
+        clear_rows(dw);
         dw.set_status_text(format!("Comparison failed: {error}").into());
-        DIFF_ROWS.with(|cell| cell.borrow_mut().clear());
         return;
     }
 
@@ -125,16 +114,14 @@ fn set_rows(dw: &DiffWindow, rows: Vec<DiffResultRow>) {
 fn sort_rows(dw: &DiffWindow, col_idx: i32, ascending: bool) {
     DIFF_ROWS.with(|cell| {
         let mut rows = cell.borrow_mut();
+        let asc = ascending;
         match col_idx {
-            0 => rows.sort_by_key(|row| row.change as u8),
-            1 => rows.sort_by(|a, b| a.path.cmp(&b.path)),
-            2 => rows.sort_by_key(|row| row.old_size_bytes),
-            3 => rows.sort_by_key(|row| row.new_size_bytes),
-            4 => rows.sort_by_key(|row| row.delta_bytes),
+            0 => rows.sort_by(|a, b| cmp_column(Some(a.change as u8), Some(b.change as u8), asc)),
+            1 => rows.sort_by(|a, b| cmp_column(Some(&a.path), Some(&b.path), asc)),
+            2 => rows.sort_by(|a, b| cmp_column(a.old_size_bytes, b.old_size_bytes, asc)),
+            3 => rows.sort_by(|a, b| cmp_column(a.new_size_bytes, b.new_size_bytes, asc)),
+            4 => rows.sort_by(|a, b| cmp_column(Some(a.delta_bytes), Some(b.delta_bytes), asc)),
             _ => return,
-        }
-        if !ascending {
-            rows.reverse();
         }
         publish_rows(dw, &rows);
     });
@@ -145,9 +132,9 @@ fn wire_callbacks(diff_win: &DiffWindow) {
         let dw_weak = diff_win.as_weak();
         diff_win.on_close_clicked(move || {
             if let Some(dw) = dw_weak.upgrade() {
+                clear_rows(&dw);
                 let _ = dw.hide();
             }
-            DIFF_ROWS.with(|cell| cell.borrow_mut().clear());
         });
     }
 
@@ -169,8 +156,11 @@ fn wire_callbacks(diff_win: &DiffWindow) {
         });
     }
 
-    diff_win.window().on_close_requested(|| {
-        DIFF_ROWS.with(|cell| cell.borrow_mut().clear());
+    let dw_weak = diff_win.as_weak();
+    diff_win.window().on_close_requested(move || {
+        if let Some(dw) = dw_weak.upgrade() {
+            clear_rows(&dw);
+        }
         slint::CloseRequestResponse::HideWindow
     });
 }

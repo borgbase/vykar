@@ -1,11 +1,10 @@
-import { Style, ContentCard } from "components/style.slint";
-import { VerticalBox, HorizontalBox, Button, StandardTableView, Palette } from "std-widgets.slint";
+import { Style, ContentCard, PageFrame, LabeledValue, WindowFooter } from "components/style.slint";
+import { Button, StandardTableView, Palette } from "std-widgets.slint";
 
 export component DiffWindow inherits Window {
     default-font-family: Style.ui_font;
     in-out property <string> repo_name;
-    in-out property <string> snapshot_a;
-    in-out property <string> snapshot_b;
+    // The requested pair while loading, the resolved one once compared.
     in-out property <string> base_snapshot;
     in-out property <string> target_snapshot;
     in-out property <string> status_text: "Ready";
@@ -19,29 +18,12 @@ export component DiffWindow inherits Window {
     preferred-width: 950px;
     preferred-height: 600px;
 
-    VerticalBox {
-        padding: Style.page_padding;
-        spacing: Style.section_gap;
-
+    PageFrame {
         ContentCard {
             HorizontalLayout {
                 spacing: 12px;
-                HorizontalLayout {
-                    spacing: 4px;
-                    Text { text: "Repository:"; vertical-alignment: center; font-weight: 700; }
-                    Text { text: root.repo_name; vertical-alignment: center; overflow: elide; }
-                }
-                HorizontalLayout {
-                    spacing: 4px;
-                    Text { text: "Snapshots:"; vertical-alignment: center; font-weight: 700; }
-                    Text {
-                        text: root.base_snapshot != "" && root.target_snapshot != ""
-                            ? root.base_snapshot + " → " + root.target_snapshot
-                            : root.snapshot_a + " → " + root.snapshot_b;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                }
+                LabeledValue { label: "Repository:"; value: root.repo_name; }
+                LabeledValue { label: "Snapshots:"; value: root.base_snapshot + " → " + root.target_snapshot; }
                 Rectangle { horizontal-stretch: 1; }
             }
         }
@@ -71,15 +53,8 @@ export component DiffWindow inherits Window {
             }
         }
 
-        HorizontalBox {
-            padding: 0px;
-            spacing: 8px;
-            Text {
-                vertical-alignment: center;
-                text: root.status_text;
-                color: Palette.foreground;
-            }
-            Rectangle { horizontal-stretch: 1; }
+        WindowFooter {
+            status: root.status_text;
             Button {
                 text: "Close";
                 clicked => { root.close_clicked(); }

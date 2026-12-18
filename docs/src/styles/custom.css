@@ -144,6 +144,11 @@ img[src$='gui-screenshot.webp'] {
 	text-wrap: balance;
 }
 
+/* Pages with a marker element (wide tables) use the full content width. */
+html:has(.wide-page) .sl-container {
+	max-width: none;
+}
+
 /* Landing page: keep the splash content width despite the sidebar. */
 html[data-has-hero] {
 	--sl-content-width: 67.5rem;

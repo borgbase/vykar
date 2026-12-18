@@ -474,25 +474,10 @@ impl StorageBackend for S3Backend {
         .map_err(|e| s3_error("GET_RANGE", key, e))
     }
 
-    fn create_dir(&self, key: &str) -> Result<()> {
-        let dir_key = if key.ends_with('/') {
-            self.full_key(key)
-        } else {
-            self.full_key(&format!("{key}/"))
-        };
-        let p = prepare_put(self, &dir_key, b"", false);
-        self.retry_call(
-            &format!("MKDIR {key}"),
-            || {
-                self.agent
-                    .put(&p.url)
-                    .header("content-type", OCTET_STREAM)
-                    .header("content-md5", &p.content_md5)
-                    .send(&[] as &[u8])
-            },
-            |mut resp| s3_check_status(&mut resp, "MKDIR", key),
-        )
-        .map_err(|e| s3_error("MKDIR", key, e))?;
+    /// No request: S3 has no directories, so a key needs no marker above it.
+    /// Listings skip keys ending in `/`, the markers this method PUT before
+    /// 0.32 (init wrote 261 of them, one request each).
+    fn create_dir(&self, _key: &str) -> Result<()> {
         Ok(())
     }
 

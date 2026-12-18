@@ -244,9 +244,11 @@ Non-pack REST uploads carry `X-Content-BLAKE3` when the server advertises `blake
 |- sessions/<id>[.<n>].json  # Session markers: backups, compact, prune, delete; x-<id> for exclusive runs (the newest generation is the live one)
 |- sessions/<id>.index       # Per-session crash-recovery journals (absent after clean backup)
 |- sessions/vykar-probe-*, vykar-clock-*  # put-if-absent and clock probes; debris older than an hour is reaped
-|- packs/<xx>/<pack-id>      # Pack files containing compressed+encrypted chunks (256 shard dirs)
+|- packs/<xx>/<pack-id>      # Pack files containing compressed+encrypted chunks (256 shard dirs `00`..`ff`; a local or vykar-server init creates them all, on S3 and SFTP a directory appears with its first object)
 `- locks/                    # v2/v3 and server-initialised repositories only: vykar 0.24's lock files and the legacy key of a v2/v3 upgrade; a client-side vykar init does not create it, clear-sessions empties it
 ```
+
+On S3 and SFTP, `init` creates no directory: it writes `config`, the two key copies, `index.h/1` and the put-if-absent probes, and every read treats a missing directory as empty. Repositories created by 0.31 and earlier keep their directories and S3 directory markers (zero-byte keys ending in `/`, which listings skip).
 
 ### Local Optimization Caches (Client Machine)
 

@@ -415,7 +415,10 @@ impl Repo {
         let index_generation = head.generation;
         let index_head = Some(head);
 
-        // Create directory structure (skip if server already did it)
+        // Create directory structure (skip if server already did it).
+        // A no-op on S3 and SFTP, whose writes create what they need
+        // (`StorageBackend::create_dir`); only the local backend creates
+        // these directories.
         if !server_did_init {
             storage.create_dir("snapshots/")?;
             for i in 0u8..=255 {

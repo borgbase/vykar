@@ -21,7 +21,7 @@ mod pool;
 
 use connect::{SftpConnectParams, expand_tilde_path, resolve_known_hosts_path};
 use ops::{
-    atomic_put, io_retry_error, is_not_found, list_recursive, mkdir_p, put_if_absent_once,
+    atomic_put, io_retry_error, is_not_found, list_recursive, put_if_absent_once,
     remove_temp_best_effort, server_now, sftp_retry_error, temp_path_for, validate_range_length,
     walk_repo_files,
 };
@@ -115,7 +115,10 @@ pub struct SftpBackend {
     retry: RetryConfig,
     /// See [`crate::StorageConfig::cancel`].
     cancel: CancelToken,
-    /// Cache of directories known to exist, skipping redundant `mkdir_p` calls.
+    /// Directories a put on this instance found or created. Nothing in
+    /// production decides by it since `create_dir` became a no-op (a put
+    /// always passes its parent to the upload, which creates it when the
+    /// OPEN fails); the tests' `mkdir` helper reads it.
     known_dirs: Mutex<HashSet<String>>,
     /// Cache of the put-if-absent check.
     cond: Verifier,
@@ -525,15 +528,11 @@ impl StorageBackend for SftpBackend {
         })
     }
 
-    fn create_dir(&self, key: &str) -> Result<()> {
-        let path = self.full_path(key.trim_end_matches('/'));
-        if self.is_known_dir(&path) {
-            return Ok(());
-        }
-        self.retry_op(&format!("MKDIR {key}"), |sftp| {
-            ASYNC_RUNTIME.block_on(mkdir_p(sftp, &path))
-        })?;
-        self.mark_dir_known(&path);
+    /// No request: a write creates its missing parent directories itself
+    /// (`ops::create_temp`: the OPEN fails, `mkdir_p`, OPEN again), and every read
+    /// and listing treats a missing directory as absent or empty. Init used to
+    /// create 261 directories here, one MKDIR each.
+    fn create_dir(&self, _key: &str) -> Result<()> {
         Ok(())
     }
 
@@ -672,6 +671,7 @@ mod tests {
     #[cfg(windows)]
     use super::connect::pageant_running;
     use super::connect::{auth_with_agent, sftp_session_config};
+    use super::ops::mkdir_p;
     use super::pool::{RetryState, record_pool_wait, record_transient};
     use super::*;
     use russh::keys::PrivateKey;
@@ -1676,18 +1676,44 @@ mod tests {
         server.faults.stats.swap(0, Ordering::SeqCst)
     }
 
-    /// Init's sequence: one directory under the root, then 256 shards under a
-    /// missing `packs/`. Bottom-up creation never revisits the root or its
-    /// ancestors, and every shard after the first is a single MKDIR.
+    /// The directory walk a put falls back to (`ops::mkdir_p`), driven
+    /// directly with the backend's retry and known-dirs cache, as
+    /// `create_dir` did before it became a no-op.
+    fn mkdir(backend: &SftpBackend, key: &str) -> Result<()> {
+        let path = backend.full_path(key.trim_end_matches('/'));
+        if backend.is_known_dir(&path) {
+            return Ok(());
+        }
+        backend.retry_op(&format!("MKDIR {key}"), |sftp| {
+            ASYNC_RUNTIME.block_on(mkdir_p(sftp, &path))
+        })?;
+        backend.mark_dir_known(&path);
+        Ok(())
+    }
+
+    /// The directories `Repo::init_at_format` passes to `create_dir`.
+    fn init_dirs() -> Vec<String> {
+        let mut dirs: Vec<String> = ["sessions/", "keys/", "index.d/", "index.h/", "snapshots/"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        dirs.extend((0u8..=255).map(|i| format!("packs/{i:02x}/")));
+        dirs
+    }
+
+    /// The walk the first pack into each shard takes: one directory under the
+    /// root, then 256 shards under a missing `packs/`. Bottom-up creation
+    /// never revisits the root or its ancestors, and every shard after the
+    /// first is a single MKDIR.
     #[test]
-    fn init_like_create_dirs_issue_one_mkdir_per_sibling() {
+    fn mkdir_walk_issues_one_mkdir_per_sibling() {
         let server = FaultServer::start();
         let backend = server.backend(0);
-        backend.create_dir("sessions/").unwrap();
+        mkdir(&backend, "sessions/").unwrap();
         assert_eq!(take_mkdirs(&server), vec!["/repo/sessions"]);
         assert_eq!(take_stats(&server), 0);
 
-        backend.create_dir("packs/00/").unwrap();
+        mkdir(&backend, "packs/00/").unwrap();
         assert_eq!(
             take_mkdirs(&server),
             vec!["/repo/packs/00", "/repo/packs", "/repo/packs/00"],
@@ -1696,7 +1722,7 @@ mod tests {
         assert_eq!(take_stats(&server), 1);
 
         for i in 1u8..=255 {
-            backend.create_dir(&format!("packs/{i:02x}/")).unwrap();
+            mkdir(&backend, &format!("packs/{i:02x}/")).unwrap();
         }
         let mkdirs = take_mkdirs(&server);
         assert_eq!(mkdirs.len(), 255, "one MKDIR per further shard");
@@ -1708,37 +1734,112 @@ mod tests {
         assert!(server.path("packs/ff").is_dir());
     }
 
+    /// Init's 261 `create_dir` calls send nothing; its writes create only the
+    /// three directories they land in.
     #[test]
-    fn create_dir_of_existing_directory_is_one_mkdir_and_one_stat() {
+    fn init_creates_no_directory_up_front() {
+        let server = FaultServer::start();
+        let backend = server.backend(0);
+        for dir in init_dirs() {
+            backend.create_dir(&dir).unwrap();
+        }
+        assert!(take_mkdirs(&server).is_empty());
+        assert_eq!(take_stats(&server), 0);
+        assert_eq!(server.faults.opens.load(Ordering::SeqCst), 0);
+        assert!(!server.path("packs").exists());
+
+        assert_eq!(
+            backend
+                .put_if_absent_raw("sessions/vykar-probe-test", b"p")
+                .unwrap(),
+            Created::Yes
+        );
+        backend.put("config", b"c").unwrap();
+        backend.put("keys/repokey", b"k").unwrap();
+        backend.put("keys/repokey.2", b"k").unwrap();
+        backend.put("index.h/1", b"h").unwrap();
+        assert_eq!(
+            take_mkdirs(&server),
+            vec!["/repo/sessions", "/repo/keys", "/repo/index.h"]
+        );
+        assert!(!server.path("snapshots").exists());
+        assert!(!server.path("index.d").exists());
+        assert!(!server.path("packs").exists());
+    }
+
+    /// A repository whose init created no directory: every read, listing,
+    /// delete and sweep finds the missing ones empty, never an error.
+    #[test]
+    fn fresh_repository_reads_treat_missing_directories_as_empty() {
+        let server = FaultServer::start();
+        let backend = server.backend(0);
+        backend.put("config", b"c").unwrap();
+        take_mkdirs(&server);
+        for prefix in [
+            "packs/",
+            "packs/00/",
+            "packs/ff/",
+            "sessions/",
+            "snapshots/",
+            "index.d/",
+            "index.h/",
+            "packmaps/",
+            "locks/",
+            "keys/",
+        ] {
+            assert!(backend.list(prefix).unwrap().is_empty(), "{prefix}");
+            assert!(backend.list_sized(prefix).unwrap().is_empty(), "{prefix}");
+            assert!(backend.list_meta(prefix).unwrap().is_empty(), "{prefix}");
+            let key = format!("{prefix}x");
+            assert!(!backend.exists(&key).unwrap(), "{key}");
+            assert_eq!(backend.size(&key).unwrap(), None, "{key}");
+            assert_eq!(backend.get(&key).unwrap(), None, "{key}");
+            assert_eq!(backend.get_range(&key, 0, 1).unwrap(), None, "{key}");
+            backend.delete(&key).unwrap();
+            assert!(take_mkdirs(&server).is_empty(), "{prefix}");
+        }
+        assert_eq!(backend.remove_stale_temp_files(Duration::ZERO).unwrap(), 0);
+        assert_eq!(
+            backend
+                .remove_stale_temp_files(Duration::from_secs(3600))
+                .unwrap(),
+            0
+        );
+        assert_eq!(backend.list("").unwrap(), vec!["config".to_string()]);
+        assert!(take_mkdirs(&server).is_empty());
+    }
+
+    #[test]
+    fn mkdir_of_existing_directory_is_one_mkdir_and_one_stat() {
         let server = FaultServer::start();
         std::fs::create_dir(server.path("snapshots")).unwrap();
         let backend = server.backend(0);
-        backend.create_dir("snapshots/").unwrap();
+        mkdir(&backend, "snapshots/").unwrap();
         assert_eq!(take_mkdirs(&server), vec!["/repo/snapshots"]);
         assert_eq!(take_stats(&server), 1);
         // Known now: no request at all.
-        backend.create_dir("snapshots/").unwrap();
+        mkdir(&backend, "snapshots/").unwrap();
         assert!(take_mkdirs(&server).is_empty());
     }
 
     #[cfg(unix)]
     #[test]
-    fn create_dir_accepts_symlink_to_directory() {
+    fn mkdir_accepts_symlink_to_directory() {
         let server = FaultServer::start();
         std::fs::create_dir(server.path("real-keys")).unwrap();
         std::os::unix::fs::symlink(server.path("real-keys"), server.path("keys")).unwrap();
         let backend = server.backend(0);
-        backend.create_dir("keys/").unwrap();
+        mkdir(&backend, "keys/").unwrap();
         backend.put("keys/a", b"k").unwrap();
         assert_eq!(read(&server, "real-keys/a"), b"k");
     }
 
     #[test]
-    fn create_dir_creates_missing_parents_and_root() {
+    fn mkdir_creates_missing_parents_and_root() {
         let server = FaultServer::start();
         std::fs::remove_dir(server.path("")).unwrap();
         let backend = server.backend(0);
-        backend.create_dir("a/b/").unwrap();
+        mkdir(&backend, "a/b/").unwrap();
         assert!(server.path("a/b").is_dir());
         assert_eq!(
             take_mkdirs(&server),
@@ -1750,29 +1851,29 @@ mod tests {
     /// Some servers answer Failure for MKDIR under a missing parent, the
     /// same code as for an existing path; the STAT tells them apart.
     #[test]
-    fn create_dir_and_put_survive_failure_status_for_missing_parent() {
+    fn mkdir_and_put_survive_failure_status_for_missing_parent() {
         let server = FaultServer::start();
         server
             .faults
             .mkdir_missing_parent_as_failure
             .store(true, Ordering::SeqCst);
         let backend = server.backend(0);
-        backend.create_dir("a/b/c/").unwrap();
+        mkdir(&backend, "a/b/c/").unwrap();
         assert!(server.path("a/b/c").is_dir());
         backend.put("x/y/obj", b"data").unwrap();
         assert_eq!(read(&server, "x/y/obj"), b"data");
         // An existing leaf answers Failure too and stays a success.
         let backend = server.backend(0);
-        backend.create_dir("a/b/c/").unwrap();
+        mkdir(&backend, "a/b/c/").unwrap();
     }
 
     #[test]
-    fn create_dir_over_regular_file_fails_permanently() {
+    fn mkdir_over_regular_file_fails_permanently() {
         let server = FaultServer::start();
         std::fs::write(server.path("packs"), b"not a dir").unwrap();
         let backend = server.backend(3);
         for key in ["packs/", "packs/ab/"] {
-            let err = backend.create_dir(key).unwrap_err();
+            let err = mkdir(&backend, key).unwrap_err();
             assert!(err.to_string().contains("not a directory"), "{key}: {err}");
         }
         // Permanent: no retry repeated the requests.
@@ -1789,7 +1890,7 @@ mod tests {
         let server = FaultServer::start();
         std::thread::scope(|s| {
             for _ in 0..8 {
-                s.spawn(|| server.backend(0).create_dir("packs/ab/").unwrap());
+                s.spawn(|| mkdir(&server.backend(0), "packs/ab/").unwrap());
             }
         });
         assert!(server.path("packs/ab").is_dir());
@@ -1827,7 +1928,7 @@ mod tests {
     fn put_recreates_directories_deleted_behind_the_cache() {
         let server = FaultServer::start();
         let backend = server.backend(0);
-        backend.create_dir("packs/ab/").unwrap();
+        mkdir(&backend, "packs/ab/").unwrap();
         backend.put("packs/ab/one", b"1").unwrap();
         std::fs::remove_dir_all(server.path("packs")).unwrap();
         take_mkdirs(&server);

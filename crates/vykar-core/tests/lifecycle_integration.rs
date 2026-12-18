@@ -143,6 +143,149 @@ fn lifecycle_delete_compact_check_and_restore() {
     assert!(repo.manifest().find_snapshot("snap-v2").is_some());
 }
 
+/// Remove every empty directory below `root`, deepest first (never `root`).
+fn remove_empty_dirs(root: &std::path::Path) {
+    for entry in std::fs::read_dir(root).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            remove_empty_dirs(&path);
+            if std::fs::read_dir(&path).unwrap().next().is_none() {
+                std::fs::remove_dir(&path).unwrap();
+            }
+        }
+    }
+}
+
+/// A repository laid out as S3 and SFTP init now leave it, with no directory
+/// but those its first objects landed in: every command creates what it
+/// writes into and reads the missing directories as empty.
+#[test]
+fn lifecycle_on_a_repository_without_directories() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_dir = tmp.path().join("repo");
+    let source_dir = tmp.path().join("source");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    std::fs::create_dir_all(&source_dir).unwrap();
+
+    let mut config = make_test_config(&repo_dir);
+    config.chunker = ChunkerConfig {
+        min_size: 8 * 1024,
+        avg_size: 16 * 1024,
+        max_size: 64 * 1024,
+    };
+
+    let payload_v1: Vec<u8> = (0u32..512 * 1024).map(|i| (i % 251) as u8).collect();
+    let payload_v2: Vec<u8> = (0u32..512 * 1024).map(|i| (i % 199) as u8).collect();
+    std::fs::write(source_dir.join("data.bin"), &payload_v1).unwrap();
+
+    common::init_repo(&config);
+    remove_empty_dirs(&repo_dir);
+    for dir in ["packs", "snapshots", "index.d", "sessions"] {
+        assert!(!repo_dir.join(dir).exists(), "{dir}");
+    }
+    for key in ["config", "keys/repokey", "keys/repokey.2", "index.h/1"] {
+        assert!(repo_dir.join(key).is_file(), "{key}");
+    }
+
+    let storage = LocalBackend::new(repo_dir.to_str().unwrap()).unwrap();
+    assert_eq!(sessions::clear_legacy_locks(&storage).unwrap(), 0);
+
+    backup_source(
+        &config,
+        &source_dir,
+        "src-a",
+        "snap-v1",
+        common::pass(&config),
+        config.xattrs.enabled,
+    );
+    std::fs::write(source_dir.join("data.bin"), &payload_v2).unwrap();
+    std::fs::write(source_dir.join("new.txt"), b"new file").unwrap();
+    backup_source(
+        &config,
+        &source_dir,
+        "src-a",
+        "snap-v2",
+        common::pass(&config),
+        config.xattrs.enabled,
+    );
+    {
+        let repo = open_local_repo(&repo_dir, common::TEST_PASSPHRASE);
+        assert!(repo.manifest().find_snapshot("snap-v1").is_some());
+        assert!(repo.manifest().find_snapshot("snap-v2").is_some());
+    }
+
+    let removed = commands::delete::run(
+        &config,
+        common::pass(&config),
+        &["snap-v1"],
+        false,
+        &CancelToken::new(),
+    )
+    .unwrap();
+    assert_eq!(removed, ["snap-v1"]);
+
+    common::age_repo_objects(&repo_dir, &["index.d", "packs"], common::PAST_T_PACK);
+    let compact_stats = commands::compact::run(
+        &config,
+        common::pass(&config),
+        &commands::compact::CompactRequest {
+            threshold: 0.0,
+            max_repack_size: None,
+            dry_run: false,
+        },
+        &CancelToken::new(),
+    )
+    .unwrap();
+    assert!(compact_stats.space_freed > 0);
+
+    let check = commands::check::run(
+        &config,
+        common::pass(&config),
+        &commands::check::CheckRequest {
+            verify_data: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        check.errors.is_empty(),
+        "check errors: {:?}",
+        check
+            .errors
+            .iter()
+            .map(|e| format!("[{}] {}", e.context, e.message))
+            .collect::<Vec<_>>()
+    );
+
+    let restore_dir = tmp.path().join("restore");
+    let extract_stats = commands::restore::run(
+        &config,
+        common::pass(&config),
+        &RestoreRequest {
+            snapshot: "snap-v2",
+            dest: restore_dir.to_str().unwrap(),
+            selection: RestoreSelection::All,
+            options: RestoreOptions {
+                xattrs_enabled: config.xattrs.enabled,
+                verify_chunks: true,
+                ..Default::default()
+            },
+        },
+        None,
+        &CancelToken::new(),
+    )
+    .unwrap();
+    assert_eq!(extract_stats.files, 2);
+    assert_eq!(
+        std::fs::read(restore_dir.join("data.bin")).unwrap(),
+        payload_v2
+    );
+    assert_eq!(
+        std::fs::read_to_string(restore_dir.join("new.txt")).unwrap(),
+        "new file"
+    );
+}
+
 #[test]
 fn prune_compact_check_and_restore_kept_snapshots() {
     let tmp = tempfile::tempdir().unwrap();

@@ -191,7 +191,11 @@ pub trait StorageBackend: Send + Sync {
         buffered_range(self, key, offset, length, buf)
     }
 
-    /// Create a directory marker (no-op for flat object stores).
+    /// Prepare the directory `key` (a prefix ending in `/`) for writes below it.
+    /// Local and vykar-server create it; S3 and SFTP send nothing, since their
+    /// writes create whatever they need. Callers must not rely on the directory
+    /// existing afterwards: every read, listing and delete treats a missing
+    /// directory as absent or empty, and every write creates a missing parent.
     fn create_dir(&self, key: &str) -> Result<()>;
 
     /// Write an object from an owned buffer. Backends can override to avoid

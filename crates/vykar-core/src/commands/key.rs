@@ -253,8 +253,9 @@ pub fn import(
     }
 
     // Best-effort: `keys/` usually exists already, and backends differ in
-    // whether re-creating it is a no-op or an error. If it is genuinely
-    // missing, the writes below report that far more clearly.
+    // whether re-creating it is a no-op or an error (S3 and SFTP send
+    // nothing; their writes create it). If it is genuinely missing, the
+    // writes below report that far more clearly.
     if let Err(e) = backend.create_dir("keys/") {
         tracing::debug!("could not create keys/ before import: {e}");
     }

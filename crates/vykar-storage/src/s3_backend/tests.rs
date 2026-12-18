@@ -1177,31 +1177,29 @@ fn list_with_root_strips_prefix() {
 
 // ── 10. create_dir ──────────────────────────────────────────────
 
+/// Init's 261 `create_dir` calls open no connection: S3 needs no
+/// directory markers.
 #[test]
-fn create_dir_sends_put_with_trailing_slash_and_md5() {
-    let resp = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-    let (port, captured, handle) = mock_server_capture(resp);
-    let backend = s3_backend(port, no_retry(), false);
-    backend.create_dir("data").unwrap();
-    let lines = captured.lock().unwrap();
-    // Request method is PUT
-    let request_line = &lines[0];
-    assert!(
-        request_line.starts_with("PUT "),
-        "expected PUT, got: {request_line}"
-    );
-    // Path contains trailing slash
-    assert!(
-        request_line.contains("/test-bucket/data/"),
-        "expected trailing slash, got: {request_line}"
-    );
-    // Headers contain content-md5
-    let has_md5 = lines.iter().any(|l| {
-        let lower = l.to_lowercase();
-        lower.starts_with("content-md5:") && lower.contains("1b2m2y8asgtpgamy7phcfg==")
-    });
-    assert!(has_md5, "expected content-md5 header, got: {lines:?}");
-    handle.join().unwrap();
+fn create_dir_sends_no_request() {
+    let mut dirs: Vec<String> = ["sessions/", "keys/", "index.d/", "index.h/", "snapshots/"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    dirs.extend((0u8..=255).map(|i| format!("packs/{i:02x}/")));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+    for backend in [
+        s3_backend(port, no_retry(), false),
+        s3_backend(port, no_retry(), true),
+        s3_backend_rooted(port, no_retry(), false),
+    ] {
+        for dir in &dirs {
+            backend.create_dir(dir).unwrap();
+        }
+    }
+    let err = listener.accept().unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
 }
 
 #[test]

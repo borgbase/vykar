@@ -343,7 +343,9 @@ pub(super) async fn server_now(sftp: &SftpSession, root: &str) -> RetryResult<Op
 }
 
 /// Open the fresh temp file `tmp` for writing. Its parent usually exists
-/// (init creates every directory), so the open comes first. When the server
+/// (every directory but the first write's), so the open comes first; init
+/// creates no directory on SFTP, so the first write into each one takes the
+/// fallback below. When the server
 /// answers it with a status and `ensure_parent` is set, the parent
 /// directories are created and the open is repeated. Any status counts, not
 /// only `NoSuchFile`, so a server that reports a missing parent with another

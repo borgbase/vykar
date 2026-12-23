@@ -733,6 +733,21 @@ mod tests {
         }
     }
 
+    /// A mapped network drive canonicalizes to a verbatim share root (#247).
+    #[cfg(windows)]
+    #[test]
+    fn share_root_source_paths_are_relative_and_match_anchored_excludes() {
+        let root = Path::new(r"\\?\UNC\srv\share");
+        let file = root.join("a").join("b");
+        assert_eq!(rel_path_from_abs(root, &file), "a/b");
+
+        let excludes = build_explicit_excludes(root, &["/top".into(), "a/b".into()]).unwrap();
+        for path in [root.join("top"), file] {
+            let rel = crate::platform::fs::strip_path_prefix(&path, root).unwrap();
+            assert!(excludes.matched(rel, false).is_ignore(), "{rel:?}");
+        }
+    }
+
     #[test]
     fn join_snapshot_path_skiproot_passes_through() {
         let (d, r) = join_snapshot_path(&RootEmission::SkipRoot, None, "a/b.txt".into(), None);

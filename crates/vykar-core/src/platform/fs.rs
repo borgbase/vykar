@@ -80,6 +80,10 @@ pub(crate) fn path_starts_with(path: &Path, base: &Path) -> bool {
 /// returned verbatim, which equals std's result unless it starts with a `.`
 /// component or ends in a separator / `.` component (std trims those); those
 /// rare shapes, and every non-match, go to `Path::strip_prefix`.
+///
+/// Unlike std, the remainder under a non-empty `base` is never rooted: std
+/// yields `\dir` for `\\?\UNC\server\share\dir` under the share root, which is
+/// what a mapped network drive canonicalizes to (rust-lang/rust#155183).
 #[inline]
 pub(crate) fn strip_path_prefix<'a>(path: &'a Path, base: &Path) -> Option<&'a Path> {
     #[cfg(unix)]
@@ -104,7 +108,14 @@ pub(crate) fn strip_path_prefix<'a>(path: &'a Path, base: &Path) -> Option<&'a P
             }
         }
     }
-    path.strip_prefix(base).ok()
+    let rel = path.strip_prefix(base).ok()?;
+    if rel.has_root() && !base.as_os_str().is_empty() {
+        return Some(
+            rel.strip_prefix(std::path::MAIN_SEPARATOR_STR)
+                .unwrap_or(rel),
+        );
+    }
+    Some(rel)
 }
 
 /// Stat an open file descriptor and build a `MetadataSummary`.
@@ -1048,6 +1059,35 @@ mod tests {
                     "strip_prefix({p:?}, {b:?})"
                 );
             }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn strip_path_prefix_is_relative_under_share_and_drive_roots() {
+        for (path, base, want) in [
+            (r"\\?\UNC\srv\share\f.txt", r"\\?\UNC\srv\share", "f.txt"),
+            (
+                r"\\?\UNC\srv\share\d\f.txt",
+                r"\\?\UNC\srv\share",
+                r"d\f.txt",
+            ),
+            (
+                r"\\?\UNC\srv\share\d\f.txt",
+                r"\\?\UNC\srv\share\",
+                r"d\f.txt",
+            ),
+            (
+                r"\\?\UNC\srv\share\d\f.txt",
+                r"\\?\UNC\srv\share\d",
+                "f.txt",
+            ),
+            (r"\\srv\share\d\f.txt", r"\\srv\share", r"d\f.txt"),
+            (r"\\?\O:\d\f.txt", r"\\?\O:\", r"d\f.txt"),
+            (r"O:\f.txt", r"O:\", "f.txt"),
+        ] {
+            let rel = strip_path_prefix(Path::new(path), Path::new(base)).unwrap();
+            assert_eq!(rel.to_str(), Some(want), "{path} under {base}");
         }
     }
 

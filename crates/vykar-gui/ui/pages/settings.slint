@@ -31,6 +31,9 @@ export component SettingsPage inherits Rectangle {
             if root.start_at_login: Hint {
                 text: "Starting at login always opens Vykar in the background.";
             }
+            if root.start_at_login && Platform.os == OperatingSystemType.linux: Hint {
+                text: "Requires a system tray. Without one, the window opens instead.";
+            }
         }
         Rectangle { vertical-stretch: 1; }
     }

@@ -165,8 +165,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "No system tray host found; the tray icon will appear once one starts.",
         );
     }
-    if !tray_ready || !autostart::should_start_hidden(gui_state.start_in_background, autostart_on) {
-        ui.show()?;
+    let start_hidden = autostart::should_start_hidden(gui_state.start_in_background, autostart_on);
+    match autostart::initial_window(start_hidden, tray_ready, autostart::is_login_launch()) {
+        autostart::InitialWindow::Show => ui.show()?,
+        autostart::InitialWindow::Hide => {}
+        autostart::InitialWindow::AwaitTray => {
+            let ui_weak = ui.as_weak();
+            slint::Timer::single_shot(autostart::TRAY_GRACE, move || {
+                if !tray::is_installed()
+                    && let Some(ui) = ui_weak.upgrade()
+                {
+                    let _ = ui.show();
+                }
+            });
+        }
     }
     // A native quit (e.g. Cmd-Q) can end the loop without sending UiEvent::Quit.
     // Keep processing worker results while the same quit guard defers exit.

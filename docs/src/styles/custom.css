@@ -118,18 +118,13 @@ figcaption {
 .install-screenshot {
 	display: block;
 	width: 75%;
-	margin-inline: auto;
+	margin: 1.5rem auto 0;
 }
 .install-screenshot img {
 	width: 100%;
 	height: auto;
 }
 
-/* Transparent-background window screenshots. */
-.hero-shot,
-img[src$='gui-screenshot.webp'] {
-	filter: drop-shadow(0 0.5rem 1.25rem rgb(0 0 0 / 0.25));
-}
 .hero-shot {
 	display: block;
 	width: 100%;

@@ -35,8 +35,8 @@ prevents a likely mistake.
 - Show the effective value and where it comes from. For example, “Every 6 hours
   · Global” or “Every 12 hours · Custom”. Explain which
   repositories or sources override a global rule.
-- Keep inherited values visible while editing a custom setting. On Repository
-  settings and Source settings, group overrides under **Global or custom settings**.
+- Keep inherited values visible while editing a custom setting. On a repository's
+  or source's settings page, group overrides under **Backup options**.
   Show **Customize** for global values and **Edit** for custom ones. The
   **File handling** row uses **Edit** because each option inherits independently.
   Opening the pickers leaves the source unchanged. Preserve edits when
@@ -46,8 +46,8 @@ prevents a likely mistake.
   already show it or repository rules apply.
   **Reset to global** collapses the row and restores inheritance for that
   setting on Save. Use **Reset to repository rules** when repository retention
-  rules apply. Keep source exclusions beside **Folders** because they add to
-  the global patterns.
+  rules apply. Source exclusions add to the global patterns, so their row
+  never shows a global value.
   Link each exception to its source or repository and summarize its effect.
   For credentials, describe only the method.
 - Use **Back up** for a single repository or source. Explain that a source
@@ -95,7 +95,8 @@ Keep configuration keys available where useful for editing YAML.
 
 ## Make editing predictable
 
-Use a consistent header with **Discard** and **Save** for configuration forms.
+Use a consistent header for configuration forms. Show **Discard** and **Save**
+only while there are changes.
 Make unsaved changes visible, put validation near the relevant field and
 preserve input after a failed save. Explain read-only values and point to the
 configuration editor when it can help. Keep immediate app preferences distinct

@@ -6,6 +6,10 @@ import DesktopDownloads from '../../../components/DesktopDownloads.astro';
 
 Use the desktop app to back up folders, browse snapshots and restore files without a terminal. It shares a configuration file with the [command line](/install/cli).
 
+<a class="install-screenshot" href="/images/gui-screenshot.webp">
+  <img src="/images/gui-screenshot.webp" width="1810" height="1284" alt="Vykar desktop GUI overview showing repositories, sources and automation" />
+</a>
+
 ## Install
 
 <DesktopDownloads desktopOnly />
@@ -59,53 +63,57 @@ The binary is at `target/release/vykar-gui`.
 
 ## Your first backup
 
-1. Open Vykar. If there's no configuration file yet, the setup wizard opens automatically. If you already have a configuration, use **Sources → + Add source** and **Repositories → + Add repository** instead.
+1. Open Vykar. If there's no configuration file yet, the setup wizard opens automatically. If you already have a configuration, choose **+** beside **Sources** and **Repositories** in the sidebar instead.
 2. Add a small folder containing a test file.
 3. Choose **Local folder** for the repository and select a new, empty folder outside the source.
 4. Set a passphrase and finish creating the repository. Vykar saves the passphrase in the configuration file. Keep a separate copy somewhere safe. To keep it out of the file, choose **Run a command** instead and enter a command that prints the passphrase from your [password manager](/configuration#password-managers).
-5. On **Overview**, choose **Back up** on the repository row. Wait for the backup to finish.
-
-<a class="install-screenshot" href="/images/gui-screenshot.webp">
-  <img src="/images/gui-screenshot.webp" width="2040" height="1310" alt="Vykar desktop GUI overview showing repositories, sources and automation" />
-</a>
+5. On the **Summary** page that opens, choose **Back up**. Wait for the backup to finish.
 
 ## Restore a test file
 
-Open **Repositories**, select your repository and go to **Snapshots**. Choose **Restore** for the new snapshot, select your test file and click **Restore selected**. Choose an empty destination folder, then open the restored copy and compare it with the original.
+Open **Snapshots** in the sidebar. In the [full interface](#simplified-interface), select your repository first. Select the new snapshot and choose **Restore**. Then select your test file and click **Restore selected**. Choose an empty destination folder, then open the restored copy and compare it with the original.
 
 [Back up your repository key](/init-setup#back-up-your-repository-key) before relying on the repository.
 
 ## Automatic backups
 
-Enable a schedule under **Global settings → Schedule**. Keep Vykar running in the system tray or enable **Start at login** under **App settings**.
+Enable a schedule under **Automation → Schedule**. Keep Vykar running in the system tray or enable **Start at login** under **App settings**.
 
 Background backups follow the [`schedule`](/configuration#schedule) section of the config. The GUI and `vykar daemon` share one scheduler lock, so only one of them schedules at a time. Each repository's next run is counted from the end of its last cycle, as in the daemon. A manual *Back up all & prune* moves only the slots it overran, like `SIGUSR1`.
 
+## Simplified interface
+
+New installations start with a simplified interface for one repository and one group of folders. The sidebar shows **Summary**, **Folders**, **Repository**, **Snapshots**, **Find files** and the global settings.
+
+Turn off **Simplified interface** under **App settings** to add another repository or source, or to open the **Configuration editor** and **Log** from the sidebar. Vykar also switches to the full interface when the configuration needs it: with more than one repository or source, or with a source that has its own settings, hooks or command dumps. The setting changes only what the window shows, not your configuration.
+
+The rest of this page describes the full interface.
+
 ## The window
 
-- **Overview** shows repositories, sources, schedules and snapshot retention. **Back up all & prune** runs the full cycle, including pruning and compaction when applicable, just like **Back up all & prune** in the tray. **Back up** on an individual row skips pruning and compaction.
-- **Repositories** lists each repository with its own **Summary**, **Snapshots**, **Find files** and **Repository settings** pages. Choose **+ Add repository** to create or connect a local, S3, REST or SFTP repository.
-- **Sources** lists each source and offers **+ Add source**.
-- **Global settings** includes **Schedule**, **Snapshot retention**, **Exclusions & file handling** and **Passphrase & compression**. See [Global and custom settings](#global-and-custom-settings).
+- **Overview** shows repositories, sources, and the global schedule and pruning rules. **Back up all & prune** runs the full cycle, including pruning and compaction when applicable, just like **Back up all & prune** in the tray. **Back up** on an individual row skips pruning and compaction.
+- **Repositories** lists each repository with its own **Summary**, **Snapshots**, **Find files** and **Settings** pages. Choose **+** beside the heading to create or connect a local, S3, REST or SFTP repository.
+- **Sources** lists each source. Choose **+** beside the heading to add one.
+- **Automation** contains the global **Schedule** and **Pruning** pages. **More settings** contains **Exclusions & file handling** and **Passphrase & compression**. See [Global and custom settings](#global-and-custom-settings).
 - **Configuration editor** lets you edit the complete YAML configuration.
-- **Log** shows activity. **App settings** controls startup and background preferences. **Start at login** always starts Vykar in the background. Turn it off to choose the background preference independently. On Linux, starting in the background needs a [system tray](#linux). At login, Vykar waits up to 30 seconds for one, then opens the window instead. If you enabled **Start at login** in version 0.31.0 or earlier, turn it off and on once to get this wait.
+- **Log** shows activity. **App settings** controls startup, background and interface preferences. **Start at login** always starts Vykar in the background. Turn it off to choose the background preference independently. On Linux, starting in the background needs a [system tray](#linux). At login, Vykar waits up to 30 seconds for one, then opens the window instead. If you enabled **Start at login** in version 0.31.0 or earlier, turn it off and on once to get this wait.
 
-**Summary** shows the selected repository's schedule and retention rules, marked **Global** when they come from the global settings. **Overview** shows the global schedule. If any repositories use custom schedules, their count appears on the next line. The **Schedule** page indicates when another window or the daemon handles scheduling.
+**Summary** shows the selected repository's schedule and pruning rules, marked **Global** or **Custom**. **Overview** shows the global ones. If any repositories or sources override them, their count appears on the next line. The **Schedule** page indicates when another window or the daemon handles scheduling.
 
 In **Summary**, **Stored data** counts stored chunks once across the repository, including unreferenced chunks until compaction. **Original size** and **Compressed size** on the cards are summed across the repository's snapshots, so data shared between snapshots is counted once per snapshot. In the snapshot tables, **Original size** is the size of that one snapshot before compression and deduplication.
 
 ## Global and custom settings
 
-The pages under **Global settings** edit the top-level sections of the configuration file:
+The pages under **Automation** and **More settings** edit the top-level sections of the configuration file:
 
 | Page | Keys | Notes |
 |------|------|-------|
 | Schedule | `schedule` | Scheduled backups only run while Vykar is running. |
-| Snapshot retention | `retention` | Which snapshots pruning keeps. |
+| Pruning | `retention` | Which snapshots pruning keeps. |
 | Exclusions & file handling | `exclude_patterns`, `exclude_if_present`, `one_file_system`, `git_ignore`, `xattrs` | Apply to every source. |
 | Passphrase & compression | `compression`, `encryption` | The passphrase setting changes how Vykar obtains the passphrase, not the passphrase of any repository. Existing data keeps its current compression. |
 
-On **Repository settings** and **Source settings**, the **Global or custom settings** card shows each value and where it comes from. Choose **Global →** beside an inherited value to open its global settings page without starting an edit.
+On a repository's **Settings** page and on a source's page, the **Backup options** card shows each value and where it comes from. Choose **Global →** beside an inherited value to open its global settings page without starting an edit.
 
 Choose **Customize** to override a global value, or **Edit** to change a custom value. For **File handling**, choose **Edit** and set each option independently. Opening the row leaves all three choices unchanged. Switching rows keeps your changes and marks the edited row **Unsaved**.
 
@@ -113,22 +121,22 @@ Choose **Reset to global** to remove a custom setting. When repositories have th
 
 | Page | Can override |
 |------|--------------|
-| Repository settings | Passphrase, compression, schedule, snapshot retention |
-| Source settings | Skip list, file handling, snapshot retention |
+| Repository | Passphrase, compression, schedule, pruning |
+| Source | Skip list, file handling, pruning |
 
-The **Exclude patterns** card below **Folders** adds patterns for this source. Global patterns still apply. Removing a source pattern leaves the global list unchanged.
+The **Exclusions** row on a source's page adds patterns for this source. Global patterns still apply. Removing a source pattern leaves the global list unchanged.
 
 A repository's own section replaces the global one as a whole, as described for [per-repository schedules](/configuration#per-repository-schedules).
 
-**Repository settings** also holds connection settings such as S3 keys or the REST access token, **Clear sessions** and **Remove from configuration**, which removes the entry from the configuration file without deleting backup data. The URL and label of a repository are changed in the **Configuration editor**.
+A repository's **Settings** page also holds connection settings such as S3 keys or the REST access token, and the **Verify data** and **Clear sessions** tools. Under **Remove repository**, **Remove from configuration** removes the entry from the configuration file without deleting backup data. The URL and label of a repository are changed in the **Configuration editor**.
 
-Pruning runs during scheduled backups, with **Back up all & prune**, and when you choose **Prune** on a repository's **Snapshots** page. Backing up one source or repository does not prune.
+Pruning runs during scheduled backups, with **Back up all & prune**, and when you choose **Prune snapshots** on a repository's **Snapshots** page. Backing up one source or repository does not prune.
 
 ## Sources
 
 Each entry under **Sources** is one source as vykar resolves it, under the label its snapshots carry. Until a repository is configured nothing resolves, so the list shows the sources as written in the file.
 
-**+ Add source** in the sidebar asks for one or more folders and a name. The name starts as the first folder's name, must differ from every existing source, and cannot be changed in the form afterwards (only in the **Configuration editor**), because snapshots are grouped by it. Each add writes one labelled entry:
+Choosing **+** beside **Sources** asks for one or more folders and a name. The name starts as the first folder's name, must differ from every existing source, and cannot be changed in the form afterwards (only in the **Configuration editor**), because snapshots are grouped by it. Each add writes one labelled entry:
 
 ```yaml
 sources:
@@ -143,15 +151,15 @@ Selecting a source opens its page. The form edits these keys of the source's ent
 | Group | Key | Notes |
 |-------|-----|-------|
 | Folders | `path` / `paths` | At least one folder stays. |
-| Repositories | `repos` | See below. |
-| Exclude patterns | `exclude` | The global `exclude_patterns` also apply. |
+| Destinations | `repos` | See below. |
+| Exclusions | `exclude` | The global `exclude_patterns` also apply. |
 | Skip folders containing | `exclude_if_present` | A custom list replaces the global list. An empty custom list skips nothing. |
 | File handling | `one_file_system`, `git_ignore`, `xattrs` | Choose **On**, **Off** or **Global** for each option. |
-| Snapshot retention | `retention` | Custom rules for this source take precedence over repository and global rules. |
+| Pruning | `retention` | Custom rules for this source take precedence over repository and global rules. |
 
-The label, hooks and command dumps are shown but edited in the **Configuration editor**. The **Back up** button on the source's Overview row backs it up to every repository that includes it.
+The label, hooks and command dumps are shown under **Advanced** but edited in the **Configuration editor**. The **Back up** button on the source's Overview row backs it up to every repository that includes it.
 
-**Repositories.** With **All repositories** selected, the entry has no `repos` list, so the source is backed up to every repository, also ones added later. With **Selected repositories**, the source goes only to the repositories ticked below it, written as a `repos` list; a repository added later does not back it up until you tick it. At least one repository stays ticked. A repository without a `label` cannot be chosen on its own, and a `repos` name that matches no repository is shown as not in the configuration.
+**Destinations.** With **All repositories** selected, the entry has no `repos` list, so the source is backed up to every repository, also ones added later. With **Selected repositories**, the source goes only to the repositories ticked below it, written as a `repos` list; a repository added later does not back it up until you tick it. At least one repository stays ticked. A repository without a `label` cannot be chosen on its own, and a `repos` name that matches no repository is shown as not in the configuration.
 
 **Plain entries.** Sources written as plain paths (`- /home/user/Documents`) form one source, named after the folder, or `default` for several (see [Sources](/configuration#sources)). The first save on its page rewrites all plain entries as one labelled entry with that name, so existing snapshots and retention rules keep matching. Likewise, changing the folders of an entry without `label` writes its current label into the entry. Several plain entries cannot be removed in one step: save any change first, which converts them, or remove them in the **Configuration editor**.
 
@@ -167,4 +175,4 @@ The label, hooks and command dumps are shown but edited in the **Configuration e
 
 ## Recovery
 
-**Clear sessions** on the **Repository settings** page removes leftover Vykar 0.24 lock files and every session marker for that repository after confirmation, just like `vykar clear-sessions`. Use it only when nothing is using the repository.
+**Clear sessions** on a repository's **Settings** page (**Repository** in the simplified interface) removes leftover Vykar 0.24 lock files and every session marker for that repository after confirmation, just like `vykar clear-sessions`. Use it only when nothing is using the repository.

@@ -1,0 +1,21 @@
+import { Button } from "std-widgets.slint";
+import { Icon, Style } from "style.slint";
+
+export component AddButton inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+    width: 26px;
+    height: 26px;
+    Button {
+        width: 100%;
+        height: 100%;
+        accessible-label: root.label;
+        clicked => { root.clicked(); }
+        Tooltip { text: @markdown("\{root.label}"); }
+    }
+    Icon {
+        width: 16px;
+        source: @image-url("../icons/plus.svg");
+        colorize: Style.link;
+    }
+}

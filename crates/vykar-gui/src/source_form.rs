@@ -517,6 +517,29 @@ fn repos_mode(block: &RepoBlock, all: bool) -> &'static str {
     }
 }
 
+fn destinations(block: &RepoBlock, all: bool, flags: &[bool]) -> String {
+    if block.choices.is_empty() {
+        return NO_REPOS.into();
+    }
+    if all {
+        return "All repositories".into();
+    }
+    block
+        .choices
+        .iter()
+        .zip(flags)
+        .filter(|(choice, checked)| choice.selectable() && **checked)
+        .map(|(choice, _)| {
+            if choice.unknown {
+                format!("{} (unknown)", choice.name)
+            } else {
+                choice.name.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Labels of the checked selectable choices, in choice order.
 fn chosen(block: &RepoBlock, checked: &[bool]) -> Vec<String> {
     block
@@ -772,6 +795,7 @@ pub(crate) fn seed(ui: &MainWindow, force: bool) {
     g.set_sf_repos_all(all);
     g.set_sf_repos_can_limit(can_limit(&block));
     g.set_sf_repos(row_model(repo_rows(&block, &block.seed_checked), &block));
+    g.set_sf_destinations(destinations(&block, all, &block.seed_checked).into());
     g.set_sf_repos_mode(repos_mode(&block, all).into());
     g.set_sf_repos_readonly(block.readonly.as_str().into());
     g.set_sf_lists_dirty(false);
@@ -839,16 +863,18 @@ fn refresh_dirty(ui: &MainWindow) {
     let g = ui.global::<FormState>();
     let all = g.get_sf_repos_all();
     let flags = repo_flags(&g);
-    let (dirty, excludes_dirty, eip_dirty) = ui_state::with_source_form(|live| {
+    let (dirty, excludes_dirty, eip_dirty, summary) = ui_state::with_source_form(|live| {
         let live = live.as_ref()?;
         let seed = live.seed.as_ref()?;
         Some((
             live.lists.folders != seed.lists.folders || repos_dirty(&seed.repos, all, &flags),
             live.lists.exclude != seed.lists.exclude,
             live.lists.eip != seed.lists.eip,
+            destinations(&seed.repos, all, &flags),
         ))
     })
     .unwrap_or_default();
+    g.set_sf_destinations(summary.into());
     g.set_sf_lists_dirty(dirty);
     g.set_sf_excludes_dirty(excludes_dirty);
     g.set_sf_eip_dirty(eip_dirty);
@@ -1406,6 +1432,21 @@ mod tests {
             &format!("{REPOS_AB}sources:\n  - path: /x\n    label: r\n{repos}"),
             "r",
         )
+    }
+
+    #[test]
+    fn destination_summary_tracks_the_active_draft() {
+        let seed = repos_seed("    repos: [a, missing]\n");
+        let block = &seed.repos;
+        assert_eq!(
+            destinations(block, false, &block.seed_checked),
+            "a, missing (unknown)"
+        );
+        assert_eq!(destinations(block, false, &[false, true, false]), "b");
+        assert_eq!(
+            destinations(block, true, &[false, true, false]),
+            "All repositories"
+        );
     }
 
     #[test]

@@ -9,6 +9,8 @@ export component OverviewRow inherits HorizontalLayout {
     in property <image> icon;
     in property <string> name;
     in property <string> detail;
+    in property <string> tooltip: root.detail;
+    in property <string> scope;
     in property <string> status;
     in property <string> note;
     in property <bool> failed;
@@ -64,15 +66,21 @@ export component OverviewRow inherits HorizontalLayout {
                     alignment: start;
                     Badge { text: "Unavailable"; tone: Style.error; }
                 }
-                Text {
-                    text: root.status;
-                    color: root.failed ? Style.error : Palette.foreground;
-                    wrap: word-wrap;
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    Text {
+                        text: root.status;
+                        color: root.failed ? Style.error : Palette.foreground;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                    }
+                    if root.scope != "": Badge { text: root.scope; }
                 }
                 if root.note != "": Hint { text: root.note; }
             }
         }
-        if root.detail != "": Tooltip { text: @markdown("\{root.detail}"); }
+        if root.tooltip != "": Tooltip { text: @markdown("\{root.tooltip}"); }
         touch := TouchArea {
             mouse-cursor: pointer;
             clicked => { root.open(); }
@@ -101,6 +109,8 @@ export component OverviewRow inherits HorizontalLayout {
 export component AutomationCard inherits SectionCard {
     in property <bool> show_edit_links;
     in property <string> schedule;
+    in property <string> schedule_scope;
+    in property <string> retention_scope;
     in property <string> schedule_note;
     in property <string> retention;
     in property <string> retention_note;
@@ -115,6 +125,7 @@ export component AutomationCard inherits SectionCard {
             automation: true;
             name: Pages.name(Page.schedule);
             edit_label: root.show_edit_links ? "Edit schedule" : "";
+            scope: root.schedule_scope;
             status: root.schedule;
             note: root.schedule_note;
             open => { root.open_schedule(); }
@@ -125,6 +136,7 @@ export component AutomationCard inherits SectionCard {
             automation: true;
             name: Pages.name(Page.retention);
             edit_label: root.show_edit_links ? "Edit pruning rules" : "";
+            scope: root.retention_scope;
             status: root.retention;
             note: root.retention_note;
             open => { root.open_retention(); }

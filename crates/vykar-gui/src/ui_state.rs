@@ -951,6 +951,7 @@ mod tests {
             observation: SharedString::default(),
             label: label.into(),
             paths: SharedString::default(),
+            folder_count: 0,
             target_repos: SharedString::default(),
             all_repos: false,
             expanded,
@@ -1089,6 +1090,16 @@ mod tests {
         assert_eq!(model.row_count(), 2);
         assert!(!model.row_data(0).unwrap().expanded);
         assert!(model.row_data(1).unwrap().expanded);
+    }
+
+    #[test]
+    fn overview_keeps_folder_paths_and_their_count() {
+        let mut state = UiState::new(None, None, String::new());
+        state.source_cache = vec![SourceInfoData::new("docs", &["/one", "/two"], vec![])];
+        state.rebuild_overview_sources();
+        let row = state.source_model.row_data(0).unwrap();
+        assert_eq!(row.folder_count, 2);
+        assert_eq!(row.paths, "/one, /two");
     }
 
     #[test]

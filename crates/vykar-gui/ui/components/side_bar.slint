@@ -1,4 +1,5 @@
-import { Style, Icon, HoverSurface } from "style.slint";
+import { AddButton } from "add_button.slint";
+import { Style, Icon, HoverSurface, Disclosure } from "style.slint";
 import { Palette } from "std-widgets.slint";
 
 export component SideBarSection inherits VerticalLayout {
@@ -41,6 +42,13 @@ export component SideBarItem inherits Rectangle {
         selected: root.selected;
     }
 
+    // Reserve the bold width so that selecting an item never resizes the sidebar.
+    bold := Text {
+        visible: false;
+        text: root.text;
+        font-weight: 700;
+    }
+
     HorizontalLayout {
         padding-left: root.nested ? 34px : 10px;
         padding-right: 10px;
@@ -53,6 +61,7 @@ export component SideBarItem inherits Rectangle {
 
         Text {
             text: root.text;
+            preferred-width: bold.preferred-width;
             vertical-alignment: center;
             horizontal-stretch: 1;
             font-weight: root.selected ? 700 : 400;
@@ -67,36 +76,33 @@ export component SideBarItem inherits Rectangle {
     }
 }
 
-export component SideBarActionRow inherits Rectangle {
-    in property <string> text;
-
-    callback clicked <=> touch.clicked;
-
-    min-height: 26px;
-    border-radius: 4px;
-
-    HoverSurface {
-        hover: touch.has-hover;
-        pressed: touch.pressed;
-        tone: Style.link;
-    }
-
-    HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
-        spacing: 8px;
-        Icon { width: 16px; source: @image-url("../icons/plus.svg"); colorize: Style.link; }
-        Text {
-            text: root.text;
-            vertical-alignment: center;
-            color: Style.link;
-            font-size: 12px;
+export component CollectionHeader inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> add_label;
+    in property <bool> collapsible;
+    in-out property <bool> expanded: true;
+    callback add();
+    Rectangle {
+        horizontal-stretch: 1;
+        HorizontalLayout {
+            spacing: 4px;
+            alignment: start;
+            Text {
+                text: root.title;
+                font-size: 11px;
+                font-weight: 700;
+                color: Style.secondary;
+                vertical-alignment: center;
+            }
+            if root.collapsible: Disclosure { expanded: root.expanded; width: 14px; }
+        }
+        if root.collapsible: TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.expanded = !root.expanded; }
         }
     }
-
-    touch := TouchArea {
-        width: 100%;
-        height: 100%;
-        mouse-cursor: pointer;
+    AddButton {
+        label: root.add_label;
+        clicked => { root.add(); }
     }
 }

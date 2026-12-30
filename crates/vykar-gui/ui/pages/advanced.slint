@@ -1,5 +1,5 @@
 import { TextLink } from "../components/text_link.slint";
-import { Style, PageTitle, SectionCard, Note, Hint, ErrorText, PageFrame } from "../components/style.slint";
+import { Style, PageTitle, ContentCard, Badge, Hint, ErrorText, PageFrame } from "../components/style.slint";
 import { Page, Pages } from "../components/types.slint";
 import { HorizontalBox, Button, TextEdit } from "std-widgets.slint";
 
@@ -33,12 +33,12 @@ export component AdvancedPage inherits Rectangle {
                 enabled: !root.editor_dirty;
                 clicked => { root.reload_config_clicked(); }
             }
-            Button {
+            if root.editor_dirty || root.form_save_pending: Button {
                 text: "Discard";
                 enabled: root.editor_dirty && !root.form_save_pending;
                 clicked => { root.discard_clicked(); }
             }
-            Button {
+            if root.editor_dirty || root.form_save_pending: Button {
                 text: "Save and apply";
                 primary: true;
                 enabled: root.editor_dirty && !root.form_save_pending;
@@ -46,39 +46,38 @@ export component AdvancedPage inherits Rectangle {
             }
         }
 
-        SectionCard {
-            title: "Configuration file";
-            icon: @image-url("../icons/code.svg");
-            badge: root.editor_dirty ? "Unsaved changes" : "";
-            HorizontalLayout {
-                spacing: Style.section_gap;
-                TextLink {
-                    text: root.config_path;
-                    truncate: true;
-                    clicked => { root.open_config_clicked(); }
-                }
-                TextLink {
-                    text: "Use a different file…";
-                    clicked => { root.switch_config_clicked(); }
-                }
-                Rectangle { horizontal-stretch: 1; }
+        file_row := HorizontalLayout {
+            spacing: Style.section_gap;
+            Text {
+                text: root.config_path;
+                color: Style.secondary;
+                overflow: elide;
+                vertical-alignment: center;
+                Tooltip { text: @markdown("\{root.config_path}"); }
             }
-
-            HorizontalLayout {
-                spacing: 4px;
-                Note {
-                    text: "Edit the YAML here or click the path to open it in your system editor.";
-                    vertical-alignment: center;
-                    horizontal-stretch: 0;
-                }
-                TextLink {
-                    text: "See the configuration reference.";
-                    clicked => { Platform.open-url("https://vykar.borgbase.com/configuration"); }
-                }
-                Rectangle { horizontal-stretch: 1; }
+            if root.editor_dirty: Badge { text: "Unsaved changes"; }
+            Rectangle { horizontal-stretch: 1; }
+            TextLink {
+                text: "Open externally ›";
+                clicked => { root.open_config_clicked(); }
+            }
+            Button {
+                text: "…";
+                accessible-label: "Configuration file actions";
+                clicked => { actions.show(); }
             }
         }
 
+        actions := PopupWindow {
+            x: file_row.x + file_row.width - self.width;
+            y: file_row.y + file_row.height + 4px;
+            ContentCard {
+                Button {
+                    text: "Use a different file…";
+                    clicked => { actions.close(); root.switch_config_clicked(); }
+                }
+            }
+        }
         TextEdit {
             vertical-stretch: 1;
             text <=> root.editor_text;
@@ -89,6 +88,13 @@ export component AdvancedPage inherits Rectangle {
             edited(new_text) => {
                 root.text_edited(new_text);
             }
+        }
+        HorizontalLayout {
+            TextLink {
+                text: "Configuration reference ›";
+                clicked => { Platform.open-url("https://vykar.borgbase.com/configuration"); }
+            }
+            Rectangle { horizontal-stretch: 1; }
         }
         if root.form_save_pending: Hint {
             text: "The editor is read-only until the current save finishes.";

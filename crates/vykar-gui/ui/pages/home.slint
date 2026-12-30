@@ -1,4 +1,5 @@
-import { Style, PageScroll, PageTitle, SectionCard, Divider, Hint, Note, PageFrame } from "../components/style.slint";
+import { AddButton } from "../components/add_button.slint";
+import { Style, PageScroll, PageTitle, ContentCard, SectionHeading, Divider, Hint, Note, PageFrame } from "../components/style.slint";
 import { AutomationCard, OverviewRow } from "../components/overview.slint";
 import { Button } from "std-widgets.slint";
 import { RepoInfo, SourceInfo, Page, Pages } from "../components/types.slint";
@@ -14,6 +15,8 @@ export component HomePage inherits Rectangle {
     in property <bool> operation_busy;
     property <string> config_status: !FormState.loaded ? "Loading…"
         : FormState.unavailable != "" ? "The configuration could not be read." : "";
+    callback add_repository();
+    callback add_source();
     callback open_repo(int);
     callback open_source(/* label */ string);
     callback open_advanced();
@@ -42,9 +45,11 @@ export component HomePage inherits Rectangle {
 
         PageScroll {
             // Repositories
-            SectionCard {
-                title: "Repositories";
-                hint: "Where your backups are stored";
+            ContentCard {
+                SectionHeading {
+                    title: "Repositories";
+                    AddButton { label: "Add repository"; clicked => { root.add_repository(); } }
+                }
                 if root.repo_loading: Text {
                     text: "Loading…";
                     color: Style.secondary;
@@ -56,7 +61,7 @@ export component HomePage inherits Rectangle {
                         font-weight: 700;
                     }
                     Hint {
-                        text: "Choose Add repository in the sidebar to set up your first repository.";
+                        text: "Choose + beside Repositories to add your first backup destination.";
                     }
                     if root.config_path != "": Note {
                         text: "Configuration file:\n" + root.config_path;
@@ -90,16 +95,19 @@ export component HomePage inherits Rectangle {
             }
 
             // Sources
-            SectionCard {
-                title: "Sources";
-                hint: "Files and folders to back up";
+            ContentCard {
+                SectionHeading {
+                    title: "Sources";
+                    AddButton { label: "Add source"; clicked => { root.add_source(); } }
+                }
                 if root.source_model.length > 0: VerticalLayout {
                     for source[idx] in root.source_model: VerticalLayout {
                         if idx > 0: Divider { }
                         OverviewRow {
                             icon: @image-url("../icons/folder.svg");
                             name: source.label;
-                            detail: source.paths;
+                            detail: source.folder_count > 1 ? source.folder_count + " folders" : source.paths;
+                            tooltip: source.paths;
                             status: root.repo_loading ? "Loading snapshots…" : source.observation;
                             note: source.all_repos ? "All repositories" : source.target_repos;
                             can_backup: !root.operation_busy;
@@ -115,13 +123,14 @@ export component HomePage inherits Rectangle {
                         font-weight: 700;
                     }
                     Hint {
-                        text: "Choose Add source in the sidebar to select folders to back up.";
+                        text: "Choose + beside Sources to select folders to back up.";
                     }
                 }
                 if root.source_model.length == 0 && root.sources_pending.length > 0: VerticalLayout {
                     spacing: 4px;
                     Hint {
-                        text: "Sources take effect once a repository is added:";
+                        text: "No backup destination. Add a repository to back up these sources.";
+                        color: Style.warning;
                     }
                     for line in root.sources_pending: Text {
                         text: line;

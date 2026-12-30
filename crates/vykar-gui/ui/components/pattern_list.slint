@@ -27,7 +27,7 @@ export component RemovableRow inherits StripedRow {
     in property <string> text;
     in property <string> remove_label: "Remove " + root.text;
     in property <bool> enabled;
-    in property <string> remove_tooltip: "Remove from this source";
+    in property <string> remove_tooltip: "Remove from list";
     callback remove();
     HorizontalLayout {
         spacing: 8px;
@@ -79,7 +79,7 @@ export component FolderList inherits VerticalLayout {
 export component PatternList inherits VerticalLayout {
     in property <[string]> items;
     in property <bool> enabled;
-    in property <string> remove_tooltip: "Remove from this source";
+    in property <string> remove_tooltip: "Remove from list";
     in property <string> placeholder;
     callback add(string);
     callback remove(int);

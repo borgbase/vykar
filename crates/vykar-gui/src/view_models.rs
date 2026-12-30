@@ -35,6 +35,7 @@ impl From<&SourceInfoData> for SourceInfo {
             observation: SharedString::default(),
             label: d.label.clone(),
             paths: d.paths.clone(),
+            folder_count: d.folder_count,
             target_repos: d.target_repo_names.join(", ").into(),
             all_repos: d.all_repos,
             expanded: false,

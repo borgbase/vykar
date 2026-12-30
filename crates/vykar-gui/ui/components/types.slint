@@ -32,9 +32,12 @@ export global Pages {
             : page == Page.log ? "Log"
             : "App settings";
     }
+    public pure function repo_page(page: Page) -> string {
+        return page == Page.repo_settings ? "Settings" : self.name(page);
+    }
     // A page of one repository or source: "<subject> — <page>".
     public pure function title(page: Page, subject: string) -> string {
-        return subject == "" ? self.name(page) : subject + " — " + self.name(page);
+        return subject == "" ? self.name(page) : subject + " — " + self.repo_page(page);
     }
 }
 
@@ -82,6 +85,7 @@ export struct SourceInfo {
     observation: string,
     label: string,
     paths: string,
+    folder_count: int,
     target_repos: string,
     all_repos: bool,
     expanded: bool,

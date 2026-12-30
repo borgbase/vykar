@@ -1,10 +1,11 @@
+import { DisclosureCard } from "../components/disclosure_card.slint";
 import { DisclosureLink } from "../components/text_link.slint";
 import { SettingRow } from "../components/setting_row.slint";
 import { CompressionFields, PassphraseSourceBox } from "../components/compression.slint";
 import { PasscommandField } from "../components/passcommand.slint";
 import { RetentionFields, ScheduleFields } from "../components/policy.slint";
 import { Page, Pages } from "../components/types.slint";
-import { Note, Hint, Style, PageScroll, GroupBreak, DetailRow, SectionCard, PageFrame, ContentCard, SectionHeading } from "../components/style.slint";
+import { Note, Hint, Style, PageScroll, GroupBreak, DetailRow, SectionCard, PageFrame } from "../components/style.slint";
 import { Button, CheckBox, LineEdit } from "std-widgets.slint";
 import { RepoInfo } from "../components/types.slint";
 import { FormState } from "../components/config_forms.slint";
@@ -41,7 +42,7 @@ export component RepoSettingsPage inherits Rectangle {
     property <bool> compression_editable: root.editable && FormState.rs_compression_readonly == "";
 
     property <bool> credentials_open;
-    property <bool> maintenance_open;
+    property <bool> removal_open;
     property <int> open_row;
     PageFrame {
         FormHeader {
@@ -72,7 +73,7 @@ export component RepoSettingsPage inherits Rectangle {
                 self.content-y = 0px;
                 root.open_row = 0;
                 root.credentials_open = false;
-                root.maintenance_open = false;
+                root.removal_open = false;
             }
             if root.forms_ok: SectionCard {
                 title: "Location";
@@ -133,8 +134,7 @@ export component RepoSettingsPage inherits Rectangle {
             if root.show_settings: GroupBreak { }
 
             if root.show_settings: settings := SectionCard {
-                title: "Global or custom settings";
-                hint: "Each setting follows Global settings unless you customize it for this repository.";
+                title: "Backup options";
                 icon: @image-url("../icons/settings.svg");
                 Timer {
                     running: root.policy_target != Page.home;
@@ -309,16 +309,10 @@ export component RepoSettingsPage inherits Rectangle {
 
             if root.forms_ok: GroupBreak { }
 
-            ContentCard {
-                SectionHeading {
-                    title: "Maintenance";
-                    icon: @image-url("../icons/maintenance.svg");
-                    DisclosureLink {
-                        text: root.maintenance_open ? "Hide tools" : "Show tools";
-                        expanded <=> root.maintenance_open;
-                    }
-                }
-                if root.maintenance_open: GridLayout {
+            SectionCard {
+                title: "Maintenance";
+                icon: @image-url("../icons/maintenance.svg");
+                GridLayout {
                     spacing: 8px;
                     Row {
                         Button {
@@ -349,22 +343,26 @@ export component RepoSettingsPage inherits Rectangle {
 
             if root.show_remove: GroupBreak { }
 
-            if root.show_remove: SectionCard {
+            if root.show_remove: DisclosureCard {
                 title: "Remove repository";
                 icon: @image-url("../icons/remove.svg");
-                Note { text: "Removes this entry from the configuration file. No backup data is deleted."; }
-                HorizontalLayout {
-                    alignment: start;
-                    Button {
-                        text: "Remove from configuration";
-                        enabled: root.forms_ok && !FormState.repo_settings_dirty && FormState.rs_remove_readonly == ""
-                            && !root.editor_dirty && !FormState.any_saving;
-                        clicked => { FormState.remove_repository(); }
+                expanded <=> root.removal_open;
+                if root.removal_open: VerticalLayout {
+                    spacing: Style.card_gap;
+                    Note { text: "Removes this entry from the configuration file. No backup data is deleted."; }
+                    HorizontalLayout {
+                        alignment: start;
+                        Button {
+                            text: "Remove from configuration";
+                            enabled: root.forms_ok && !FormState.repo_settings_dirty && FormState.rs_remove_readonly == ""
+                                && !root.editor_dirty && !FormState.any_saving;
+                            clicked => { FormState.remove_repository(); }
+                        }
                     }
-                }
-                if FormState.rs_remove_readonly != "": AdvancedNote {
-                    text: FormState.rs_remove_readonly;
-                    open_advanced => { root.open_advanced(); }
+                    if FormState.rs_remove_readonly != "": AdvancedNote {
+                        text: FormState.rs_remove_readonly;
+                        open_advanced => { root.open_advanced(); }
+                    }
                 }
             }
         }

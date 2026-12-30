@@ -1,0 +1,48 @@
+import { SideBarSection, SideBarItem } from "side_bar.slint";
+import { Page, Pages } from "types.slint";
+
+export component SettingsNav inherits VerticalLayout {
+    in property <Page> current_page;
+    callback select_page(Page);
+    spacing: 16px;
+    property <bool> more_open;
+    changed current_page => {
+        if (root.current_page == Page.exclusions || root.current_page == Page.passphrase) {
+            root.more_open = true;
+        }
+    }
+
+    SideBarSection {
+        title: "Automation";
+        for item in [
+            { page: Page.schedule, icon: @image-url("../icons/calendar.svg") },
+            { page: Page.retention, icon: @image-url("../icons/archive.svg") },
+        ]: SideBarItem {
+            text: Pages.name(item.page);
+            icon: item.icon;
+            selected: root.current_page == item.page;
+            clicked => { root.select_page(item.page); }
+        }
+    }
+
+    VerticalLayout {
+        spacing: 2px;
+        SideBarItem {
+            text: "More settings";
+            icon: root.more_open ? @image-url("../icons/chevron-down.svg") : @image-url("../icons/chevron-right.svg");
+            clicked => { root.more_open = !root.more_open; }
+        }
+        if root.more_open: VerticalLayout {
+            spacing: 2px;
+            for item in [
+                { page: Page.exclusions, icon: @image-url("../icons/skip.svg") },
+                { page: Page.passphrase, icon: @image-url("../icons/lock.svg") },
+            ]: SideBarItem {
+                text: Pages.name(item.page);
+                icon: item.icon;
+                selected: root.current_page == item.page;
+                clicked => { root.select_page(item.page); }
+            }
+        }
+    }
+}

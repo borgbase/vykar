@@ -31,11 +31,13 @@ export component FormHeader inherits VerticalLayout {
             text: root.saving ? "Saving…" : "Unsaved changes";
         }
         Button {
+            visible: root.dirty || root.saving;
             text: "Discard";
             enabled: root.dirty && !root.saving;
             clicked => { root.discard(); }
         }
         Button {
+            visible: root.dirty || root.saving;
             text: "Save";
             primary: true;
             enabled: root.can_save;

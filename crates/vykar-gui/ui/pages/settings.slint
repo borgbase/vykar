@@ -45,7 +45,7 @@ export component SettingsPage inherits Rectangle {
             icon: @image-url("../icons/overview.svg");
             vertical-stretch: 0;
             simplified := CheckBox {
-                text: "Use simplified interface";
+                text: "Simplified interface";
                 checked: root.simple_mode;
                 enabled: root.simple_mode_available;
                 toggled => { root.simple_mode_toggled(self.checked); }

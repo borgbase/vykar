@@ -1,0 +1,25 @@
+import { ContentCard, SectionHeading, Hint } from "style.slint";
+import { DisclosureLink } from "text_link.slint";
+
+export component DisclosureCard inherits ContentCard {
+    in property <string> title;
+    in property <image> icon;
+    in property <string> badge;
+    in property <string> summary;
+    in property <string> action: "Show";
+    in-out property <bool> expanded;
+    accessible-role: groupbox;
+    accessible-label: root.title;
+    SectionHeading {
+        title: root.title;
+        icon: root.icon;
+        badge: root.badge;
+        DisclosureLink {
+            text: root.expanded ? "Collapse" : root.action;
+            accessible-label: self.text + " " + root.title;
+            expanded <=> root.expanded;
+        }
+    }
+    if !root.expanded && root.summary != "": Hint { text: root.summary; }
+    @children
+}

@@ -1,10 +1,11 @@
+import { DisclosureCard } from "../components/disclosure_card.slint";
 import { SettingRow } from "../components/setting_row.slint";
 import { TextLink } from "../components/text_link.slint";
 import { FolderCard } from "../components/folder_card.slint";
 import { PatternList } from "../components/pattern_list.slint";
 import { RetentionFields } from "../components/policy.slint";
 import { Page, Pages } from "../components/types.slint";
-import { Note, Hint, Style, PageScroll, GroupBreak, SectionCard, PageFrame } from "../components/style.slint";
+import { Note, Hint, Style, PageScroll, GroupBreak, DetailRow, SectionCard, PageFrame } from "../components/style.slint";
 import { Button, CheckBox, ComboBox } from "std-widgets.slint";
 import { SourceInfo } from "../components/types.slint";
 import { SourceDetails } from "../components/source_row.slint";
@@ -35,6 +36,9 @@ export component SourcePage inherits Rectangle {
     property <bool> form_on: root.found && root.forms_ok && FormState.sf_present;
     property <bool> editable: root.form_on && !FormState.any_saving;
 
+    property <bool> destinations_open;
+    property <bool> advanced_open;
+    property <bool> removal_open;
     property <int> open_row;
     property <bool> custom_options: FormState.sf_values.one_file_system != 0
         || FormState.sf_values.git_ignore != 0 || FormState.sf_values.xattrs != 0;
@@ -74,7 +78,13 @@ export component SourcePage inherits Rectangle {
 
         if root.found: scroll := PageScroll {
             property <string> identity: root.source.label;
-            changed identity => { self.content-y = 0px; root.open_row = 0; }
+            changed identity => {
+                self.content-y = 0px;
+                root.open_row = 0;
+                root.destinations_open = false;
+                root.advanced_open = false;
+                root.removal_open = false;
+            }
             if !root.form_on: SourceDetails {
                 source: root.source;
             }
@@ -85,68 +95,45 @@ export component SourcePage inherits Rectangle {
 
             if root.form_on: FolderCard { editable: root.editable; }
 
-            if root.form_on: patterns := SectionCard {
-                title: "Exclude patterns";
-                icon: @image-url("../icons/skip.svg");
-                badge: FormState.sf_excludes_dirty ? "Unsaved" : "";
-                Timer {
-                    running: root.target_patterns;
-                    interval: 1ms;
-                    triggered => {
-                        scroll.reveal(patterns.y);
-                        root.policy_target = Page.home;
-                    }
-                }
-                Note { text: "Exclude additional files and folders from this source."; }
-                PatternList {
-                    items: FormState.sf_excludes;
-                    enabled: root.editable;
-                    placeholder: "e.g. *.tmp";
-                    add(t) => { FormState.sf_add_exclude(t); }
-                    remove(i) => { FormState.sf_remove_exclude(i); }
-                }
-                HorizontalLayout {
-                    alignment: start;
-                    spacing: 4px;
-                    Note { text: "Global exclusions also apply ·"; vertical-alignment: center; }
-                    TextLink { text: Pages.name(Page.exclusions) + " →"; clicked => { root.open_exclusions(); } }
-                }
-            }
-
-            if root.form_on: SectionCard {
-                title: "Repositories";
+            if root.form_on: destinations := DisclosureCard {
+                title: "Destinations";
                 icon: @image-url("../icons/drive.svg");
-                Note { text: "Back up this source to:"; }
-                HorizontalLayout {
-                    alignment: start;
-                    spacing: 10px;
-                    ModePicker {
-                        accessible-label: "Backup destinations";
-                        model: ["All repositories", "Selected repositories"];
-                        first: FormState.sf_repos_all;
-                        enabled: root.editable && FormState.sf_repos_readonly == ""
-                            && (!self.first || FormState.sf_repos_can_limit);
-                        selected(_) => {
-                            FormState.sf_repos_all = self.current-index == 0;
-                            FormState.sf_repos_all_toggled();
-                        }
-                    }
-                    Note { text: FormState.sf_repos_mode; vertical-alignment: center; }
-                }
-                if !FormState.sf_repos_all: VerticalLayout {
-                    spacing: 4px;
-                    for choice[i] in FormState.sf_repos: HorizontalLayout {
+                summary: FormState.sf_destinations;
+                action: FormState.sf_repos_readonly == "" ? "Change" : "View";
+                expanded <=> root.destinations_open;
+                if destinations.expanded: VerticalLayout {
+                    spacing: Style.card_gap;
+                    HorizontalLayout {
                         alignment: start;
-                        spacing: 8px;
-                        CheckBox {
-                            text: choice.name;
-                            checked <=> choice.checked;
-                            enabled: root.editable && choice.enabled;
-                            toggled => { FormState.sf_repo_toggled(i); }
+                        spacing: 10px;
+                        ModePicker {
+                            accessible-label: "Backup destinations";
+                            model: ["All repositories", "Selected repositories"];
+                            first: FormState.sf_repos_all;
+                            enabled: root.editable && FormState.sf_repos_readonly == ""
+                                && (!self.first || FormState.sf_repos_can_limit);
+                            selected(_) => {
+                                FormState.sf_repos_all = self.current-index == 0;
+                                FormState.sf_repos_all_toggled();
+                            }
                         }
-                        if choice.note != "": Note {
-                            text: choice.note;
-                            vertical-alignment: center;
+                        Note { text: FormState.sf_repos_mode; vertical-alignment: center; }
+                    }
+                    if !FormState.sf_repos_all: VerticalLayout {
+                        spacing: 4px;
+                        for choice[i] in FormState.sf_repos: HorizontalLayout {
+                            alignment: start;
+                            spacing: 8px;
+                            CheckBox {
+                                text: choice.name;
+                                checked <=> choice.checked;
+                                enabled: root.editable && choice.enabled;
+                                toggled => { FormState.sf_repo_toggled(i); }
+                            }
+                            if choice.note != "": Note {
+                                text: choice.note;
+                                vertical-alignment: center;
+                            }
                         }
                     }
                 }
@@ -159,16 +146,44 @@ export component SourcePage inherits Rectangle {
             if root.form_on: GroupBreak { }
 
             if root.form_on: settings := SectionCard {
-                title: "Global or custom settings";
-                hint: "Each setting follows Global settings unless you customize it for this source.";
+                title: "Backup options";
                 icon: @image-url("../icons/settings.svg");
                 Timer {
-                    running: root.policy_target != Page.home && !root.target_patterns;
+                    running: root.policy_target != Page.home;
                     interval: 1ms;
                     triggered => {
-                        root.open_row = root.policy_target == Page.retention ? 3 : !FormState.sf_values.eip_inherit ? 1 : 2;
+                        root.open_row = root.target_patterns ? 4 : root.policy_target == Page.retention ? 3
+                            : !FormState.sf_values.eip_inherit ? 1 : 2;
                         scroll.reveal(settings.y);
                         root.policy_target = Page.home;
+                    }
+                }
+
+                exclusions := SettingRow {
+                    index: 4;
+                    title: "Exclusions";
+                    selection <=> root.open_row;
+                    dirty: FormState.sf_excludes_dirty;
+                    can_reset: false;
+                    editable: root.editable;
+                    per_option: true;
+                    additive: true;
+                    custom: FormState.sf_excludes.length > 0;
+                    summary: FormState.sf_excludes.length == 1 ? "1 additional pattern"
+                        : FormState.sf_excludes.length + " additional patterns";
+                    inherited: "No additional patterns";
+                    destination: Pages.name(Page.exclusions);
+                    open_global => { root.open_exclusions(); }
+                    if exclusions.expanded: VerticalLayout {
+                        spacing: Style.card_gap;
+                        Note { text: "These patterns apply in addition to global exclusions."; }
+                        PatternList {
+                            items: FormState.sf_excludes;
+                            enabled: root.editable;
+                            placeholder: "e.g. *.tmp";
+                            add(t) => { FormState.sf_add_exclude(t); }
+                            remove(i) => { FormState.sf_remove_exclude(i); }
+                        }
                     }
                 }
 
@@ -293,51 +308,48 @@ export component SourcePage inherits Rectangle {
 
             if root.form_on: GroupBreak { }
 
-            if root.form_on: SectionCard {
-                title: "Set in the Configuration editor";
+            if root.form_on: advanced := DisclosureCard {
+                title: "Advanced";
                 icon: @image-url("../icons/code.svg");
-                GridLayout {
-                    spacing: 8px;
-                    Row {
-                        Text { width: Style.label_width; text: "Hooks"; color: Style.secondary; }
-                        Text {
-                            text: root.source.detail_hooks == "" ? "None" : root.source.detail_hooks;
-                            wrap: word-wrap;
-                        }
+                expanded <=> root.advanced_open;
+                badge: root.source.detail_hooks != "" && root.source.detail_command_dumps != "" ? "Hooks and command dumps"
+                    : root.source.detail_hooks != "" ? "Hooks" : root.source.detail_command_dumps != "" ? "Command dumps" : "";
+                if advanced.expanded: VerticalLayout {
+                    spacing: Style.card_gap;
+                    DetailRow { label: "Snapshot label"; value: root.source.label; }
+                    if root.source.detail_hooks != "": DetailRow { label: "Hooks"; value: root.source.detail_hooks; }
+                    if root.source.detail_command_dumps != "": DetailRow {
+                        label: "Command dumps";
+                        value: root.source.detail_command_dumps;
                     }
-                    Row {
-                        Text { text: "Command dumps"; color: Style.secondary; }
-                        Text {
-                            text: root.source.detail_command_dumps == "" ? "None" : root.source.detail_command_dumps;
-                            wrap: word-wrap;
-                        }
+                    AdvancedNote {
+                        text: "Change the snapshot label, hooks or command dumps here.";
+                        open_advanced => { root.open_advanced(); }
                     }
-                }
-                AdvancedNote {
-                    text: "Change the snapshot label, hooks or command dumps here.";
-                    open_advanced => { root.open_advanced(); }
                 }
             }
 
-            if root.form_on: GroupBreak { }
-
-            if root.forms_ok: SectionCard {
+            if root.forms_ok: removal := DisclosureCard {
                 title: "Remove source";
                 icon: @image-url("../icons/remove.svg");
-                Note {
-                    text: "Stops future backups of this source. Existing snapshots stay in the repositories.";
-                }
-                HorizontalLayout {
-                    alignment: start;
-                    Button {
-                        text: "Remove source";
-                        enabled: !FormState.sf_dirty && FormState.sf_remove_readonly == "" && !root.editor_dirty && !FormState.any_saving;
-                        clicked => { FormState.remove_source(); }
+                expanded <=> root.removal_open;
+                if removal.expanded: VerticalLayout {
+                    spacing: Style.card_gap;
+                    Note {
+                        text: "Stops future backups of this source. Existing snapshots stay in the repositories.";
                     }
-                }
-                if FormState.sf_remove_readonly != "": AdvancedNote {
-                    text: FormState.sf_remove_readonly;
-                    open_advanced => { root.open_advanced(); }
+                    HorizontalLayout {
+                        alignment: start;
+                        Button {
+                            text: "Remove source";
+                            enabled: !FormState.sf_dirty && FormState.sf_remove_readonly == "" && !root.editor_dirty && !FormState.any_saving;
+                            clicked => { FormState.remove_source(); }
+                        }
+                    }
+                    if FormState.sf_remove_readonly != "": AdvancedNote {
+                        text: FormState.sf_remove_readonly;
+                        open_advanced => { root.open_advanced(); }
+                    }
                 }
             }
         }

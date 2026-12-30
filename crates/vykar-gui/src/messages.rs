@@ -264,6 +264,7 @@ pub(crate) struct SnapshotRowData {
 pub(crate) struct SourceInfoData {
     pub label: SharedString,
     pub paths: SharedString,
+    pub folder_count: i32,
     /// The source targets every repository (no `repos` list).
     pub all_repos: bool,
     /// Resolved list of repo names the source targets. Empty means "all repos".
@@ -288,6 +289,7 @@ impl SourceInfoData {
         Self {
             label: label.into(),
             paths: paths.join(", ").into(),
+            folder_count: paths.len() as i32,
             detail_paths: paths.join("\n").into(),
             all_repos: repos.is_empty(),
             target_repo_names: repos,

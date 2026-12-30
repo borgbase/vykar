@@ -1,21 +1,27 @@
+import { DisclosureCard } from "disclosure_card.slint";
 import { DisclosureLink } from "text_link.slint";
 import { AdvancedNote } from "advanced_note.slint";
-import { Style, SectionCard, Hint } from "style.slint";
+import { Style, Hint } from "style.slint";
 import { RetentionValues, ScheduleValues, ConfigOverride, FormState } from "config_forms.slint";
 import { Button, CheckBox, SpinBox, LineEdit, Switch, ComboBox } from "std-widgets.slint";
 
-export component OverrideList inherits SectionCard {
+export component OverrideList inherits DisclosureCard {
     in property <[ConfigOverride]> items;
     callback open(string, bool);
     title: "Custom settings";
     icon: @image-url("../icons/custom.svg");
-    for item in root.items: HorizontalLayout {
-        spacing: 10px;
-        Button {
-            text: item.name + (item.is_source ? " (source)" : " (repository)") + " ›";
-            clicked => { root.open(item.target, item.is_source); }
+    badge: root.items.length == 1 ? "1 override" : root.items.length + " overrides";
+    expanded: root.items.length == 1;
+    if root.expanded: VerticalLayout {
+        spacing: Style.card_gap;
+        for item in root.items: HorizontalLayout {
+            spacing: 10px;
+            Button {
+                text: item.name + (item.is_source ? " (source)" : " (repository)") + " ›";
+                clicked => { root.open(item.target, item.is_source); }
+            }
+            Text { text: item.detail; horizontal-stretch: 1; wrap: word-wrap; vertical-alignment: center; }
         }
-        Text { text: item.detail; horizontal-stretch: 1; wrap: word-wrap; vertical-alignment: center; }
     }
 }
 

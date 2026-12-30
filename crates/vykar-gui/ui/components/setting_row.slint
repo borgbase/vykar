@@ -12,8 +12,10 @@ export component SettingRow inherits VerticalLayout {
     in property <bool> custom;
     in property <bool> dirty;
     in property <bool> editable;
-    // Each picker can inherit independently. Opening the editor changes nothing.
+    // Opening a per-option editor does not start a whole-row override.
     in property <bool> per_option;
+    // Values add to the global ones, so an empty row does not show a global value.
+    in property <bool> additive;
     property <bool> offer_customize: root.editable && !root.custom && !root.per_option;
     in property <bool> can_reset: root.editable;
     in property <int> index;
@@ -36,7 +38,7 @@ export component SettingRow inherits VerticalLayout {
             Note {
                 text: root.custom ? root.summary + " · Custom"
                     : root.inherited_summary != "" ? root.inherited_summary
-                    : root.link_global ? root.inherited : root.inherited + " · Global";
+                    : root.link_global || root.additive ? root.inherited : root.inherited + " · Global";
                 horizontal-stretch: 0;
                 vertical-alignment: center;
             }

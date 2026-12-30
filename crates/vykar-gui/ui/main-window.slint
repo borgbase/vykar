@@ -355,17 +355,19 @@ export component MainWindow inherits Window {
 
             // Sidebar
             Rectangle {
-                width: 250px;
+                // Fit the entries. Longer names are elided.
+                width: clamp(nav.preferred-width + 2 * sidebar.padding, 180px, 250px);
                 background: Style.sidebar;
                 opacity: root.setup_active ? 0.5 : 1;
 
-                VerticalLayout {
+                sidebar := VerticalLayout {
                     padding: 10px;
                     spacing: 10px;
 
                     ScrollView {
                         vertical-stretch: 1;
-                        VerticalLayout {
+                        content-width: self.visible-width;
+                        nav := VerticalLayout {
                             padding-right: 8px;
                             alignment: start;
                             if !root.simple_mode: FullNav {
@@ -419,6 +421,8 @@ export component MainWindow inherits Window {
                         config_path: root.config_path;
                         operation_busy: root.operation_busy;
                         open_repo(i) => { root.select_repo_and_page(i, Page.summary); }
+                        add_repository => { root.add_repository_clicked(); }
+                        add_source => { root.add_source_clicked(); }
                         open_source(label) => { root.open_source(label); }
                         open_advanced => { root.select_page(Page.advanced); }
                         open_schedule => { root.select_page(Page.schedule); }

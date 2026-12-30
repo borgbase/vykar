@@ -1,5 +1,5 @@
 import { Style, Disclosure } from "style.slint";
-import { SourceInfo } from "types.slint";
+import { Page, Pages, SourceInfo } from "types.slint";
 
 component DetailBlock inherits VerticalLayout {
     in property <string> label;
@@ -39,7 +39,7 @@ export component SourceDetails inherits VerticalLayout {
         value: root.source.detail_hooks;
     }
     if root.source.detail_retention != "": DetailBlock {
-        label: "Snapshot retention";
+        label: Pages.name(Page.retention);
         value: root.source.detail_retention;
     }
 }

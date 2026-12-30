@@ -1,0 +1,120 @@
+import { SideBarSection, SideBarItem, SideBarActionRow } from "side_bar.slint";
+import { Style, Note, Divider } from "style.slint";
+import { Page, Pages, RepoInfo, SourceInfo } from "types.slint";
+import { FormState } from "config_forms.slint";
+
+export component FullNav inherits VerticalLayout {
+    in property <Page> current_page;
+    in property <bool> home_shown;
+    in property <bool> repo_scoped_page;
+    in property <bool> repo_loading;
+    in property <bool> no_repos;
+    in property <[RepoInfo]> repo_model;
+    in property <int> current_repo_index;
+    in property <[SourceInfo]> source_nav_model;
+    in property <int> current_source_index;
+
+    callback select_page(Page);
+    callback select_repo_and_page(int, Page);
+    callback select_source(int);
+    callback add_repository_clicked();
+    callback add_source_clicked();
+
+    spacing: 16px;
+    alignment: start;
+
+    SideBarItem {
+        text: Pages.name(Page.home);
+        icon: @image-url("../icons/overview.svg");
+        selected: root.home_shown;
+        clicked => { root.select_page(Page.home); }
+    }
+
+    // REPOSITORIES
+    SideBarSection {
+        title: "Repositories";
+        if root.repo_loading: Text {
+            text: "Loading…";
+            color: Style.secondary;
+            font-size: 12px;
+        }
+        if root.no_repos: Note { text: "No repositories configured"; }
+        for repo[idx] in root.repo_model: VerticalLayout {
+            spacing: 0px;
+            SideBarItem {
+                text: repo.name;
+                failed: repo.has_error;
+                icon: repo.has_error ? @image-url("../icons/warning.svg") : @image-url("../icons/drive.svg");
+                // Hover shows the error (if any) or the full repository URL.
+                tooltip_text: repo.has_error ? repo.error : repo.url;
+                clicked => {
+                    root.select_repo_and_page(idx,
+                        root.repo_scoped_page ? root.current_page : Page.summary);
+                }
+            }
+            // Nested sub-items only under the selected repo, on a repo-scoped page
+            if root.current_repo_index == idx && root.repo_scoped_page: VerticalLayout {
+                spacing: 0px;
+                for page in [Page.summary, Page.snapshots, Page.find, Page.repo_settings]: SideBarItem {
+                    nested: true;
+                    text: Pages.name(page);
+                    selected: root.current_page == page;
+                    clicked => { root.select_repo_and_page(idx, page); }
+                }
+            }
+        }
+        SideBarActionRow {
+            text: "Add repository";
+            clicked => { root.add_repository_clicked(); }
+        }
+    }
+
+    // SOURCES
+    SideBarSection {
+        title: "Sources";
+        if FormState.loaded && root.source_nav_model.length == 0: Note { text: "No sources configured"; }
+        for source[idx] in root.source_nav_model: SideBarItem {
+            text: source.label;
+            icon: @image-url("../icons/folder.svg");
+            tooltip_text: source.label;
+            selected: root.current_page == Page.source
+                && root.current_source_index == idx;
+            clicked => { root.select_source(idx); }
+        }
+        SideBarActionRow {
+            text: "Add source";
+            clicked => { root.add_source_clicked(); }
+        }
+    }
+
+    // GLOBAL SETTINGS
+    SideBarSection {
+        title: "Global settings";
+        for item in [
+            { page: Page.schedule, icon: @image-url("../icons/calendar.svg") },
+            { page: Page.retention, icon: @image-url("../icons/archive.svg") },
+            { page: Page.exclusions, icon: @image-url("../icons/skip.svg") },
+            { page: Page.passphrase, icon: @image-url("../icons/lock.svg") },
+        ]: SideBarItem {
+            text: Pages.name(item.page);
+            icon: item.icon;
+            selected: root.current_page == item.page;
+            clicked => { root.select_page(item.page); }
+        }
+    }
+
+    Divider { }
+    VerticalLayout {
+        spacing: 2px;
+        for item in [
+            { page: Page.advanced, icon: @image-url("../icons/code.svg") },
+            { page: Page.log, icon: @image-url("../icons/log.svg") },
+            { page: Page.settings, icon: @image-url("../icons/settings.svg") },
+        ]: SideBarItem {
+            text: Pages.name(item.page);
+            icon: item.icon;
+            selected: root.current_page == item.page;
+            clicked => { root.select_page(item.page); }
+        }
+    }
+}

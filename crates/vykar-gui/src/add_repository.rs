@@ -6,7 +6,7 @@ use std::fmt;
 use std::path::Path;
 
 use crossbeam_channel::Sender;
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use vykar_core::config::edit::{EditableConfig, NewRepository, NewSource, PassphraseSourceKind};
 use vykar_core::config::{contains_placeholder, expand_tilde};
 use vykar_core::storage::{ParsedUrl, compose_repo_url};
@@ -599,12 +599,8 @@ pub(crate) fn apply_commit_result(ui: &MainWindow, error: Option<String>) {
         .and_then(|r| r.label)
         .unwrap_or_default();
     close(ui);
-    // The queued fetch's RepoModelData selects the new repository. With no
-    // repositories yet, Overview stays until it arrives.
+    // The queued fetch's RepoModelData selects the new repository.
     ui_state::set_pending_repo_name(Some(name.clone()));
-    if ui.get_repo_model().row_count() > 0 {
-        ui.set_repo_loading(true);
-    }
     ui.set_current_page(Page::Summary);
     ui.set_setup_added_repo(name.into());
 }

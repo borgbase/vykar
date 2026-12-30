@@ -23,6 +23,7 @@ pub(crate) fn init_main_window(
     initial_config_path: String,
 ) -> Result<MainWindow, slint::PlatformError> {
     let ui = MainWindow::new()?;
+    ui.set_simple_mode_requested(gui_state.simple_mode_requested);
     if let (Some(w), Some(h)) = (gui_state.window_width, gui_state.window_height) {
         ui.window().set_size(slint::LogicalSize::new(w, h));
     }
@@ -245,6 +246,17 @@ pub(crate) fn wire_settings_tab(
                 ui.set_start_in_background(pref.load(Ordering::Relaxed));
                 ui.set_start_in_background_enabled(true);
                 send_log(&ui_tx, "Autostart disabled.");
+            }
+        }
+    });
+
+    ui.on_simple_mode_toggled({
+        let pref = start_in_background_pref.clone();
+        let ui_weak = ui.as_weak();
+        move |checked| {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_simple_mode_requested(checked);
+                ui_state::persist_gui_state(&ui, &pref);
             }
         }
     });

@@ -1,92 +1,8 @@
-import { Style, PageScroll, PageTitle, SectionCard, Icon, Badge, Divider, Hint, Note, PageFrame, HoverSurface } from "../components/style.slint";
-import { Button, Palette } from "std-widgets.slint";
+import { Style, PageScroll, PageTitle, SectionCard, Divider, Hint, Note, PageFrame } from "../components/style.slint";
+import { AutomationCard, OverviewRow } from "../components/overview.slint";
+import { Button } from "std-widgets.slint";
 import { RepoInfo, SourceInfo, Page, Pages } from "../components/types.slint";
 import { FormState } from "../components/config_forms.slint";
-
-// Keep the navigation and backup targets in separate layout cells.
-// Reserve the same trailing column in every section so values line up.
-component OverviewRow inherits HorizontalLayout {
-    in property <image> icon;
-    in property <string> name;
-    in property <string> detail;
-    in property <string> status;
-    in property <string> note;
-    in property <bool> failed;
-    in property <bool> can_backup;
-    in property <bool> automation;
-    callback open();
-    callback backup();
-
-    min-height: 52px;
-    property <length> action_width: 92px;
-    spacing: 8px;
-    Rectangle {
-        horizontal-stretch: 1;
-        HoverSurface {
-            hover: touch.has-hover;
-            pressed: touch.pressed;
-        }
-        HorizontalLayout {
-            padding-right: root.automation ? root.action_width + 8px : 0px;
-            padding-top: 8px;
-            padding-bottom: 8px;
-            spacing: 12px;
-            Icon {
-                source: root.failed ? @image-url("../icons/warning.svg") : root.icon;
-                colorize: root.failed ? Style.error : Style.secondary;
-            }
-            VerticalLayout {
-                horizontal-stretch: 1;
-                preferred-width: 220px;
-                min-width: 90px;
-                spacing: 3px;
-                alignment: center;
-                Text {
-                    text: root.name;
-                    font-weight: 700;
-                    wrap: word-wrap;
-                }
-                if root.detail != "": Text {
-                    text: root.detail;
-                    color: Style.secondary;
-                    overflow: elide;
-                }
-            }
-            VerticalLayout {
-                preferred-width: 220px;
-                min-width: 135px;
-                max-width: 350px;
-                horizontal-stretch: 1;
-                alignment: center;
-                spacing: 3px;
-                if root.failed: HorizontalLayout {
-                    alignment: start;
-                    Badge { text: "Unavailable"; tone: Style.error; }
-                }
-                Text {
-                    text: root.status;
-                    color: root.failed ? Style.error : Palette.foreground;
-                    wrap: word-wrap;
-                }
-                if root.note != "": Hint { text: root.note; }
-            }
-        }
-        if root.detail != "": Tooltip { text: @markdown("\{root.detail}"); }
-        touch := TouchArea {
-            mouse-cursor: pointer;
-            clicked => { root.open(); }
-        }
-    }
-    if !root.automation: VerticalLayout {
-        width: root.action_width;
-        alignment: center;
-        Button {
-            text: "Back up";
-            enabled: root.can_backup;
-            clicked => { root.backup(); }
-        }
-    }
-}
 
 // The top-level Overview: every repository and source at a glance.
 export component HomePage inherits Rectangle {
@@ -96,6 +12,8 @@ export component HomePage inherits Rectangle {
     in property <[string]> sources_pending;
     in property <string> config_path;
     in property <bool> operation_busy;
+    property <string> config_status: !FormState.loaded ? "Loading…"
+        : FormState.unavailable != "" ? "The configuration could not be read." : "";
     callback open_repo(int);
     callback open_source(/* label */ string);
     callback open_advanced();
@@ -213,36 +131,17 @@ export component HomePage inherits Rectangle {
                 }
             }
 
-            SectionCard {
-                title: "Automation";
-                hint: "When backups run and which snapshots to keep";
-                VerticalLayout {
-                    OverviewRow {
-                        icon: @image-url("../icons/calendar.svg");
-                        automation: true;
-                        name: Pages.name(Page.schedule);
-                        status: !FormState.loaded ? "Loading…"
-                            : FormState.unavailable != "" ? "The configuration could not be read."
-                            : FormState.default_schedule_brief;
-                        note: !FormState.loaded || FormState.unavailable != "" || FormState.schedule_overrides.length == 0 ? ""
-                            : FormState.schedule_overrides.length == 1 ? "1 repository uses a custom schedule"
-                            : FormState.schedule_overrides.length + " repositories use custom schedules";
-                        open => { root.open_schedule(); }
-                    }
-                    Divider { }
-                    OverviewRow {
-                        icon: @image-url("../icons/archive.svg");
-                        automation: true;
-                        name: Pages.name(Page.retention);
-                        status: !FormState.loaded ? "Loading…"
-                            : FormState.unavailable != "" ? "The configuration could not be read."
-                            : FormState.retention_brief;
-                        note: FormState.retention_overrides.length == 0 ? ""
-                            : FormState.retention_overrides.length == 1 ? "1 repository or source uses custom rules"
-                            : FormState.retention_overrides.length + " repositories or sources use custom rules";
-                        open => { root.open_retention(); }
-                    }
-                }
+            AutomationCard {
+                schedule: root.config_status != "" ? root.config_status : FormState.default_schedule_brief;
+                schedule_note: root.config_status != "" || FormState.schedule_overrides.length == 0 ? ""
+                    : FormState.schedule_overrides.length == 1 ? "1 repository uses a custom schedule"
+                    : FormState.schedule_overrides.length + " repositories use custom schedules";
+                retention: root.config_status != "" ? root.config_status : FormState.retention_brief;
+                retention_note: root.config_status != "" || FormState.retention_overrides.length == 0 ? ""
+                    : FormState.retention_overrides.length == 1 ? "1 repository or source uses custom rules"
+                    : FormState.retention_overrides.length + " repositories or sources use custom rules";
+                open_schedule => { root.open_schedule(); }
+                open_retention => { root.open_retention(); }
             }
         }
     }

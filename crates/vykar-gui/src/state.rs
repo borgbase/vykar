@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct GuiState {
@@ -15,6 +15,9 @@ pub struct GuiState {
     /// Whether to start with the window hidden (tray only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_in_background: Option<bool>,
+    /// Remember the preference even when the current configuration needs the full UI.
+    #[serde(default)]
+    pub simple_mode_requested: bool,
     /// Last selected repository name. Resolved to an index after the repo
     /// model arrives; survives reordering/renaming better than an index.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -30,14 +33,22 @@ fn state_file_path() -> Option<PathBuf> {
 }
 
 pub fn load() -> GuiState {
-    let path = match state_file_path() {
-        Some(p) => p,
-        None => return GuiState::default(),
-    };
-    std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
+    state_file_path()
+        .as_deref()
+        .map(load_from)
         .unwrap_or_default()
+}
+
+fn load_from(path: &Path) -> GuiState {
+    match std::fs::read_to_string(path) {
+        Ok(json) => serde_json::from_str(&json).unwrap_or_default(),
+        // Only a first launch opts in. Older state files keep the full interface.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => GuiState {
+            simple_mode_requested: true,
+            ..GuiState::default()
+        },
+        Err(_) => GuiState::default(),
+    }
 }
 
 pub fn save(state: &GuiState) {
@@ -58,17 +69,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn first_launch_prefers_simple_mode_and_respects_opt_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gui_state.json");
+        let mut state = load_from(&path);
+        assert!(state.simple_mode_requested);
+
+        state.simple_mode_requested = false;
+        std::fs::write(&path, serde_json::to_string(&state).unwrap()).unwrap();
+        assert!(!load_from(&path).simple_mode_requested);
+    }
+
+    #[test]
     fn round_trip_with_start_in_background() {
         let state = GuiState {
             config_path: Some("/tmp/vykar.yaml".into()),
             window_width: Some(1100.0),
             window_height: Some(760.0),
             start_in_background: Some(true),
+            simple_mode_requested: true,
             last_repo_name: Some("local-backup".into()),
             last_source_label: Some("docs".into()),
         };
         let json = serde_json::to_string(&state).unwrap();
         let restored: GuiState = serde_json::from_str(&json).unwrap();
+        assert!(restored.simple_mode_requested);
         assert_eq!(restored.start_in_background, Some(true));
         assert_eq!(restored.last_repo_name.as_deref(), Some("local-backup"));
         assert_eq!(restored.last_source_label.as_deref(), Some("docs"));
@@ -87,6 +112,7 @@ mod tests {
         // Old gui_state.json without start_in_background.
         let json = r#"{"config_path":"/tmp/vykar.yaml","window_width":1100.0}"#;
         let state: GuiState = serde_json::from_str(json).unwrap();
+        assert!(!state.simple_mode_requested);
         assert_eq!(state.start_in_background, None);
         assert_eq!(state.last_source_label, None);
     }

@@ -1,0 +1,70 @@
+import { SideBarSection, SideBarItem } from "side_bar.slint";
+import { Note, Divider } from "style.slint";
+import { Page, Pages, RepoInfo } from "types.slint";
+
+export component SimpleNav inherits VerticalLayout {
+    in property <Page> current_page;
+    in property <RepoInfo> repo;
+    in property <bool> loading;
+    callback select_page(Page);
+    callback open_folders();
+
+    spacing: 16px;
+    alignment: start;
+
+    VerticalLayout {
+        spacing: 2px;
+        SideBarItem {
+            text: Pages.name(Page.summary);
+            failed: !root.loading && root.repo.has_error;
+            icon: self.failed ? @image-url("../icons/warning.svg") : @image-url("../icons/overview.svg");
+            tooltip_text: self.failed ? root.repo.error : "";
+            selected: root.current_page == Page.summary;
+            clicked => { root.select_page(Page.summary); }
+        }
+        if root.loading: Note { text: "Loading repository…"; }
+        SideBarItem {
+            text: Pages.folders;
+            icon: @image-url("../icons/folder.svg");
+            selected: root.current_page == Page.source;
+            clicked => { root.open_folders(); }
+        }
+    }
+
+    SideBarSection {
+        title: "Restore";
+        for item in [
+            { page: Page.snapshots, icon: @image-url("../icons/history.svg") },
+            { page: Page.find, icon: @image-url("../icons/search.svg") },
+        ]: SideBarItem {
+            text: Pages.name(item.page);
+            icon: item.icon;
+            selected: root.current_page == item.page;
+            clicked => { root.select_page(item.page); }
+        }
+    }
+
+    SideBarSection {
+        title: "Settings";
+        for item in [
+            { page: Page.schedule, icon: @image-url("../icons/calendar.svg") },
+            { page: Page.retention, icon: @image-url("../icons/archive.svg") },
+            { page: Page.exclusions, icon: @image-url("../icons/skip.svg") },
+            { page: Page.passphrase, icon: @image-url("../icons/lock.svg") },
+            { page: Page.repo_settings, icon: @image-url("../icons/drive.svg") },
+        ]: SideBarItem {
+            text: Pages.name(item.page);
+            icon: item.icon;
+            selected: root.current_page == item.page;
+            clicked => { root.select_page(item.page); }
+        }
+    }
+
+    Divider { }
+    SideBarItem {
+        text: Pages.name(Page.settings);
+        icon: @image-url("../icons/settings.svg");
+        selected: root.current_page == Page.settings;
+        clicked => { root.select_page(Page.settings); }
+    }
+}

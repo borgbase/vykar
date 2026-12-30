@@ -1,0 +1,134 @@
+import { Style, SectionCard, Icon, Badge, Divider, Hint, HoverSurface } from "style.slint";
+import { Button, Palette } from "std-widgets.slint";
+import { TextLink } from "text_link.slint";
+import { Page, Pages } from "types.slint";
+
+// Keep the navigation and backup targets in separate layout cells.
+// Reserve the same trailing column in every section so values line up.
+export component OverviewRow inherits HorizontalLayout {
+    in property <image> icon;
+    in property <string> name;
+    in property <string> detail;
+    in property <string> status;
+    in property <string> note;
+    in property <bool> failed;
+    in property <bool> can_backup;
+    in property <bool> automation;
+    in property <string> edit_label;
+    callback open();
+    callback backup();
+
+    min-height: 52px;
+    property <length> action_width: 92px;
+    spacing: 8px;
+    Rectangle {
+        horizontal-stretch: 1;
+        HoverSurface {
+            hover: touch.has-hover;
+            pressed: touch.pressed;
+        }
+        HorizontalLayout {
+            padding-right: root.automation && root.edit_label == "" ? root.action_width + 8px : 0px;
+            padding-top: 8px;
+            padding-bottom: 8px;
+            spacing: 12px;
+            Icon {
+                source: root.failed ? @image-url("../icons/warning.svg") : root.icon;
+                colorize: root.failed ? Style.error : Style.secondary;
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                preferred-width: 220px;
+                min-width: 90px;
+                spacing: 3px;
+                alignment: center;
+                Text {
+                    text: root.name;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+                if root.detail != "": Text {
+                    text: root.detail;
+                    color: Style.secondary;
+                    overflow: elide;
+                }
+            }
+            VerticalLayout {
+                preferred-width: 220px;
+                min-width: 135px;
+                max-width: 350px;
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 3px;
+                if root.failed: HorizontalLayout {
+                    alignment: start;
+                    Badge { text: "Unavailable"; tone: Style.error; }
+                }
+                Text {
+                    text: root.status;
+                    color: root.failed ? Style.error : Palette.foreground;
+                    wrap: word-wrap;
+                }
+                if root.note != "": Hint { text: root.note; }
+            }
+        }
+        if root.detail != "": Tooltip { text: @markdown("\{root.detail}"); }
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.open(); }
+        }
+    }
+    if root.edit_label != "": HorizontalLayout {
+        width: root.action_width;
+        alignment: center;
+        TextLink {
+            text: "Edit";
+            accessible-label: root.edit_label;
+            clicked => { root.open(); }
+        }
+    }
+    if !root.automation: VerticalLayout {
+        width: root.action_width;
+        alignment: center;
+        Button {
+            text: "Back up";
+            enabled: root.can_backup;
+            clicked => { root.backup(); }
+        }
+    }
+}
+
+export component AutomationCard inherits SectionCard {
+    in property <bool> show_edit_links;
+    in property <string> schedule;
+    in property <string> schedule_note;
+    in property <string> retention;
+    in property <string> retention_note;
+    callback open_schedule();
+    callback open_retention();
+
+    title: "Automation";
+    hint: "When backups run and which snapshots to keep";
+    vertical-stretch: 0;
+    VerticalLayout {
+        OverviewRow {
+            icon: @image-url("../icons/calendar.svg");
+            automation: true;
+            name: Pages.name(Page.schedule);
+            edit_label: root.show_edit_links ? "Edit schedule" : "";
+            status: root.schedule;
+            note: root.schedule_note;
+            open => { root.open_schedule(); }
+        }
+        Divider { }
+        OverviewRow {
+            icon: @image-url("../icons/archive.svg");
+            automation: true;
+            name: Pages.name(Page.retention);
+            edit_label: root.show_edit_links ? "Edit pruning rules" : "";
+            status: root.retention;
+            note: root.retention_note;
+            open => { root.open_retention(); }
+        }
+    }
+}

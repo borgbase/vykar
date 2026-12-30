@@ -1,6 +1,7 @@
 import { SettingRow } from "../components/setting_row.slint";
 import { TextLink } from "../components/text_link.slint";
-import { PatternList, FolderList } from "../components/pattern_list.slint";
+import { FolderCard } from "../components/folder_card.slint";
+import { PatternList } from "../components/pattern_list.slint";
 import { RetentionFields } from "../components/policy.slint";
 import { Page, Pages } from "../components/types.slint";
 import { Note, Hint, Style, PageScroll, GroupBreak, SectionCard, PageFrame } from "../components/style.slint";
@@ -82,18 +83,7 @@ export component SourcePage inherits Rectangle {
                 text: "The snapshot label comes from the first folder.";
             }
 
-            if root.form_on: SectionCard {
-                title: "Folders";
-                icon: @image-url("../icons/folder.svg");
-                FolderList {
-                    folders: FormState.sf_folders;
-                    enabled: root.editable;
-                    can_add: root.editable && !FormState.sf_picking;
-                    hint: FormState.sf_folder_hint;
-                    add => { FormState.sf_add_folder(); }
-                    remove(i) => { FormState.sf_remove_folder(i); }
-                }
-            }
+            if root.form_on: FolderCard { editable: root.editable; }
 
             if root.form_on: patterns := SectionCard {
                 title: "Exclude patterns";
@@ -272,7 +262,7 @@ export component SourcePage inherits Rectangle {
                     index: 3;
                     dirty: FormState.sf_retention_dirty;
                     selection <=> root.open_row;
-                    title: "Snapshot retention";
+                    title: Pages.name(Page.retention);
                     custom: !FormState.sf_retention.inherit;
                     summary: FormState.sf_retention.readonly == "" ? FormState.describe_retention(FormState.sf_retention.value) : "See Configuration editor";
                     inherited: FormState.retention_brief;

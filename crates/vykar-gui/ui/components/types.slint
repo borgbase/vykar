@@ -16,6 +16,7 @@ export enum Page {
 
 // One name per page for the sidebar, page headings, the window title and links.
 export global Pages {
+    out property <string> folders: "Folders";
     public pure function name(page: Page) -> string {
         return page == Page.home ? "Overview"
             : page == Page.summary ? "Summary"
@@ -24,7 +25,7 @@ export global Pages {
             : page == Page.repo_settings ? "Repository settings"
             : page == Page.source ? "Source settings"
             : page == Page.schedule ? "Schedule"
-            : page == Page.retention ? "Snapshot retention"
+            : page == Page.retention ? "Pruning"
             : page == Page.exclusions ? "Exclusions & file handling"
             : page == Page.passphrase ? "Passphrase & compression"
             : page == Page.advanced ? "Configuration editor"

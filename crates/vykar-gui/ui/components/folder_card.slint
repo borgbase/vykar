@@ -1,0 +1,18 @@
+import { FormState } from "config_forms.slint";
+import { FolderList } from "pattern_list.slint";
+import { SectionCard } from "style.slint";
+import { Pages } from "types.slint";
+
+export component FolderCard inherits SectionCard {
+    in property <bool> editable;
+    title: Pages.folders;
+    icon: @image-url("../icons/folder.svg");
+    FolderList {
+        folders: FormState.sf_folders;
+        enabled: root.editable;
+        can_add: root.editable && !FormState.sf_picking;
+        hint: FormState.sf_folder_hint;
+        add => { FormState.sf_add_folder(); }
+        remove(i) => { FormState.sf_remove_folder(i); }
+    }
+}

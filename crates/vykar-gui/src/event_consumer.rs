@@ -286,6 +286,16 @@ pub(crate) fn spawn(
                         ui_state::set_repo_schedules(repo_schedules);
                         apply_config_info(&ctx, path, schedule_brief);
                     }
+                    UiEvent::RepoModelLoading { config_switched } => {
+                        ui.set_repo_loading(true);
+                        if config_switched {
+                            // Even identical labels can refer to different repositories.
+                            ui_state::set_pending_repo_name(None);
+                            ui_state::replace_repo_model(Vec::new());
+                            ui_state::select_repo(&ui, 0, false);
+                            ui.invoke_clear_find();
+                        }
+                    }
                     UiEvent::RepoModelData { items, snapshots } => {
                         apply_repo_model(&ctx, items, snapshots)
                     }

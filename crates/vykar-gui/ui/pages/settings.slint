@@ -7,6 +7,11 @@ export component SettingsPage inherits Rectangle {
     in-out property <bool> start_in_background;
     in property <bool> start_in_background_enabled;
 
+    in property <bool> simple_mode;
+    in property <bool> simple_mode_available;
+    callback simple_mode_toggled(bool);
+    changed simple_mode => { simplified.checked = root.simple_mode; }
+
     callback start_at_login_toggled(bool);
     callback start_in_background_toggled(bool);
 
@@ -33,6 +38,22 @@ export component SettingsPage inherits Rectangle {
             }
             if root.start_at_login && Platform.os == OperatingSystemType.linux: Hint {
                 text: "Requires a system tray. Without one, the window opens instead.";
+            }
+        }
+        SectionCard {
+            title: "Appearance";
+            icon: @image-url("../icons/overview.svg");
+            vertical-stretch: 0;
+            simplified := CheckBox {
+                text: "Use simplified interface";
+                checked: root.simple_mode;
+                enabled: root.simple_mode_available;
+                toggled => { root.simple_mode_toggled(self.checked); }
+            }
+            Hint {
+                text: root.simple_mode_available
+                    ? "Show fewer settings and simpler navigation. Turn this off to add another repository or source."
+                    : "Requires one repository and one group of folders. Custom source settings, hooks and command dumps require the full interface.";
             }
         }
         Rectangle { vertical-stretch: 1; }

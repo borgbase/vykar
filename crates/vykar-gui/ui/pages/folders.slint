@@ -1,0 +1,43 @@
+import { FormState } from "../components/config_forms.slint";
+import { FolderCard } from "../components/folder_card.slint";
+import { FormHeader } from "../components/form_header.slint";
+import { Note, PageFrame, PageScroll } from "../components/style.slint";
+import { Pages } from "../components/types.slint";
+
+export component FoldersPage inherits Rectangle {
+    in property <bool> editor_dirty;
+    in property <string> readonly_paths;
+    callback open_advanced();
+
+    property <bool> editable: FormState.sf_present && !FormState.any_saving;
+
+    PageFrame {
+        FormHeader {
+            title: Pages.folders;
+            dirty: FormState.sf_dirty;
+            can_save: self.dirty && root.editable && !root.editor_dirty;
+            saving: FormState.sf_saving;
+            save => { FormState.save_source_form(); }
+            discard => { FormState.discard_source_form(); }
+            editor_dirty: root.editor_dirty;
+            readonly: FormState.sf_readonly;
+            error: FormState.sf_error;
+            open_advanced => { root.open_advanced(); }
+        }
+
+        if FormState.sf_convert_note != "": Note {
+            text: FormState.sf_convert_note;
+        }
+
+        PageScroll {
+            if !FormState.sf_present: Note { text: root.readonly_paths; }
+            if FormState.sf_present && FormState.sf_label_text == "" && FormState.sf_convert_note == "": Note {
+                text: "The snapshot label comes from the first folder.";
+            }
+            if FormState.sf_present: FolderCard {
+                editable: root.editable;
+                hint: "Vykar backs up the folders listed here, except for files and folders you exclude.";
+            }
+        }
+    }
+}

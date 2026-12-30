@@ -400,6 +400,10 @@ pub(crate) enum UiEvent {
         /// Resolved cadences by repository name, independent of probe order.
         repo_schedules: std::collections::HashMap<String, SharedString>,
     },
+    /// Keep the displayed cards during a refresh of the same configuration.
+    RepoModelLoading {
+        config_switched: bool,
+    },
     RepoModelData {
         items: Vec<RepoInfoData>,
         /// Whether and for which repository the UI reloads the snapshot table.

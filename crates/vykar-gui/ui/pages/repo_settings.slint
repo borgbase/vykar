@@ -14,6 +14,11 @@ import { AdvancedNote } from "../components/advanced_note.slint";
 // Settings of the selected repository's entry in the configuration file.
 export component RepoSettingsPage inherits Rectangle {
     in property <RepoInfo> repo;
+    in property <bool> show_remove;
+    in property <bool> show_inherited_settings;
+    property <bool> show_settings: root.forms_ok && (root.show_inherited_settings
+        || !FormState.repo_settings_baseline.enc_inherit || !FormState.repo_settings_baseline.comp_inherit
+        || !FormState.rs_schedule.saved_inherit || !FormState.rs_retention.saved_inherit);
     in-out property <Page> policy_target;
     in property <bool> editor_dirty;
     in property <bool> operation_busy;
@@ -112,9 +117,9 @@ export component RepoSettingsPage inherits Rectangle {
                 }
             }
 
-            if root.forms_ok: GroupBreak { }
+            if root.show_settings: GroupBreak { }
 
-            if root.forms_ok: settings := SectionCard {
+            if root.show_settings: settings := SectionCard {
                 title: "Global or custom settings";
                 hint: "Each setting follows Global settings unless you customize it for this repository.";
                 icon: @image-url("../icons/settings.svg");
@@ -261,7 +266,7 @@ export component RepoSettingsPage inherits Rectangle {
                 retention := SettingRow {
                     index: 4;
                     selection <=> root.open_row;
-                    title: "Snapshot retention";
+                    title: Pages.name(Page.retention);
                     dirty: FormState.rs_retention_dirty;
                     custom: !FormState.rs_retention.inherit;
                     summary: FormState.rs_retention.readonly == "" ? FormState.describe_retention(FormState.rs_retention.value) : "See Configuration editor";
@@ -323,9 +328,9 @@ export component RepoSettingsPage inherits Rectangle {
                 }
             }
 
-            GroupBreak { }
+            if root.show_remove: GroupBreak { }
 
-            SectionCard {
+            if root.show_remove: SectionCard {
                 title: "Remove repository";
                 icon: @image-url("../icons/remove.svg");
                 Note { text: "Removes this entry from the configuration file. No backup data is deleted."; }

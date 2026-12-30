@@ -318,12 +318,15 @@ pub(super) fn apply_config(
     }
     ctx.runtime.repos = repos;
     ctx.service.reload(&ctx.runtime.repos);
+    let canonical = config_helpers::canonical_path(&config_path);
     if scope == ApplyScope::Full {
         ctx.repo_info.clear();
         ctx.upgrade_offer_closed.clear();
+        let _ = ctx.ui_tx.send(UiEvent::RepoModelLoading {
+            config_switched: update_source && canonical != ctx.config_display_path,
+        });
     }
 
-    let canonical = config_helpers::canonical_path(&config_path);
     ctx.config_display_path = canonical.clone();
     super::rebuild_scheduler_state(ctx, false);
     send_structured_data(&ctx.ui_tx, &ctx.runtime.repos);
@@ -588,6 +591,46 @@ mod tests {
             rev,
         );
         assert_eq!(error, STALE_FORM);
+    }
+
+    fn config_switched(h: &Harness) -> bool {
+        single(events(h), |event| match event {
+            UiEvent::RepoModelLoading { config_switched } => Some(config_switched),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn only_switching_files_invalidates_displayed_repository_cards() {
+        let mut h = base_harness();
+        let text = read(&h);
+        handle_save_and_apply_config(&mut h.ctx, text.clone());
+        assert!(!config_switched(&h));
+
+        let other = h.tmp.path().join("other.yaml");
+        std::fs::write(&other, text).unwrap();
+        assert!(apply_config(&mut h.ctx, other, true, ApplyScope::Full));
+        assert!(config_switched(&h));
+    }
+
+    #[test]
+    fn only_a_valid_reload_starts_repository_loading() {
+        let mut h = base_harness();
+        let path = config_path(&h);
+        let original = read(&h);
+        std::fs::write(&path, "repositories: [").unwrap();
+        handle_reload_config(&mut h.ctx);
+        assert!(
+            events(&h)
+                .iter()
+                .all(|e| !matches!(e, UiEvent::RepoModelLoading { .. }))
+        );
+        assert!(!fetch_queued(&h));
+
+        std::fs::write(&path, original).unwrap();
+        handle_reload_config(&mut h.ctx);
+        assert!(!config_switched(&h));
+        assert!(fetch_queued(&h));
     }
 
     /// A form seeded before a reload is refused even though the file on disk

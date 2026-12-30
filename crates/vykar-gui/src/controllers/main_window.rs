@@ -97,11 +97,10 @@ fn wire_config_editor(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
     let tx = app_tx.clone();
     let ui_weak = ui.as_weak();
     ui.on_reload_config_clicked(move || {
-        if let Some(u) = ui_weak.upgrade() {
-            if navigation::guard(&u, Destination::Reload) {
-                return;
-            }
-            u.set_repo_loading(true);
+        if let Some(u) = ui_weak.upgrade()
+            && navigation::guard(&u, Destination::Reload)
+        {
+            return;
         }
         let _ = tx.send(AppCommand::ReloadConfig);
     });

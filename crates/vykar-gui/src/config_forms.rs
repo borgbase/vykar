@@ -8,8 +8,8 @@
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::fmt::Write;
 use vykar_core::config::edit::{
-    Editability, EditableConfig, FieldEdit, RepositoryView, RetentionForm, RetentionView,
-    ScheduleForm, ScheduleView, Section, SourceView,
+    Editability, EditableConfig, FieldEdit, RawScalar, RepositoryView, RetentionForm,
+    RetentionView, ScheduleForm, ScheduleView, Section, SourceView,
 };
 use vykar_core::config::{DEFAULT_SCHEDULE_EVERY, RetentionConfig, ScheduleConfig};
 
@@ -572,11 +572,55 @@ pub(crate) fn overrides_model(items: Vec<ConfigOverride>) -> ModelRc<ConfigOverr
     ModelRc::new(VecModel::from(items))
 }
 
+/// The Folders page represents one group of paths with no source overrides.
+/// Repository overrides (including a passphrase set during setup) remain editable.
+fn supports_simple_mode(cfg: &EditableConfig) -> bool {
+    if cfg.repositories.items.len() != 1 {
+        return false;
+    }
+    let sources = &cfg.sources.items;
+    let is_folder = |path: &RawScalar| !path.is_null() && !path.text().trim().is_empty();
+    !sources.is_empty()
+        && sources.iter().all(|item| match &item.source {
+            // All plain paths belong to one group.
+            SourceView::Plain { path } => is_folder(path),
+            SourceView::Rich {
+                label: _,
+                paths,
+                paths_key: _,
+                exclude,
+                exclude_if_present,
+                one_file_system,
+                git_ignore,
+                xattrs,
+                repos,
+                has_retention,
+                has_hooks,
+                has_command_dumps,
+            } => {
+                sources.len() == 1
+                    && !paths.is_empty()
+                    && paths.iter().all(is_folder)
+                    && exclude.is_empty()
+                    && exclude_if_present.is_none()
+                    && one_file_system.is_none()
+                    && git_ignore.is_none()
+                    && xattrs.is_none()
+                    && repos.is_empty()
+                    && !has_retention
+                    && !has_hooks
+                    && !has_command_dumps
+            }
+            SourceView::Other => false,
+        })
+}
+
 /// Seed FormState from a ConfigForms event and cache it in ui_state. Always
 /// overwrites values and baselines, sets loaded, clears both error lines; does
 /// not touch *_saving (only ConfigEditResult clears it).
 pub(crate) fn apply_forms(ui: &MainWindow, data: FormsData) {
     let g = ui.global::<FormState>();
+    ui.set_simple_config(data.config.as_ref().is_ok_and(supports_simple_mode));
     g.set_loaded(true);
     g.set_retention_error(SharedString::default());
     g.set_schedule_error(SharedString::default());
@@ -723,6 +767,54 @@ mod tests {
 
     fn parse(text: &str) -> EditableConfig {
         EditableConfig::parse(text).unwrap()
+    }
+
+    #[test]
+    fn simple_mode_requires_one_repository_and_one_group_of_folders() {
+        let repo = "repositories:\n  - url: /backup\n";
+        let folders = "sources:\n  - /docs\n  - /photos\n";
+        let group = "  - label: home\n    paths: [/docs, /photos]\n";
+        let eligible = |text: &str| supports_simple_mode(&parse(text));
+        assert!(eligible(&format!("{repo}{folders}")));
+        assert!(eligible(&format!("{repo}sources:\n{group}")));
+        assert!(!eligible(repo));
+        assert!(!eligible(folders));
+        assert!(!eligible(&format!("{repo}{folders}{group}")));
+        assert!(!eligible(&format!("{repo}  - url: /other\n{folders}")));
+    }
+
+    #[test]
+    fn simple_mode_allows_repository_overrides_but_requires_folders_only() {
+        let config = "repositories:
+  - url: /backup
+    label: nas
+    encryption:
+      passphrase: gui-test
+    retention:
+      keep_last: 5
+sources:
+  - label: home
+";
+        let eligible = |source: &str| supports_simple_mode(&parse(&format!("{config}{source}")));
+        let folder = "    path: /docs\n";
+        let dump = "command_dumps: [{name: db.sql, command: dump}]";
+        assert!(eligible(folder));
+        assert!(!eligible("    paths: []\n"));
+        assert!(!eligible("    path: /docs\n  - path: /photos\n"));
+        assert!(!eligible(&format!("    {dump}\n")));
+        for setting in [
+            "exclude: ['*.tmp']",
+            "exclude_if_present: []",
+            "one_file_system: false",
+            "git_ignore: true",
+            "xattrs: {enabled: false}",
+            "repos: [nas]",
+            "retention: {keep_last: 2}",
+            "hooks: {before: echo}",
+            dump,
+        ] {
+            assert!(!eligible(&format!("{folder}    {setting}\n")), "{setting}");
+        }
     }
 
     #[test]

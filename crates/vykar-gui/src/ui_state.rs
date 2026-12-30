@@ -322,6 +322,7 @@ pub(crate) fn capture_gui_state(
         window_width: Some(w),
         window_height: Some(h),
         start_in_background: Some(start_in_background_pref.load(Ordering::Relaxed)),
+        simple_mode_requested: ui.get_simple_mode_requested(),
         last_repo_name,
         last_source_label: selected_source(),
     })

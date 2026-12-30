@@ -17,7 +17,7 @@ deserves space and which action, if any, deserves emphasis.
 | Source and Repository settings | What am I backing up, and where does it go? |
 | Exclusions & file handling | Which files and folders should sources back up? |
 | Passphrase & compression | How do repositories get their passphrases and compress new data? |
-| Schedule and Snapshot retention | When do backups run, and which snapshots do I keep? |
+| Schedule and Pruning | When do backups run, and which snapshots do I keep? |
 | Configuration editor | How do I inspect or edit the full configuration? |
 | Log | What happened during an operation? |
 | App settings | How does the desktop app behave? |
@@ -84,7 +84,7 @@ cycle succeeded or that the stored data passed verification.
 
 Keep the domain terms **source**, **repository** and **snapshot** consistent
 across the app, CLI and documentation. Explain technical terms through their
-effects. For example, introduce **Snapshot retention** with “Choose which
+effects. For example, introduce **Pruning** with “Choose which
 snapshots to keep.” Explain pruning where deletion matters.
 
 Use sentence case for headings and controls. Use verbs for actions and nouns

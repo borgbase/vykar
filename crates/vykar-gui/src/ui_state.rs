@@ -30,6 +30,7 @@ pub(crate) struct SelectedSnapshot {
 
 struct UiState {
     snapshot_data: Vec<SnapshotRowData>,
+    snapshot_columns: Vec<SnapshotColumn>,
     snapshot_selection: SnapshotSelection,
     observations: HashMap<String, Option<HashMap<String, chrono::DateTime<chrono::Utc>>>>,
     source_cache: Vec<SourceInfoData>,
@@ -72,6 +73,7 @@ impl UiState {
     ) -> Self {
         Self {
             snapshot_data: Vec::new(),
+            snapshot_columns: SnapshotColumn::visible(&[]),
             snapshot_selection: SnapshotSelection::default(),
             observations: HashMap::new(),
             source_cache: Vec::new(),
@@ -155,6 +157,7 @@ impl UiState {
     }
 
     fn install_models(&self, ui: &MainWindow) {
+        self.publish_snapshot_columns(ui);
         ui.set_snapshot_rows(ModelRc::from(self.snapshot_rows.clone()));
         ui.set_recent_snapshot_rows(ModelRc::from(self.recent_snapshot_rows.clone()));
         ui.set_repo_model(ModelRc::from(self.repo_model.clone()));
@@ -585,9 +588,20 @@ fn toggle_source_row_expanded(model: &Rc<VecModel<SourceInfo>>, idx: i32) {
 }
 
 impl UiState {
+    fn publish_snapshot_columns(&self, ui: &MainWindow) {
+        ui.set_snapshot_has_sources(self.snapshot_columns.contains(&SnapshotColumn::Source));
+        let headers: Vec<_> = self
+            .snapshot_columns
+            .iter()
+            .map(|column| column.header())
+            .collect();
+        ui.set_snapshot_columns(ModelRc::new(VecModel::from(headers)));
+    }
+
     fn replace_snapshot_data(&mut self, mut data: Vec<SnapshotRowData>) {
         data.reverse();
         self.snapshot_selection.reset(data.len());
+        self.snapshot_columns = SnapshotColumn::visible(&data);
         self.snapshot_data = data;
         publish_all_snapshot_rows(self);
         publish_recent_snapshot_rows(self);
@@ -607,6 +621,7 @@ impl UiState {
 pub(crate) fn retain_snapshots_for(ui: &MainWindow, repo: Option<&str>) {
     with_state_mut(|state| {
         state.retain_snapshots_for(repo);
+        state.publish_snapshot_columns(ui);
         ui.set_snapshot_selected_count(state.snapshot_selection.count());
     });
 }
@@ -614,15 +629,17 @@ pub(crate) fn retain_snapshots_for(ui: &MainWindow, repo: Option<&str>) {
 pub(crate) fn replace_snapshot_data(ui: &MainWindow, data: Vec<SnapshotRowData>) {
     with_state_mut(|state| {
         state.replace_snapshot_data(data);
+        state.publish_snapshot_columns(ui);
         ui.set_snapshot_selected_count(state.snapshot_selection.count());
     });
 }
 
 pub(crate) fn sort_snapshots(ui: &MainWindow, col_idx: i32, ascending: bool) {
     with_state_mut(|state| {
-        if !sort_snapshot_data(&mut state.snapshot_data, col_idx, ascending) {
+        let Some(&column) = state.snapshot_columns.get(col_idx as usize) else {
             return;
-        }
+        };
+        sort_snapshot_data(&mut state.snapshot_data, column, ascending);
         state.snapshot_selection.reset(state.snapshot_data.len());
         publish_all_snapshot_rows(state);
         ui.set_snapshot_selected_count(state.snapshot_selection.count());
@@ -642,9 +659,10 @@ pub(crate) fn click_snapshot_row(ui: &MainWindow, row: i32, toggle: bool, range:
                     .get(idx)
                     .copied()
                     .unwrap_or(false);
-                state
-                    .snapshot_rows
-                    .set_row_data(idx, snapshot_table_row(data, selected));
+                state.snapshot_rows.set_row_data(
+                    idx,
+                    snapshot_table_row(&state.snapshot_columns, data, selected),
+                );
             }
         }
         ui.set_snapshot_selected_count(state.snapshot_selection.count());
@@ -711,7 +729,7 @@ fn publish_all_snapshot_rows(state: &UiState) {
                 .get(idx)
                 .copied()
                 .unwrap_or(false);
-            snapshot_table_row(row, selected)
+            snapshot_table_row(&state.snapshot_columns, row, selected)
         })
         .collect();
     state.snapshot_rows.set_vec(rows);
@@ -734,21 +752,65 @@ fn publish_recent_snapshot_rows(state: &UiState) {
     state.recent_snapshot_rows.set_vec(rows);
 }
 
-fn snapshot_table_row(row: &SnapshotRowData, selected: bool) -> ModelRc<StandardListViewItem> {
-    let id = if selected {
-        SharedString::from(format!("{SELECTED_PREFIX}{}", row.id))
-    } else {
-        row.id.clone()
-    };
-    table_row([
-        id,
-        row.time_str.clone(),
-        row.hostname.clone(),
-        row.label.clone(),
-        row.files.clone(),
-        row.size.clone(),
-        row.added.clone(),
-    ])
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SnapshotColumn {
+    Time,
+    Id,
+    Host,
+    Source,
+    Files,
+    Size,
+    Added,
+}
+
+impl SnapshotColumn {
+    fn visible(rows: &[SnapshotRowData]) -> Vec<Self> {
+        let mut columns = vec![Self::Time, Self::Id];
+        if let Some(first) = rows.first() {
+            if rows.iter().any(|row| row.hostname != first.hostname) {
+                columns.push(Self::Host);
+            }
+            if rows.iter().any(|row| row.label != first.label) {
+                columns.push(Self::Source);
+            }
+        }
+        columns.extend([Self::Files, Self::Size, Self::Added]);
+        columns
+    }
+
+    fn header(self) -> slint::language::TableColumn {
+        let (title, width) = match self {
+            Self::Time => ("Time", 142.0),
+            Self::Id => ("ID", 96.0),
+            Self::Host => ("Host", 65.0),
+            Self::Source => ("Source", 90.0),
+            Self::Files => ("Files", 72.0),
+            Self::Size => ("Original size", 110.0),
+            Self::Added => ("Added", 96.0),
+        };
+        let mut header = slint::language::TableColumn::default();
+        header.title = title.into();
+        header.min_width = width;
+        header
+    }
+}
+
+fn snapshot_table_row(
+    columns: &[SnapshotColumn],
+    row: &SnapshotRowData,
+    selected: bool,
+) -> ModelRc<StandardListViewItem> {
+    use SnapshotColumn::{Added, Files, Host, Id, Size, Source, Time};
+    table_row(columns.iter().map(|column| match column {
+        Time => row.time_str.clone(),
+        Id if selected => SharedString::from(format!("{SELECTED_PREFIX}{}", row.id)),
+        Id => row.id.clone(),
+        Host => row.hostname.clone(),
+        Source => row.label.clone(),
+        Files => row.files.clone(),
+        Size => row.size.clone(),
+        Added => row.added.clone(),
+    }))
 }
 
 fn apply_snapshot_selection(
@@ -806,20 +868,22 @@ fn apply_snapshot_selection(
         .collect()
 }
 
-fn sort_snapshot_data(data: &mut [SnapshotRowData], col_idx: i32, ascending: bool) -> bool {
-    // Columns: 0=ID, 1=Time, 2=Host, 3=Label, 4=Files, 5=Size, 6=Added
-    let asc = ascending;
-    match col_idx {
-        0 => data.sort_by(|a, b| cmp_column(Some(&a.id), Some(&b.id), asc)),
-        1 => data.sort_by(|a, b| cmp_column(Some(a.time_epoch), Some(b.time_epoch), asc)),
-        2 => data.sort_by(|a, b| cmp_column(Some(&a.hostname), Some(&b.hostname), asc)),
-        3 => data.sort_by(|a, b| cmp_column(Some(&a.label), Some(&b.label), asc)),
-        4 => data.sort_by(|a, b| cmp_column(a.nfiles, b.nfiles, asc)),
-        5 => data.sort_by(|a, b| cmp_column(a.size_bytes, b.size_bytes, asc)),
-        6 => data.sort_by(|a, b| cmp_column(a.added_bytes, b.added_bytes, asc)),
-        _ => return false,
+fn sort_snapshot_data(data: &mut [SnapshotRowData], column: SnapshotColumn, asc: bool) {
+    match column {
+        SnapshotColumn::Id => data.sort_by(|a, b| cmp_column(Some(&a.id), Some(&b.id), asc)),
+        SnapshotColumn::Time => {
+            data.sort_by(|a, b| cmp_column(Some(a.time_epoch), Some(b.time_epoch), asc))
+        }
+        SnapshotColumn::Host => {
+            data.sort_by(|a, b| cmp_column(Some(&a.hostname), Some(&b.hostname), asc))
+        }
+        SnapshotColumn::Source => {
+            data.sort_by(|a, b| cmp_column(Some(&a.label), Some(&b.label), asc))
+        }
+        SnapshotColumn::Files => data.sort_by(|a, b| cmp_column(a.nfiles, b.nfiles, asc)),
+        SnapshotColumn::Size => data.sort_by(|a, b| cmp_column(a.size_bytes, b.size_bytes, asc)),
+        SnapshotColumn::Added => data.sort_by(|a, b| cmp_column(a.added_bytes, b.added_bytes, asc)),
     }
-    true
 }
 
 #[cfg(test)]
@@ -948,7 +1012,7 @@ mod tests {
             snapshot("a", "usb", 10, None, None),
         ];
         publish_recent_snapshot_rows(&state);
-        assert!(sort_snapshot_data(&mut state.snapshot_data, 1, true));
+        sort_snapshot_data(&mut state.snapshot_data, SnapshotColumn::Time, true);
 
         assert_eq!(state.snapshot_data.first().unwrap().id.as_str(), "a");
         assert_eq!(state.recent_snapshot_rows.row_count(), 3);
@@ -956,6 +1020,34 @@ mod tests {
         assert_eq!(first.repo_name.as_str(), "nas");
         assert_eq!(first.id.as_str(), "d");
         assert_eq!(first.source.as_str(), "label-d");
+    }
+
+    #[test]
+    fn snapshot_columns_follow_history_and_keep_sort_and_selection_aligned() {
+        use SnapshotColumn::{Added, Files, Host, Id, Size, Source, Time};
+        let mut rows = [
+            snapshot("a", "nas", 20, Some(2), None),
+            snapshot("b", "nas", 10, Some(1), None),
+        ];
+        rows[1].hostname = rows[0].hostname.clone();
+        assert_eq!(
+            SnapshotColumn::visible(&rows),
+            [Time, Id, Source, Files, Size, Added]
+        );
+        rows[1].label = rows[0].label.clone();
+        let columns = SnapshotColumn::visible(&rows);
+        assert_eq!(columns, [Time, Id, Files, Size, Added]);
+        sort_snapshot_data(&mut rows, *columns.get(2).unwrap(), true);
+        let row = snapshot_table_row(&columns, &rows[0], true);
+        assert_eq!(row.row_count(), columns.len());
+        assert_eq!(row.row_data(0).unwrap().text, rows[0].time_str);
+        assert_eq!(row.row_data(1).unwrap().text, "● b");
+        assert_eq!(row.row_data(2).unwrap().text, rows[0].files);
+        rows[1].hostname = "another-host".into();
+        assert_eq!(
+            SnapshotColumn::visible(&rows),
+            [Time, Id, Host, Files, Size, Added]
+        );
     }
 
     #[test]
@@ -969,7 +1061,7 @@ mod tests {
             anchor: Some(0),
         };
 
-        assert!(sort_snapshot_data(&mut rows, 0, true));
+        sort_snapshot_data(&mut rows, SnapshotColumn::Id, true);
         selection.reset(rows.len());
 
         assert_eq!(rows.len(), 2);

@@ -43,3 +43,9 @@ export component TextLink inherits FocusScope {
         clicked => { root.clicked(); }
     }
 }
+
+export component DisclosureLink inherits TextLink {
+    in-out property <bool> expanded;
+    trailing_icon: root.expanded ? @image-url("../icons/chevron-down.svg") : @image-url("../icons/chevron-right.svg");
+    clicked => { root.expanded = !root.expanded; }
+}

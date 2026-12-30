@@ -1,9 +1,10 @@
+import { DisclosureLink } from "../components/text_link.slint";
 import { SettingRow } from "../components/setting_row.slint";
 import { CompressionFields, PassphraseSourceBox } from "../components/compression.slint";
 import { PasscommandField } from "../components/passcommand.slint";
 import { RetentionFields, ScheduleFields } from "../components/policy.slint";
 import { Page, Pages } from "../components/types.slint";
-import { Note, Hint, Style, PageScroll, GroupBreak, DetailRow, SectionCard, PageFrame } from "../components/style.slint";
+import { Note, Hint, Style, PageScroll, GroupBreak, DetailRow, SectionCard, PageFrame, ContentCard, SectionHeading } from "../components/style.slint";
 import { Button, CheckBox, LineEdit } from "std-widgets.slint";
 import { RepoInfo } from "../components/types.slint";
 import { FormState } from "../components/config_forms.slint";
@@ -13,6 +14,7 @@ import { AdvancedNote } from "../components/advanced_note.slint";
 
 // Settings of the selected repository's entry in the configuration file.
 export component RepoSettingsPage inherits Rectangle {
+    in property <string> page_title;
     in property <RepoInfo> repo;
     in property <bool> show_remove;
     in property <bool> show_inherited_settings;
@@ -38,10 +40,12 @@ export component RepoSettingsPage inherits Rectangle {
     property <bool> encryption_editable: root.editable && FormState.rs_encryption_readonly == "";
     property <bool> compression_editable: root.editable && FormState.rs_compression_readonly == "";
 
+    property <bool> credentials_open;
+    property <bool> maintenance_open;
     property <int> open_row;
     PageFrame {
         FormHeader {
-            title: Pages.title(Page.repo_settings, root.repo.name);
+            title: root.page_title;
             dirty: FormState.repo_settings_dirty;
             can_save: self.dirty && root.editable && !root.editor_dirty;
             saving: FormState.repo_settings_saving;
@@ -64,7 +68,12 @@ export component RepoSettingsPage inherits Rectangle {
 
         scroll := PageScroll {
             property <string> identity: root.repo.name;
-            changed identity => { self.content-y = 0px; root.open_row = 0; }
+            changed identity => {
+                self.content-y = 0px;
+                root.open_row = 0;
+                root.credentials_open = false;
+                root.maintenance_open = false;
+            }
             if root.forms_ok: SectionCard {
                 title: "Location";
                 icon: @image-url("../icons/drive.svg");
@@ -77,7 +86,11 @@ export component RepoSettingsPage inherits Rectangle {
                     label: "Region";
                     value: FormState.rs_region;
                 }
-                if FormState.rs_connection == 1: DetailRow {
+                if FormState.rs_connection == 1 || FormState.rs_connection == 2: DisclosureLink {
+                    text: root.credentials_open ? "Hide credentials" : root.connection_editable ? "Edit credentials" : "Credentials";
+                    expanded <=> root.credentials_open;
+                }
+                if root.credentials_open && FormState.rs_connection == 1: DetailRow {
                     label: "Access key ID";
                     LineEdit {
                         text <=> FormState.repo_settings.access_key_id;
@@ -85,7 +98,7 @@ export component RepoSettingsPage inherits Rectangle {
                         horizontal-stretch: 1;
                     }
                 }
-                if FormState.rs_connection == 1: DetailRow {
+                if root.credentials_open && FormState.rs_connection == 1: DetailRow {
                     label: "Secret access key";
                     LineEdit {
                         text <=> FormState.rs_secret_access_key;
@@ -94,7 +107,7 @@ export component RepoSettingsPage inherits Rectangle {
                         horizontal-stretch: 1;
                     }
                 }
-                if FormState.rs_connection == 2: DetailRow {
+                if root.credentials_open && FormState.rs_connection == 2: DetailRow {
                     label: "Access token";
                     LineEdit {
                         text <=> FormState.rs_access_token;
@@ -296,10 +309,16 @@ export component RepoSettingsPage inherits Rectangle {
 
             if root.forms_ok: GroupBreak { }
 
-            SectionCard {
-                title: "Maintenance";
-                icon: @image-url("../icons/maintenance.svg");
-                GridLayout {
+            ContentCard {
+                SectionHeading {
+                    title: "Maintenance";
+                    icon: @image-url("../icons/maintenance.svg");
+                    DisclosureLink {
+                        text: root.maintenance_open ? "Hide tools" : "Show tools";
+                        expanded <=> root.maintenance_open;
+                    }
+                }
+                if root.maintenance_open: GridLayout {
                     spacing: 8px;
                     Row {
                         Button {

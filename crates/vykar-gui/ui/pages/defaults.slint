@@ -31,17 +31,12 @@ export component DefaultsPage inherits Rectangle {
         if root.ready: PageScroll {
             property <bool> source_page: root.source_defaults;
             changed source_page => { self.content-y = 0px; }
-            Text {
-                text: root.source_defaults ? "These global settings apply to all sources. You can customize file handling and skip lists for each source."
-                    : "Repositories use these global settings unless you choose custom settings for a repository.";
-                wrap: word-wrap;
-            }
+            if root.source_defaults: Note { text: "These settings apply to your backup folders."; }
             if !root.source_defaults: SectionCard {
                 title: "Passphrase";
                 icon: @image-url("../icons/lock.svg");
-                Note {
-                    text: FormState.default_passphrase_scope + " This changes how Vykar obtains the passphrase, not the passphrase itself.";
-                }
+                if FormState.default_passphrase_scope != "": Note { text: FormState.default_passphrase_scope; }
+                Note { text: "Choose how Vykar obtains the passphrase. The passphrase itself stays the same."; }
                 if FormState.defaults_passphrase_readonly != "": AdvancedNote {
                     text: FormState.defaults_passphrase_readonly;
                     open_advanced => { root.open_advanced(); }
@@ -95,11 +90,11 @@ export component DefaultsPage inherits Rectangle {
             if root.source_defaults && FormState.defaults_source_readonly == "": SectionCard {
                 title: "Exclude patterns";
                 icon: @image-url("../icons/skip.svg");
-                Note { text: "These patterns apply to every source. You can add more patterns for individual sources."; }
+                Note { text: "Files and folders matching these patterns are excluded from backups."; }
                 PatternList {
                     items: FormState.default_patterns;
                     enabled: !FormState.any_saving;
-                    remove_tooltip: "Remove from the global list";
+                    remove_tooltip: "Remove from list";
                     placeholder: "e.g. *.tmp";
                     add(t) => { FormState.add_default_pattern(false, t); }
                     remove(i) => { FormState.remove_default_pattern(false, i); }
@@ -108,11 +103,11 @@ export component DefaultsPage inherits Rectangle {
             if root.source_defaults && FormState.defaults_source_readonly == "": SectionCard {
                 title: "Skip folders containing";
                 icon: @image-url("../icons/marker.svg");
-                Note { text: "Skip a folder if it contains any of these files. A custom list replaces the global list for that source."; }
+                Note { text: "Skip a folder if it contains any of these files."; }
                 PatternList {
                     items: FormState.default_markers;
                     enabled: !FormState.any_saving;
-                    remove_tooltip: "Remove from the global list";
+                    remove_tooltip: "Remove from list";
                     placeholder: "e.g. .nobackup";
                     add(t) => { FormState.add_default_pattern(true, t); }
                     remove(i) => { FormState.remove_default_pattern(true, i); }

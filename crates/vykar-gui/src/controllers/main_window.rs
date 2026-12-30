@@ -845,7 +845,7 @@ fn wire_find(ui: &MainWindow, app_tx: &Sender<AppCommand>) {
             }
         };
         if pattern.is_empty() {
-            ui.set_find_status_text("Please enter a name pattern.".into());
+            ui.set_find_status_text("Enter a file name to search for.".into());
             return;
         }
         ui.set_find_status_text("Searching…".into());

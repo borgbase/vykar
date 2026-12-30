@@ -9,6 +9,13 @@ export component SimpleNav inherits VerticalLayout {
     callback select_page(Page);
     callback open_folders();
 
+    property <bool> more_open;
+    changed current_page => {
+        if (root.current_page == Page.exclusions || root.current_page == Page.passphrase) {
+            root.more_open = true;
+        }
+    }
+
     spacing: 16px;
     alignment: start;
 
@@ -29,6 +36,12 @@ export component SimpleNav inherits VerticalLayout {
             selected: root.current_page == Page.source;
             clicked => { root.open_folders(); }
         }
+        SideBarItem {
+            text: Pages.name(Page.repo_settings);
+            icon: @image-url("../icons/drive.svg");
+            selected: root.current_page == Page.repo_settings;
+            clicked => { root.select_page(Page.repo_settings); }
+        }
     }
 
     SideBarSection {
@@ -45,18 +58,36 @@ export component SimpleNav inherits VerticalLayout {
     }
 
     SideBarSection {
-        title: "Settings";
+        title: "Automation";
         for item in [
             { page: Page.schedule, icon: @image-url("../icons/calendar.svg") },
             { page: Page.retention, icon: @image-url("../icons/archive.svg") },
-            { page: Page.exclusions, icon: @image-url("../icons/skip.svg") },
-            { page: Page.passphrase, icon: @image-url("../icons/lock.svg") },
-            { page: Page.repo_settings, icon: @image-url("../icons/drive.svg") },
         ]: SideBarItem {
             text: Pages.name(item.page);
             icon: item.icon;
             selected: root.current_page == item.page;
             clicked => { root.select_page(item.page); }
+        }
+    }
+
+    VerticalLayout {
+        spacing: 2px;
+        SideBarItem {
+            text: "More settings";
+            icon: root.more_open ? @image-url("../icons/chevron-down.svg") : @image-url("../icons/chevron-right.svg");
+            clicked => { root.more_open = !root.more_open; }
+        }
+        if root.more_open: VerticalLayout {
+            spacing: 2px;
+            for item in [
+                { page: Page.exclusions, icon: @image-url("../icons/skip.svg") },
+                { page: Page.passphrase, icon: @image-url("../icons/lock.svg") },
+            ]: SideBarItem {
+                text: Pages.name(item.page);
+                icon: item.icon;
+                selected: root.current_page == item.page;
+                clicked => { root.select_page(item.page); }
+            }
         }
     }
 

@@ -1,10 +1,10 @@
 import { TextLink } from "../components/text_link.slint";
 import { Style, PageTitle, SectionCard, ContentCard, StripedRow, Hint, Note, PageFrame } from "../components/style.slint";
 import { HorizontalBox, Button, LineEdit, ScrollView } from "std-widgets.slint";
-import { FindSnapshotGroup, Page, Pages } from "../components/types.slint";
+import { FindSnapshotGroup } from "../components/types.slint";
 
 export component FindPage inherits Rectangle {
-    in property <string> repo_name;
+    in property <string> page_title;
     in property <bool> operation_busy;
     in-out property <string> name_pattern;
     in property <string> status_text;
@@ -24,7 +24,7 @@ export component FindPage inherits Rectangle {
         HorizontalBox {
             padding: 0px;
             spacing: 8px;
-            PageTitle { text: Pages.title(Page.find, root.repo_name); }
+            PageTitle { text: root.page_title; }
         }
 
         SectionCard {
@@ -35,7 +35,7 @@ export component FindPage inherits Rectangle {
                 LineEdit {
                     horizontal-stretch: 1;
                     text <=> root.name_pattern;
-                    placeholder-text: "e.g. *.jpg or **/Photos/*.jpg";
+                    placeholder-text: "e.g. receipt.pdf";
                     accepted => {
                         if (!root.operation_busy) {
                             root.search_clicked();
@@ -55,7 +55,7 @@ export component FindPage inherits Rectangle {
             }
 
             Note {
-                text: "Names match regardless of case. Use * within a name or ** across folders.";
+                text: "Names match regardless of case. Try *.pdf for all PDFs or **/Photos/*.jpg to search across folders.";
             }
         }
 

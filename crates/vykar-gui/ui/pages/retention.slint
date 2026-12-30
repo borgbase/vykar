@@ -30,14 +30,15 @@ export component RetentionPage inherits Rectangle {
 
         if FormState.loaded && FormState.unavailable == "": PageScroll {
             SectionCard {
-                title: "Global retention rules";
+                title: "Snapshots to keep";
                 icon: @image-url("../icons/archive.svg");
                 Text {
-                    text: "Pruning deletes snapshots outside these rules. It runs during scheduled backups, with Back up all & prune and when you choose Prune on the Snapshots page. Backing up one source or repository skips pruning.";
+                    text: "Pruning deletes snapshots outside these rules. It runs during scheduled backups or when you choose “Prune snapshots” on the Snapshots page. “Back up” skips pruning.";
                     wrap: word-wrap;
                 }
                 if root.no_rules: Text {
-                    text: "Without rules, Vykar keeps all snapshots unless custom rules apply.";
+                    text: FormState.retention_overrides.length == 0 ? "Leave all rules disabled to keep every snapshot."
+                        : "Without rules, Vykar keeps all snapshots unless custom rules apply.";
                     wrap: word-wrap;
                 }
                 if !root.no_rules: Hint {

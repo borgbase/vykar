@@ -56,7 +56,7 @@ fn passphrase_scope(cfg: &EditableConfig) -> String {
     if repos.is_empty() {
         "You can use the global passphrase settings when adding a repository.".into()
     } else if custom.is_empty() {
-        "All configured repositories use the global passphrase settings.".into()
+        String::new()
     } else {
         format!(
             "{} of {} repositories use the global passphrase settings. Custom settings apply to {}.",

@@ -1,3 +1,4 @@
+import { DisclosureLink } from "text_link.slint";
 import { AdvancedNote } from "advanced_note.slint";
 import { Style, SectionCard, Hint } from "style.slint";
 import { RetentionValues, ScheduleValues, ConfigOverride, FormState } from "config_forms.slint";
@@ -128,6 +129,7 @@ export component RetentionFields inherits VerticalLayout {
 
 export component ScheduleFields inherits VerticalLayout {
     in-out property <ScheduleValues> values;
+    property <bool> advanced: root.values.jitter > 0;
     in property <bool> editable;
     callback open_advanced();
     spacing: 8px;
@@ -144,7 +146,7 @@ export component ScheduleFields inherits VerticalLayout {
             enabled: root.editable;
         }
 
-        HorizontalLayout {
+        if root.values.enabled: HorizontalLayout {
             spacing: 8px;
             alignment: start;
             Text { text: "Every"; vertical-alignment: center; }
@@ -152,22 +154,26 @@ export component ScheduleFields inherits VerticalLayout {
                 value <=> root.values.interval;
                 minimum: 1;
                 maximum: 2147483647;
-                enabled: root.editable && root.values.enabled;
+                enabled: root.editable;
             }
             ComboBox {
                 model: ["seconds", "minutes", "hours", "days"];
                 current-index <=> root.values.unit;
-                enabled: root.editable && root.values.enabled;
+                enabled: root.editable;
             }
         }
 
-        CheckBox {
+        if root.values.enabled: CheckBox {
             text: "Always back up and prune when Vykar starts";
             checked <=> root.values.on_startup;
-            enabled: root.editable && root.values.enabled;
+            enabled: root.editable;
         }
 
-        HorizontalLayout {
+        if root.values.enabled: DisclosureLink {
+            text: "Advanced";
+            expanded <=> root.advanced;
+        }
+        if root.values.enabled && root.advanced: HorizontalLayout {
             spacing: 8px;
             alignment: start;
             Text { text: "Random delay up to"; vertical-alignment: center; }
@@ -175,7 +181,7 @@ export component ScheduleFields inherits VerticalLayout {
                 value <=> root.values.jitter;
                 minimum: 0;
                 maximum: 2147483647;
-                enabled: root.editable && root.values.enabled;
+                enabled: root.editable;
             }
             Text { text: "seconds"; vertical-alignment: center; }
         }

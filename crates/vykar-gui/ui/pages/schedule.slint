@@ -35,7 +35,7 @@ export component SchedulePage inherits Rectangle {
 
         if FormState.loaded && FormState.unavailable == "": PageScroll {
             SectionCard {
-                title: "Global schedule";
+                title: "Backup schedule";
                 icon: @image-url("../icons/calendar.svg");
                 ScheduleFields {
                     values <=> FormState.schedule;
@@ -47,7 +47,7 @@ export component SchedulePage inherits Rectangle {
                     text: "Saving removes the deprecated passphrase_prompt_timeout_seconds setting, which has no effect.";
                 }
 
-                if !root.scheduler_external && FormState.schedule.mode == 0: Text {
+                if !root.scheduler_external && FormState.schedule.mode == 0 && FormState.schedule.enabled && !FormState.schedule_dirty: Text {
                     text: "Current schedule: " + root.schedule_brief;
                 }
 

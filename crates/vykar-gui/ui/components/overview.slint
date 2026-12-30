@@ -18,7 +18,7 @@ export component OverviewRow inherits HorizontalLayout {
     callback open();
     callback backup();
 
-    min-height: 52px;
+    min-height: root.automation ? 36px : 52px;
     property <length> action_width: 92px;
     spacing: 8px;
     Rectangle {
@@ -108,7 +108,6 @@ export component AutomationCard inherits SectionCard {
     callback open_retention();
 
     title: "Automation";
-    hint: "When backups run and which snapshots to keep";
     vertical-stretch: 0;
     VerticalLayout {
         OverviewRow {

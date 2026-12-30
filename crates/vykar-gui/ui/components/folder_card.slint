@@ -1,12 +1,22 @@
 import { FormState } from "config_forms.slint";
 import { FolderList } from "pattern_list.slint";
-import { SectionCard } from "style.slint";
-import { Pages } from "types.slint";
+import { ContentCard, SectionHeading } from "style.slint";
+import { TextLink } from "text_link.slint";
 
-export component FolderCard inherits SectionCard {
+export component FolderCard inherits ContentCard {
+    accessible-role: groupbox;
+    accessible-label: "Folders to back up";
     in property <bool> editable;
-    title: Pages.folders;
-    icon: @image-url("../icons/folder.svg");
+    in property <bool> show_exclusions;
+    callback open_exclusions();
+    SectionHeading {
+        title: root.accessible-label;
+        icon: @image-url("../icons/folder.svg");
+        if root.show_exclusions: TextLink {
+            text: "Manage exclusions ›";
+            clicked => { root.open_exclusions(); }
+        }
+    }
     FolderList {
         folders: FormState.sf_folders;
         enabled: root.editable;

@@ -1,11 +1,13 @@
 import { RepoErrorBanner } from "../components/repo_banner.slint";
-import { RepoInfo, Page, Pages } from "../components/types.slint";
+import { RepoInfo } from "../components/types.slint";
 import { PageTitle, SectionCard, PageFrame } from "../components/style.slint";
 import { HorizontalBox, Button, StandardTableView } from "std-widgets.slint";
 
 export component SnapshotsPage inherits Rectangle {
+    in property <string> page_title;
     in property <RepoInfo> repo;
     in property <[[StandardListViewItem]]> snapshot_rows;
+    in property <[TableColumn]> columns;
     in property <int> selected_count;
     in property <bool> operation_busy;
     in property <bool> is_mount_active;
@@ -32,7 +34,7 @@ export component SnapshotsPage inherits Rectangle {
         HorizontalBox {
             padding: 0px;
             spacing: 8px;
-            PageTitle { text: Pages.title(Page.snapshots, root.repo.name); }
+            PageTitle { text: root.page_title; }
             if !root.repo.has_error: Button {
                 text: "Refresh";
                 enabled: !root.operation_busy;
@@ -40,7 +42,7 @@ export component SnapshotsPage inherits Rectangle {
                 Tooltip { text: @markdown("Reload the snapshot list for this repository."); }
             }
             if !root.repo.has_error: Button {
-                text: "Prune";
+                text: "Prune snapshots…";
                 enabled: !root.operation_busy;
                 clicked => { root.prune_clicked(); }
                 Tooltip { text: @markdown("Delete snapshots that fall outside the retention rules."); }
@@ -93,15 +95,7 @@ export component SnapshotsPage inherits Rectangle {
                 snapshot-table := StandardTableView {
                     width: 100%;
                     height: 100%;
-                    columns: [
-                        { title: "ID", min-width: 96px },
-                        { title: "Time", min-width: 142px },
-                        { title: "Host", min-width: 65px },
-                        { title: "Source", min-width: 90px },
-                        { title: "Files", min-width: 72px },
-                        { title: "Original size", min-width: 110px },
-                        { title: "Added", min-width: 96px },
-                    ];
+                    columns: root.columns;
                     rows: root.snapshot_rows;
                     sort-ascending(col-idx) => { root.sort_ascending(col-idx); }
                     sort-descending(col-idx) => { root.sort_descending(col-idx); }

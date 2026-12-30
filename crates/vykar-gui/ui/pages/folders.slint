@@ -8,6 +8,7 @@ export component FoldersPage inherits Rectangle {
     in property <bool> editor_dirty;
     in property <string> readonly_paths;
     callback open_advanced();
+    callback open_exclusions();
 
     property <bool> editable: FormState.sf_present && !FormState.any_saving;
 
@@ -36,7 +37,8 @@ export component FoldersPage inherits Rectangle {
             }
             if FormState.sf_present: FolderCard {
                 editable: root.editable;
-                hint: "Vykar backs up the folders listed here, except for files and folders you exclude.";
+                show_exclusions: true;
+                open_exclusions => { root.open_exclusions(); }
             }
         }
     }

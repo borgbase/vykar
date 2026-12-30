@@ -1,7 +1,7 @@
 import { Icon, StripedRow, Note, Style } from "style.slint";
 import { Button, LineEdit } from "std-widgets.slint";
 
-// A trash-icon button with a tooltip.
+// Remove an entry from a list without deleting its contents.
 export component RemoveButton inherits Rectangle {
     in property <string> label;
     in property <string> tooltip;
@@ -18,7 +18,7 @@ export component RemoveButton inherits Rectangle {
         Tooltip { text: @markdown("\{root.tooltip}"); }
     }
     Icon {
-        source: @image-url("../icons/remove.svg");
+        source: @image-url("../icons/minus.svg");
         opacity: root.enabled ? 1 : 0.4;
     }
 }
@@ -58,7 +58,7 @@ export component FolderList inherits VerticalLayout {
             row_index: i;
             text: folder;
             remove_label: "Remove folder " + folder;
-            remove_tooltip: "Remove this folder";
+            remove_tooltip: "Remove from backup list";
             enabled: root.enabled;
             remove => { root.remove(i); }
         }

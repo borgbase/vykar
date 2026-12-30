@@ -20,23 +20,19 @@ component MetricCard inherits ContentCard {
         Hint { text: root.caption; vertical-alignment: center; }
     }
     HeadingText { text: root.value; }
-    Hint { text: root.detail; }
+    if root.detail != "": Hint { text: root.detail; }
+    @children
 }
 
 // A content-sized preview of up to three snapshots. The full table lives on Snapshots.
 component RecentRow inherits HorizontalLayout {
     in property <bool> header;
+    in property <bool> show_source;
     in property <RecentSnapshot> snapshot;
     in property <bool> can_restore;
     callback restore_clicked();
     spacing: 12px;
     padding: 6px;
-    Text {
-        width: 14%;
-        text: root.header ? "ID" : root.snapshot.id;
-        font-weight: root.header ? 700 : 400;
-        overflow: elide;
-    }
     Text {
         horizontal-stretch: 1;
         text: root.header ? "Time" : root.snapshot.time;
@@ -44,6 +40,12 @@ component RecentRow inherits HorizontalLayout {
         overflow: elide;
     }
     Text {
+        width: 14%;
+        text: root.header ? "ID" : root.snapshot.id;
+        font-weight: root.header ? 700 : 400;
+        overflow: elide;
+    }
+    if root.show_source: Text {
         width: 18%;
         text: root.header ? "Source" : root.snapshot.source;
         font-weight: root.header ? 700 : 400;
@@ -110,8 +112,11 @@ component SummaryHeading inherits SectionHeading {
 }
 
 export component SummaryPage inherits Rectangle {
-    in property <bool> show_sources;
-    in property <bool> show_automation_card;
+    in property <bool> simple_mode;
+    in property <bool> show_source_column;
+    in property <int> folder_count;
+    callback open_folders();
+    in property <string> page_title;
     in property <RepoInfo> repo;
     in property <[SourceInfo]> source_model;
     in property <[RecentSnapshot]> snapshot_rows;
@@ -136,7 +141,7 @@ export component SummaryPage inherits Rectangle {
             VerticalLayout {
                 horizontal-stretch: 1;
                 spacing: 2px;
-                PageTitle { text: Pages.title(Page.summary, root.repo.name); }
+                PageTitle { text: root.page_title; }
                 Text { text: root.repo.url; color: Style.secondary; overflow: elide; }
             }
             VerticalLayout {
@@ -204,12 +209,21 @@ export component SummaryPage inherits Rectangle {
                 detail: root.repo.snapshots == "1" ? "1 snapshot" : root.repo.snapshots + " snapshots";
             }
             MetricCard {
-                icon: @image-url("../icons/folder.svg");
+                icon: @image-url("../icons/archive.svg");
                 caption: "Original size";
                 value: root.repo.original;
                 detail: "Across snapshots";
             }
-            MetricCard {
+            if root.simple_mode: MetricCard {
+                icon: @image-url("../icons/folder.svg");
+                caption: Pages.folders;
+                value: root.folder_count == 1 ? "1 folder" : root.folder_count + " folders";
+                TextLink {
+                    text: "Manage folders ›";
+                    clicked => { root.open_folders(); }
+                }
+            }
+            if !root.simple_mode: MetricCard {
                 icon: @image-url("../icons/compress.svg");
                 caption: "Compressed size";
                 value: root.repo.compressed;
@@ -223,17 +237,7 @@ export component SummaryPage inherits Rectangle {
             }
         }
 
-        if root.show_automation_card: AutomationCard {
-            show_edit_links: true;
-            schedule: root.repo.schedule;
-            schedule_note: FormState.rs_present && !FormState.rs_schedule.saved_inherit ? "Custom schedule" : "";
-            retention: FormState.rs_present ? FormState.rs_retention_brief : FormState.retention_brief;
-            retention_note: FormState.rs_present && !FormState.rs_retention.saved_inherit ? "Custom rules" : "";
-            open_schedule => { root.schedule_clicked(); }
-            open_retention => { root.retention_clicked(); }
-        }
-
-        if !root.show_automation_card: PolicyRow {
+        if !root.simple_mode: PolicyRow {
             title: Pages.name(Page.schedule);
             value: root.repo.schedule;
             edit_label: "Edit schedule";
@@ -242,7 +246,7 @@ export component SummaryPage inherits Rectangle {
             edit => { root.schedule_clicked(); }
         }
 
-        if !root.show_automation_card && FormState.rs_present: PolicyRow {
+        if !root.simple_mode && FormState.rs_present: PolicyRow {
             title: Pages.name(Page.retention);
             value: FormState.rs_retention_brief;
             edit_label: "Edit pruning rules";
@@ -258,10 +262,11 @@ export component SummaryPage inherits Rectangle {
                 icon: @image-url("../icons/history.svg");
                 view_all => { root.view_all_snapshots_clicked(); }
             }
-            RecentRow { header: true; }
+            RecentRow { header: true; show_source: root.show_source_column; }
             for row[idx] in root.snapshot_rows: StripedRow {
                 row_index: idx;
                 RecentRow {
+                    show_source: root.show_source_column;
                     snapshot: row;
                     can_restore: !root.operation_busy && row.repo_name == root.repo.name;
                     restore_clicked => { root.restore_clicked(row.repo_name, row.id); }
@@ -269,7 +274,17 @@ export component SummaryPage inherits Rectangle {
             }
         }
 
-        if root.show_sources && !root.repo.has_error: ContentCard {
+        if root.simple_mode: AutomationCard {
+            show_edit_links: true;
+            schedule: root.repo.schedule;
+            schedule_note: FormState.rs_present && !FormState.rs_schedule.saved_inherit ? "Custom schedule" : "";
+            retention: FormState.rs_present ? FormState.rs_retention_brief : FormState.retention_brief;
+            retention_note: FormState.rs_present && !FormState.rs_retention.saved_inherit ? "Custom rules" : "";
+            open_schedule => { root.schedule_clicked(); }
+            open_retention => { root.retention_clicked(); }
+        }
+
+        if !root.simple_mode && !root.repo.has_error: ContentCard {
             vertical-stretch: 0;
             SummaryHeading {
                 title: "Sources";

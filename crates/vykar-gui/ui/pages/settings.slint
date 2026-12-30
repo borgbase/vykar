@@ -41,7 +41,7 @@ export component SettingsPage inherits Rectangle {
             }
         }
         SectionCard {
-            title: "Appearance";
+            title: "Interface";
             icon: @image-url("../icons/overview.svg");
             vertical-stretch: 0;
             simplified := CheckBox {
@@ -52,7 +52,7 @@ export component SettingsPage inherits Rectangle {
             }
             Hint {
                 text: root.simple_mode_available
-                    ? "Show fewer settings and simpler navigation. Turn this off to add another repository or source."
+                    ? "Show fewer settings and simpler navigation. Turn this off to add another repository or group of folders."
                     : "Requires one repository and one group of folders. Custom source settings, hooks and command dumps require the full interface.";
             }
         }

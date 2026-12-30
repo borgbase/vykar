@@ -548,7 +548,7 @@ pub(crate) fn retention_brief(v: &RetentionValues) -> String {
         ],
         Some(v.keep_within.as_str()).filter(|w| !w.is_empty()),
     )
-    .unwrap_or_else(|| "No rules: prune keeps every snapshot".to_string())
+    .unwrap_or_else(|| "Keep all snapshots".to_string())
 }
 
 /// [`retention_brief`] wording for a resolved source's own rules; "" when
@@ -620,7 +620,23 @@ fn supports_simple_mode(cfg: &EditableConfig) -> bool {
 /// not touch *_saving (only ConfigEditResult clears it).
 pub(crate) fn apply_forms(ui: &MainWindow, data: FormsData) {
     let g = ui.global::<FormState>();
-    ui.set_simple_config(data.config.as_ref().is_ok_and(supports_simple_mode));
+    let simple = data
+        .config
+        .as_ref()
+        .ok()
+        .filter(|cfg| supports_simple_mode(cfg));
+    ui.set_simple_config(simple.is_some());
+    ui.set_simple_folder_count(simple.map_or(0, |cfg| {
+        cfg.sources
+            .items
+            .iter()
+            .map(|item| match &item.source {
+                SourceView::Plain { .. } => 1,
+                SourceView::Rich { paths, .. } => paths.len() as i32,
+                SourceView::Other => 0,
+            })
+            .sum()
+    }));
     g.set_loaded(true);
     g.set_retention_error(SharedString::default());
     g.set_schedule_error(SharedString::default());
@@ -869,10 +885,7 @@ sources:
     #[test]
     fn retention_brief_lists_set_rules() {
         let none = RetentionValues::default();
-        assert_eq!(
-            retention_brief(&none),
-            "No rules: prune keeps every snapshot"
-        );
+        assert_eq!(retention_brief(&none), "Keep all snapshots");
         let v = RetentionValues {
             last_on: true,
             last: 3,

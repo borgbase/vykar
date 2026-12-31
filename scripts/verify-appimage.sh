@@ -15,7 +15,9 @@ fail() { echo "Error: $*" >&2; exit 1; }
 
 chmod +x "$APPIMAGE"
 if [ -n "${LDAI_UPDATE_INFORMATION:-}" ]; then
-    [ "$("$APPIMAGE" --appimage-updateinformation)" = "$LDAI_UPDATE_INFORMATION" ] \
+    # With APPIMAGE_EXTRACT_AND_RUN set, the runtime starts the app instead of printing this.
+    info="$(env -u APPIMAGE_EXTRACT_AND_RUN "$APPIMAGE" --appimage-updateinformation)"
+    [ "$info" = "$LDAI_UPDATE_INFORMATION" ] \
         || fail "update information differs from LDAI_UPDATE_INFORMATION"
     [ -s "${APPIMAGE}.zsync" ] || fail "no .zsync next to the AppImage"
 fi

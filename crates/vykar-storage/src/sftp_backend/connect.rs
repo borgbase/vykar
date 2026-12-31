@@ -113,16 +113,15 @@ pub(super) struct SftpConn {
 impl SftpBackend {
     /// Establish a new SSH + SFTP connection.
     pub(super) async fn connect(params: &SftpConnectParams) -> RetryResult<SftpConn> {
-        let config = Arc::new(client::Config {
-            inactivity_timeout: Some(INACTIVITY_TIMEOUT),
-            keepalive_interval: Some(DEFAULT_KEEPALIVE_INTERVAL),
-            nodelay: true,
-            // Receive-side window and packet size: they bound downloads only.
-            // Uploads are bounded by the window the server grants (OpenSSH: 2 MiB).
-            window_size: 16 * 1024 * 1024,
-            maximum_packet_size: 65535, // russh warns above this
-            ..Default::default()
-        });
+        let mut config = client::Config::default();
+        config.inactivity_timeout = Some(INACTIVITY_TIMEOUT);
+        config.keepalive_interval = Some(DEFAULT_KEEPALIVE_INTERVAL);
+        config.nodelay = true;
+        // Receive-side window and packet size: they bound downloads only.
+        // Uploads are bounded by the window the server grants (OpenSSH: 2 MiB).
+        config.window_size = 16 * 1024 * 1024;
+        config.maximum_packet_size = 65535; // russh warns above this
+        let config = Arc::new(config);
         let handler = SshHandler {
             host: params.host.clone(),
             port: params.port,

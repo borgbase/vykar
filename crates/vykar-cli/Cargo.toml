@@ -30,7 +30,7 @@ comfy-table = "8"
 chrono.workspace = true
 hex.workspace = true
 zeroize.workspace = true
-tiny_http = "0.12"
+tiny_http = "0.12.2"
 serde_json.workspace = true
 base64.workspace = true
 

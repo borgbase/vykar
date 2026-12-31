@@ -110,12 +110,11 @@ impl FaultServer {
             .unwrap();
         let port = listener.local_addr().unwrap().port();
 
-        let config = Arc::new(russh::server::Config {
-            keys: vec![PrivateKey::from(Ed25519Keypair::from_seed(&[9; 32]))],
-            auth_rejection_time: Duration::from_millis(1),
-            auth_rejection_time_initial: Some(Duration::ZERO),
-            ..Default::default()
-        });
+        let mut config = russh::server::Config::default();
+        config.keys = vec![PrivateKey::from(Ed25519Keypair::from_seed(&[9; 32]))];
+        config.auth_rejection_time = Duration::from_millis(1);
+        config.auth_rejection_time_initial = Some(Duration::ZERO);
+        let config = Arc::new(config);
         let accept_faults = Arc::clone(&faults);
         runtime.spawn(async move {
             loop {

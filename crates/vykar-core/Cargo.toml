@@ -34,7 +34,7 @@ zeroize.workspace = true
 hex.workspace = true
 
 # Compression
-lz4_flex = "0.14"
+lz4_flex = "1"
 zstd = "0.14"
 
 # Chunking

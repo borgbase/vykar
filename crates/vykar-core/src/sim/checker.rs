@@ -871,12 +871,12 @@ fn protected_shared(rec: &OpRecord) -> bool {
         ["index.h/", "index.d/", "snapshots/"]
             .iter()
             .any(|p| rec.key.starts_with(p))
-    } else if rec.op.is_delete() {
-        rec.all_keys()
-            .iter()
-            .any(|k| PROTECTED_DELETE_PREFIXES.iter().any(|p| k.starts_with(p)))
     } else {
-        false
+        rec.op.is_delete()
+            && rec
+                .all_keys()
+                .iter()
+                .any(|k| PROTECTED_DELETE_PREFIXES.iter().any(|p| k.starts_with(p)))
     }
 }
 

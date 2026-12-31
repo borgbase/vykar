@@ -12,13 +12,13 @@
     "astro": "astro"
   },
   "dependencies": {
-    "@astrojs/starlight": "^0.43.1",
-    "astro": "^7.3.6",
-    "astro-mermaid": "^2.2.0",
-    "mermaid": "^12.3.0",
-    "sharp": "^0.35.3"
+    "@astrojs/starlight": "^0.43.4",
+    "astro": "^7.5.4",
+    "astro-mermaid": "^2.2.2",
+    "mermaid": "^12.4.1",
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
-    "starlight-links-validator": "^0.27.0"
+    "starlight-links-validator": "^0.27.2"
   }
 }

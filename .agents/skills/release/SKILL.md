@@ -9,8 +9,8 @@ Release workflow for vykar. The CI pipeline lives in `.github/workflows/release.
 
 ## Branches
 
-- `main` is the dev line and only tags pre-releases: `-alpha.N`, `-beta.N`, `-rc.N`, which sort in that order and below the final release. Right after a stable branch is cut, `main` moves to `0.<next>.0-alpha.0` (untagged), so its builds sort below every pre-release of that minor; after that it stays at the last tagged pre-release until the next bump.
-- `v<minor>` (e.g. `v30`) is a stable line, branched from `main` at the first rc of that minor. It tags stable releases (`v0.30.0`, `v0.30.1`).
+- `main` is the dev line and tags everything: pre-releases (`-alpha.N`, `-beta.N`, `-rc.N`, which sort in that order and below the final release) and the stable release (`v0.32.0`). Right after a stable release, `main` moves to `0.<next>.0-alpha.0` (untagged), so its builds sort below every pre-release of that minor; after that it stays at the last tagged pre-release until the next bump.
+- Do not create a branch for a release. Only when an older minor needs a patch after `main` has moved on, and the user asks for it, create `v<minor>` (e.g. `v30`) from its last stable tag and tag the patch releases (`v0.30.1`) there.
 - Fixes land on `main` first and are backported with `git cherry-pick -x`. A backport never carries an on-disk or wire format change or a new `config` feature name.
 - The release workflow marks a release "latest" (GitHub release and Docker `:latest`) only when its tag is the highest stable tag, so a patch on an older stable line does not take it from a newer one.
 
@@ -24,7 +24,7 @@ Run `make pre-commit` first to catch formatting, clippy, and test issues before 
 
 ### 2. Bump version
 
-Bump only in the commit you tag: `0.30.0-rc.5` → `0.30.0` or `0.30.0` → `0.30.1` on a stable branch, `0.31.0-alpha.0` → `0.31.0-beta.1` (or `-alpha.1`, `-rc.1`) on `main`.
+Bump in the commit you tag: `0.32.0-alpha.0` → `0.32.0-beta.1` (or `-alpha.1`, `-rc.1`) or → `0.32.0` on `main`; `0.30.0` → `0.30.1` on a patch branch. The only untagged bump is the move to the next `-alpha.0` after a stable release.
 
 All nine crates inherit `version` from `[workspace.package]`, so there are only
 two places to update:
@@ -47,7 +47,7 @@ git tag v<version>
 git push origin <branch> v<version>
 ```
 
-When the first rc of a new minor is tagged on `main`, create its stable branch there (`git branch v<minor> v<version>`, push it), then bump `main` to the next `0.<minor+1>.0-alpha.0` in an untagged commit.
+After tagging a stable release on `main`, bump `main` to the next `0.<minor+1>.0-alpha.0` in an untagged commit.
 
 ### 4. Wait for the release workflow
 
@@ -69,7 +69,7 @@ prev=$(git describe --tags --abbrev=0 v<version>^)
 git log "$prev"..v<version> --oneline --no-merges
 ```
 
-For the first stable release of a minor (`v0.30.0`), compare with the previous stable release (`v0.24.0`), not the last rc.
+For the first stable release of a minor (`v0.32.0`), compare with the previous stable release (`v0.31.0`), not the last pre-release. Set `prev` by hand: `git describe` does not find `v0.31.0` from `main`, because it was tagged on a branch.
 
 Categorize the changes into sections (e.g. Features, Performance, Bug Fixes, Infrastructure) and update the release:
 

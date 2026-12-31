@@ -31,7 +31,7 @@ A new test that takes more than about 10 s gets `#[ignore = "slow: runs in CI"]`
 
 ## Branches
 
-`main` is the dev line and tags only pre-releases. Each stable minor has a branch named `v<minor>` (`v30`) that tags the stable releases. Fixes go to `main` first and are backported with `git cherry-pick -x`; a backport never carries a format change or a new `config` feature name. The release skill covers versions and tags.
+`main` is the dev line and tags both pre-releases and stable releases. A release does not get its own branch. Only when an older minor needs a patch after `main` has moved on, and the user asks for it, is a branch named `v<minor>` (`v30`) created from its last stable tag. Fixes go to `main` first and are backported with `git cherry-pick -x`; a backport never carries a format change or a new `config` feature name. The release skill covers versions and tags.
 
 ## Conventions
 

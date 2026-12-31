@@ -23,6 +23,8 @@ pub(crate) fn init_main_window(
     initial_config_path: String,
 ) -> Result<MainWindow, slint::PlatformError> {
     let ui = MainWindow::new()?;
+    // Must match StartupWMClass in linux/vykar-gui.desktop.
+    slint::set_xdg_app_id("vykar-gui")?;
     ui.set_simple_mode_requested(gui_state.simple_mode_requested);
     if let (Some(w), Some(h)) = (gui_state.window_width, gui_state.window_height) {
         ui.window().set_size(slint::LogicalSize::new(w, h));

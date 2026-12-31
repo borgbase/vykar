@@ -84,7 +84,7 @@ jobs:
       TARGET: ${{ matrix.target }}
       GUI: ${{ matrix.gui }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -123,7 +123,7 @@ jobs:
       LINUXDEPLOY_TAG: 1-alpha-20251107-1
       LINUXDEPLOY_SHA256: c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Download Linux build artifact
         uses: actions/download-artifact@v8
@@ -180,7 +180,7 @@ jobs:
       HAS_SIGNING: ${{ secrets.MACOS_CERTIFICATE }}
       RELEASE_DIR: target/aarch64-apple-darwin/release
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin
@@ -240,7 +240,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
@@ -273,7 +273,7 @@ jobs:
     env:
       HAS_SIGNING: ${{ secrets.CERTUM_CERT_SHA1 }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         if: env.HAS_SIGNING != ''
         with:
@@ -360,7 +360,7 @@ jobs:
       - sign-windows
       - latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           path: dist
@@ -408,7 +408,7 @@ jobs:
               latest=false
               suffix=-apprise,onlatest=true
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - uses: actions/download-artifact@v8
         with:

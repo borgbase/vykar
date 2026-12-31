@@ -39,9 +39,9 @@ jobs:
     # adds a few more — 60 min is too tight on a cache miss.
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@v32
         with:
           # Keep build-time dependencies (crane's cargo-artifacts derivations,
           # flake inputs) alive through the cache action's pre-save GC.

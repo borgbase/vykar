@@ -368,7 +368,7 @@ repositories:
 
 A `before_backup` hook that exits `75` [skips the run](/configuration#skipping-a-run) without reporting an error: no `failed` hooks, exit code `0`, no red status in the GUI. This lets you restrict backups to specific networks without any changes to Vykar itself. Any other non-zero exit also stops the backup, but counts as a failure.
 
-> **Operator precedence:** `||` binds to the whole pipeline before it, so `a | grep -q b || exit 75` works as expected. Two forms need care:
+> **Operator precedence (Unix `sh`):** `||` binds to the whole pipeline before it, so `a | grep -q b || exit 75` works as expected. Two forms need care:
 >
 > - `! a | grep -q b || exit 75` is fine: `!` negates the whole pipeline.
 > - `[ x ] && [ y ] || exit 75` also exits `75` when the `&&` list fails at any point, which is what these recipes want. Anything added after `exit 75` with `;` or `&&` changes that, so wrap the test in `{ ...; }` if you extend it.
@@ -387,6 +387,17 @@ hooks:
     | grep -q 'HomeNetwork'
     || exit 75
 ```
+
+> **Note (macOS Sequoia 15.6+):** Apple redacts WiFi SSIDs in `networksetup -getairportnetwork` (returning `<redacted>`). As a slower fallback that does not require `sudo`, query `system_profiler` instead:
+>
+> ```yaml
+> hooks:
+>   before_backup: >-
+>     system_profiler SPAirPortDataType
+>     | awk '/Current Network Information:/ { getline; print }'
+>     | grep -q 'HomeNetwork:'
+>     || exit 75
+> ```
 
 **Linux (NetworkManager):**
 
@@ -418,26 +429,32 @@ hooks:
     || exit 75
 ```
 
-
-### Metered network detection
-
-Android hotspots and tethered connections advertise metered status via DHCP. Linux network managers read this automatically, so you can skip backups on metered connections without maintaining an SSID list.
-
-**NetworkManager:**
+**Windows (PowerShell):**
 
 ```yaml
 hooks:
   before_backup: >-
-    METERED=$(nmcli -t -f GENERAL.METERED dev show
-    | grep -m1 GENERAL.METERED
-    | cut -d: -f2);
-    [ "$METERED" != "yes" ] && [ "$METERED" != "guess-yes" ]
+    if (-not ((netsh wlan show interfaces) -match '^\s+SSID\s+:\s+HomeNetwork\s*$')) { exit 75 }
+```
+
+
+### Metered network detection
+
+Android hotspots, cellular connections, and networks marked as metered in OS settings can be detected automatically, so you can skip backups on metered connections without maintaining an SSID list.
+
+**Linux (NetworkManager):**
+
+```yaml
+hooks:
+  before_backup: >-
+    ! nmcli -t -f GENERAL.METERED dev show
+    | grep -qE '^GENERAL\.METERED:(yes|guess-yes)$'
     || exit 75
 ```
 
-NetworkManager reports four values: `yes` (explicitly metered), `guess-yes` (heuristic, e.g. Android hotspot), `no`, and `unknown`. The hook above skips on both `yes` and `guess-yes`.
+NetworkManager reports four values: `yes` (explicitly metered), `guess-yes` (heuristic, e.g. Android hotspot), `no`, and `unknown`. The hook above skips if any device reports `yes` or `guess-yes`.
 
-**systemd-networkd:**
+**Linux (systemd-networkd):**
 
 ```yaml
 hooks:
@@ -447,7 +464,110 @@ hooks:
     || exit 75
 ```
 
-> **Note:** macOS has no CLI-exposed metered attribute. Use SSID filtering instead.
+**Windows (PowerShell):**
+
+```yaml
+hooks:
+  before_backup: >-
+    [void][Windows.Networking.Connectivity.NetworkInformation, Windows, ContentType = WindowsRuntime];
+    $p = [Windows.Networking.Connectivity.NetworkInformation]::GetInternetConnectionProfile();
+    if ($p) {
+      $c = $p.GetConnectionCost();
+      if ($c.NetworkCostType -in 'Fixed','Variable' -or $c.Roaming -or $c.OverDataLimit -or $c.ApproachingDataLimit) { exit 75 }
+    }
+```
+
+Vykar runs hooks on Windows with Windows PowerShell (`powershell -NoProfile -NonInteractive -Command`), which loads the WinRT `NetworkInformation` API natively without administrator privileges.
+
+> **Note (macOS):** macOS has no lightweight built-in CLI for Low Data Mode / metered networks (`NWPathMonitor` can be queried via `swift -e`, but requires Xcode Command Line Tools). Use SSID filtering instead.
+
+
+## Battery-Aware Backups
+
+Like [network checks](#network-aware-backups), a `before_backup` hook that exits `75` skips a backup quietly when running on battery power. All examples below are safe on desktops without a battery (they will not skip).
+
+### macOS
+
+Skip whenever running on battery power:
+
+```yaml
+hooks:
+  before_backup: "! pmset -g batt | grep -q 'Battery Power' || exit 75"
+```
+
+Skip only when on battery and below 20% charge:
+
+```yaml
+hooks:
+  before_backup: >-
+    pmset -g batt
+    | awk '/Battery Power/ { b=1 } b && match($0, /[0-9]+%/) { if (substr($0, RSTART, RLENGTH-1)+0 < 20) exit 75 }'
+```
+
+### Linux
+
+Reads directly from `/sys/class/power_supply/BAT*` — no external tools required, handles multi-battery laptops, and ignores wireless peripheral batteries (such as `hidpp_battery_*`).
+
+Skip whenever running on battery power:
+
+```yaml
+hooks:
+  before_backup: "! grep -qx 'Discharging' /sys/class/power_supply/BAT*/status 2>/dev/null || exit 75"
+```
+
+Skip only when on battery and below 20% charge:
+
+```yaml
+hooks:
+  before_backup: >-
+    ! grep -qx 'Discharging' /sys/class/power_supply/BAT*/status 2>/dev/null
+    || awk '$1 >= 20 { ok=1 } END { exit !ok }' /sys/class/power_supply/BAT*/capacity 2>/dev/null
+    || exit 75
+```
+
+On Debian/Ubuntu systems with `powermgmt-base` installed, you can also use `on_ac_power` (which exits `0` on AC, `1` on battery, and `255` when unknown/desktop):
+
+```yaml
+hooks:
+  before_backup: "on_ac_power || [ $? -eq 255 ] || exit 75"
+```
+
+### Windows (PowerShell)
+
+Uses .NET's `SystemInformation.PowerStatus`, which does not require administrator privileges and reports `Online` on desktops.
+
+Skip whenever running on battery power:
+
+```yaml
+hooks:
+  before_backup: >-
+    Add-Type -AssemblyName System.Windows.Forms;
+    if ([System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus -eq 'Offline') { exit 75 }
+```
+
+Skip only when on battery and below 20% charge:
+
+```yaml
+hooks:
+  before_backup: >-
+    Add-Type -AssemblyName System.Windows.Forms;
+    $p = [System.Windows.Forms.SystemInformation]::PowerStatus;
+    if ($p.PowerLineStatus -eq 'Offline' -and $p.BatteryLifePercent -lt 0.20) { exit 75 }
+```
+
+### Combining checks
+
+Each hook key accepts a list of commands. They run in order and the first command that exits `75` skips the backup — for example, to skip on battery *or* on a metered network on Linux:
+
+```yaml
+hooks:
+  before_backup:
+    - "! grep -qx 'Discharging' /sys/class/power_supply/BAT*/status 2>/dev/null || exit 75"
+    - >-
+      ! nmcli -t -f GENERAL.METERED dev show
+      | grep -qE '^GENERAL\.METERED:(yes|guess-yes)$'
+      || exit 75
+```
 
 
 ## Monitoring
